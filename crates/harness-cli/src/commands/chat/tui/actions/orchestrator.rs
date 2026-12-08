@@ -726,13 +726,14 @@ mod tests {
         assert_eq!(advertised(&registry).await, vec!["implement".to_string()]);
 
         apply_orchestrator_tools(&registry, false).await;
-        let restored = advertised(&registry).await;
+        let mut restored = advertised(&registry).await;
+        restored.sort();
         assert_eq!(
             restored,
             vec![
+                "delegate_task".to_string(),
                 "patch".to_string(),
-                "write_file".to_string(),
-                "delegate_task".to_string()
+                "write_file".to_string()
             ],
             "restored toolset: {restored:?}"
         );
