@@ -167,7 +167,7 @@ pub async fn handle_turn_end(
 
     match turn_res {
         Ok(Ok(outcome)) => {
-            handoff = outcome.handoff;
+            handoff = outcome.handoff.clone();
             env.usage
                 .record_chat(
                     env.current_provider,

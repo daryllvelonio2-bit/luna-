@@ -491,20 +491,50 @@ pub async fn enter_phase(
 /// The planner's block says what the preset is; this says which half is now speaking, because the
 /// same session and the same transcript are on both sides of a hand-off.
 pub fn build_handoff_block(name: &str, orch: &OrchestratorConfig, handoff: &TurnHandoff) -> String {
-    let mut block = format!("- Active preset: '{name}'");
     match handoff {
         TurnHandoff::Executor { plan } => {
+            phase_block(name, orch, Phase::Executor, Some(plan), None)
+        }
+        TurnHandoff::Planner { report, done } => {
+            phase_block(name, orch, Phase::Planner, None, Some((report, *done)))
+        }
+    }
+}
+
+/// The block for a phase whose payload is already in the transcript: a turn that starts while the
+/// session is in that phase names where the plan is instead of repeating it.
+pub fn build_phase_block(name: &str, orch: &OrchestratorConfig, phase: Phase) -> String {
+    phase_block(name, orch, phase, None, None)
+}
+
+/// One phase's rules, with the plan or the report when the caller has it.
+fn phase_block(
+    name: &str,
+    orch: &OrchestratorConfig,
+    phase: Phase,
+    plan: Option<&str>,
+    report: Option<(&str, bool)>,
+) -> String {
+    let mut block = format!("- Active preset: '{name}'");
+    match phase {
+        Phase::Executor => {
+            let (provider, model) = executor_spec(orch);
             block.push_str(&format!(
-                "\n- You are now the EXECUTOR model ({}/{} thinking {}): control of this session \
-                 passed to you, and you are the only agent that edits files.",
-                orch.orchestrator.provider,
-                orch.orchestrator.model,
-                orch.orchestrator
-                    .thinking
+                "\n- You are now the EXECUTOR model ({provider}/{model} thinking {}): control of \
+                 this session passed to you, and you are the only agent that edits files.",
+                orch.subagents
+                    .first()
+                    .and_then(|sub| sub.thinking)
+                    .or(orch.orchestrator.thinking)
                     .map(|e| e.as_str())
                     .unwrap_or("off"),
             ));
-            block.push_str(&format!("\n- The plan to apply:\n{plan}"));
+            match plan {
+                Some(plan) => block.push_str(&format!("\n- The plan to apply:\n{plan}")),
+                None => block.push_str(
+                    "\n- The plan to apply is the `implement` call above in this transcript.",
+                ),
+            }
             block.push_str(
                 "\n- Apply it exactly: the smallest change that fully works, in the \
                  repository's existing style, with no new dependencies.\n\
@@ -515,24 +545,38 @@ pub fn build_handoff_block(name: &str, orch: &OrchestratorConfig, handoff: &Turn
                  design: call `hand_back` with `done: false` and say what blocked you.",
             );
         }
-        TurnHandoff::Planner { report, done } => {
+        Phase::Planner => {
             block.push_str(
                 "\n- You are the PLANNER again, in the same session: the executor has returned \
                  control. Read what changed, verify it the way this project verifies things, then \
                  either answer the person or hand a fixing plan to the executor with \
                  `implement(plan)`.",
             );
-            block.push_str(&format!(
-                "\n- The executor {} its report:\n{report}",
-                if *done {
-                    "finished and filed"
-                } else {
-                    "did not finish; it filed"
-                }
-            ));
+            if let Some((report, done)) = report {
+                block.push_str(&format!(
+                    "\n- The executor {} its report:\n{report}",
+                    if done {
+                        "finished and filed"
+                    } else {
+                        "did not finish; it filed"
+                    }
+                ));
+            }
         }
     }
     block
+}
+
+/// The model the executor phase runs on: pool entry 0, or the preset's own model when the pool is
+/// empty (the same fallback the prompt block names).
+fn executor_spec(orch: &OrchestratorConfig) -> (String, String) {
+    match orch.subagents.first() {
+        Some(sub) => (sub.provider.clone(), sub.model.clone()),
+        None => (
+            orch.orchestrator.provider.clone(),
+            orch.orchestrator.model.clone(),
+        ),
+    }
 }
 
 /// The synthetic prompt that carries control across a hand-off.
@@ -541,30 +585,25 @@ pub fn build_handoff_block(name: &str, orch: &OrchestratorConfig, handoff: &Turn
 /// what just happened and what its half of the work is.
 pub fn handoff_prompt(handoff: &TurnHandoff) -> String {
     match handoff {
-        TurnHandoff::Executor { .. } => "[orchestrator hand-off] Control of this session passed to you as \
-                                  the executor model, during a turn the person is still watching. \
-                                  Apply the plan from the implement call above: edit the files, run \
-                                  the project's checks, and when the plan is applied call \
-                                  `hand_back` with your report (`done: true`). If the plan blocks \
-                                  you, call `hand_back` with `done: false` and say why."
-            .to_string(),
-        TurnHandoff::Planner { report, done } => {
-            format!(
-                "[orchestrator hand-off] The executor returned control{}. Its report:\n\n{}\n\n\
-                 Continue as the planner: read the diff, verify the change the way this project \
-                 verifies things, then either answer the person or hand a fixing plan to the \
-                 executor with `implement(plan)`.",
-                if *done { "" } else { " without finishing" },
-                report
-            )
+        TurnHandoff::Executor { .. } => {
+            "[orchestrator hand-off] Control of this session passed to you as the executor model, \
+             during a turn the person is still watching. Apply the plan from the implement call \
+             above: edit the files, run the project's checks, and when the plan is applied call \
+             `hand_back` with your report (`done: true`). If the plan blocks you, call `hand_back` \
+             with `done: false` and say why."
+                .to_string()
         }
+        TurnHandoff::Planner { report, done } => format!(
+            "[orchestrator hand-off] The executor returned control{}. Its report:\n\n{}\n\n\
+             Continue as the planner: read the diff, verify the change the way this project \
+             verifies things, then either answer the person or hand a fixing plan to the executor \
+             with `implement(plan)`.",
+            if *done { "" } else { " without finishing" },
+            report
+        ),
     }
 }
 
-/// Switch the main model's advertised toolset when an orchestrator preset is activated or
-/// deactivated. Activating starts on the planner's half; deactivating restores the original
-/// toolset exactly, hiding both hand-off tools. This is symmetric: calling true then false must
-/// leave the advertised list unchanged.
 pub async fn apply_orchestrator_tools(registry: &Arc<DefaultToolRegistry>, active: bool) {
     if active {
         apply_phase_tools(registry, Phase::Planner).await;
