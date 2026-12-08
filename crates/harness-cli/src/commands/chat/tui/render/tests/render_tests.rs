@@ -1327,22 +1327,26 @@ fn test_subagent_inspector_renders_live_worker_log_tail_and_worker_header() {
 }
 
 #[test]
-fn test_subagents_chrome_strip_and_hint_counter() {
+fn a_running_subagent_is_only_a_footer_badge() {
     let st = test_dummy_tui_state();
     let snap = TuiLiveSnapshot {
         delegate_count: 2,
-        delegate_last: Some((
-            "Review pull request changes".to_string(),
-            "search_files running".to_string(),
-        )),
         ..Default::default()
     };
 
     let chrome = build_chrome_lines(&st, &snap, 80);
     let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    assert!(chrome_text.contains("Subagent (+1): Review pull request"));
-    assert!(chrome_text.contains("(Ctrl+B / click to inspect)"));
+    // No Subagent row, no Ctrl+B hint in chrome
+    assert!(
+        !chrome_text.contains("Subagent"),
+        "chrome must not contain Subagent row: {chrome_text}"
+    );
+    assert!(
+        !chrome_text.contains("Ctrl+B"),
+        "chrome must not contain Ctrl+B hint: {chrome_text}"
+    );
 
+    // Footer badge is still rendered by the composer
     let mut right_spans = Vec::new();
     if snap.delegate_count > 0 {
         let label = format!("● {} subagents · ", snap.delegate_count);
@@ -1352,83 +1356,11 @@ fn test_subagents_chrome_strip_and_hint_counter() {
     assert_eq!(rendered_label, "● 2 subagents · ");
 }
 
-/// One delegate with three blocks, including an absolute path and a failure.
-fn subagent_blocks_snapshot() -> TuiLiveSnapshot {
-    TuiLiveSnapshot {
-        delegate_count: 1,
-        delegate_last: Some(("Review PR".to_string(), "terminal running".to_string())),
-        delegate_blocks: vec![
-            (
-                "terminal · cd /home/janelle/Documents/GitHub/rust-agent-harness && cargo test"
-                    .to_string(),
-                "test result: ok".to_string(),
-                false,
-            ),
-            (
-                "search_files · pattern=foo".to_string(),
-                "3 matches".to_string(),
-                false,
-            ),
-            (
-                "patch · src/main.rs".to_string(),
-                "failed to apply".to_string(),
-                true,
-            ),
-        ],
-        ..Default::default()
-    }
-}
-
 #[test]
-fn subagent_chrome_row_is_the_fallback_when_no_turn_is_active() {
-    let st = test_dummy_tui_state();
-    let snap = subagent_blocks_snapshot();
-
-    let chrome = build_chrome_lines(&st, &snap, 80);
-    let text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    // No active turn means nothing inline is on screen, so the compact row is the only signal.
-    assert_eq!(
-        text,
-        "⠋ Subagent: Review PR — terminal running (Ctrl+B / click to inspect)"
-    );
-}
-
-#[test]
-fn subagent_blocks_render_inline_with_shortened_paths_and_newest_tail() {
-    let snap = subagent_blocks_snapshot();
-    let mut out = Vec::new();
-    push_subagent_inline_blocks(&mut out, &snap, 120);
-    let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
-
-    assert!(
-        text.contains("▶ terminal · cd Documents/GitHub/rust-agent-harness && cargo test"),
-        "{text}"
-    );
-    assert!(
-        !text.contains("/home/janelle"),
-        "path must be shortened: {text}"
-    );
-    // One row per call, newest last, and only the newest call keeps its output line: an older
-    // tail is history the inspector has on demand, and each row here is a row of the answer.
-    assert_eq!(out.len(), 4, "three calls and one tail row: {text}");
-    assert!(text.contains("▶ patch · src/main.rs"), "{text}");
-    // A failure is marked, not only coloured.
-    assert!(text.contains("    ✖ failed to apply"), "{text}");
-    assert!(
-        !text.contains("    test result: ok"),
-        "only the newest call keeps a tail: {text}"
-    );
-}
-
-/// The parent's answer is the last thing in the live region, so a child's rows can never push it
-/// up out of the pane while it is being read.
-#[test]
-fn a_childs_calls_are_drawn_above_the_parents_streaming_answer() {
+fn a_childs_activity_never_reaches_the_transcript() {
     let snap = TuiLiveSnapshot {
         content: "the answer being read".to_string(),
         delegate_count: 1,
-        delegate_last: Some(("Review PR".to_string(), "reading".to_string())),
-        delegate_blocks: vec![("read · file.rs".to_string(), "3 lines".to_string(), false)],
         ..Default::default()
     };
     let mut out = Vec::new();
@@ -1456,87 +1388,60 @@ fn a_childs_calls_are_drawn_above_the_parents_streaming_answer() {
     );
 
     let text: Vec<String> = out.iter().map(line_text).collect();
-    let child = text
-        .iter()
-        .position(|line| line.contains("▶ read · file.rs"))
-        .unwrap_or_else(|| panic!("child row is drawn: {text:?}"));
-    let answer = text
-        .iter()
-        .position(|line| line.contains("the answer being read"))
-        .unwrap_or_else(|| panic!("answer is drawn: {text:?}"));
+    // Answer is drawn
     assert!(
-        child < answer,
-        "the child's row sits above the answer: {text:?}"
+        text.iter()
+            .any(|line| line.contains("the answer being read")),
+        "answer must be drawn: {text:?}"
     );
+    // No delegate inline blocks
     assert!(
-        text.last()
-            .is_some_and(|line| line.contains("the answer being read")),
-        "the answer ends the region, so it stays put as the child works: {text:?}"
+        !text.iter().any(|line| line.contains("▶ ")),
+        "no delegate block rows: {text:?}"
+    );
+    // No Subagent chrome row
+    assert!(
+        !text.iter().any(|line| line.contains("Subagent")),
+        "no Subagent row: {text:?}"
     );
 }
 
-#[test]
-fn a_delegates_punctuation_tail_is_not_a_row() {
-    for noise in [
-        "495: }",
-        "630: }",
-        "}",
-        "+1315 -617",
-        "(140 more lines)",
-        "(2 more lines)",
-        "1120: }",
-        "16919",
-    ] {
-        assert_eq!(delegate_tail_row(noise), None, "{noise} is not worth a row");
+/// One delegate with three blocks, including an absolute path and a failure.
+/// Kept for other tests that still exercise the inspector path.
+fn subagent_inspector_snapshot() -> SubagentUiEntry {
+    SubagentUiEntry {
+        id: "sub_12345".to_string(),
+        agent: "Explore".to_string(),
+        title: "Inspect repository architecture".to_string(),
+        status: "completed".to_string(),
+        activity: "done".to_string(),
+        elapsed_secs: 14,
+        turns: vec![TurnRecord {
+            user_query: "Map the system architecture".to_string(),
+            reasoning: Some("Inspecting source tree and entrypoints".to_string()),
+            tools: Vec::new(),
+            tool_items: vec![TurnProcessItem {
+                tool_name: "read_file".to_string(),
+                call_formatted: "read_file(Cargo.toml)".to_string(),
+                result_formatted: "done".to_string(),
+                diff_lines: Vec::new(),
+                output: "package details".to_string(),
+                output_dropped: 0,
+                arguments: None,
+                duration_secs: Some(0.2),
+                is_error: false,
+            }],
+            duration: std::time::Duration::from_secs(14),
+            reply: "The repository contains a modular CLI harness.".to_string(),
+            command_output: false,
+        }],
+        log_tail: Vec::new(),
     }
-    assert_eq!(
-        delegate_tail_row("test result: ok. 3 passed; 0 failed"),
-        Some("test result: ok. 3 passed; 0 failed".to_string())
-    );
-    assert_eq!(
-        delegate_tail_row("  16919 total  "),
-        Some("16919 total".to_string())
-    );
-}
-
-/// A child in a long tool loop must not be able to fill the pane the reader is reading.
-#[test]
-fn only_the_newest_child_calls_are_drawn_and_the_rest_are_counted() {
-    let blocks: Vec<(String, String, bool)> = (0..10)
-        .map(|i| (format!("read · file{i}.rs"), format!("{i}: }}"), false))
-        .collect();
-    let snap = TuiLiveSnapshot {
-        delegate_count: 1,
-        delegate_last: Some(("Review PR".to_string(), "reading".to_string())),
-        delegate_blocks: blocks,
-        ..Default::default()
-    };
-    let mut out = Vec::new();
-    push_subagent_inline_blocks(&mut out, &snap, 120);
-    let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
-
-    assert_eq!(out.len(), 4, "three rows and a count: {text}");
-    assert!(
-        text.contains("▶ read · file9.rs"),
-        "newest is drawn: {text}"
-    );
-    assert!(!text.contains("file0.rs"), "oldest is not: {text}");
-    assert!(text.contains("… +7 earlier call(s)"), "{text}");
-}
-
-#[tokio::test]
-async fn subagent_chrome_row_hides_while_inline_blocks_are_drawn() {
-    let mut st = test_dummy_tui_state();
-    st.active_turn = Some(tokio::spawn(std::future::pending()));
-    let snap = subagent_blocks_snapshot();
-
-    let chrome = build_chrome_lines(&st, &snap, 80);
-    let text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    assert!(!text.contains("Subagent:"), "row would duplicate: {text}");
 }
 
 #[test]
-fn test_background_memory_saver_chrome_and_notices() {
+fn test_subagent_inspector_lines_formatting() {
+    let entry = subagent_inspector_snapshot();
     let st = test_dummy_tui_state();
     let snap = TuiLiveSnapshot {
         memory_distilling: Some(("claude-3-5-sonnet".to_string(), 1.4)),

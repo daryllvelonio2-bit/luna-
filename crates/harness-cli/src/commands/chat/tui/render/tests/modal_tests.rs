@@ -461,7 +461,6 @@ async fn scrolled_up_viewport_stays_pinned_while_agent_streams_at_bottom() {
         .collect::<Vec<_>>()
         .join("\n");
     snap.delegate_count = 1;
-    snap.delegate_last = Some(("worker".to_string(), "running".to_string()));
     term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
     assert_eq!(
         st.transcript_start, 0,

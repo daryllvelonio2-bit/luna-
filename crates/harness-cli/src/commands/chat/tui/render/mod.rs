@@ -623,17 +623,6 @@ pub(crate) fn render_landing(
         };
         let take_from = chrome_lines.len().saturating_sub(chrome_h as usize);
         let visible_chrome = &chrome_lines[take_from..];
-        for (i, line) in visible_chrome.iter().enumerate() {
-            if snap.delegate_count > 0 && line.spans.iter().any(|s| s.content.contains("Subagent"))
-            {
-                st.transcript_hit_boxes.push(TranscriptHitBox {
-                    y: cur_y + i as u16,
-                    x_start: box_x,
-                    x_end: box_x + box_width,
-                    target: TranscriptClickTarget::OpenSubagents,
-                });
-            }
-        }
         frame.render_widget(Paragraph::new(visible_chrome.to_vec()), chrome_rect);
         cur_y += chrome_h;
     }
@@ -1043,18 +1032,6 @@ pub(crate) fn render_conversation(
     if chrome_h > 0 {
         let take_from = chrome_lines.len().saturating_sub(chrome_h as usize);
         let visible_chrome = &chrome_lines[take_from..];
-        for (i, line) in visible_chrome.iter().enumerate() {
-            let row_y = cur_y + i as u16;
-            if snap.delegate_count > 0 && line.spans.iter().any(|s| s.content.contains("Subagent"))
-            {
-                st.transcript_hit_boxes.push(TranscriptHitBox {
-                    y: row_y,
-                    x_start: content_x,
-                    x_end: content_x + content_w,
-                    target: TranscriptClickTarget::OpenSubagents,
-                });
-            }
-        }
         frame.render_widget(
             Paragraph::new(visible_chrome.to_vec()),
             Rect {

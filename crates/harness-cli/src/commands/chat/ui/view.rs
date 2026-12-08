@@ -90,17 +90,6 @@ pub struct TuiPtyPane {
 /// of the run. Ten minutes of quiet is the cutoff.
 pub const PTY_PANE_IDLE_SECS: u64 = 600;
 
-/// How many live tool-call blocks a delegate row may show. Kept here so both the UI state and the
-/// TUI renderer cap the list at the same number.
-pub const MAX_DELEGATE_BLOCKS: usize = 10;
-
-/// How many of those blocks the transcript tail actually draws, one row each.
-///
-/// [`MAX_DELEGATE_BLOCKS`] is a history buffer for the inspector; the tail is a glance at what a
-/// child is doing *now*, so it draws the newest few and counts the rest. Every row it draws is a
-/// row the reader's own answer does not get.
-pub const MAX_DELEGATE_INLINE_ROWS: usize = 3;
-
 /// How many chrome rows may sit between the transcript and the composer.
 ///
 /// The chrome is transient status — one line each for a queued message, a compaction, a done todo.
@@ -139,9 +128,6 @@ pub struct TuiLiveSnapshot {
     pub todo_snapshot: Option<TodoSnapshot>,
     pub todo_collapsed: bool,
     pub delegate_count: usize,
-    pub delegate_last: Option<(String, String)>,
-    /// Tool-call blocks under the delegate row: (command summary, output tail, failed).
-    pub delegate_blocks: Vec<(String, String, bool)>,
     pub memory_notices: Vec<(String, String, Option<String>, String)>,
     pub memory_distilling: Option<(String, f32)>,
 }
@@ -387,15 +373,6 @@ impl ChatUi {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             snap.delegate_count = tasks.len();
-            if let Some(last) = tasks.last() {
-                snap.delegate_last = Some((last.goal.clone(), last.activity.clone()));
-                snap.delegate_blocks = last
-                    .blocks
-                    .iter()
-                    .take(MAX_DELEGATE_BLOCKS)
-                    .map(|block| (block.command.clone(), block.output.clone(), block.is_error))
-                    .collect();
-            }
         }
         {
             let notices = self
