@@ -1393,7 +1393,7 @@ fn subagent_chrome_row_is_the_fallback_when_no_turn_is_active() {
 }
 
 #[test]
-fn subagent_blocks_render_inline_with_shortened_paths_and_output_tail() {
+fn subagent_blocks_render_inline_with_shortened_paths_and_newest_tail() {
     let snap = subagent_blocks_snapshot();
     let mut out = Vec::new();
     push_subagent_inline_blocks(&mut out, &snap, 120);
@@ -1403,13 +1403,124 @@ fn subagent_blocks_render_inline_with_shortened_paths_and_output_tail() {
         text.contains("▶ terminal · cd Documents/GitHub/rust-agent-harness && cargo test"),
         "{text}"
     );
-    assert!(text.contains("    test result: ok"), "{text}");
-    // A failure is marked, not only coloured.
-    assert!(text.contains("    ✖ failed to apply"), "{text}");
     assert!(
         !text.contains("/home/janelle"),
         "path must be shortened: {text}"
     );
+    // One row per call, newest last, and only the newest call keeps its output line: an older
+    // tail is history the inspector has on demand, and each row here is a row of the answer.
+    assert_eq!(out.len(), 4, "three calls and one tail row: {text}");
+    assert!(text.contains("▶ patch · src/main.rs"), "{text}");
+    // A failure is marked, not only coloured.
+    assert!(text.contains("    ✖ failed to apply"), "{text}");
+    assert!(
+        !text.contains("    test result: ok"),
+        "only the newest call keeps a tail: {text}"
+    );
+}
+
+/// The parent's answer is the last thing in the live region, so a child's rows can never push it
+/// up out of the pane while it is being read.
+#[test]
+fn a_childs_calls_are_drawn_above_the_parents_streaming_answer() {
+    let snap = TuiLiveSnapshot {
+        content: "the answer being read".to_string(),
+        delegate_count: 1,
+        delegate_last: Some(("Review PR".to_string(), "reading".to_string())),
+        delegate_blocks: vec![("read · file.rs".to_string(), "3 lines".to_string(), false)],
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    let mut content_cache = crate::commands::chat::tui::state::LiveContentCache::default();
+    let mut reasoning_cache = crate::commands::chat::tui::state::LiveReasoningCache::default();
+    render_active_turn_process(
+        &mut out,
+        &mut hits,
+        &mut content_cache,
+        &mut reasoning_cache,
+        &snap,
+        &[],
+        false,
+        false,
+        None,
+        &HashSet::new(),
+        &HashSet::new(),
+        LiveThinkingView::Tail,
+        0,
+        1.0,
+        84,
+        80,
+        false,
+    );
+
+    let text: Vec<String> = out.iter().map(line_text).collect();
+    let child = text
+        .iter()
+        .position(|line| line.contains("▶ read · file.rs"))
+        .unwrap_or_else(|| panic!("child row is drawn: {text:?}"));
+    let answer = text
+        .iter()
+        .position(|line| line.contains("the answer being read"))
+        .unwrap_or_else(|| panic!("answer is drawn: {text:?}"));
+    assert!(
+        child < answer,
+        "the child's row sits above the answer: {text:?}"
+    );
+    assert!(
+        text.last()
+            .is_some_and(|line| line.contains("the answer being read")),
+        "the answer ends the region, so it stays put as the child works: {text:?}"
+    );
+}
+
+#[test]
+fn a_delegates_punctuation_tail_is_not_a_row() {
+    for noise in [
+        "495: }",
+        "630: }",
+        "}",
+        "+1315 -617",
+        "(140 more lines)",
+        "(2 more lines)",
+        "1120: }",
+        "16919",
+    ] {
+        assert_eq!(delegate_tail_row(noise), None, "{noise} is not worth a row");
+    }
+    assert_eq!(
+        delegate_tail_row("test result: ok. 3 passed; 0 failed"),
+        Some("test result: ok. 3 passed; 0 failed".to_string())
+    );
+    assert_eq!(
+        delegate_tail_row("  16919 total  "),
+        Some("16919 total".to_string())
+    );
+}
+
+/// A child in a long tool loop must not be able to fill the pane the reader is reading.
+#[test]
+fn only_the_newest_child_calls_are_drawn_and_the_rest_are_counted() {
+    let blocks: Vec<(String, String, bool)> = (0..10)
+        .map(|i| (format!("read · file{i}.rs"), format!("{i}: }}"), false))
+        .collect();
+    let snap = TuiLiveSnapshot {
+        delegate_count: 1,
+        delegate_last: Some(("Review PR".to_string(), "reading".to_string())),
+        delegate_blocks: blocks,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    push_subagent_inline_blocks(&mut out, &snap, 120);
+    let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+
+    assert_eq!(out.len(), 4, "three rows and a count: {text}");
+    assert!(
+        text.contains("▶ read · file9.rs"),
+        "newest is drawn: {text}"
+    );
+    assert!(!text.contains("file0.rs"), "oldest is not: {text}");
+    assert!(text.contains("… +7 earlier call(s)"), "{text}");
 }
 
 #[tokio::test]

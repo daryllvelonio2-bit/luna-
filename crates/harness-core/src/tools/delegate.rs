@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use futures_util::stream::{BoxStream, StreamExt};
+use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{HashMap, VecDeque};
@@ -58,6 +59,18 @@ const SUBAGENT_REPLY_CHARS: usize = 24_000;
 
 /// Goal text kept in the one-line finish notice. The full goal stays on the task record.
 const SUBAGENT_NOTICE_GOAL_CHARS: usize = 120;
+
+/// What a child's record says when the child itself panicked.
+const PANICKED_SUBAGENT: &str = "subagent panicked; its log holds the last output";
+
+/// How many finished children the task table keeps.
+///
+/// The table is the parent's memory of its children — `list`, `poll`, `/subagents` and the viewer
+/// all read it — and it lives as long as the process. Without a ceiling a long session that
+/// delegates keeps every child's record *and* its reply, so both the memory and the `list` output
+/// grow for the rest of the run. Finished records are dropped oldest-first past this many; the
+/// child's log file keeps the full transcript.
+const SUBAGENT_FINISHED_HISTORY: usize = 32;
 
 /// Failure text kept in the one-line finish notice. The full error stays on the task record.
 const SUBAGENT_NOTICE_ERROR_CHARS: usize = 200;
@@ -595,7 +608,11 @@ async fn record_subagent_finish(
     let id = record.id.clone();
     let goal = record.goal.clone();
 
-    tasks_state.write().await.insert(id.clone(), record.clone());
+    {
+        let mut tasks = tasks_state.write().await;
+        tasks.insert(id.clone(), record.clone());
+        prune_finished_tasks(&mut tasks);
+    }
 
     notify_subagent_event(
         event_notifier,
@@ -612,6 +629,26 @@ async fn record_subagent_finish(
         if let Ok(mut steer_q) = steer.lock() {
             steer_q.push_back(subagent_steer_notice(&id, &goal, &status, notice));
         }
+    }
+}
+
+/// Keep the finished-children history bounded; see [`SUBAGENT_FINISHED_HISTORY`].
+///
+/// Running children are never touched: their record is what `kill` and the live row find.
+fn prune_finished_tasks(tasks: &mut HashMap<String, SubagentTaskRecord>) {
+    let finished: Vec<(DateTime<Utc>, String)> = tasks
+        .values()
+        .filter(|record| !matches!(record.status, SubagentStatus::Running))
+        .map(|record| (record.started_at, record.id.clone()))
+        .collect();
+    let excess = finished.len().saturating_sub(SUBAGENT_FINISHED_HISTORY);
+    if excess == 0 {
+        return;
+    }
+    let mut ordered = finished;
+    ordered.sort();
+    for (_, id) in ordered.into_iter().take(excess) {
+        tasks.remove(&id);
     }
 }
 
@@ -1392,7 +1429,7 @@ impl DelegateTaskTool {
             if cancel_token.is_cancelled() {
                 return Err(HarnessError::Cancelled);
             }
-            if start_wait.elapsed().as_secs() > timeout_secs {
+            if start_wait.elapsed() >= Duration::from_secs(timeout_secs) {
                 return Ok(ToolResult::error(
                     call_id,
                     format!("Timed out waiting for subagents after {}s", timeout_secs),
@@ -1412,10 +1449,18 @@ impl DelegateTaskTool {
                         }
                     }
                 } else {
-                    !state.is_empty()
-                        && state
-                            .values()
-                            .all(|task| !matches!(task.status, SubagentStatus::Running))
+                    // The same session scope the report below uses — another tab's running child
+                    // is not this conversation's to wait on — and an empty table is *done*. A
+                    // parent that called wait after its children had already finished used to sit
+                    // out the whole five-minute timeout before being told nothing was running.
+                    let session = crate::session_context::current();
+                    state
+                        .values()
+                        .filter(|task| match (&session, &task.parent_session) {
+                            (Some(current), Some(owner)) => current == owner,
+                            _ => true,
+                        })
+                        .all(|task| !matches!(task.status, SubagentStatus::Running))
                 }
             };
 
@@ -1443,6 +1488,12 @@ impl DelegateTaskTool {
                 .collect()
         };
         items.sort_by_key(|r| r.started_at);
+        if items.is_empty() {
+            return Ok(ToolResult::success(
+                call_id,
+                "No subagent tasks to report in this session.",
+            ));
+        }
         for task in items {
             out.push_str(&format!("#### [{}] Goal: {}\n", task.id, task.goal));
             match &task.status {
@@ -1495,26 +1546,49 @@ impl DelegateTaskTool {
             ));
         }
 
+        // A blank goal runs a child turn whose whole prompt is `GOAL: `, and it shows as an empty
+        // row in every list afterwards. Refuse it at the door, naming which task.
+        if let Some(index) = tasks.iter().position(|task| task.goal.trim().is_empty()) {
+            return Ok(ToolResult::error(
+                call_id,
+                format!(
+                    "task {} has an empty 'goal'; every task needs a goal the child can act on",
+                    index + 1
+                ),
+            ));
+        }
+
         let background = arguments
             .get("background")
             .and_then(|b| b.as_bool())
             .unwrap_or(true);
         let event_notifier = current_event_notifier(&self.event_notifier);
 
+        // The cap is a concurrency limit, not a queue: the surplus used to be dropped without a
+        // word, so a caller asking for six tasks got four and was told all six were running. Say
+        // it in the result instead.
+        let requested = tasks.len();
         let tasks_to_run: Vec<SubagentTaskSpec> =
             tasks.into_iter().take(self.max_concurrent).collect();
+        let not_started = requested.saturating_sub(tasks_to_run.len());
         let total = tasks_to_run.len();
         info!(
-            "Spawning {} subagent task(s) via delegate_task (background={})",
-            total, background
+            "Spawning {} subagent task(s) via delegate_task (background={}, not_started={})",
+            total, background, not_started
         );
 
         if !background {
             return self
-                .spawn_blocking(call_id, tasks_to_run, event_notifier, cancel_token)
+                .spawn_blocking(
+                    call_id,
+                    tasks_to_run,
+                    event_notifier,
+                    cancel_token,
+                    not_started,
+                )
                 .await;
         }
-        self.spawn_background(call_id, tasks_to_run, event_notifier)
+        self.spawn_background(call_id, tasks_to_run, event_notifier, not_started)
             .await
     }
 
@@ -1525,6 +1599,7 @@ impl DelegateTaskTool {
         tasks_to_run: Vec<SubagentTaskSpec>,
         event_notifier: Option<SubagentTaskEventNotifier>,
         cancel_token: &CancellationToken,
+        not_started: usize,
     ) -> Result<ToolResult, HarnessError> {
         let mut join_set = JoinSet::new();
         let current_cfg = self.config.read().await.clone();
@@ -1556,8 +1631,13 @@ impl DelegateTaskTool {
                 },
             );
 
+            let panic_id = child_session_id.clone();
+            let panic_goal = goal.clone();
             join_set.spawn(async move {
-                let (id, goal, res) = run_single_subagent(
+                // A panicking child must still report: unwinding past the join used to leave the
+                // task `Running` for the rest of the process, with a live row and a cancel token
+                // nobody would ever clear.
+                let outcome = std::panic::AssertUnwindSafe(run_single_subagent(
                     provider,
                     memory,
                     notes,
@@ -1570,9 +1650,23 @@ impl DelegateTaskTool {
                     child_approver,
                     sub_effort,
                     parent_session.clone(),
-                )
+                ))
+                .catch_unwind()
                 .await;
-                (sub_idx, id, goal, res, started_at, context, parent_session)
+                match outcome {
+                    Ok((id, goal, res)) => {
+                        (sub_idx, id, goal, res, started_at, context, parent_session)
+                    }
+                    Err(_) => (
+                        sub_idx,
+                        panic_id,
+                        panic_goal,
+                        Err(PANICKED_SUBAGENT.to_string()),
+                        started_at,
+                        context,
+                        parent_session,
+                    ),
+                }
             });
         }
 
@@ -1606,10 +1700,11 @@ impl DelegateTaskTool {
                         log_path: Some(log_path_str),
                         parent_session,
                     };
-                    self.tasks_state
-                        .write()
-                        .await
-                        .insert(id.clone(), record.clone());
+                    {
+                        let mut tasks = self.tasks_state.write().await;
+                        tasks.insert(id.clone(), record.clone());
+                        prune_finished_tasks(&mut tasks);
+                    }
                     notify_subagent_event(
                         event_notifier.as_ref(),
                         SubagentTaskEvent::Finished { record },
@@ -1617,19 +1712,32 @@ impl DelegateTaskTool {
                     results.push((idx, goal, outcome));
                 }
                 Err(e) => {
+                    // Only an abort reaches here — a child's own panic is caught inside it — and the
+                    // index lives in the task that is gone. Report it after the real ones instead of
+                    // reusing task 1's number.
                     results.push((
-                        0,
-                        "unknown".to_string(),
-                        Err(format!("task panicked or failed: {e}")),
+                        usize::MAX,
+                        "an aborted task".to_string(),
+                        Err(format!("task aborted: {e}")),
                     ));
                 }
             }
         }
 
-        Ok(ToolResult::success(
-            call_id,
-            Self::render_sync_results(results).trim(),
-        ))
+        let mut report = Self::render_sync_results(results);
+        if not_started > 0 {
+            report.push_str(&self.not_started_warning(not_started));
+        }
+        Ok(ToolResult::success(call_id, report.trim()))
+    }
+
+    /// The one sentence a truncated spawn owes its caller.
+    fn not_started_warning(&self, not_started: usize) -> String {
+        format!(
+            "\n**Warning:** {not_started} task(s) were not started. At most {} subagents run at \
+             once; re-issue these as a second call.\n",
+            self.max_concurrent
+        )
     }
 
     /// The blocking path's report, in the order the model asked for the tasks.
@@ -1660,6 +1768,7 @@ impl DelegateTaskTool {
         call_id: &str,
         tasks_to_run: Vec<SubagentTaskSpec>,
         event_notifier: Option<SubagentTaskEventNotifier>,
+        not_started: usize,
     ) -> Result<ToolResult, HarnessError> {
         let mut dispatched = Vec::new();
         let now = Utc::now();
@@ -1683,6 +1792,9 @@ impl DelegateTaskTool {
             ));
         }
         out.push_str("\nSubagents are running concurrently in the background. Luna can now reply to the user or proceed with other tasks without waiting.\nWhen subagents complete, their results will be notified automatically into the conversation, or you can query them at any time with `delegate_task(action: \"list\")` or `delegate_task(action: \"poll\", task_id: \"...\")`.");
+        if not_started > 0 {
+            out.push_str(&self.not_started_warning(not_started));
+        }
 
         Ok(ToolResult::success(call_id, out.trim()))
     }
@@ -1753,7 +1865,9 @@ impl DelegateTaskTool {
         let finish_event_notifier = child_event_notifier.clone();
 
         tokio::spawn(async move {
-            let (id, goal, res) = run_single_subagent(
+            let panic_id = cid.clone();
+            let panic_goal = goal_str.clone();
+            let outcome = std::panic::AssertUnwindSafe(run_single_subagent(
                 provider,
                 memory,
                 notes,
@@ -1770,8 +1884,15 @@ impl DelegateTaskTool {
                 approver,
                 sub_effort,
                 parent_session.clone(),
-            )
+            ))
+            .catch_unwind()
             .await;
+            // A child that panicked still gets a finished record, so `wait`, `poll`, the live row
+            // and the parent's notice all resolve instead of waiting on a `Running` ghost.
+            let (id, goal, res) = match outcome {
+                Ok(finished) => finished,
+                Err(_) => (panic_id, panic_goal, Err(PANICKED_SUBAGENT.to_string())),
+            };
 
             cancels.write().await.remove(&cid);
 

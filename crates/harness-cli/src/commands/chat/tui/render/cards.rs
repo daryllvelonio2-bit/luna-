@@ -1,7 +1,7 @@
 //! cards
 
 use super::*;
-use crate::commands::chat::ui::MAX_DELEGATE_BLOCKS;
+use crate::commands::chat::ui::MAX_DELEGATE_INLINE_ROWS;
 
 const COMMAND_HEADER_COLLAPSED_LINES: usize = 3;
 
@@ -843,6 +843,11 @@ pub(crate) fn render_active_turn_process(
         );
     }
 
+    // A child's calls go above the parent's live answer rather than under it. Rows appended below
+    // the answer pushed the answer itself up out of the pane while it was still being read; above
+    // it, the strip can grow and shrink without moving the line the person is watching.
+    push_subagent_inline_blocks(out, snap, card_inner_w);
+
     // Current round's live reasoning block (positioned after all earlier tools/thinking)
     if !snap.reasoning.trim().is_empty() {
         let trimmed = snap.reasoning.trim();
@@ -966,21 +971,25 @@ pub(crate) fn render_active_turn_process(
             ]));
         }
     }
-
-    // A delegated child's calls land here, below the live tool cards, rather than in the chrome
-    // above the composer: the transcript has room for a command and its output.
-    push_subagent_inline_blocks(out, snap, card_inner_w);
 }
 
-/// A delegated child's tool calls, drawn in the transcript where the parent's own tool output
-/// goes: the command with paths shortened so it stays readable, then its newest output line. A
-/// call with no output yet shows the command alone.
+/// A delegated child's tool calls, drawn above the parent's live answer.
+///
+/// One row per call — the command with paths shortened so it stays readable — and, for the newest
+/// call only, its output line when that line says something. The cap is
+/// [`MAX_DELEGATE_INLINE_ROWS`]: a child in a long tool loop must not be able to fill the pane the
+/// reader is reading, so the rest are counted on a single dim row.
 pub(crate) fn push_subagent_inline_blocks(
     out: &mut Vec<Line<'static>>,
     snap: &TuiLiveSnapshot,
     card_inner_w: usize,
 ) {
-    for (command, output, is_error) in snap.delegate_blocks.iter().take(MAX_DELEGATE_BLOCKS) {
+    let total = snap.delegate_blocks.len();
+    let hidden = total.saturating_sub(MAX_DELEGATE_INLINE_ROWS);
+    let newest = total.saturating_sub(1);
+    for (offset, (command, output, is_error)) in
+        snap.delegate_blocks.iter().skip(hidden).enumerate()
+    {
         out.push(Line::from(Span::styled(
             truncate_str(
                 &format!("  ▶ {}", shorten_paths_in_text(command)),
@@ -990,17 +999,50 @@ pub(crate) fn push_subagent_inline_blocks(
                 .fg(if *is_error { red_err() } else { cyan_link() })
                 .bg(bg_canvas()),
         )));
-        if !output.is_empty() {
-            // The mark keeps a failure readable without relying on colour alone.
-            let mark = if *is_error { "✖ " } else { "" };
-            out.push(Line::from(Span::styled(
-                truncate_str(&format!("    {mark}{output}"), card_inner_w),
-                Style::default()
-                    .fg(if *is_error { red_err() } else { text_muted() })
-                    .bg(bg_canvas()),
-            )));
+        // Only the newest call keeps its output row. An older call's tail is history the inspector
+        // can show on demand, and each row spent here is a row of the answer scrolled away.
+        if hidden + offset == newest {
+            if let Some(note) = delegate_tail_row(output) {
+                // The mark keeps a failure readable without relying on colour alone.
+                let mark = if *is_error { "✖ " } else { "" };
+                out.push(Line::from(Span::styled(
+                    truncate_str(&format!("    {mark}{note}"), card_inner_w),
+                    Style::default()
+                        .fg(if *is_error { red_err() } else { text_muted() })
+                        .bg(bg_canvas()),
+                )));
+            }
         }
     }
+    if hidden > 0 {
+        out.push(Line::from(Span::styled(
+            truncate_str(&format!("  … +{hidden} earlier call(s)"), card_inner_w),
+            Style::default().fg(text_dim()).bg(bg_canvas()),
+        )));
+    }
+}
+
+/// A child's newest output line, when it is worth a row of its own.
+///
+/// What a child prints last is usually the shape of its input rather than its work: the closing
+/// brace of a file it read, `495: }`, a diff's `+1315 -617`, or the harness's own `(140 more
+/// lines)`. Those rows fill the pane with nothing, so a tail is drawn only when some actual text
+/// survives stripping its digits and punctuation.
+pub(crate) fn delegate_tail_row(output: &str) -> Option<String> {
+    let clean = clean_terminal_text(output);
+    let line = clean.trim();
+    if line.is_empty() {
+        return None;
+    }
+    // The harness's own truncation marker, not anything the child said.
+    if line.starts_with('(') && line.ends_with("more lines)") {
+        return None;
+    }
+    let words = line.chars().filter(|c| c.is_alphabetic()).count();
+    if words < 2 {
+        return None;
+    }
+    Some(line.to_string())
 }
 
 #[allow(clippy::too_many_arguments)]

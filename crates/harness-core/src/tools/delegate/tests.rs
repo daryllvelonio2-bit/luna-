@@ -737,3 +737,168 @@ fn a_tool_started_event_carries_a_one_line_command_summary() {
     let summary = subagent_tool_command("skills_list", &json!({}));
     assert_eq!(summary, "skills_list");
 }
+
+/// The finding: a request for more tasks than the concurrency limit ran the first four and said
+/// nothing about the rest, so the parent believed all of the work had started.
+#[tokio::test]
+async fn tasks_past_the_concurrency_limit_are_reported_not_dropped() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let mut config = Config::default();
+    config.paths.workspace_root = tmp.path().to_path_buf();
+    config.paths.todos_dir = tmp.path().join("todos");
+    config.paths.jobs_dir = tmp.path().join("jobs");
+
+    let delegate = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        config,
+    );
+
+    let tasks: Vec<serde_json::Value> = (0..6)
+        .map(|i| json!({ "goal": format!("Inspect part {i}") }))
+        .collect();
+    let cancel = CancellationToken::new();
+    let result = delegate
+        .execute("call_overflow", &json!({ "tasks": tasks }), &cancel)
+        .await
+        .expect("background spawn succeeds");
+
+    assert!(!result.is_error, "{}", result.content);
+    assert!(
+        result.content.contains("2 task(s) were not started"),
+        "the surplus is named: {}",
+        result.content
+    );
+    assert!(
+        result.content.contains("At most 4 subagents"),
+        "the limit is named: {}",
+        result.content
+    );
+}
+
+/// A blank goal runs a child turn whose whole prompt is `GOAL: ` and shows an empty row afterwards.
+#[tokio::test]
+async fn an_empty_goal_is_refused_by_name() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let mut config = Config::default();
+    config.paths.workspace_root = tmp.path().to_path_buf();
+    config.paths.todos_dir = tmp.path().join("todos");
+    config.paths.jobs_dir = tmp.path().join("jobs");
+
+    let delegate = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        config,
+    );
+
+    let cancel = CancellationToken::new();
+    let result = delegate
+        .execute(
+            "call_blank_goal",
+            &json!({ "tasks": [{ "goal": "fine" }, { "goal": "   " }] }),
+            &cancel,
+        )
+        .await
+        .expect("the call itself succeeds");
+
+    assert!(result.is_error, "{}", result.content);
+    assert!(result.content.contains("task 2"), "{}", result.content);
+    assert!(
+        result.content.contains("empty 'goal'"),
+        "{}",
+        result.content
+    );
+}
+
+/// `wait` used to sit out the whole five-minute timeout when there was nothing to wait for.
+#[tokio::test]
+async fn waiting_with_no_tasks_returns_at_once() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let mut config = Config::default();
+    config.paths.workspace_root = tmp.path().to_path_buf();
+    config.paths.todos_dir = tmp.path().join("todos");
+    config.paths.jobs_dir = tmp.path().join("jobs");
+
+    let delegate = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        config,
+    );
+
+    let cancel = CancellationToken::new();
+    let started = std::time::Instant::now();
+    let result = delegate
+        .execute("call_wait_empty", &json!({ "action": "wait" }), &cancel)
+        .await
+        .expect("wait succeeds");
+    let elapsed = started.elapsed();
+
+    assert!(!result.is_error, "{}", result.content);
+    assert!(
+        result.content.contains("No subagent tasks"),
+        "{}",
+        result.content
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "an empty wait returns; it took {elapsed:?}"
+    );
+}
+
+/// The task table lives as long as the process; without a ceiling both it and `list` grow forever.
+#[test]
+fn the_finished_task_history_is_bounded() {
+    let mut tasks: HashMap<String, SubagentTaskRecord> = HashMap::new();
+    let start = Utc::now();
+    for i in 0..(SUBAGENT_FINISHED_HISTORY + 8) {
+        let id = format!("sub_{i:03}");
+        tasks.insert(
+            id.clone(),
+            SubagentTaskRecord {
+                id,
+                goal: format!("task {i}"),
+                context: None,
+                status: SubagentStatus::Completed {
+                    reply: "done".to_string(),
+                    finished_at: start,
+                },
+                started_at: start + chrono::Duration::milliseconds(i as i64),
+                log_path: None,
+                parent_session: None,
+            },
+        );
+    }
+    // A running child's record is what `kill` and the live row find: never pruned.
+    tasks.insert(
+        "sub_running".to_string(),
+        SubagentTaskRecord {
+            id: "sub_running".to_string(),
+            goal: "still working".to_string(),
+            context: None,
+            status: SubagentStatus::Running,
+            started_at: start,
+            log_path: None,
+            parent_session: None,
+        },
+    );
+
+    prune_finished_tasks(&mut tasks);
+
+    let finished = tasks
+        .values()
+        .filter(|r| !matches!(r.status, SubagentStatus::Running))
+        .count();
+    assert_eq!(finished, SUBAGENT_FINISHED_HISTORY);
+    assert!(tasks.contains_key("sub_running"), "running child is kept");
+    assert!(!tasks.contains_key("sub_000"), "oldest finished is dropped");
+    assert!(
+        tasks.contains_key(&format!("sub_{:03}", SUBAGENT_FINISHED_HISTORY + 7)),
+        "newest finished is kept"
+    );
+}

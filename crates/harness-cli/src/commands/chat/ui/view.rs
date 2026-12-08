@@ -94,6 +94,20 @@ pub const PTY_PANE_IDLE_SECS: u64 = 600;
 /// TUI renderer cap the list at the same number.
 pub const MAX_DELEGATE_BLOCKS: usize = 10;
 
+/// How many of those blocks the transcript tail actually draws, one row each.
+///
+/// [`MAX_DELEGATE_BLOCKS`] is a history buffer for the inspector; the tail is a glance at what a
+/// child is doing *now*, so it draws the newest few and counts the rest. Every row it draws is a
+/// row the reader's own answer does not get.
+pub const MAX_DELEGATE_INLINE_ROWS: usize = 3;
+
+/// How many chrome rows may sit between the transcript and the composer.
+///
+/// The chrome is transient status — one line each for a queued message, a compaction, a done todo.
+/// Left uncapped it grows with whatever is running and squeezes the transcript down to its floor,
+/// which reads as the transcript having been swallowed.
+pub const MAX_CHROME_ROWS: usize = 6;
+
 /// The live snapshot the TUI paints: data, never ANSI-styled text.
 #[derive(Clone, Debug, Default)]
 pub struct TuiLiveSnapshot {
