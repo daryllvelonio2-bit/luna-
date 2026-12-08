@@ -5,7 +5,7 @@ use std::sync::Arc;
 use harness_core::config::{set_orchestrator_in_file, validate_orchestrator_name};
 use harness_core::{
     tools::SubagentPoolEntry, DefaultToolRegistry, HarnessError, OrchestratorConfig,
-    OrchestratorModelSpec, ReasoningEffort,
+    OrchestratorModelSpec, ReasoningEffort, TurnHandoff,
 };
 use harness_providers::GenericProviderClient;
 
@@ -388,8 +388,8 @@ pub enum Phase {
 impl From<TurnHandoff> for Phase {
     fn from(handoff: TurnHandoff) -> Self {
         match handoff {
-            TurnHandoff::Executor => Phase::Executor,
-            TurnHandoff::Planner => Phase::Planner,
+            TurnHandoff::Executor { .. } => Phase::Executor,
+            TurnHandoff::Planner { .. } => Phase::Planner,
         }
     }
 }
@@ -490,15 +490,10 @@ pub async fn enter_phase(
 ///
 /// The planner's block says what the preset is; this says which half is now speaking, because the
 /// same session and the same transcript are on both sides of a hand-off.
-pub fn build_handoff_block(
-    name: &str,
-    orch: &OrchestratorConfig,
-    handoff: TurnHandoff,
-    note: Option<&str>,
-) -> String {
+pub fn build_handoff_block(name: &str, orch: &OrchestratorConfig, handoff: &TurnHandoff) -> String {
     let mut block = format!("- Active preset: '{name}'");
     match handoff {
-        TurnHandoff::Executor => {
+        TurnHandoff::Executor { plan } => {
             block.push_str(&format!(
                 "\n- You are now the EXECUTOR model ({}/{} thinking {}): control of this session \
                  passed to you, and you are the only agent that edits files.",
@@ -509,8 +504,11 @@ pub fn build_handoff_block(
                     .map(|e| e.as_str())
                     .unwrap_or("off"),
             ));
+            block.push_str(&format!(
+                "\n- The plan to apply:\n{plan}"
+            ));
             block.push_str(
-                "\n- Apply the plan exactly: the smallest change that fully works, in the \
+                "\n- Apply it exactly: the smallest change that fully works, in the \
                  repository's existing style, with no new dependencies.\n\
                  - Verify with the project's own checks, then call `hand_back` with a plain report: \
                  files touched, what each change does, what you skipped and why, and what you \
@@ -519,16 +517,17 @@ pub fn build_handoff_block(
                  design: call `hand_back` with `done: false` and say what blocked you.",
             );
         }
-        TurnHandoff::Planner => {
+        TurnHandoff::Planner { report, done } => {
             block.push_str(
                 "\n- You are the PLANNER again, in the same session: the executor has returned \
                  control. Read what changed, verify it the way this project verifies things, then \
                  either answer the person or hand a fixing plan to the executor with \
                  `implement(plan)`.",
             );
-            if let Some(report) = note {
-                block.push_str(&format!("\n- Executor's report: {report}"));
-            }
+            block.push_str(&format!(
+                "\n- The executor {} its report:\n{report}",
+                if *done { "finished and filed" } else { "did not finish; it filed" }
+            ));
         }
     }
     block
@@ -538,23 +537,22 @@ pub fn build_handoff_block(
 ///
 /// The new model is asked to continue the session rather than answer a person, so the text says
 /// what just happened and what its half of the work is.
-pub fn handoff_prompt(handoff: TurnHandoff, report: Option<&str>, done: bool) -> String {
+pub fn handoff_prompt(handoff: &TurnHandoff) -> String {
     match handoff {
-        TurnHandoff::Executor => "[orchestrator hand-off] Control of this session passed to you as \
+        TurnHandoff::Executor { .. } => "[orchestrator hand-off] Control of this session passed to you as \
                                   the executor model, during a turn the person is still watching. \
                                   Apply the plan from the implement call above: edit the files, run \
                                   the project's checks, and when the plan is applied call \
                                   `hand_back` with your report (`done: true`). If the plan blocks \
                                   you, call `hand_back` with `done: false` and say why."
             .to_string(),
-        TurnHandoff::Planner => {
-            let report = report.unwrap_or("(the executor returned no report)");
+        TurnHandoff::Planner { report, done } => {
             format!(
                 "[orchestrator hand-off] The executor returned control{}. Its report:\n\n{}\n\n\
                  Continue as the planner: read the diff, verify the change the way this project \
                  verifies things, then either answer the person or hand a fixing plan to the \
                  executor with `implement(plan)`.",
-                if done { "" } else { " without finishing" },
+                if *done { "" } else { " without finishing" },
                 report
             )
         }

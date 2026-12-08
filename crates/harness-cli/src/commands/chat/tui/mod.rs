@@ -933,7 +933,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         orchestrator_draft: None,
         model_runs: Default::default(),
         active_orchestrator: None,
-        phase: Phase::Planner,
+        phase: actions::orchestrator::Phase::Planner,
         memory_project_filter: None,
         compacted_added: 0,
         compacted_deleted: 0,

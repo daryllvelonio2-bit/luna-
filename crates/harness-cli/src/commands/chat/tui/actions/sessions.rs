@@ -263,7 +263,6 @@ pub(crate) async fn restore_background_session(
     st.idle_pass = slot.idle_pass;
     st.pending_images = slot.pending_images;
     st.pending_job_turn = slot.pending_job_turn;
-    st.active_orchestrator = slot.active_orchestrator;
     st.memory_project_filter = slot.memory_project_filter;
     st.compacted_added = slot.compacted_added;
     st.compacted_deleted = slot.compacted_deleted;

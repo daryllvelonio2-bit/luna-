@@ -438,13 +438,13 @@ fn handoff_from_tool_calls(calls: &[ToolCall]) -> Option<TurnHandoff> {
                 .and_then(|plan| plan.as_str())
                 .unwrap_or_default()
                 .trim();
-            (!plan.is_empty()).then(|| TurnHandoff::Implement {
+            (!plan.is_empty()).then(|| TurnHandoff::Executor {
                 plan: plan.to_string(),
             })
         }
         // Anything short of an explicit "done" is friction, which sends the turn back to the
         // planner for a repaired plan instead of a wrap-up.
-        "hand_back" => Some(TurnHandoff::Review {
+        "hand_back" => Some(TurnHandoff::Planner {
             report: call
                 .arguments
                 .get("report")

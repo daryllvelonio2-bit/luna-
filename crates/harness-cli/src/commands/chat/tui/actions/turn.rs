@@ -1,7 +1,6 @@
 //! turn
 
 use super::*;
-use crate::commands::chat::turn::launch_internal_turn;
 
 pub fn has_pending_worker_turns(st: &TuiState) -> bool {
     st.turns.iter().any(|turn| {
@@ -163,35 +162,12 @@ pub async fn handle_turn_end(
     let turn_dur = st.turn_start.elapsed();
     let mut goal_reply: Option<String> = None;
     // Who continues the conversation after this turn, when a preset handed control across models.
+    // The payload travels with it: the plan for the executor, the report for the planner.
     let mut handoff: Option<harness_core::TurnHandoff> = None;
-    // The executor's `hand_back` arguments, which the planner's continuation carries.
-    let mut handoff_report: Option<(String, bool)> = None;
 
     match turn_res {
         Ok(Ok(outcome)) => {
             handoff = outcome.handoff;
-            if handoff == Some(harness_core::TurnHandoff::Planner) {
-                // `hand_back`'s own result is a receipt; its report is what the planner needs in
-                // front of it, and the turn's tool list is where the call's arguments live.
-                if let Some(call) = outcome
-                    .tool_calls
-                    .iter()
-                    .find(|call| call.name == "hand_back")
-                {
-                    let report = call
-                        .arguments
-                        .get("report")
-                        .and_then(|report| report.as_str())
-                        .unwrap_or_default()
-                        .to_string();
-                    let done = call
-                        .arguments
-                        .get("done")
-                        .and_then(|done| done.as_bool())
-                        .unwrap_or(false);
-                    handoff_report = Some((report, done));
-                }
-            }
             env.usage
                 .record_chat(
                     env.current_provider,
@@ -424,71 +400,45 @@ pub async fn handle_turn_end(
         st.current_query.clear();
         st.live_content_cache = Default::default();
         st.live_reasoning_cache = Default::default();
-        let (prompt, block) = match target {
-            harness_core::TurnHandoff::Executor => (
-                super::orchestrator::handoff_prompt(target, None, false),
-                super::orchestrator::build_handoff_block(
-                    st.active_orchestrator.as_deref().unwrap_or("preset"),
-                    &env.config
-                        .orchestrators
-                        .get(st.active_orchestrator.as_deref().unwrap_or_default())
-                        .cloned()
-                        .unwrap_or_default(),
-                    target,
-                    None,
-                ),
+        let preset = st.active_orchestrator.clone().unwrap_or_default();
+        let orch = env
+            .config
+            .orchestrators
+            .get(&preset)
+            .cloned()
+            .unwrap_or_default();
+        let prompt = super::orchestrator::handoff_prompt(&target);
+        let block = super::orchestrator::build_handoff_block(&preset, &orch, &target);
+        let (label, model) = match &target {
+            harness_core::TurnHandoff::Executor { .. } => (
+                "executor",
+                orch.subagents
+                    .first()
+                    .map(|sub| sub.model.clone())
+                    .unwrap_or_else(|| orch.orchestrator.model.clone()),
             ),
-            harness_core::TurnHandoff::Planner => {
-                let (report, done) = handoff_report.clone().unwrap_or_default();
-                (
-                    super::orchestrator::handoff_prompt(target, Some(&report), done),
-                    super::orchestrator::build_handoff_block(
-                        st.active_orchestrator.as_deref().unwrap_or("preset"),
-                        &env.config
-                            .orchestrators
-                            .get(st.active_orchestrator.as_deref().unwrap_or_default())
-                            .cloned()
-                            .unwrap_or_default(),
-                        target,
-                        Some(&report),
-                    ),
-                )
-            }
+            harness_core::TurnHandoff::Planner { .. } => ("planner", orch.orchestrator.model.clone()),
         };
-        st.system_notices.push(SystemNotice::new(format!(
-            "↪ Hand-off: {} takes over ({})",
-            match target {
-                harness_core::TurnHandoff::Executor => "executor",
-                harness_core::TurnHandoff::Planner => "planner",
-            },
-            env.config
-                .orchestrators
-                .get(st.active_orchestrator.as_deref().unwrap_or_default())
-                .map(|orch| match target {
-                    harness_core::TurnHandoff::Executor => orch
-                        .subagents
-                        .first()
-                        .map(|s| s.model.clone())
-                        .unwrap_or_else(|| orch.orchestrator.model.clone()),
-                    harness_core::TurnHandoff::Planner => orch.orchestrator.model.clone(),
-                })
-                .unwrap_or_else(|| env.current_model.clone())
-        )));
-        if let Err(error) = super::orchestrator::enter_phase(env, st, target.into(), 0, block).await
-        {
-            env.ui
-                .set_transient_error(Some(format!("Hand-off failed: {error}")));
-        } else {
-            launch_internal_turn(
-                &prompt,
-                &env.ui,
-                &env.agent,
-                &env.in_flight_tools,
-                &mut st.current_cancel,
-                &mut st.current_query,
-                &mut st.turn_start,
-                &mut st.active_turn,
-            );
+        st.system_notices
+            .push(SystemNotice::new(format!("↪ Hand-off: {label} takes over ({model})")));
+        let phase: super::orchestrator::Phase = target.clone().into();
+        match super::orchestrator::enter_phase(env, st, phase, 0, block).await {
+            Err(error) => {
+                env.ui
+                    .set_transient_error(Some(format!("Hand-off failed: {error}")));
+            }
+            Ok(()) => {
+                launch_internal_turn(
+                    &prompt,
+                    &env.ui,
+                    &env.agent,
+                    &env.in_flight_tools,
+                    &mut st.current_cancel,
+                    &mut st.current_query,
+                    &mut st.turn_start,
+                    &mut st.active_turn,
+                );
+            }
         }
         st.prune_stale_notices();
         return;

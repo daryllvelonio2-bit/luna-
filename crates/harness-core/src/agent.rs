@@ -498,11 +498,11 @@ pub type AgentObserver = Arc<dyn Fn(AgentEvent) + Send + Sync>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TurnHandoff {
     /// The planner handed a finished plan to the executor model.
-    Implement { plan: String },
+    Executor { plan: String },
     /// The executor handed control back. `done: false` means friction (a verification step failed
     /// twice, behaviour diverged from the plan, or the plan left a design choice unsettled), which
     /// sends the turn back to the planner for a repaired plan rather than a wrap-up.
-    Review { report: String, done: bool },
+    Planner { report: String, done: bool },
 }
 
 /// Everything a turn produced: the reply, plus what the console should say about persistence.
