@@ -709,13 +709,14 @@ mod tests {
 
         // The executor's stint: it writes, and it can hand control back; it cannot hand off again.
         apply_phase_tools(&registry, Phase::Executor).await;
-        let executor = advertised(&registry).await;
+        let mut executor = advertised(&registry).await;
+        executor.sort();
         assert_eq!(
             executor,
             vec![
+                "hand_back".to_string(),
                 "patch".to_string(),
-                "write_file".to_string(),
-                "hand_back".to_string()
+                "write_file".to_string()
             ],
             "executor toolset: {executor:?}"
         );
