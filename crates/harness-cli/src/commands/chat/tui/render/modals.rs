@@ -594,11 +594,13 @@ pub(crate) fn render_modal(
                     .thinking
                     .map(|e| e.as_str().to_string())
                     .unwrap_or_else(|| "off".to_string());
+                let role = if idx == 0 { "implementer" } else { "spare" };
                 let label = format!(
-                    "Subagent #{}: {} / {}",
+                    "Subagent #{}: {} / {} ({})",
                     idx + 1,
                     friendly_provider_name(&sub.provider),
-                    sub.model
+                    sub.model,
+                    role
                 );
                 push_row(
                     &mut lines,

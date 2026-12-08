@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -13,6 +13,9 @@ use crate::types::{ToolCall, ToolDefinition, ToolResult};
 pub struct DefaultToolRegistry {
     tools: RwLock<HashMap<String, Arc<dyn Tool>>>,
     middlewares: RwLock<Vec<Arc<dyn ToolMiddleware>>>,
+    /// Names left out of the advertised tool list. The tools stay registered and executable;
+    /// hiding is only about what the model is offered.
+    hidden: RwLock<HashSet<String>>,
 }
 
 impl DefaultToolRegistry {
@@ -20,6 +23,20 @@ impl DefaultToolRegistry {
         Self {
             tools: RwLock::new(HashMap::new()),
             middlewares: RwLock::new(Vec::new()),
+            hidden: RwLock::new(HashSet::new()),
+        }
+    }
+
+    /// Hide or reveal names in the list advertised to the model. Hidden tools are still
+    /// registered, still executable and still subject to `is_mutating`; only `list_tools` changes.
+    pub async fn set_tools_hidden(&self, names: &[&str], hidden: bool) {
+        let mut set = self.hidden.write().await;
+        for name in names {
+            if hidden {
+                set.insert((*name).to_string());
+            } else {
+                set.remove(*name);
+            }
         }
     }
 
@@ -51,7 +68,12 @@ impl ToolRegistry for DefaultToolRegistry {
 
     async fn list_tools(&self) -> Result<Vec<ToolDefinition>, HarnessError> {
         let map = self.tools.read().await;
-        let mut definitions: Vec<ToolDefinition> = map.values().map(|t| t.definition()).collect();
+        let hidden = self.hidden.read().await;
+        let mut definitions: Vec<ToolDefinition> = map
+            .iter()
+            .filter(|(name, _)| !hidden.contains(*name))
+            .map(|(_, tool)| tool.definition())
+            .collect();
         // Sorted by name, because a `HashMap` iterates in an arbitrary order and the tool list is
         // the head of every request. Two turns that differ only in this order are two different
         // prompts, and a prompt cache keys on the bytes: an unstable prefix is a cache miss that
@@ -171,12 +193,16 @@ impl ToolRegistry for DefaultToolRegistry {
 mod tests {
     use super::*;
 
-    struct NamedTool(&'static str);
+    struct NamedTool(&'static str, bool);
 
     #[async_trait]
     impl Tool for NamedTool {
         fn name(&self) -> &str {
             self.0
+        }
+
+        fn is_mutating(&self) -> bool {
+            self.1
         }
         fn description(&self) -> &str {
             "a tool with a name"
@@ -201,7 +227,7 @@ mod tests {
         let registry = DefaultToolRegistry::new();
         for name in ["write_file", "read_file", "search_files"] {
             registry
-                .register(Arc::new(NamedTool(name)))
+                .register(Arc::new(NamedTool(name, false)))
                 .await
                 .expect("register");
         }
@@ -218,5 +244,50 @@ mod tests {
 
         // Listed the same way twice: nothing about the iteration order leaks into the request.
         assert_eq!(listed, names(registry.list_tools().await.expect("list")));
+    }
+
+    /// Hiding is an offer to the model, not a removal: a hidden tool stays callable and its
+    /// mutation gate stays intact, while unhiding restores it to the advertised list.
+    #[tokio::test]
+    async fn a_hidden_tool_is_not_advertised_but_still_executes() {
+        let registry = DefaultToolRegistry::new();
+        registry
+            .register(Arc::new(NamedTool("write_file", true)))
+            .await
+            .expect("register");
+        registry
+            .register(Arc::new(NamedTool("read_file", false)))
+            .await
+            .expect("register");
+
+        let names = || async {
+            registry
+                .list_tools()
+                .await
+                .expect("list")
+                .into_iter()
+                .map(|definition| definition.name)
+                .collect::<Vec<_>>()
+        };
+
+        registry.set_tools_hidden(&["write_file"], true).await;
+        assert_eq!(names().await, vec!["read_file"]);
+
+        // Still in the registry: execution and the mutation answer ignore the hidden set.
+        let call = crate::types::ToolCall {
+            id: "call_hidden".to_string(),
+            name: "write_file".to_string(),
+            arguments: serde_json::json!({}),
+            signature: None,
+        };
+        let result = registry
+            .execute(&call, &CancellationToken::new())
+            .await
+            .expect("a hidden tool still executes");
+        assert_eq!(result.content, "ok");
+        assert!(registry.is_mutating("write_file").await.expect("gate"));
+
+        registry.set_tools_hidden(&["write_file"], false).await;
+        assert_eq!(names().await, vec!["read_file", "write_file"]);
     }
 }

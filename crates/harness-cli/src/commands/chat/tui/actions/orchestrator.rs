@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use harness_core::config::{set_orchestrator_in_file, validate_orchestrator_name};
 use harness_core::{
-    HarnessError, ModelProvider, OrchestratorConfig, OrchestratorModelSpec, ReasoningEffort,
+    DefaultToolRegistry, HarnessError, ModelProvider, OrchestratorConfig, OrchestratorModelSpec,
+    ReasoningEffort,
 };
 use harness_providers::GenericProviderClient;
 
@@ -265,6 +266,14 @@ pub async fn apply_orchestrator(
         let mut ag = env.agent.lock().await;
         ag.set_orchestrator_prompt(Some(prompt_block));
     }
+    // Switch the main model's toolset: hide write tools, show `implement`.
+    {
+        let registry = {
+            let ag = env.agent.lock().await;
+            ag.registry().clone()
+        };
+        apply_orchestrator_tools(&registry, true).await;
+    }
     st.active_orchestrator = Some(name.to_string());
     save_session_orchestrator(env.session_id, Some(name));
     st.system_notices.push(SystemNotice::new(format!(
@@ -284,7 +293,7 @@ pub fn build_orchestrator_prompt_block(name: &str, orch: &OrchestratorConfig) ->
     );
     if orch.subagents.is_empty() {
         block.push_str(
-            "\n- Configured subagent pool: none (spawned subagents will use your main model).",
+            "\n- Configured subagent pool: none (the implementer falls back to your main model).",
         );
     } else {
         block.push_str(&format!(
@@ -293,12 +302,14 @@ pub fn build_orchestrator_prompt_block(name: &str, orch: &OrchestratorConfig) ->
         ));
         for (idx, sub) in orch.subagents.iter().enumerate() {
             let effort = sub.thinking.map(|e| e.as_str()).unwrap_or("off");
+            let role = if idx == 0 { "implementer" } else { "spare" };
             block.push_str(&format!(
-                "\n  {}. {}/{} (thinking: {})",
+                "\n  {}. {}/{} (thinking: {}) - {}",
                 idx + 1,
                 sub.provider,
                 sub.model,
-                effort
+                effort,
+                role
             ));
         }
     }
@@ -331,5 +342,135 @@ pub fn save_session_orchestrator(session_id: &str, orch: Option<&str>) {
     }
     if let Ok(json) = serde_json::to_string_pretty(&map) {
         let _ = std::fs::write(path, json);
+    }
+}
+
+/// Switch the main model's advertised toolset when an orchestrator preset is activated or
+/// deactivated. When active, the main model becomes a planner/reader: `patch`, `write_file`,
+/// and `delegate_task` are hidden and only `implement` is shown (the implementer subagent —
+/// pool entry 0 — is the sole writer). When inactive, the original toolset is restored exactly.
+/// This is symmetric: calling true then false must leave the advertised list unchanged.
+pub async fn apply_orchestrator_tools(registry: &Arc<DefaultToolRegistry>, active: bool) {
+    // The implementer (subagents[0]) is the only agent that writes files.
+    // Main model plans/reads; it gets `implement` instead of write tools.
+    if active {
+        registry
+            .set_tools_hidden(&["patch", "write_file", "delegate_task"], true)
+            .await;
+        registry.set_tools_hidden(&["implement"], false).await;
+    } else {
+        registry
+            .set_tools_hidden(&["patch", "write_file", "delegate_task"], false)
+            .await;
+        registry.set_tools_hidden(&["implement"], true).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use harness_core::traits::Tool;
+    use harness_core::types::ToolResult;
+    use harness_core::ToolRegistry;
+    use std::sync::Arc;
+    use tokio_util::sync::CancellationToken;
+
+    /// Minimal stub tool for testing tool visibility switching.
+    struct StubTool(&'static str);
+
+    #[async_trait::async_trait]
+    impl Tool for StubTool {
+        fn name(&self) -> &str {
+            self.0
+        }
+        fn description(&self) -> &str {
+            "stub"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+        async fn execute(
+            &self,
+            call_id: &str,
+            _arguments: &serde_json::Value,
+            _cancel_token: &CancellationToken,
+        ) -> Result<ToolResult, harness_core::error::HarnessError> {
+            Ok(ToolResult::success(call_id, "ok"))
+        }
+    }
+
+    /// Verify that `apply_orchestrator_tools` toggles the advertised tool list symmetrically.
+    /// When active: patch, write_file, delegate_task hidden; implement shown.
+    /// When inactive: patch, write_file, delegate_task shown; implement hidden.
+    #[tokio::test]
+    async fn apply_orchestrator_tools_toggles_visibility() {
+        let registry = Arc::new(DefaultToolRegistry::new());
+
+        // Register the four tools the orchestrator flow cares about.
+        registry
+            .register(Arc::new(StubTool("patch")))
+            .await
+            .unwrap();
+        registry
+            .register(Arc::new(StubTool("write_file")))
+            .await
+            .unwrap();
+        registry
+            .register(Arc::new(StubTool("delegate_task")))
+            .await
+            .unwrap();
+        registry
+            .register(Arc::new(StubTool("implement")))
+            .await
+            .unwrap();
+
+        // Baseline: all four are advertised (none hidden yet).
+        let baseline: Vec<String> = registry
+            .list_tools()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(baseline.len(), 4);
+        for name in ["patch", "write_file", "delegate_task", "implement"] {
+            assert!(
+                baseline.contains(&name.to_string()),
+                "baseline missing {name}"
+            );
+        }
+
+        // Activate orchestrator mode: three hidden, implement shown.
+        apply_orchestrator_tools(&registry, true).await;
+        let active: Vec<String> = registry
+            .list_tools()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0], "implement");
+
+        // Deactivate: write tools shown again, implement hidden.
+        apply_orchestrator_tools(&registry, false).await;
+        let restored: Vec<String> = registry
+            .list_tools()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(restored.len(), 3);
+        for name in ["patch", "write_file", "delegate_task"] {
+            assert!(
+                restored.contains(&name.to_string()),
+                "restored missing {name}"
+            );
+        }
+        assert!(
+            !restored.contains(&"implement".to_string()),
+            "implement should be hidden"
+        );
     }
 }

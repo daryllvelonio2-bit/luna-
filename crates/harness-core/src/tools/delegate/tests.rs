@@ -902,3 +902,78 @@ fn the_finished_task_history_is_bounded() {
         "newest finished is kept"
     );
 }
+
+/// `implement` must use the implementer slot of the orchestrator pool, not the session model and
+/// not the next pooled child: pool entry 0 is the only agent allowed to write files.
+#[tokio::test]
+async fn implement_runs_one_child_on_the_implementer() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let mut config = Config::default();
+    config.paths.workspace_root = tmp.path().to_path_buf();
+    config.paths.todos_dir = tmp.path().join("todos");
+    config.paths.jobs_dir = tmp.path().join("jobs");
+
+    let delegate = Arc::new(DelegateTaskTool::new(
+        Arc::new(NamedProvider("session-model")),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        config,
+    ));
+    delegate.set_subagent_pool(vec![
+        (Arc::new(NamedProvider("implementer")), None),
+        (Arc::new(NamedProvider("reviewer")), None),
+    ]);
+
+    let implement = ImplementTool::new(delegate);
+    let cancel = CancellationToken::new();
+    let result = implement
+        .execute(
+            "call_implement",
+            &json!({ "plan": "Fix the parser\n- edit src/parser.rs" }),
+            &cancel,
+        )
+        .await
+        .expect("implement succeeds");
+
+    assert!(!result.is_error, "{}", result.content);
+    assert!(
+        result.content.contains("implementer"),
+        "the child ran on pool entry 0: {}",
+        result.content
+    );
+    assert!(
+        !result.content.contains("session-model") && !result.content.contains("reviewer"),
+        "neither the session model nor pool entry 1 ran the plan: {}",
+        result.content
+    );
+}
+
+/// A blank plan would hand the implementer no files, symbols or constraints to work from.
+#[tokio::test]
+async fn a_blank_plan_is_refused_with_the_plan_requirement() {
+    let delegate = Arc::new(DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        Config::default(),
+    ));
+    let implement = ImplementTool::new(delegate);
+    let cancel = CancellationToken::new();
+
+    for arguments in [json!({}), json!({ "plan": "   \n\t" })] {
+        let result = implement
+            .execute("call_blank_plan", &arguments, &cancel)
+            .await
+            .expect("the call itself succeeds");
+        assert!(result.is_error, "{}", result.content);
+        assert!(result.content.contains("plan"), "{}", result.content);
+        assert!(
+            result.content.contains("files and symbols"),
+            "{}",
+            result.content
+        );
+        assert!(result.content.contains("constraints"), "{}", result.content);
+    }
+}

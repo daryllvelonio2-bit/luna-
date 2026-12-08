@@ -217,7 +217,7 @@ pub(crate) async fn park_or_discard_current_session(env: &Env<'_>, st: &mut TuiS
     }
 }
 
-pub(crate) fn restore_background_session(
+pub(crate) async fn restore_background_session(
     env: &mut Env<'_>,
     st: &mut TuiState,
     slot: BackgroundSession,
@@ -302,11 +302,21 @@ pub(crate) fn restore_background_session(
             if let Ok(mut ag) = env.agent.try_lock() {
                 ag.set_orchestrator_prompt(Some(prompt_block));
             }
+            // Switch the main model's toolset for the active orchestrator.
+            if let Ok(ag) = env.agent.try_lock() {
+                let registry = ag.registry().clone();
+                super::orchestrator::apply_orchestrator_tools(&registry, true).await;
+            }
         }
     } else {
         env.delegate_tool.set_subagent_pool(Vec::new());
         if let Ok(mut ag) = env.agent.try_lock() {
             ag.set_orchestrator_prompt(None);
+        }
+        // No orchestrator active: restore the default toolset.
+        if let Ok(ag) = env.agent.try_lock() {
+            let registry = ag.registry().clone();
+            super::orchestrator::apply_orchestrator_tools(&registry, false).await;
         }
     }
     st.promote_pending_modal();
@@ -465,7 +475,7 @@ pub async fn switch_to_session(
 
     if let Some(existing) = st.background_sessions.remove(target_id) {
         park_or_discard_current_session(env, st).await;
-        restore_background_session(env, st, existing);
+        restore_background_session(env, st, existing).await;
         sync_delegate_wiring(env).await;
         let ui_bg = env.ui.clone();
         let prov_bg = env.current_provider.clone();

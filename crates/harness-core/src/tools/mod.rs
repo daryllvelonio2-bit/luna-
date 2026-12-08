@@ -9,7 +9,7 @@ pub mod sleep;
 pub mod todo;
 pub mod web;
 
-pub use delegate::DelegateTaskTool;
+pub use delegate::{DelegateTaskTool, ImplementTool};
 pub use fs::{
     char_safe_cut, clip_middle, ListFilesTool, PatchTool, ReadCache, ReadFileTool, SearchFilesTool,
     ViewImageTool, WriteFileTool,

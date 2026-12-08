@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use dialoguer::console::Term;
 
-use harness_core::tools::TodoScope;
+use harness_core::tools::{ImplementTool, TodoScope};
 use harness_core::{
     Agent, ApprovalRequest, BackgroundSaver, CheckpointController, Config, DefaultToolRegistry,
     HarnessError, ModelProvider, SessionBinding, SessionStore, SqliteSessionStore, ToolRegistry,
@@ -1024,6 +1024,13 @@ async fn register_task_and_core_tools(
         config.clone(),
     ));
     registry.register(delegate_tool.clone()).await?;
+
+    // Register the `implement` tool (hidden by default; only shown when an orchestrator preset
+    // is active). It wraps the delegate tool so the main model can hand off implementation
+    // work to the implementer subagent (pool entry 0) without exposing write tools directly.
+    let implement_tool = Arc::new(ImplementTool::new(delegate_tool.clone()));
+    registry.register(implement_tool).await?;
+    registry.set_tools_hidden(&["implement"], true).await;
 
     // Register core filesystem and shell tools (§2.2)
     let sudo_cache = Arc::new(std::sync::Mutex::new(std::env::var("SUDO_PASSWORD").ok()));

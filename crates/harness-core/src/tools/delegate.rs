@@ -1021,6 +1021,33 @@ impl DelegateTaskTool {
         }
         false
     }
+
+    /// Run exactly one blocking implementation pass on pool entry 0, the implementer.
+    ///
+    /// The single task goes through [`Self::spawn_blocking`], so the child gets the session's
+    /// approval gate, the idle watchdog, a task record in `/subagents` and its own job log.
+    /// `spawn_blocking` resolves child 0 with `subagent_provider_for(Some(0))`.
+    pub async fn implement_once(
+        &self,
+        plan: &str,
+        cancel_token: &CancellationToken,
+    ) -> Result<String, String> {
+        let goal = plan
+            .lines()
+            .find(|line| !line.trim().is_empty())
+            .map(str::trim)
+            .unwrap_or("implement the plan");
+        let task = SubagentTaskSpec {
+            goal: truncate_chars(goal, SUBAGENT_NOTICE_GOAL_CHARS),
+            context: None,
+            prompt: Some(implementer_prompt(plan)),
+        };
+        let event_notifier = current_event_notifier(&self.event_notifier);
+        self.spawn_blocking("implement", vec![task], event_notifier, cancel_token, 0)
+            .await
+            .map(|result| result.content)
+            .map_err(|error| error.to_string())
+    }
 }
 
 /// Keep a subagent reply within [`SUBAGENT_REPLY_CHARS`], naming the job log that holds the rest.
@@ -1184,7 +1211,19 @@ async fn register_child_tools(
         todo_scope,
     )
     .await
-    .map(|_queue| ())
+    .map(|_queue| ())?;
+
+    // The implementer writes files, so its registry gets the same snapshot-before-write hook as
+    // the main agent's. Registered as middleware so the copy happens immediately before a write.
+    let checkpoints = Arc::new(crate::CheckpointController::new(
+        config.paths.checkpoints_dir.clone(),
+        config.paths.workspace_root.clone(),
+        &config.checkpoints,
+    ));
+    child_registry
+        .register_middleware(Arc::new(crate::CheckpointMiddleware::new(checkpoints)))
+        .await;
+    Ok(())
 }
 
 /// Write the child's opening lines to its job log.
@@ -2027,6 +2066,90 @@ impl Tool for DelegateTaskTool {
                 call_id,
                 format!("unknown action '{}': use spawn, list, poll, or wait", other),
             )),
+        }
+    }
+}
+
+/// Rules the implementer works under. The plan is finished work; the child carries it out and
+/// reports, rather than reviewing or rewriting it.
+const IMPLEMENTER_CONTRACT: &str = "\
+You are the implementer subagent and the only agent allowed to edit files.\n\
+Execute the plan exactly as written: it was produced after reading the repository, so do not \
+re-plan it, widen it, or substitute your own design.\n\
+Make the smallest change that fully works, in the repository's existing style and comment style.\n\
+Add no new dependencies.\n\
+Keep every caller, test and fixture the change touches consistent with it.\n\
+DO NOT run `cargo build`, `cargo test` or `cargo clippy`: the orchestrator runs CI. \
+`cargo fmt` is allowed.\n\
+Reply with a plain report: files touched, what each change does, what was skipped and why, and \
+what you deliberately did not check.\n";
+
+/// Compose the implementer's rules with the finished plan it must apply.
+fn implementer_prompt(plan: &str) -> String {
+    format!("{IMPLEMENTER_CONTRACT}\nPLAN:\n{}", plan.trim())
+}
+
+/// The orchestrator's write tool: one blocking implementation pass by the implementer subagent.
+pub struct ImplementTool {
+    delegate: Arc<DelegateTaskTool>,
+}
+
+impl ImplementTool {
+    pub fn new(delegate: Arc<DelegateTaskTool>) -> Self {
+        Self { delegate }
+    }
+}
+
+#[async_trait]
+impl Tool for ImplementTool {
+    fn name(&self) -> &str {
+        "implement"
+    }
+
+    fn description(&self) -> &str {
+        "Hand a finished plan to the implementer subagent -- the only agent that edits files -- \
+         and block until its implementation pass finishes. One call is one blocking pass; the \
+         tool returns the implementer's report of what it changed."
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "plan": {
+                    "type": "string",
+                    "description": "The finished plan to apply, with the files and symbols to \
+                                    change and the constraints that bind the change."
+                }
+            },
+            "required": ["plan"]
+        })
+    }
+
+    fn is_mutating(&self) -> bool {
+        true
+    }
+
+    async fn execute(
+        &self,
+        call_id: &str,
+        arguments: &serde_json::Value,
+        cancel_token: &CancellationToken,
+    ) -> Result<ToolResult, HarnessError> {
+        let plan = arguments
+            .get("plan")
+            .and_then(|p| p.as_str())
+            .unwrap_or_default();
+        if plan.trim().is_empty() {
+            return Ok(ToolResult::error(
+                call_id,
+                "missing or empty 'plan': write the files and symbols to change, what each \
+                 change must do, and the constraints that bind it",
+            ));
+        }
+        match self.delegate.implement_once(plan, cancel_token).await {
+            Ok(report) => Ok(ToolResult::success(call_id, report)),
+            Err(error) => Ok(ToolResult::error(call_id, error)),
         }
     }
 }
