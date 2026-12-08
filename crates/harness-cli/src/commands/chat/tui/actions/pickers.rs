@@ -533,6 +533,7 @@ pub async fn apply_model_selection(
     env.delegate_tool.set_provider(client);
     env.delegate_tool.set_subagent_pool(Vec::new());
     st.active_orchestrator = None;
+    st.phase = super::orchestrator::Phase::Planner;
     super::orchestrator::save_session_orchestrator(env.session_id, None);
     *env.current_provider = provider.to_string();
     *env.current_model = model.to_string();

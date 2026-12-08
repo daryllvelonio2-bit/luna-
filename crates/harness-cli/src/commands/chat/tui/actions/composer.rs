@@ -115,12 +115,25 @@ pub async fn submit_composer(
     st.system_notices.clear();
     if let Some(ref orch_name) = st.active_orchestrator {
         if let Some(orch) = env.config.orchestrators.get(orch_name) {
-            let prompt_block =
-                super::orchestrator::build_orchestrator_prompt_block(orch_name, orch);
+            // Keep the block and the tools on the phase the session is actually in: an executor
+            // stint that has not handed back yet must not be re-labelled as the planner.
+            let phase = st.phase;
+            let prompt_block = match phase {
+                super::orchestrator::Phase::Planner => {
+                    super::orchestrator::build_orchestrator_prompt_block(orch_name, orch)
+                }
+                super::orchestrator::Phase::Executor => super::orchestrator::build_handoff_block(
+                    orch_name,
+                    orch,
+                    harness_core::TurnHandoff::Executor,
+                    None,
+                ),
+            };
             if let Ok(mut ag) = env.agent.try_lock() {
                 ag.set_orchestrator_prompt(Some(prompt_block));
-                // Keep the advertised toolset in sync with the orchestrator prompt.
-                super::orchestrator::apply_orchestrator_tools(&ag.registry().clone(), true).await;
+                // Keep the advertised toolset in sync with the phase's prompt.
+                let registry = ag.registry().clone();
+                super::orchestrator::apply_phase_tools(&registry, phase).await;
             }
         }
     } else if let Ok(mut ag) = env.agent.try_lock() {

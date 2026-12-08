@@ -300,6 +300,7 @@ pub async fn apply_orchestrator(
         apply_orchestrator_tools(&registry, true).await;
     }
     st.active_orchestrator = Some(name.to_string());
+    st.phase = Phase::Planner;
     save_session_orchestrator(env.session_id, Some(name));
     st.system_notices.push(SystemNotice::new(format!(
         "Active orchestrator: {name} ({}/{} · {} subagents)",
@@ -370,24 +371,213 @@ pub fn save_session_orchestrator(session_id: &str, orch: Option<&str>) {
     }
 }
 
+/// Which model of an orchestrator preset is holding the conversation right now.
+///
+/// One session, two models: the planner reads and plans, the executor edits and verifies, and the
+/// turn loop hands control between them (see `harness_core::TurnHandoff`). The advertised toolset
+/// is what tells each model which half of the work is its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    /// The planner: read-only inspection plus `implement` to send the plan onward.
+    Planner,
+    /// The executor: the editing tools plus `hand_back` to return control.
+    Executor,
+}
+
+/// The phase a hand-off is asking for, as the toolset switch sees it.
+impl From<TurnHandoff> for Phase {
+    fn from(handoff: TurnHandoff) -> Self {
+        match handoff {
+            TurnHandoff::Executor => Phase::Executor,
+            TurnHandoff::Planner => Phase::Planner,
+        }
+    }
+}
+
+/// Advertise one phase's tools to whichever model is about to run.
+pub async fn apply_phase_tools(registry: &Arc<DefaultToolRegistry>, phase: Phase) {
+    match phase {
+        Phase::Planner => {
+            // The planner never edits: it reads, plans, and hands the plan to the executor. Fan-out
+            // stays off too — one implementer pass at a time is the point of the preset.
+            registry
+                .set_tools_hidden(&["patch", "write_file", "delegate_task", "hand_back"], true)
+                .await;
+            registry.set_tools_hidden(&["implement"], false).await;
+        }
+        Phase::Executor => {
+            // The executor does the work in this same session; the hand-off tools are how it
+            // starts and ends its stint, and `delegate_task` stays hidden through both phases.
+            registry
+                .set_tools_hidden(&["patch", "write_file", "hand_back"], false)
+                .await;
+            registry
+                .set_tools_hidden(&["implement", "delegate_task"], true)
+                .await;
+        }
+    }
+}
+
+/// Point the session at one phase's model of the active preset: its provider, its thinking effort,
+/// its prompt block, and the tools that half of the work may use.
+///
+/// The pool entry is `subagents[pool_index]`; with no pool configured the phase runs on the
+/// preset's own main model, which is also what the prompt block tells the model.
+pub async fn enter_phase(
+    env: &mut Env<'_>,
+    st: &mut TuiState,
+    phase: Phase,
+    pool_index: usize,
+    block: String,
+) -> Result<(), HarnessError> {
+    let Some(name) = st.active_orchestrator.clone() else {
+        return Ok(());
+    };
+    let Some(orch) = env.config.orchestrators.get(&name).cloned() else {
+        return Ok(());
+    };
+    let spec = match phase {
+        Phase::Planner => orch.orchestrator.clone(),
+        Phase::Executor => orch
+            .subagents
+            .get(pool_index)
+            .cloned()
+            .unwrap_or_else(|| orch.orchestrator.clone()),
+    };
+    let client = Arc::new(
+        GenericProviderClient::new(
+            spec.provider.clone(),
+            spec.model.clone(),
+            env.cred_manager.clone(),
+            env.discovery.clone(),
+            env.config.providers.get(&spec.provider),
+        )?
+        .with_session_id(env.session_id.as_str()),
+    );
+    let ctx_max = context_window(
+        env.config,
+        env.discovery.as_ref(),
+        &spec.provider,
+        &spec.model,
+    );
+    // A pool entry that names no effort inherits whatever the session was running at, so a preset
+    // only has to be explicit where it wants to differ.
+    let effort = spec.thinking.or(st.reasoning_effort);
+    {
+        let mut ag = env.agent.lock().await;
+        ag.set_provider(client.clone());
+        ag.set_reasoning_effort(effort);
+        ag.set_context_window(Some(ctx_max as usize));
+        ag.set_orchestrator_prompt(Some(block));
+        let registry = ag.registry().clone();
+        drop(ag);
+        apply_phase_tools(&registry, phase).await;
+    }
+    st.phase = phase;
+    st.reasoning_effort = effort;
+    // The status bar, the ledger's row and the per-turn model badge all read these, so a phase
+    // change that skipped them would bill the executor's turn to the planner's model.
+    *env.current_provider = spec.provider.clone();
+    *env.current_model = spec.model.clone();
+    env.ui.set_status(
+        &spec.model,
+        env.ui.current_context_used(),
+        ctx_max,
+    );
+    env.delegate_tool.set_provider(client);
+    Ok(())
+}
+
+/// The block written for the phase that is taking over the conversation, substituted over the
+/// preset's own block.
+///
+/// The planner's block says what the preset is; this says which half is now speaking, because the
+/// same session and the same transcript are on both sides of a hand-off.
+pub fn build_handoff_block(
+    name: &str,
+    orch: &OrchestratorConfig,
+    handoff: TurnHandoff,
+    note: Option<&str>,
+) -> String {
+    let mut block = format!("- Active preset: '{name}'");
+    match handoff {
+        TurnHandoff::Executor => {
+            block.push_str(&format!(
+                "\n- You are now the EXECUTOR model ({}/{} thinking {}): control of this session \
+                 passed to you, and you are the only agent that edits files.",
+                orch.orchestrator.provider,
+                orch.orchestrator.model,
+                orch.orchestrator
+                    .thinking
+                    .map(|e| e.as_str())
+                    .unwrap_or("off"),
+            ));
+            block.push_str(
+                "\n- Apply the plan exactly: the smallest change that fully works, in the \
+                 repository's existing style, with no new dependencies.\n\
+                 - Verify with the project's own checks, then call `hand_back` with a plain report: \
+                 files touched, what each change does, what you skipped and why, and what you \
+                 deliberately did not check.\n\
+                 - If the plan is wrong, contradictory or unworkable, do not invent a different \
+                 design: call `hand_back` with `done: false` and say what blocked you.",
+            );
+        }
+        TurnHandoff::Planner => {
+            block.push_str(
+                "\n- You are the PLANNER again, in the same session: the executor has returned \
+                 control. Read what changed, verify it the way this project verifies things, then \
+                 either answer the person or hand a fixing plan to the executor with \
+                 `implement(plan)`.",
+            );
+            if let Some(report) = note {
+                block.push_str(&format!("\n- Executor's report: {report}"));
+            }
+        }
+    }
+    block
+}
+
+/// The synthetic prompt that carries control across a hand-off.
+///
+/// The new model is asked to continue the session rather than answer a person, so the text says
+/// what just happened and what its half of the work is.
+pub fn handoff_prompt(handoff: TurnHandoff, report: Option<&str>, done: bool) -> String {
+    match handoff {
+        TurnHandoff::Executor => "[orchestrator hand-off] Control of this session passed to you as \
+                                  the executor model, during a turn the person is still watching. \
+                                  Apply the plan from the implement call above: edit the files, run \
+                                  the project's checks, and when the plan is applied call \
+                                  `hand_back` with your report (`done: true`). If the plan blocks \
+                                  you, call `hand_back` with `done: false` and say why."
+            .to_string(),
+        TurnHandoff::Planner => {
+            let report = report.unwrap_or("(the executor returned no report)");
+            format!(
+                "[orchestrator hand-off] The executor returned control{}. Its report:\n\n{}\n\n\
+                 Continue as the planner: read the diff, verify the change the way this project \
+                 verifies things, then either answer the person or hand a fixing plan to the \
+                 executor with `implement(plan)`.",
+                if done { "" } else { " without finishing" },
+                report
+            )
+        }
+    }
+}
+
 /// Switch the main model's advertised toolset when an orchestrator preset is activated or
-/// deactivated. When active, the main model becomes a planner/reader: `patch`, `write_file`,
-/// and `delegate_task` are hidden and only `implement` is shown (the implementer subagent —
-/// pool entry 0 — is the sole writer). When inactive, the original toolset is restored exactly.
-/// This is symmetric: calling true then false must leave the advertised list unchanged.
+/// deactivated. Activating starts on the planner's half; deactivating restores the original
+/// toolset exactly, hiding both hand-off tools. This is symmetric: calling true then false must
+/// leave the advertised list unchanged.
 pub async fn apply_orchestrator_tools(registry: &Arc<DefaultToolRegistry>, active: bool) {
-    // The implementer (subagents[0]) is the only agent that writes files.
-    // Main model plans/reads; it gets `implement` instead of write tools.
     if active {
-        registry
-            .set_tools_hidden(&["patch", "write_file", "delegate_task"], true)
-            .await;
-        registry.set_tools_hidden(&["implement"], false).await;
+        apply_phase_tools(registry, Phase::Planner).await;
     } else {
         registry
             .set_tools_hidden(&["patch", "write_file", "delegate_task"], false)
             .await;
-        registry.set_tools_hidden(&["implement"], true).await;
+        registry
+            .set_tools_hidden(&["implement", "hand_back"], true)
+            .await;
     }
 }
 
@@ -425,13 +615,14 @@ mod tests {
     }
 
     /// Verify that `apply_orchestrator_tools` toggles the advertised tool list symmetrically.
-    /// When active: patch, write_file, delegate_task hidden; implement shown.
-    /// When inactive: patch, write_file, delegate_task shown; implement hidden.
+    /// Planner: patch, write_file, delegate_task, hand_back hidden; implement shown.
+    /// Executor: the writing tools plus hand_back shown; implement hidden.
+    /// Inactive: the writing tools shown; both hand-off tools hidden.
     #[tokio::test]
     async fn apply_orchestrator_tools_toggles_visibility() {
         let registry = Arc::new(DefaultToolRegistry::new());
 
-        // Register the four tools the orchestrator flow cares about.
+        // Register the five tools the orchestrator flow cares about.
         registry
             .register(Arc::new(StubTool("patch")))
             .await
@@ -448,8 +639,12 @@ mod tests {
             .register(Arc::new(StubTool("implement")))
             .await
             .unwrap();
+        registry
+            .register(Arc::new(StubTool("hand_back")))
+            .await
+            .unwrap();
 
-        // Baseline: all four are advertised (none hidden yet).
+        // Baseline: all five are advertised (none hidden yet).
         let baseline: Vec<String> = registry
             .list_tools()
             .await
@@ -457,46 +652,64 @@ mod tests {
             .into_iter()
             .map(|d| d.name)
             .collect();
-        assert_eq!(baseline.len(), 4);
-        for name in ["patch", "write_file", "delegate_task", "implement"] {
+        assert_eq!(baseline.len(), 5);
+        for name in [
+            "patch",
+            "write_file",
+            "delegate_task",
+            "implement",
+            "hand_back",
+        ] {
             assert!(
                 baseline.contains(&name.to_string()),
                 "baseline missing {name}"
             );
         }
 
-        // Activate orchestrator mode: three hidden, implement shown.
+        // Activate orchestrator mode: the planner holds the conversation, so `implement` is the
+        // only way onward and no writing tool is advertised.
         apply_orchestrator_tools(&registry, true).await;
-        let active: Vec<String> = registry
-            .list_tools()
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|d| d.name)
-            .collect();
-        assert_eq!(active.len(), 1);
-        assert_eq!(active[0], "implement");
+        assert_eq!(advertised(&registry).await, vec!["implement".to_string()]);
 
-        // Deactivate: write tools shown again, implement hidden.
+        // The executor's stint: it writes, and it can hand control back; it cannot hand off again.
+        apply_phase_tools(&registry, Phase::Executor).await;
+        let executor = advertised(&registry).await;
+        assert_eq!(
+            executor,
+            vec![
+                "patch".to_string(),
+                "write_file".to_string(),
+                "hand_back".to_string()
+            ],
+            "executor toolset: {executor:?}"
+        );
+
+        // Back to the planner mid-conversation, then out of the preset entirely.
+        apply_phase_tools(&registry, Phase::Planner).await;
+        assert_eq!(advertised(&registry).await, vec!["implement".to_string()]);
+
         apply_orchestrator_tools(&registry, false).await;
-        let restored: Vec<String> = registry
+        let restored = advertised(&registry).await;
+        assert_eq!(
+            restored,
+            vec![
+                "patch".to_string(),
+                "write_file".to_string(),
+                "delegate_task".to_string()
+            ],
+            "restored toolset: {restored:?}"
+        );
+    }
+
+    /// The advertised names, in list order, for the assertions above.
+    async fn advertised(registry: &Arc<DefaultToolRegistry>) -> Vec<String> {
+        registry
             .list_tools()
             .await
             .unwrap()
             .into_iter()
             .map(|d| d.name)
-            .collect();
-        assert_eq!(restored.len(), 3);
-        for name in ["patch", "write_file", "delegate_task"] {
-            assert!(
-                restored.contains(&name.to_string()),
-                "restored missing {name}"
-            );
-        }
-        assert!(
-            !restored.contains(&"implement".to_string()),
-            "implement should be hidden"
-        );
+            .collect()
     }
 
     /// The two numbers answer two different questions: turns the main model answered itself and

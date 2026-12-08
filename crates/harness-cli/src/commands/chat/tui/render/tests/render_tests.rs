@@ -889,6 +889,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         orchestrator_draft: None,
         model_runs: Default::default(),
         active_orchestrator: None,
+        phase: crate::commands::chat::tui::actions::orchestrator::Phase::Planner,
         memory_project_filter: None,
         compacted_added: 0,
         compacted_deleted: 0,
@@ -1955,6 +1956,7 @@ fn make_bg_slot(
         pending_modals,
         has_unread_done,
         active_orchestrator: None,
+        phase: crate::commands::chat::tui::actions::orchestrator::Phase::Planner,
     }
 }
 

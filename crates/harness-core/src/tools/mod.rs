@@ -1,5 +1,6 @@
 pub mod delegate;
 pub mod fs;
+pub mod handoff;
 pub mod netguard;
 pub mod process;
 pub mod profiles;
@@ -14,6 +15,7 @@ pub use fs::{
     char_safe_cut, clip_middle, ListFilesTool, PatchTool, ReadCache, ReadFileTool, SearchFilesTool,
     ViewImageTool, WriteFileTool,
 };
+pub use handoff::HandBackTool;
 pub use process::ProcessTool;
 pub use profiles::{
     register_profile_tools, ProfileCreateTool, ProfileDeleteTool, ProfileEditTool, ProfileListTool,

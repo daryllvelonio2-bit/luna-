@@ -19,6 +19,7 @@ use super::super::render::{TurnProcessItem, TurnRecord};
 use super::super::turn::InterruptNotice;
 use super::super::ui::ChatUi;
 use super::super::ChatAgent;
+use super::actions::orchestrator::Phase;
 use crate::commands::clarify::{ClarifyRequest, ClarifyResponse};
 
 use super::theme::bg_surface;
@@ -1753,6 +1754,9 @@ pub struct TuiState {
     pub model_runs: ModelRunCounts,
     /// Name of the active orchestrator preset in this session, if any.
     pub active_orchestrator: Option<String>,
+    /// Which half of that preset holds the conversation right now: the planner until an
+    /// `implement` hand-off moves control to the executor, and back again on `hand_back`.
+    pub phase: Phase,
     /// Active project filter for memories in this session (`None` = all memories passed).
     pub memory_project_filter: Option<String>,
     /// Preserved code changes from compacted turns

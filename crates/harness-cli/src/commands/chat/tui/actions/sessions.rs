@@ -263,6 +263,7 @@ pub(crate) async fn restore_background_session(
     st.idle_pass = slot.idle_pass;
     st.pending_images = slot.pending_images;
     st.pending_job_turn = slot.pending_job_turn;
+    st.active_orchestrator = slot.active_orchestrator;
     st.memory_project_filter = slot.memory_project_filter;
     st.compacted_added = slot.compacted_added;
     st.compacted_deleted = slot.compacted_deleted;
@@ -302,7 +303,9 @@ pub(crate) async fn restore_background_session(
             if let Ok(mut ag) = env.agent.try_lock() {
                 ag.set_orchestrator_prompt(Some(prompt_block));
             }
-            // Switch the main model's toolset for the active orchestrator.
+            // Switch the main model's toolset for the active orchestrator. A session resumes as
+            // the planner: the executor's stint belongs to the turn that started it.
+            st.phase = Phase::Planner;
             if let Ok(ag) = env.agent.try_lock() {
                 let registry = ag.registry().clone();
                 super::orchestrator::apply_orchestrator_tools(&registry, true).await;

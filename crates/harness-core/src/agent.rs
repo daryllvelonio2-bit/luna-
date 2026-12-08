@@ -490,6 +490,21 @@ pub enum AgentEvent {
 
 pub type AgentObserver = Arc<dyn Fn(AgentEvent) + Send + Sync>;
 
+/// Who takes the next turn, when a turn ends by handing control to the other model.
+///
+/// An orchestrator preset runs two models over one conversation: the planner reads and plans, the
+/// executor edits and verifies. The hand-off is a turn boundary, not a new session — the
+/// transcript, the approvals and the checkpoints stay the caller's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TurnHandoff {
+    /// The planner handed a finished plan to the executor model.
+    Implement { plan: String },
+    /// The executor handed control back. `done: false` means friction (a verification step failed
+    /// twice, behaviour diverged from the plan, or the plan left a design choice unsettled), which
+    /// sends the turn back to the planner for a repaired plan rather than a wrap-up.
+    Review { report: String, done: bool },
+}
+
 /// Everything a turn produced: the reply, plus what the console should say about persistence.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnOutcome {
@@ -506,6 +521,10 @@ pub struct TurnOutcome {
     pub usage: Option<TokenUsage>,
     /// Wall-clock time the turn took, including tool execution and retries.
     pub duration_ms: u64,
+    /// `Some` when the turn ended by handing control to the other model of an orchestrator
+    /// preset. The caller continues the same session on that model; `None` means the turn ended
+    /// on its own.
+    pub handoff: Option<TurnHandoff>,
 }
 
 pub struct Agent<P, M, N, R>

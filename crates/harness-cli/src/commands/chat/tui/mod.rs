@@ -316,7 +316,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     std::future::pending().await
                 }
             } => {
-                handle_turn_end(&env, &mut st, turn_res).await;
+                handle_turn_end(&mut env, &mut st, turn_res).await;
             }
 
             bg_done = poll_any_background_turn(&mut st.background_sessions), if has_bg_active => {
@@ -933,6 +933,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         orchestrator_draft: None,
         model_runs: Default::default(),
         active_orchestrator: None,
+        phase: Phase::Planner,
         memory_project_filter: None,
         compacted_added: 0,
         compacted_deleted: 0,
@@ -947,6 +948,8 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     if let Some(saved_orch) = actions::load_session_orchestrator(env.session_id.as_str()) {
         if let Some(orch) = env.config.orchestrators.get(&saved_orch) {
             st.active_orchestrator = Some(saved_orch.clone());
+            // A resumed session always starts as the planner.
+            st.phase = actions::orchestrator::Phase::Planner;
             let mut pool: Vec<harness_core::tools::SubagentPoolEntry> =
                 Vec::with_capacity(orch.subagents.len());
             for sub in &orch.subagents {

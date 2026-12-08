@@ -9,7 +9,8 @@ use tracing::{debug, warn};
 
 use super::dispatch::DispatchState;
 use super::{
-    retry_delay_with_jitter, Agent, AgentEvent, FoldPolicy, ReplayNotice, TurnOutcome, TurnToolCall,
+    retry_delay_with_jitter, Agent, AgentEvent, FoldPolicy, ReplayNotice, TurnHandoff, TurnOutcome,
+    TurnToolCall,
 };
 use crate::error::HarnessError;
 use crate::hooks::HookEvent;
@@ -422,6 +423,44 @@ fn empty_answer_error(provider: &str) -> HarnessError {
     }
 }
 
+/// The hand-off a round asked for, if any.
+///
+/// Both hand-offs are read from the call's *arguments*, not from its result: the result is already
+/// a transcript row the next model reads, while who runs next is the loop's decision. `implement`
+/// is only a hand-off when it carries a plan — a blank one is refused by the tool itself and would
+/// otherwise move control for nothing.
+fn handoff_from_tool_calls(calls: &[ToolCall]) -> Option<TurnHandoff> {
+    calls.iter().find_map(|call| match call.name.as_str() {
+        "implement" => {
+            let plan = call
+                .arguments
+                .get("plan")
+                .and_then(|plan| plan.as_str())
+                .unwrap_or_default()
+                .trim();
+            (!plan.is_empty()).then(|| TurnHandoff::Implement {
+                plan: plan.to_string(),
+            })
+        }
+        // Anything short of an explicit "done" is friction, which sends the turn back to the
+        // planner for a repaired plan instead of a wrap-up.
+        "hand_back" => Some(TurnHandoff::Review {
+            report: call
+                .arguments
+                .get("report")
+                .and_then(|report| report.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            done: call
+                .arguments
+                .get("done")
+                .and_then(|done| done.as_bool())
+                .unwrap_or(false),
+        }),
+        _ => None,
+    })
+}
+
 /// What replaying the session produced for the first request of a turn.
 struct OpenedTurn {
     system_text: String,
@@ -447,6 +486,9 @@ struct TurnState {
     /// a fold has already answered".
     fold_watermark: Option<i64>,
     fold_policy: FoldPolicy,
+    /// Set when this turn's tools asked to hand control to the other model. The loop stops after
+    /// that round instead of calling the same model again.
+    handoff: Option<TurnHandoff>,
 }
 
 /// One model call's reply and how much of `executed_tools` that call is responsible for.
@@ -622,6 +664,7 @@ where
                 loop_rounds: 0,
                 fold_watermark,
                 fold_policy,
+                handoff: None,
             },
             fold_spawned_at_start,
             turn_started,
@@ -740,7 +783,39 @@ where
 
         self.dispatch_round_tools(state, response, system_text, cancel_token)
             .await?;
+        // A plan handed to the executor, or an execution handed back for review, ends this turn:
+        // the caller continues the same session on the other model rather than calling this one
+        // again. Nothing else in the round is retried or re-asked.
+        if state.handoff.is_some() {
+            return Ok(Some(self.handoff_outcome(
+                state,
+                turn_started,
+                replay_notice,
+            )));
+        }
         Ok(None)
+    }
+
+    /// The outcome of a turn that ended by handing control to the other model.
+    ///
+    /// No reply is written and no `Stop` hook fires: the other model's turn is the answer, and the
+    /// transcript already holds the assistant row that asked for the hand-off together with its
+    /// tool result, so the session still reads as one continuous conversation.
+    fn handoff_outcome(
+        &self,
+        state: &TurnState,
+        turn_started: std::time::Instant,
+        replay_notice: &Option<ReplayNotice>,
+    ) -> TurnOutcome {
+        TurnOutcome {
+            reply: String::new(),
+            reasoning: state.last_reasoning.clone(),
+            tool_calls: state.executed_tools.clone(),
+            replayed: replay_notice.clone(),
+            usage: state.turn_usage.clone(),
+            duration_ms: turn_started.elapsed().as_millis() as u64,
+            handoff: state.handoff.clone(),
+        }
     }
 
     /// Append an assistant row that asked for tools, run them through the gate, then take any
@@ -766,6 +841,10 @@ where
         // Execute each requested tool call, in the order the model asked for them: consecutive
         // read-only calls run together, and anything the human gate may touch stays serial (see
         // `dispatch.rs` for what that costs and why the boundary is where it is).
+        //
+        // The hand-off is read from the arguments before the calls are consumed: `implement` and
+        // `hand_back` change who is in control, so the round that asked for one is the turn's last.
+        let handoff = handoff_from_tool_calls(&response.tool_calls);
         let mut pending_images = Vec::new();
         {
             let mut dispatch_state = DispatchState {
@@ -782,6 +861,12 @@ where
         }
         self.flush_pending_images(&mut state.messages, pending_images)
             .await?;
+
+        // The round ran to completion first, so the tool results — including the implementer's
+        // acknowledgement — are in the transcript before control moves.
+        if state.handoff.is_none() {
+            state.handoff = handoff;
+        }
 
         // Check for mid-turn steering queued while tools were executing
         self.deliver_pending_steers(state).await?;
@@ -1335,6 +1420,9 @@ where
             replayed: replay_notice,
             usage: state.turn_usage.clone(),
             duration_ms: turn_started.elapsed().as_millis() as u64,
+            // A turn that ends with a reply ends it: the hand-off, if a round asked for one, was
+            // overridden by the model answering instead of waiting to be continued.
+            handoff: None,
         }))
     }
 
@@ -1730,6 +1818,72 @@ fn is_skill_activated_for(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tool_call(name: &str, arguments: serde_json::Value) -> ToolCall {
+        ToolCall {
+            id: format!("call_{name}"),
+            name: name.to_string(),
+            arguments,
+            signature: None,
+        }
+    }
+
+    /// The planner's hand-off carries the plan; a blank one is refused by the tool, so it must not
+    /// move control either.
+    #[test]
+    fn implement_hands_over_a_plan_and_ignores_a_blank_one() {
+        assert_eq!(
+            handoff_from_tool_calls(&[tool_call("implement", json!({ "plan": "  Fix x  " }))]),
+            Some(TurnHandoff::Implement {
+                plan: "Fix x".to_string()
+            })
+        );
+        assert_eq!(
+            handoff_from_tool_calls(&[tool_call("implement", json!({ "plan": "   \n\t" }))]),
+            None
+        );
+        assert_eq!(
+            handoff_from_tool_calls(&[tool_call("implement", json!({}))]),
+            None
+        );
+    }
+
+    /// `done` decides whether the planner wraps up or repairs the plan, and a missing flag is
+    /// friction by default: writing a plan is the safer reading of an ambiguous report.
+    #[test]
+    fn hand_back_reports_done_and_defaults_to_friction() {
+        assert_eq!(
+            handoff_from_tool_calls(&[tool_call(
+                "hand_back",
+                json!({ "report": "check.sh green", "done": true })
+            )]),
+            Some(TurnHandoff::Review {
+                report: "check.sh green".to_string(),
+                done: true
+            })
+        );
+        assert_eq!(
+            handoff_from_tool_calls(&[tool_call("hand_back", json!({ "report": "stuck" }))]),
+            Some(TurnHandoff::Review {
+                report: "stuck".to_string(),
+                done: false
+            })
+        );
+    }
+
+    /// An ordinary round is not a hand-off, and neither is a read call that happens to be named
+    /// like one of the two.
+    #[test]
+    fn ordinary_calls_do_not_move_control() {
+        assert_eq!(handoff_from_tool_calls(&[]), None);
+        assert_eq!(
+            handoff_from_tool_calls(&[
+                tool_call("read_file", json!({ "path": "src/main.rs" })),
+                tool_call("terminal", json!({ "command": "sh check.sh" })),
+            ]),
+            None
+        );
+    }
 
     #[test]
     fn stream_accumulator_merges_fragments_and_separates_colliding_calls() {

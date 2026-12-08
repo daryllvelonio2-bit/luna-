@@ -25,7 +25,8 @@ pub mod usage;
 
 pub use agent::{
     Agent, AgentConfig, AgentEvent, AgentObserver, CompactionNotice, CompactionSetup,
-    InterruptHandle, InterruptOutcome, ReplayNotice, SessionBinding, TurnOutcome, TurnToolCall,
+    InterruptHandle, InterruptOutcome, ReplayNotice, SessionBinding, TurnHandoff, TurnOutcome,
+    TurnToolCall,
 };
 pub use approval::{
     unified_diff, AllowAll, ApprovalDecision, ApprovalMode, ApprovalRequest, ApprovalSettings,

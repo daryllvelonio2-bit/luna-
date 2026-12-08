@@ -906,39 +906,17 @@ fn the_finished_task_history_is_bounded() {
     );
 }
 
-/// `implement` must use the implementer slot of the orchestrator pool, not the session model and
-/// not the next pooled child: pool entry 0 is the only agent allowed to write files.
+/// `implement` no longer spawns anything: it is the planner's hand-off, and the plan it carries is
+/// what the executor model applies in the same session. The tool's own result is a receipt, not
+/// the work — the turn loop reads the arguments.
 #[tokio::test]
-async fn implement_runs_one_child_on_the_implementer() {
-    let tmp = tempfile::tempdir().expect("temporary directory");
-    let mut config = Config::default();
-    config.paths.workspace_root = tmp.path().to_path_buf();
-    config.paths.todos_dir = tmp.path().join("todos");
-    config.paths.jobs_dir = tmp.path().join("jobs");
+async fn implement_hands_the_plan_over_without_spawning_a_child() {
+    let implement = ImplementTool::new();
+    assert!(
+        !implement.is_mutating(),
+        "a hand-off writes nothing, so it must not put a question to the human gate"
+    );
 
-    let delegate = Arc::new(DelegateTaskTool::new(
-        Arc::new(NamedProvider("session-model")),
-        Arc::new(EmptyMemory),
-        Arc::new(EmptyNotes),
-        None,
-        config,
-    ));
-    delegate.set_subagent_pool(vec![
-        SubagentPoolEntry {
-            client: Arc::new(NamedProvider("implementer")),
-            effort: None,
-            provider_id: "nvidia".into(),
-            model: "nvidia/implementer-model".into(),
-        },
-        SubagentPoolEntry {
-            client: Arc::new(NamedProvider("reviewer")),
-            effort: None,
-            provider_id: "nvidia".into(),
-            model: "nvidia/reviewer-model".into(),
-        },
-    ]);
-
-    let implement = ImplementTool::new(delegate);
     let cancel = CancellationToken::new();
     let result = implement
         .execute(
@@ -951,13 +929,13 @@ async fn implement_runs_one_child_on_the_implementer() {
 
     assert!(!result.is_error, "{}", result.content);
     assert!(
-        result.content.contains("implementer"),
-        "the child ran on pool entry 0: {}",
+        result.content.contains("executor model"),
+        "the plan is handed to the executor: {}",
         result.content
     );
     assert!(
-        !result.content.contains("session-model") && !result.content.contains("reviewer"),
-        "neither the session model nor pool entry 1 ran the plan: {}",
+        !result.content.contains("implementer") && !result.content.contains("Subagent"),
+        "no subagent runs for a hand-off: {}",
         result.content
     );
 }
@@ -980,6 +958,7 @@ async fn a_child_run_is_recorded_as_a_delegate_row() {
         replayed: None,
         usage: Some(TokenUsage::estimated(30, 10)),
         duration_ms: 42,
+        handoff: None,
     };
 
     record_subagent_usage(&config, "nvidia", "nvidia/x", "child-1", &outcome).await;
@@ -1021,17 +1000,10 @@ async fn a_child_run_is_recorded_as_a_delegate_row() {
     assert_eq!(totals.turns, 1, "neither guard wrote a row");
 }
 
-/// A blank plan would hand the implementer no files, symbols or constraints to work from.
+/// A blank plan would hand the executor model no files, symbols or constraints to work from.
 #[tokio::test]
 async fn a_blank_plan_is_refused_with_the_plan_requirement() {
-    let delegate = Arc::new(DelegateTaskTool::new(
-        Arc::new(EchoProvider),
-        Arc::new(EmptyMemory),
-        Arc::new(EmptyNotes),
-        None,
-        Config::default(),
-    ));
-    let implement = ImplementTool::new(delegate);
+    let implement = ImplementTool::new();
     let cancel = CancellationToken::new();
 
     for arguments in [json!({}), json!({ "plan": "   \n\t" })] {

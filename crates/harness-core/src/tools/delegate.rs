@@ -1045,33 +1045,6 @@ impl DelegateTaskTool {
         }
         false
     }
-
-    /// Run exactly one blocking implementation pass on pool entry 0, the implementer.
-    ///
-    /// The single task goes through [`Self::spawn_blocking`], so the child gets the session's
-    /// approval gate, the idle watchdog, a task record in `/subagents` and its own job log.
-    /// `spawn_blocking` resolves child 0 with `subagent_provider_for(Some(0))`.
-    pub async fn implement_once(
-        &self,
-        plan: &str,
-        cancel_token: &CancellationToken,
-    ) -> Result<String, String> {
-        let goal = plan
-            .lines()
-            .find(|line| !line.trim().is_empty())
-            .map(str::trim)
-            .unwrap_or("implement the plan");
-        let task = SubagentTaskSpec {
-            goal: truncate_chars(goal, SUBAGENT_NOTICE_GOAL_CHARS),
-            context: None,
-            prompt: Some(implementer_prompt(plan)),
-        };
-        let event_notifier = current_event_notifier(&self.event_notifier);
-        self.spawn_blocking("implement", vec![task], event_notifier, cancel_token, 0)
-            .await
-            .map(|result| result.content)
-            .map_err(|error| error.to_string())
-    }
 }
 
 /// Keep a subagent reply within [`SUBAGENT_REPLY_CHARS`], naming the job log that holds the rest.
@@ -2138,33 +2111,22 @@ impl Tool for DelegateTaskTool {
     }
 }
 
-/// Rules the implementer works under. The plan is finished work; the child carries it out and
-/// reports, rather than reviewing or rewriting it.
-const IMPLEMENTER_CONTRACT: &str = "\
-You are the implementer subagent and the only agent allowed to edit files.\n\
-Execute the plan exactly as written: it was produced after reading the repository, so do not \
-re-plan it, widen it, or substitute your own design.\n\
-Make the smallest change that fully works, in the repository's existing style and comment style.\n\
-Add no new dependencies.\n\
-Keep every caller, test and fixture the change touches consistent with it.\n\
-DO NOT run `cargo build`, `cargo test` or `cargo clippy`: the orchestrator runs CI. \
-`cargo fmt` is allowed.\n\
-Reply with a plain report: files touched, what each change does, what was skipped and why, and \
-what you deliberately did not check.\n";
-
-/// Compose the implementer's rules with the finished plan it must apply.
-fn implementer_prompt(plan: &str) -> String {
-    format!("{IMPLEMENTER_CONTRACT}\nPLAN:\n{}", plan.trim())
-}
-
-/// The orchestrator's write tool: one blocking implementation pass by the implementer subagent.
-pub struct ImplementTool {
-    delegate: Arc<DelegateTaskTool>,
-}
+/// The orchestrator's hand-off tool: the planner hands a finished plan to the executor model.
+///
+/// The tool writes nothing. The turn loop reads the plan from this call's arguments and ends the
+/// planner's turn so the same session continues on the executor model, which is where the editing
+/// happens (see `agent::TurnHandoff`).
+pub struct ImplementTool;
 
 impl ImplementTool {
-    pub fn new(delegate: Arc<DelegateTaskTool>) -> Self {
-        Self { delegate }
+    pub fn new() -> Self {
+        Self
+    }
+}
+
+impl Default for ImplementTool {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -2175,9 +2137,9 @@ impl Tool for ImplementTool {
     }
 
     fn description(&self) -> &str {
-        "Hand a finished plan to the implementer subagent -- the only agent that edits files -- \
-         and block until its implementation pass finishes. One call is one blocking pass; the \
-         tool returns the implementer's report of what it changed."
+        "Hand a finished plan to the executor model, which applies it in this same session: it \
+         edits files, runs the project's checks and reports back. One call is one implementation \
+         pass, and your turn ends with it — the executor continues the conversation."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -2195,14 +2157,16 @@ impl Tool for ImplementTool {
     }
 
     fn is_mutating(&self) -> bool {
-        true
+        // The hand-off itself writes nothing: the gate belongs on the executor's own `patch` /
+        // `write_file` calls, which ask the same human in the same session.
+        false
     }
 
     async fn execute(
         &self,
         call_id: &str,
         arguments: &serde_json::Value,
-        cancel_token: &CancellationToken,
+        _cancel_token: &CancellationToken,
     ) -> Result<ToolResult, HarnessError> {
         let plan = arguments
             .get("plan")
@@ -2215,10 +2179,12 @@ impl Tool for ImplementTool {
                  change must do, and the constraints that bind it",
             ));
         }
-        match self.delegate.implement_once(plan, cancel_token).await {
-            Ok(report) => Ok(ToolResult::success(call_id, report)),
-            Err(error) => Ok(ToolResult::error(call_id, error)),
-        }
+        // The turn loop reads the plan from these arguments and continues the session on the
+        // executor model; producing the plan is the whole of this tool's work.
+        Ok(ToolResult::success(
+            call_id,
+            "implement: plan handed to the executor model, which continues in this session",
+        ))
     }
 }
 
