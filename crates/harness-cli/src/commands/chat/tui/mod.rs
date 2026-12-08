@@ -966,8 +966,13 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
             }
             env.delegate_tool.set_subagent_pool(pool);
             let prompt_block = actions::build_orchestrator_prompt_block(&saved_orch, orch);
-            let mut ag = env.agent.lock().await;
-            ag.set_orchestrator_prompt(Some(prompt_block));
+            // Drop the agent guard before the tool switch; it must not be held across the call.
+            let registry = {
+                let mut ag = env.agent.lock().await;
+                ag.set_orchestrator_prompt(Some(prompt_block));
+                ag.registry().clone()
+            };
+            actions::orchestrator::apply_orchestrator_tools(&registry, true).await;
         }
     }
     if voice_active {

@@ -119,10 +119,14 @@ pub async fn submit_composer(
                 super::orchestrator::build_orchestrator_prompt_block(orch_name, orch);
             if let Ok(mut ag) = env.agent.try_lock() {
                 ag.set_orchestrator_prompt(Some(prompt_block));
+                // Keep the advertised toolset in sync with the orchestrator prompt.
+                super::orchestrator::apply_orchestrator_tools(&ag.registry().clone(), true).await;
             }
         }
     } else if let Ok(mut ag) = env.agent.try_lock() {
         ag.set_orchestrator_prompt(None);
+        // Clear orchestrator toolset: restore default tools.
+        super::orchestrator::apply_orchestrator_tools(&ag.registry().clone(), false).await;
     }
     launch_turn(
         &submitted.expanded_text,
