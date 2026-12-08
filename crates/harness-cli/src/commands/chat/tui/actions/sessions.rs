@@ -279,10 +279,8 @@ pub(crate) async fn restore_background_session(
         .or_else(|| super::orchestrator::load_session_orchestrator(env.session_id));
     if let Some(ref name) = st.active_orchestrator {
         if let Some(orch) = env.config.orchestrators.get(name) {
-            let mut pool: Vec<(
-                Arc<dyn harness_core::ModelProvider>,
-                Option<harness_core::ReasoningEffort>,
-            )> = Vec::with_capacity(orch.subagents.len());
+            let mut pool: Vec<harness_core::tools::SubagentPoolEntry> =
+                Vec::with_capacity(orch.subagents.len());
             for sub in &orch.subagents {
                 if let Ok(client) = harness_providers::GenericProviderClient::new(
                     sub.provider.clone(),
@@ -291,10 +289,12 @@ pub(crate) async fn restore_background_session(
                     env.discovery.clone(),
                     env.config.providers.get(&sub.provider),
                 ) {
-                    pool.push((
-                        Arc::new(client.with_session_id(env.session_id.as_str())),
-                        sub.thinking,
-                    ));
+                    pool.push(harness_core::tools::SubagentPoolEntry {
+                        client: Arc::new(client.with_session_id(env.session_id.as_str())),
+                        effort: sub.thinking,
+                        provider_id: sub.provider.clone(),
+                        model: sub.model.clone(),
+                    });
                 }
             }
             env.delegate_tool.set_subagent_pool(pool);

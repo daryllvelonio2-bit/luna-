@@ -14,7 +14,7 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
-use crate::agent::{Agent, AgentEvent, SessionBinding};
+use crate::agent::{Agent, AgentEvent, SessionBinding, TurnOutcome};
 use crate::approval::{
     AllowAll, ApprovalMode, ApprovalSettings, Approver, DenyAll, NonInteractive,
 };
@@ -27,6 +27,7 @@ use crate::types::{
     CompletionOptions, MemoryRecord, Message, Note, ReasoningEffort, StreamEvent, ToolDefinition,
     ToolResult,
 };
+use crate::usage::{UsageLedger, SOURCE_DELEGATE};
 
 /// A subagent fails only after this long without any model or tool activity.
 ///
@@ -713,7 +714,19 @@ fn session_steer_handle(fallback: &SteerQueueHandle) -> SteerQueueHandle {
     }
 }
 
-pub type SubagentPoolEntry = (Arc<dyn ModelProvider>, Option<ReasoningEffort>);
+/// One slot of the orchestrator subagent pool: the client to run, its thinking level, and the
+/// provider/model ids to bill the child's turns to.
+///
+/// The ids are the same strings the session's own turns are recorded under (the config provider id
+/// and the raw model id), so the usage ledger can count a pool entry's runs separately from the
+/// main model's. Without them, subagent spend has no identity to be counted by.
+#[derive(Clone)]
+pub struct SubagentPoolEntry {
+    pub client: Arc<dyn ModelProvider>,
+    pub effort: Option<ReasoningEffort>,
+    pub provider_id: String,
+    pub model: String,
+}
 
 pub struct DelegateTaskTool {
     /// The provider a child runs on. Swappable: the session's model can change after the tool is
@@ -795,12 +808,18 @@ impl DelegateTaskTool {
             .store(0, std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Pick `(provider, reasoning_effort)` for child `idx` from the orchestrator subagent pool
-    /// if configured, otherwise fall back to the session provider.
+    /// Pick the pool slot for child `idx` from the orchestrator subagent pool if configured,
+    /// otherwise fall back to the session provider.
     fn subagent_provider_for(&self, idx: Option<usize>) -> SubagentPoolEntry {
         let pool = self.subagent_pool.read().unwrap_or_else(|e| e.into_inner());
         if pool.is_empty() {
-            return (self.provider(), None);
+            // An empty model marks "identity unknown": this slot has no name to bill runs to.
+            return SubagentPoolEntry {
+                client: self.provider(),
+                effort: None,
+                provider_id: self.provider().provider_id().to_string(),
+                model: String::new(),
+            };
         }
         let slot = match idx {
             Some(i) => i % pool.len(),
@@ -929,14 +948,20 @@ impl DelegateTaskTool {
         let notifier = self.notifier.clone();
         let steer_handle = session_steer_handle(&self.steer_handle);
         let approver = self.attached_approver();
-        let effort = profile.reasoning_effort;
+        // A worker is a child run too: bill it to its profile's provider/model, not to the pool.
+        let slot = SubagentPoolEntry {
+            client: provider,
+            effort: profile.reasoning_effort,
+            provider_id: profile.provider.clone(),
+            model: profile.model.clone(),
+        };
         let cid = child_id.clone();
         let goal = task.to_string();
         let prompt = prompt.map(str::to_string);
 
         tokio::spawn(async move {
             let (id, goal, res) = run_single_subagent(
-                provider,
+                slot,
                 memory,
                 notes,
                 Some(store),
@@ -950,7 +975,6 @@ impl DelegateTaskTool {
                 cancel,
                 event_notifier,
                 approver,
-                effort,
                 parent_session.clone(),
             )
             .await;
@@ -1084,7 +1108,7 @@ fn subagent_approver(mode: ApprovalMode, provided: Option<Arc<dyn Approver>>) ->
 
 #[allow(clippy::too_many_arguments)]
 async fn run_single_subagent(
-    provider: Arc<dyn ModelProvider>,
+    slot: SubagentPoolEntry,
     memory: Arc<dyn MemoryEngine>,
     notes: Arc<dyn NotesEngine>,
     store: Option<Arc<SqliteSessionStore>>,
@@ -1094,9 +1118,14 @@ async fn run_single_subagent(
     sub_cancel: CancellationToken,
     event_notifier: Option<SubagentTaskEventNotifier>,
     approver: Option<Arc<dyn Approver>>,
-    reasoning_effort: Option<ReasoningEffort>,
     parent_session: Option<String>,
 ) -> (String, String, Result<String, String>) {
+    let SubagentPoolEntry {
+        client: provider,
+        effort,
+        provider_id,
+        model,
+    } = slot;
     let child_registry = Arc::new(DefaultToolRegistry::new());
     if let Err(e) = register_child_tools(&config, &child_session_id, &child_registry).await {
         warn!(
@@ -1149,7 +1178,7 @@ async fn run_single_subagent(
         subagent_observer(tracker.clone(), logger.clone()),
     );
 
-    if let Some(effort) = reasoning_effort {
+    if let Some(effort) = effort {
         agent.set_reasoning_effort(Some(effort));
     }
 
@@ -1170,7 +1199,7 @@ async fn run_single_subagent(
     let prompt = subagent_prompt(&task);
 
     let run_future = agent.run_turn(&prompt, sub_cancel.clone());
-    let outcome = match await_subagent_with_inactivity_timeout(
+    let run = match await_subagent_with_inactivity_timeout(
         run_future,
         &tracker,
         Duration::from_secs(SUBAGENT_IDLE_TIMEOUT_SECS),
@@ -1178,10 +1207,14 @@ async fn run_single_subagent(
     )
     .await
     {
-        Ok(Ok(outcome)) => Ok(outcome.reply),
+        Ok(Ok(turn)) => Ok(turn),
         Ok(Err(e)) => Err(format!("agent turn error: {e}")),
         Err(e) => Err(e),
     };
+    if let Ok(turn) = &run {
+        record_subagent_usage(&config, &provider_id, &model, &child_session_id, turn).await;
+    }
+    let outcome = run.map(|turn| turn.reply);
 
     log_subagent_outcome(&logger, &outcome);
 
@@ -1309,6 +1342,43 @@ fn subagent_prompt(task: &SubagentTaskSpec) -> String {
             Some(ctx) => format!("GOAL: {}\n\nCONTEXT:\n{}", task.goal, ctx),
             None => format!("GOAL: {}", task.goal),
         },
+    }
+}
+
+/// Write one finished child run to `usage.db` as a `delegate` row.
+///
+/// Best-effort, like every other accounting path: a child that ran is not failed by a ledger that
+/// would not open, and a provider that reported no usage writes nothing rather than a zero. An
+/// empty `provider_id` or `model` means the slot has no identity to bill to (the session-provider
+/// fallback), so the run is not recorded under a name nobody could count later.
+async fn record_subagent_usage(
+    config: &Config,
+    provider_id: &str,
+    model: &str,
+    child_session_id: &str,
+    outcome: &TurnOutcome,
+) {
+    if provider_id.is_empty() || model.is_empty() {
+        return;
+    }
+    // shortcut: one ledger open per child run. Children run for seconds, so the open is noise;
+    // hold a handle here if child runs ever become short and frequent.
+    let Ok(ledger) = UsageLedger::open(Some(config.paths.usage_db.clone())) else {
+        warn!("could not open the usage ledger for a subagent run");
+        return;
+    };
+    if let Err(error) = ledger
+        .record_turn(
+            provider_id,
+            model,
+            Some(child_session_id),
+            outcome,
+            SOURCE_DELEGATE,
+            &config.usage.price_table(),
+        )
+        .await
+    {
+        warn!("could not record subagent usage: {error}");
     }
 }
 
@@ -1646,7 +1716,7 @@ impl DelegateTaskTool {
         // parent so an `ask` prompt goes to the human, not to a fail-closed background gate.
         let approver = self.attached_approver();
         for (idx, task) in tasks_to_run.into_iter().enumerate() {
-            let (provider, sub_effort) = self.subagent_provider_for(Some(idx));
+            let slot = self.subagent_provider_for(Some(idx));
             let memory = self.memory.clone();
             let notes = self.notes.clone();
             let store = self.store.clone();
@@ -1677,7 +1747,7 @@ impl DelegateTaskTool {
                 // task `Running` for the rest of the process, with a live row and a cancel token
                 // nobody would ever clear.
                 let outcome = std::panic::AssertUnwindSafe(run_single_subagent(
-                    provider,
+                    slot,
                     memory,
                     notes,
                     store,
@@ -1687,7 +1757,6 @@ impl DelegateTaskTool {
                     sub_cancel,
                     child_event_notifier,
                     child_approver,
-                    sub_effort,
                     parent_session.clone(),
                 ))
                 .catch_unwind()
@@ -1879,7 +1948,7 @@ impl DelegateTaskTool {
             },
         );
 
-        let (provider, sub_effort) = self.subagent_provider_for(None);
+        let slot = self.subagent_provider_for(None);
         let memory = self.memory.clone();
         let notes = self.notes.clone();
         let store = self.store.clone();
@@ -1907,7 +1976,7 @@ impl DelegateTaskTool {
             let panic_id = cid.clone();
             let panic_goal = goal_str.clone();
             let outcome = std::panic::AssertUnwindSafe(run_single_subagent(
-                provider,
+                slot,
                 memory,
                 notes,
                 store,
@@ -1921,7 +1990,6 @@ impl DelegateTaskTool {
                 sub_cancel,
                 child_event_notifier,
                 approver,
-                sub_effort,
                 parent_session.clone(),
             ))
             .catch_unwind()

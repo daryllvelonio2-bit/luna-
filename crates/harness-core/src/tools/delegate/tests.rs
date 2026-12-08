@@ -4,6 +4,9 @@ use futures_util::stream::{BoxStream, StreamExt};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
+use crate::types::TokenUsage;
+use crate::usage::UsageFilter;
+
 /// Two batches that start in the same second must not share a child ID: a shared ID would
 /// overwrite the task record, the cancellation token and the log path, and leave two children
 /// running in one child session.
@@ -921,8 +924,18 @@ async fn implement_runs_one_child_on_the_implementer() {
         config,
     ));
     delegate.set_subagent_pool(vec![
-        (Arc::new(NamedProvider("implementer")), None),
-        (Arc::new(NamedProvider("reviewer")), None),
+        SubagentPoolEntry {
+            client: Arc::new(NamedProvider("implementer")),
+            effort: None,
+            provider_id: "nvidia".into(),
+            model: "nvidia/implementer-model".into(),
+        },
+        SubagentPoolEntry {
+            client: Arc::new(NamedProvider("reviewer")),
+            effort: None,
+            provider_id: "nvidia".into(),
+            model: "nvidia/reviewer-model".into(),
+        },
     ]);
 
     let implement = ImplementTool::new(delegate);
@@ -947,6 +960,65 @@ async fn implement_runs_one_child_on_the_implementer() {
         "neither the session model nor pool entry 1 ran the plan: {}",
         result.content
     );
+}
+
+/// Subagent spend used to be invisible in `usage.db`; this delegate row is what the preset editor
+/// counts a pool entry's runs by.
+#[tokio::test]
+async fn a_child_run_is_recorded_as_a_delegate_row() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let mut config = Config::default();
+    config.paths.workspace_root = tmp.path().to_path_buf();
+    config.paths.usage_db = tmp.path().join("usage.db");
+    config.paths.jobs_dir = tmp.path().join("jobs");
+    config.paths.todos_dir = tmp.path().join("todos");
+
+    let outcome = TurnOutcome {
+        reply: "done".to_string(),
+        reasoning: None,
+        tool_calls: Vec::new(),
+        replayed: None,
+        usage: Some(TokenUsage::estimated(30, 10)),
+        duration_ms: 42,
+    };
+
+    record_subagent_usage(&config, "nvidia", "nvidia/x", "child-1", &outcome).await;
+
+    let usage_db = config.paths.usage_db.clone();
+    let ledger = UsageLedger::open(Some(usage_db)).expect("usage ledger opens");
+
+    let totals = ledger
+        .totals(&UsageFilter {
+            source: Some(SOURCE_DELEGATE.to_string()),
+            ..Default::default()
+        })
+        .await
+        .expect("delegate totals");
+    assert_eq!(totals.turns, 1);
+    assert_eq!(totals.total_tokens, 40);
+
+    let recent = ledger
+        .recent(&UsageFilter::default(), 1)
+        .await
+        .expect("recent turn");
+    let row = &recent[0];
+    assert_eq!(row.provider, "nvidia");
+    assert_eq!(row.model, "nvidia/x");
+    assert_eq!(row.session_id.as_deref(), Some("child-1"));
+    assert_eq!(row.source, SOURCE_DELEGATE);
+    assert_eq!(row.duration_ms, 42);
+
+    // No reported usage and no billing identity must both stay out of the ledger.
+    let mut no_usage = outcome.clone();
+    no_usage.usage = None;
+    record_subagent_usage(&config, "nvidia", "nvidia/x", "child-2", &no_usage).await;
+    record_subagent_usage(&config, "nvidia", "", "child-3", &outcome).await;
+
+    let totals = ledger
+        .totals(&UsageFilter::default())
+        .await
+        .expect("totals after the guards");
+    assert_eq!(totals.turns, 1, "neither guard wrote a row");
 }
 
 /// A blank plan would hand the implementer no files, symbols or constraints to work from.

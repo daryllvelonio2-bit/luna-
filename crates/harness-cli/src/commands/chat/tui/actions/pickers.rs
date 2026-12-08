@@ -15,8 +15,13 @@ pub async fn open_provider_picker_with_query(env: &Env<'_>, st: &mut TuiState, q
 }
 
 /// Load per-provider and per-(provider, model) turn counts from `usage.db`.
-async fn load_usage_counts(
+///
+/// `source` narrows the count to one kind of turn — `Some(SOURCE_CHAT)` is a model's own turns,
+/// `Some(SOURCE_DELEGATE)` is child runs; `None` counts every source, which is what the pickers
+/// sort by.
+pub(crate) async fn load_usage_counts(
     usage_db: Option<&std::path::Path>,
+    source: Option<&str>,
 ) -> (
     std::collections::HashMap<String, u64>,
     std::collections::HashMap<(String, String), u64>,
@@ -29,11 +34,12 @@ async fn load_usage_counts(
     let Ok(ledger) = harness_core::UsageLedger::open(Some(path.to_path_buf())) else {
         return (by_provider, by_model);
     };
+    let filter = harness_core::UsageFilter {
+        source: source.map(str::to_string),
+        ..Default::default()
+    };
     let Ok(buckets) = ledger
-        .summarize(
-            harness_core::GroupBy::Model,
-            &harness_core::UsageFilter::default(),
-        )
+        .summarize(harness_core::GroupBy::Model, &filter)
         .await
     else {
         return (by_provider, by_model);
@@ -72,7 +78,7 @@ pub async fn build_provider_items_with_usage(
     usage_db: Option<&std::path::Path>,
 ) -> Vec<ProviderPickerItem> {
     let loaded = cred_manager.get_loaded_providers().await;
-    let (usage_by_provider, _) = load_usage_counts(usage_db).await;
+    let (usage_by_provider, _) = load_usage_counts(usage_db, None).await;
     let (has_opencode_daemon, has_opencode_cli) = tokio::task::spawn_blocking(|| {
         (
             harness_providers::read_opencode_service_info().is_some(),
@@ -319,7 +325,7 @@ pub async fn load_model_items_with_usage(
     current_model: &str,
     usage_db: Option<&std::path::Path>,
 ) -> Vec<ModelPickerItem> {
-    let (_, usage_by_model) = load_usage_counts(usage_db).await;
+    let (_, usage_by_model) = load_usage_counts(usage_db, None).await;
     let mut models = discovery
         .get_models(provider, cred_manager, false)
         .await

@@ -691,6 +691,9 @@ pub async fn run_select_action(
         SelectAction::EditOrchestrator { names } => {
             if let Some(name) = names.get(choice).cloned() {
                 if let Some(orch) = env.config.orchestrators.get(&name).cloned() {
+                    // The picker return path (`restore_orchestrator_editor_from_draft`) reuses this
+                    // snapshot, so the create path and this arm are the only two refresh points.
+                    super::orchestrator::refresh_orchestrator_usage(env, st).await;
                     super::orchestrator::open_orchestrator_editor(st, name, orch, 0, true);
                 }
             }

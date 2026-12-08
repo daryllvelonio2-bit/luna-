@@ -931,6 +931,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         background_sessions: HashMap::new(),
         pending_modals: VecDeque::new(),
         orchestrator_draft: None,
+        model_runs: Default::default(),
         active_orchestrator: None,
         memory_project_filter: None,
         compacted_added: 0,
@@ -946,10 +947,8 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     if let Some(saved_orch) = actions::load_session_orchestrator(env.session_id.as_str()) {
         if let Some(orch) = env.config.orchestrators.get(&saved_orch) {
             st.active_orchestrator = Some(saved_orch.clone());
-            let mut pool: Vec<(
-                std::sync::Arc<dyn harness_core::ModelProvider>,
-                Option<harness_core::ReasoningEffort>,
-            )> = Vec::with_capacity(orch.subagents.len());
+            let mut pool: Vec<harness_core::tools::SubagentPoolEntry> =
+                Vec::with_capacity(orch.subagents.len());
             for sub in &orch.subagents {
                 if let Ok(client) = harness_providers::GenericProviderClient::new(
                     sub.provider.clone(),
@@ -958,10 +957,14 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
                     env.discovery.clone(),
                     env.config.providers.get(&sub.provider),
                 ) {
-                    pool.push((
-                        std::sync::Arc::new(client.with_session_id(env.session_id.as_str())),
-                        sub.thinking,
-                    ));
+                    pool.push(harness_core::tools::SubagentPoolEntry {
+                        client: std::sync::Arc::new(
+                            client.with_session_id(env.session_id.as_str()),
+                        ),
+                        effort: sub.thinking,
+                        provider_id: sub.provider.clone(),
+                        model: sub.model.clone(),
+                    });
                 }
             }
             env.delegate_tool.set_subagent_pool(pool);

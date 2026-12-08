@@ -887,6 +887,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         background_sessions: std::collections::HashMap::new(),
         pending_modals: std::collections::VecDeque::new(),
         orchestrator_draft: None,
+        model_runs: Default::default(),
         active_orchestrator: None,
         memory_project_filter: None,
         compacted_added: 0,
@@ -2250,6 +2251,66 @@ fn orchestrator_editor_renders_main_subagents_and_effort_slider() {
         "effort slider: {text}"
     );
     assert!(text.contains("[ Save Orchestrator ]"), "save row: {text}");
+}
+
+#[test]
+fn orchestrator_editor_shows_how_often_each_row_has_run() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let mut st = test_dummy_tui_state();
+    st.modal = ActiveModal::OrchestratorEditor {
+        name: "coder".to_string(),
+        draft: harness_core::OrchestratorConfig {
+            orchestrator: harness_core::OrchestratorModelSpec {
+                provider: "openai".to_string(),
+                model: "gpt-4o".to_string(),
+                thinking: Some(harness_core::ReasoningEffort::Xhigh),
+            },
+            subagents: vec![harness_core::OrchestratorModelSpec {
+                provider: "anthropic".to_string(),
+                model: "claude-sonnet-4".to_string(),
+                thinking: Some(harness_core::ReasoningEffort::High),
+            }],
+        },
+        selected: 0,
+        return_to_list: false,
+    };
+    st.model_runs
+        .chat
+        .insert(("openai".to_string(), "gpt-4o".to_string()), 240);
+    st.model_runs
+        .delegate
+        .insert(("anthropic".to_string(), "claude-sonnet-4".to_string()), 3);
+
+    let backend = TestBackend::new(90, 28);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot::default();
+    terminal
+        .draw(|f| {
+            draw(f, &mut st, &snap, &info);
+        })
+        .unwrap();
+
+    let buf = terminal.backend().buffer();
+    let mut text = String::new();
+    for y in 0..28 {
+        for x in 0..90 {
+            text.push_str(buf[(x, y)].symbol());
+        }
+        text.push('\n');
+    }
+    assert!(text.contains("240 turns"), "main row count: {text}");
+    assert!(text.contains("3 runs"), "subagent row count: {text}");
 }
 
 #[tokio::test]

@@ -4,14 +4,16 @@ use std::sync::Arc;
 
 use harness_core::config::{set_orchestrator_in_file, validate_orchestrator_name};
 use harness_core::{
-    DefaultToolRegistry, HarnessError, ModelProvider, OrchestratorConfig, OrchestratorModelSpec,
-    ReasoningEffort,
+    tools::SubagentPoolEntry, DefaultToolRegistry, HarnessError, OrchestratorConfig,
+    OrchestratorModelSpec, ReasoningEffort,
 };
 use harness_providers::GenericProviderClient;
 
 use super::pickers::apply_model_selection;
 use super::*;
-use crate::commands::chat::tui::state::{InputAction, OrchestratorDraftState, SelectAction};
+use crate::commands::chat::tui::state::{
+    InputAction, ModelRunCounts, OrchestratorDraftState, SelectAction,
+};
 
 /// Ordered thinking/effort stops shown on the horizontal slider inside the orchestrator editor.
 pub const EFFORT_STOPS: [(Option<ReasoningEffort>, &str); 5] = [
@@ -71,6 +73,9 @@ pub async fn open_orchestrator_create(env: &Env<'_>, st: &mut TuiState, name: Op
             },
             subagents: Vec::new(),
         });
+    // The picker return path (`restore_orchestrator_editor_from_draft`) reuses this snapshot, so
+    // refreshing here and in the EditOrchestrator select arm covers every editor open.
+    refresh_orchestrator_usage(env, st).await;
     open_orchestrator_editor(st, raw_name, draft, 0, false);
 }
 
@@ -149,6 +154,22 @@ pub fn open_orchestrator_use_list(env: &Env<'_>, st: &mut TuiState) {
             .unwrap_or(0),
         action: SelectAction::UseOrchestrator { names },
     };
+}
+
+/// How often each model has run, for the rows of the preset editor: the main model's own turns and
+/// the pool's child runs are counted separately, because one `implement` call is one run.
+pub(crate) async fn load_model_runs(usage_db: Option<&std::path::Path>) -> ModelRunCounts {
+    let (_, chat) =
+        super::pickers::load_usage_counts(usage_db, Some(harness_core::usage::SOURCE_CHAT)).await;
+    let (_, delegate) =
+        super::pickers::load_usage_counts(usage_db, Some(harness_core::usage::SOURCE_DELEGATE))
+            .await;
+    ModelRunCounts { chat, delegate }
+}
+
+/// Refill the editor's run counts from the ledger this session writes to.
+pub async fn refresh_orchestrator_usage(env: &Env<'_>, st: &mut TuiState) {
+    st.model_runs = load_model_runs(Some(env.config.paths.usage_db.as_path())).await;
 }
 
 pub fn open_orchestrator_editor(
@@ -245,8 +266,7 @@ pub async fn apply_orchestrator(
     .await?;
     apply_thinking_selection(env, st, orch.orchestrator.thinking).await;
 
-    let mut pool: Vec<(Arc<dyn ModelProvider>, Option<ReasoningEffort>)> =
-        Vec::with_capacity(orch.subagents.len());
+    let mut pool: Vec<SubagentPoolEntry> = Vec::with_capacity(orch.subagents.len());
     for sub in &orch.subagents {
         let client = Arc::new(
             GenericProviderClient::new(
@@ -258,7 +278,12 @@ pub async fn apply_orchestrator(
             )?
             .with_session_id(env.session_id.as_str()),
         );
-        pool.push((client, sub.thinking));
+        pool.push(SubagentPoolEntry {
+            client,
+            effort: sub.thinking,
+            provider_id: sub.provider.clone(),
+            model: sub.model.clone(),
+        });
     }
     env.delegate_tool.set_subagent_pool(pool);
     let prompt_block = build_orchestrator_prompt_block(name, &orch);
@@ -472,5 +497,50 @@ mod tests {
             !restored.contains(&"implement".to_string()),
             "implement should be hidden"
         );
+    }
+
+    /// The two numbers answer two different questions: turns the main model answered itself and
+    /// child runs dispatched to a subagent. The provider is matched case-insensitively because the
+    /// ledger stores whatever the provider reported.
+    #[tokio::test]
+    async fn model_runs_are_counted_per_source_and_case_insensitively() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("usage.db");
+        let ledger = harness_core::UsageLedger::open(Some(path.clone())).unwrap();
+        let prices = harness_core::PriceTable::default();
+
+        let mut record = harness_core::UsageRecord::for_turn(
+            "nvidia",
+            "nemotron-x",
+            &harness_core::TokenUsage::estimated(10, 5),
+            5,
+            &prices,
+        );
+        record.session_id = Some("s1".into());
+        for _ in 0..2 {
+            ledger.record(&record).await.unwrap();
+        }
+        record.source = harness_core::usage::SOURCE_DELEGATE.to_string();
+        for _ in 0..3 {
+            ledger.record(&record).await.unwrap();
+        }
+
+        let mut delegate = harness_core::UsageRecord::for_turn(
+            "opencode",
+            "deepseek",
+            &harness_core::TokenUsage::estimated(10, 5),
+            5,
+            &prices,
+        );
+        delegate.source = harness_core::usage::SOURCE_DELEGATE.to_string();
+        delegate.session_id = Some("s1".into());
+        ledger.record(&delegate).await.unwrap();
+
+        let counts = load_model_runs(Some(&path)).await;
+        assert_eq!(counts.chat_turns("NVIDIA", "nemotron-x"), 2);
+        assert_eq!(counts.delegate_runs("nvidia", "nemotron-x"), 3);
+        assert_eq!(counts.delegate_runs("opencode", "deepseek"), 1);
+        assert_eq!(counts.chat_turns("opencode", "deepseek"), 0);
+        assert_eq!(counts.chat_turns("nvidia", "never-used"), 0);
     }
 }

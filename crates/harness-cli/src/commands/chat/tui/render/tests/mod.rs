@@ -127,6 +127,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         background_sessions: std::collections::HashMap::new(),
         pending_modals: std::collections::VecDeque::new(),
         orchestrator_draft: None,
+        model_runs: Default::default(),
         active_orchestrator: None,
         memory_project_filter: None,
         compacted_added: 0,

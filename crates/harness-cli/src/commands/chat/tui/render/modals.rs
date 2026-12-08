@@ -567,7 +567,11 @@ pub(crate) fn render_modal(
             push_row(
                 &mut lines,
                 format!("Main: {orch_model}"),
-                format!("thinking: {orch_effort}"),
+                format!(
+                    "{} turns · {orch_effort}",
+                    st.model_runs
+                        .chat_turns(&draft.orchestrator.provider, &draft.orchestrator.model)
+                ),
                 sel == 0,
                 if sel == 0 {
                     accent_coral()
@@ -605,7 +609,10 @@ pub(crate) fn render_modal(
                 push_row(
                     &mut lines,
                     label,
-                    format!("thinking: {sub_effort}"),
+                    format!(
+                        "{} runs · {sub_effort}",
+                        st.model_runs.delegate_runs(&sub.provider, &sub.model)
+                    ),
                     sel == row_idx,
                     if sel == row_idx {
                         accent_coral()
