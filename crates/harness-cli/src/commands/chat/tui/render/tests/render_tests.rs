@@ -1406,42 +1406,8 @@ fn a_childs_activity_never_reaches_the_transcript() {
     );
 }
 
-/// One delegate with three blocks, including an absolute path and a failure.
-/// Kept for other tests that still exercise the inspector path.
-fn subagent_inspector_snapshot() -> SubagentUiEntry {
-    SubagentUiEntry {
-        id: "sub_12345".to_string(),
-        agent: "Explore".to_string(),
-        title: "Inspect repository architecture".to_string(),
-        status: "completed".to_string(),
-        activity: "done".to_string(),
-        elapsed_secs: 14,
-        turns: vec![TurnRecord {
-            user_query: "Map the system architecture".to_string(),
-            reasoning: Some("Inspecting source tree and entrypoints".to_string()),
-            tools: Vec::new(),
-            tool_items: vec![TurnProcessItem {
-                tool_name: "read_file".to_string(),
-                call_formatted: "read_file(Cargo.toml)".to_string(),
-                result_formatted: "done".to_string(),
-                diff_lines: Vec::new(),
-                output: "package details".to_string(),
-                output_dropped: 0,
-                arguments: None,
-                duration_secs: Some(0.2),
-                is_error: false,
-            }],
-            duration: std::time::Duration::from_secs(14),
-            reply: "The repository contains a modular CLI harness.".to_string(),
-            command_output: false,
-        }],
-        log_tail: Vec::new(),
-    }
-}
-
 #[test]
-fn test_subagent_inspector_lines_formatting() {
-    let entry = subagent_inspector_snapshot();
+fn test_background_memory_saver_chrome_and_notices() {
     let st = test_dummy_tui_state();
     let snap = TuiLiveSnapshot {
         memory_distilling: Some(("claude-3-5-sonnet".to_string(), 1.4)),
