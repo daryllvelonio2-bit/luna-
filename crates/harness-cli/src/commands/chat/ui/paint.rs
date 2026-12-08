@@ -136,14 +136,22 @@ impl ChatUi {
         self.stop_landing();
         let buf = self.input_buf.lock().unwrap_or_else(|e| e.into_inner());
         let width = get_terminal_width();
-        let previous = {
-            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-            let prev = live.rows.len();
-            live.rows.clear();
-            prev
-        };
+        // The live rows belong to the running turn, not to this notice. Clearing them and never
+        // putting them back is what made the parent's streamed output disappear and then come
+        // back a row lower on the next tick — most visibly when a subagent finished, because the
+        // completion notice is emitted from another task while the turn is still streaming.
+        let kept: Vec<String> = self
+            .live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .rows
+            .clone();
+        let previous = kept.len();
         self.erase_live_and_box(previous);
         println!("{}", text);
+        for row in &kept {
+            println!("{row}");
+        }
         self.draw_box(width, &buf);
     }
     pub fn set_live(&self, rows: Vec<String>) {

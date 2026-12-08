@@ -168,6 +168,35 @@ fn the_panel_rows_are_counted_with_the_box() {
     assert_eq!(drawn.panel_rows_lens.len(), 3);
 }
 
+/// A notice emitted mid-turn used to erase the parent's live rows and leave them erased, so the
+/// streamed answer vanished for a frame and came back one line lower. A finished subagent emits
+/// exactly this notice, from another task, while the parent is still streaming.
+#[test]
+fn a_notice_above_the_box_reprints_the_live_rows() {
+    let ui = ChatUi::new(true);
+    let streaming = ui.clone();
+    let out = capture_stdout(move || {
+        streaming.set_live(vec!["the answer being read".to_string()]);
+        streaming.emit_above("✓ subagent finished");
+    });
+
+    let notice = out
+        .find("subagent finished")
+        .unwrap_or_else(|| panic!("the notice is printed: {out:?}"));
+    let answer = out
+        .rfind("the answer being read")
+        .unwrap_or_else(|| panic!("the live row is printed again: {out:?}"));
+    assert!(
+        answer > notice,
+        "the live row is reprinted under the notice: {out:?}"
+    );
+    assert_eq!(
+        ui.live.lock().unwrap().rows,
+        vec!["the answer being read".to_string()],
+        "the rows stay live, so the next tick still repaints them"
+    );
+}
+
 #[test]
 fn the_landing_keeps_showering_after_the_composer_is_drawn() {
     let ui = ChatUi::new(true);
