@@ -479,11 +479,8 @@ pub async fn enter_phase(
     // change that skipped them would bill the executor's turn to the planner's model.
     *env.current_provider = spec.provider.clone();
     *env.current_model = spec.model.clone();
-    env.ui.set_status(
-        &spec.model,
-        env.ui.current_context_used(),
-        ctx_max,
-    );
+    env.ui
+        .set_status(&spec.model, env.ui.current_context_used(), ctx_max);
     env.delegate_tool.set_provider(client);
     Ok(())
 }
