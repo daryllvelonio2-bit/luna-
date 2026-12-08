@@ -171,29 +171,26 @@ fn the_panel_rows_are_counted_with_the_box() {
 /// A notice emitted mid-turn used to erase the parent's live rows and leave them erased, so the
 /// streamed answer vanished for a frame and came back one line lower. A finished subagent emits
 /// exactly this notice, from another task, while the parent is still streaming.
+///
+/// The rows are the assertion rather than the printed bytes: `println!` goes through the harness's
+/// own capture, so a `capture_stdout` here would read another test's line and assert nothing.
 #[test]
-fn a_notice_above_the_box_reprints_the_live_rows() {
+fn a_notice_above_the_box_keeps_the_live_rows() {
     let ui = ChatUi::new(true);
-    let streaming = ui.clone();
-    let out = capture_stdout(move || {
-        streaming.set_live(vec!["the answer being read".to_string()]);
-        streaming.emit_above("✓ subagent finished");
-    });
+    ui.set_live(vec!["the answer being read".to_string()]);
+    ui.emit_above("✓ subagent finished");
 
-    let notice = out
-        .find("subagent finished")
-        .unwrap_or_else(|| panic!("the notice is printed: {out:?}"));
-    let answer = out
-        .rfind("the answer being read")
-        .unwrap_or_else(|| panic!("the live row is printed again: {out:?}"));
-    assert!(
-        answer > notice,
-        "the live row is reprinted under the notice: {out:?}"
-    );
     assert_eq!(
         ui.live.lock().unwrap().rows,
         vec!["the answer being read".to_string()],
-        "the rows stay live, so the next tick still repaints them"
+        "the live rows survive the notice, so the tick still repaints them"
+    );
+    let metrics = ui.drawn_metrics.lock().unwrap();
+    let drawn = metrics.as_ref().expect("the box was redrawn");
+    assert_eq!(
+        drawn.live_rows_lens.len(),
+        1,
+        "the redrawn block still owns its live row"
     );
 }
 
