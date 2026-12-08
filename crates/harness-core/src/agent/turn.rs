@@ -1834,7 +1834,7 @@ mod tests {
     fn implement_hands_over_a_plan_and_ignores_a_blank_one() {
         assert_eq!(
             handoff_from_tool_calls(&[tool_call("implement", json!({ "plan": "  Fix x  " }))]),
-            Some(TurnHandoff::Implement {
+            Some(TurnHandoff::Executor {
                 plan: "Fix x".to_string()
             })
         );
@@ -1857,14 +1857,14 @@ mod tests {
                 "hand_back",
                 json!({ "report": "check.sh green", "done": true })
             )]),
-            Some(TurnHandoff::Review {
+            Some(TurnHandoff::Planner {
                 report: "check.sh green".to_string(),
                 done: true
             })
         );
         assert_eq!(
             handoff_from_tool_calls(&[tool_call("hand_back", json!({ "report": "stuck" }))]),
-            Some(TurnHandoff::Review {
+            Some(TurnHandoff::Planner {
                 report: "stuck".to_string(),
                 done: false
             })
