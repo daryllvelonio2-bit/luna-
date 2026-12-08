@@ -504,9 +504,7 @@ pub fn build_handoff_block(name: &str, orch: &OrchestratorConfig, handoff: &Turn
                     .map(|e| e.as_str())
                     .unwrap_or("off"),
             ));
-            block.push_str(&format!(
-                "\n- The plan to apply:\n{plan}"
-            ));
+            block.push_str(&format!("\n- The plan to apply:\n{plan}"));
             block.push_str(
                 "\n- Apply it exactly: the smallest change that fully works, in the \
                  repository's existing style, with no new dependencies.\n\
@@ -526,7 +524,11 @@ pub fn build_handoff_block(name: &str, orch: &OrchestratorConfig, handoff: &Turn
             );
             block.push_str(&format!(
                 "\n- The executor {} its report:\n{report}",
-                if *done { "finished and filed" } else { "did not finish; it filed" }
+                if *done {
+                    "finished and filed"
+                } else {
+                    "did not finish; it filed"
+                }
             ));
         }
     }

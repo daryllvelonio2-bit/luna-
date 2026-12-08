@@ -417,10 +417,13 @@ pub async fn handle_turn_end(
                     .map(|sub| sub.model.clone())
                     .unwrap_or_else(|| orch.orchestrator.model.clone()),
             ),
-            harness_core::TurnHandoff::Planner { .. } => ("planner", orch.orchestrator.model.clone()),
+            harness_core::TurnHandoff::Planner { .. } => {
+                ("planner", orch.orchestrator.model.clone())
+            }
         };
-        st.system_notices
-            .push(SystemNotice::new(format!("↪ Hand-off: {label} takes over ({model})")));
+        st.system_notices.push(SystemNotice::new(format!(
+            "↪ Hand-off: {label} takes over ({model})"
+        )));
         let phase: super::orchestrator::Phase = target.clone().into();
         match super::orchestrator::enter_phase(env, st, phase, 0, block).await {
             Err(error) => {
