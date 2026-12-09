@@ -88,19 +88,19 @@ mod tests {
 
         assert_eq!(
             context_window(&config, &discovery, "nvidia", "some/new-model"),
-            128_000
+            1_000_000
         );
 
         config.providers.insert(
             "nvidia".to_string(),
             ProviderOverride {
-                context_window: Some(1_000_000),
+                context_window: Some(512_000),
                 ..Default::default()
             },
         );
         assert_eq!(
             context_window(&config, &discovery, "nvidia", "some/new-model"),
-            1_000_000
+            512_000
         );
     }
 
@@ -118,7 +118,7 @@ mod tests {
             },
         );
 
-        // The family rule alone would say 128k for an unrecognised model on this provider.
+        // The family/unknown default alone would say 1M for an unrecognised model on this provider.
         assert_eq!(
             context_window(&config, &discovery, "nvidia", "vendor/brand-new"),
             262_144

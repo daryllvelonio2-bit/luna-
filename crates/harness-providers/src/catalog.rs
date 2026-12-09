@@ -10,11 +10,11 @@ pub const DEFAULT_TIMEOUT_SECS: u64 = 600;
 /// Context window assumed for a model nothing else can describe: no window from the provider's own
 /// catalog, no entry in the declared tables, no family the heuristics recognise.
 ///
-/// It is deliberately the small end. Guessing *high* makes the harness assemble a transcript the
-/// provider rejects — a hard failure mid-turn — while guessing low only folds the conversation
-/// earlier than it had to, which the status line shows and `/compact` tunes. A provider whose
-/// models are all larger sets `providers.<id>.context_window` once and stops relying on this.
-pub const DEFAULT_CONTEXT_WINDOW: u32 = 128_000;
+/// 1M by operator decision: an unrecognised model (usually a recent release this build predates)
+/// must not be folded at a small guessed window. Discovered windows, `providers.<id>.context_window`,
+/// declared catalog entries, and recognised-family values still win, so a known smaller model is not
+/// overstated; set the provider override for an unknown model known to be smaller.
+pub const DEFAULT_CONTEXT_WINDOW: u32 = 1_000_000;
 
 /// Input-token limit every current Gemini model reports (`1 << 20`), pro versions included.
 const GEMINI_INPUT_TOKENS: u32 = 1_048_576;
@@ -629,7 +629,7 @@ fn antigravity_descriptor() -> ProviderDescriptor {
 /// the Responses protocol (see `crate::codex`), so the descriptor's model list is a fallback for
 /// discovery and its context window is the one every model on it reports (272,000) — read off the
 /// endpoint, because the `gpt-6-*` slugs carry no family the heuristics recognise and would
-/// otherwise be folded at the 128k default.
+/// otherwise fall through to the 1M unknown-model default.
 fn codex_descriptor() -> ProviderDescriptor {
     ProviderDescriptor {
         id: "codex".to_string(),
@@ -994,7 +994,7 @@ fn cross_provider_context_window(model_trimmed: &str, leaf: &str) -> Option<u32>
     cross_provider
 }
 
-/// Step 3: model-family architecture heuristics, and the 128k fallback.
+/// Step 3: model-family architecture heuristics, and the 1M unknown-model default.
 fn family_context_window(leaf: &str) -> Option<u32> {
     // DeepSeek family (V4 = 1M, V3/R1 = 128k)
     if leaf.contains("deepseek") {
@@ -1059,7 +1059,7 @@ fn family_context_window(leaf: &str) -> Option<u32> {
         return Some(245_760);
     }
 
-    Some(128_000)
+    Some(DEFAULT_CONTEXT_WINDOW)
 }
 
 #[cfg(test)]
@@ -1150,5 +1150,27 @@ mod tests {
         assert_eq!(get_context_window("zai", "glm-4-plus"), Some(1_000_000));
         assert_eq!(get_context_window("other", "glm-4-long"), Some(1_000_000));
         assert_eq!(get_context_window("other", "step-2"), Some(1_000_000));
+    }
+
+    #[test]
+    fn an_unknown_model_defaults_to_a_1m_window() {
+        assert_eq!(DEFAULT_CONTEXT_WINDOW, 1_000_000);
+        assert_eq!(
+            get_context_window("some-custom-provider", "some/new-house-model"),
+            Some(1_000_000)
+        );
+        assert_eq!(
+            resolve_context_window("some-custom-provider", "some/new-house-model", None),
+            1_000_000
+        );
+        // A window the provider published still wins over the default.
+        assert_eq!(
+            resolve_context_window(
+                "some-custom-provider",
+                "some/new-house-model",
+                Some(262_144)
+            ),
+            262_144
+        );
     }
 }
