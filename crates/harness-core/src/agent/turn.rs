@@ -98,11 +98,6 @@ enum StreamEnd {
 struct StreamAccumulator {
     content: String,
     reasoning: String,
-    /// The last narration segment a provider-executed tool closed. Kept only so a call that
-    /// ends right after a tool still assembles to that narration instead of nothing; a segment
-    /// after the tool replaces it as the message.
-    finished_content: String,
-    finished_reasoning: String,
     /// Narration segments closed by a provider-executed tool (`ToolExecuting`). The current
     /// `content`/`reasoning` are the segment after the last such tool — the reply. The observer
     /// already took the closed segments as process text, so they must not prefix the reply.
