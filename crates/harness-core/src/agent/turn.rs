@@ -98,6 +98,15 @@ enum StreamEnd {
 struct StreamAccumulator {
     content: String,
     reasoning: String,
+    /// The last narration segment a provider-executed tool closed. Kept only so a call that
+    /// ends right after a tool still assembles to that narration instead of nothing; a segment
+    /// after the tool replaces it as the message.
+    finished_content: String,
+    finished_reasoning: String,
+    /// Narration segments closed by a provider-executed tool (`ToolExecuting`). The current
+    /// `content`/`reasoning` are the segment after the last such tool — the reply. The observer
+    /// already took the closed segments as process text, so they must not prefix the reply.
+    segments: Vec<(String, String)>,
     usage: Option<TokenUsage>,
     /// The newest per-step usage. OpenCode's cumulative `Completed` usage must not overwrite it,
     /// or the post-call gauge update jumps past the window.
@@ -134,6 +143,12 @@ impl StreamAccumulator {
                         arguments: arguments.clone(),
                     });
                 }
+                // Close the narration segment at the tool boundary: prose after this tool is a
+                // new segment, and only the final segment becomes the assembled reply.
+                self.segments.push((
+                    std::mem::take(&mut self.content),
+                    std::mem::take(&mut self.reasoning),
+                ));
                 executed_tools.push(TurnToolCall {
                     name,
                     arguments,
@@ -338,8 +353,27 @@ impl StreamAccumulator {
         Ok(tool_calls)
     }
 
+    /// Keep only the segment after the last provider-executed tool as the reply; if the stream
+    /// ended right after a tool, fall back to the last narration segment instead of an empty reply.
+    fn resolve_final_segment(&mut self) {
+        if !self.content.trim().is_empty() || !self.reasoning.trim().is_empty() {
+            return;
+        }
+        if let Some((content, reasoning)) = self
+            .segments
+            .iter()
+            .rev()
+            .find(|(content, reasoning)| !content.trim().is_empty() || !reasoning.trim().is_empty())
+            .cloned()
+        {
+            self.content = content;
+            self.reasoning = reasoning;
+        }
+    }
+
     /// The reply for a call a soft interrupt stopped: prose only, never a half-received call.
-    fn into_interrupted(self) -> Streamed {
+    fn into_interrupted(mut self) -> Streamed {
+        self.resolve_final_segment();
         let content = crate::text::strip_dsml_artifacts(&self.content);
         let message = Message {
             role: Role::Assistant,
@@ -358,6 +392,7 @@ impl StreamAccumulator {
 
     /// The reply for a completed stream with at least some text or at least one tool call.
     fn into_streamed(mut self, tool_calls: Vec<ToolCall>) -> Streamed {
+        self.resolve_final_segment();
         let mut reasoning = std::mem::take(&mut self.reasoning);
         if reasoning.is_empty() {
             for (open_tag, close_tag) in &[("<think>", "</think>"), ("<thought>", "</thought>")] {
@@ -1552,6 +1587,7 @@ where
                 // keeps the exchange instead of dropping the turn.
                 let will_retry =
                     error.is_retryable() && !final_attempt && executed_tools.len() == tools_before;
+                acc.resolve_final_segment();
                 if !will_retry
                     && (!acc.content.trim().is_empty() || !acc.reasoning.trim().is_empty())
                 {
@@ -1882,6 +1918,106 @@ mod tests {
                 tool_call("terminal", json!({ "command": "sh check.sh" })),
             ]),
             None
+        );
+    }
+
+    /// A provider that runs tools inside its own loop (OpenCode) streams a narration segment,
+    /// executes a tool, then streams the answer. The narration is process text the observer
+    /// already took at the tool boundary; the assembled message must carry only the segment
+    /// after the last tool, not the narration glued onto the front of the final answer.
+    #[test]
+    fn stream_accumulator_keeps_only_the_segment_after_the_last_provider_tool() {
+        let mut acc = StreamAccumulator::default();
+        let mut executed: Vec<TurnToolCall> = Vec::new();
+        acc.apply(
+            None,
+            StreamEvent::ReasoningDelta("thinking first".to_string()),
+            &mut executed,
+        );
+        acc.apply(
+            None,
+            StreamEvent::ContentDelta("Reading your project.".to_string()),
+            &mut executed,
+        );
+        acc.apply(
+            None,
+            StreamEvent::ToolExecuting {
+                name: "read_file".to_string(),
+                arguments: json!({ "path": "Cargo.toml" }),
+            },
+            &mut executed,
+        );
+        acc.apply(
+            None,
+            StreamEvent::ToolExecuted {
+                name: "read_file".to_string(),
+                output: "[workspace]".to_string(),
+                is_error: false,
+            },
+            &mut executed,
+        );
+        acc.apply(
+            None,
+            StreamEvent::ReasoningDelta("thinking last".to_string()),
+            &mut executed,
+        );
+        acc.apply(
+            None,
+            StreamEvent::ContentDelta("Read: the workspace.".to_string()),
+            &mut executed,
+        );
+
+        let streamed = acc.into_streamed(Vec::new());
+        assert_eq!(
+            streamed.message.content.as_deref(),
+            Some("Read: the workspace."),
+            "the pre-tool narration must not prefix the final reply"
+        );
+        assert_eq!(
+            streamed.message.reasoning.as_deref(),
+            Some("thinking last"),
+            "only the final segment's reasoning belongs to the assembled message"
+        );
+        assert_eq!(
+            executed.len(),
+            1,
+            "the provider-executed call is still reported"
+        );
+    }
+
+    /// A provider-executed turn that ends right after a tool has no segment after it: the reply
+    /// is the last narration segment, not an empty message.
+    #[test]
+    fn stream_accumulator_falls_back_to_the_last_narration_when_no_final_segment() {
+        let mut acc = StreamAccumulator::default();
+        let mut executed: Vec<TurnToolCall> = Vec::new();
+        acc.apply(
+            None,
+            StreamEvent::ContentDelta("Reading your project.".to_string()),
+            &mut executed,
+        );
+        acc.apply(
+            None,
+            StreamEvent::ToolExecuting {
+                name: "read_file".to_string(),
+                arguments: json!({ "path": "Cargo.toml" }),
+            },
+            &mut executed,
+        );
+        acc.apply(
+            None,
+            StreamEvent::ToolExecuted {
+                name: "read_file".to_string(),
+                output: "[workspace]".to_string(),
+                is_error: false,
+            },
+            &mut executed,
+        );
+
+        let streamed = acc.into_streamed(Vec::new());
+        assert_eq!(
+            streamed.message.content.as_deref(),
+            Some("Reading your project.")
         );
     }
 
