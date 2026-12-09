@@ -45,6 +45,8 @@ fn run_process_bounded(
     cwd: &str,
 ) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
     use std::io::Read;
+    #[cfg(unix)]
+    use std::os::unix::process::CommandExt;
     use std::process::{Command, Stdio};
     let mut command = Command::new(cmd);
     command
@@ -55,41 +57,42 @@ fn run_process_bounded(
     if !cwd.trim().is_empty() {
         command.current_dir(cwd);
     }
+    // Lead its own process group: on expiry the whole tree is killed, not just the direct
+    // child. A grandchild inheriting the output pipe (`sh -c 'sleep 9999'`) otherwise keeps
+    // the pipe open after the shell dies and wedges the shared actor thread forever.
+    #[cfg(unix)]
+    command.process_group(0);
     let mut child = command.spawn().map_err(|e| e.to_string())?;
-    let mut out_pipe = child.stdout.take();
-    let mut err_pipe = child.stderr.take();
-    let out_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 8192];
-        if let Some(pipe) = out_pipe.as_mut() {
-            while let Ok(n) = pipe.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                if buf.len() < PLUGIN_NATIVE_MAX_OUTPUT_BYTES {
-                    let take = (PLUGIN_NATIVE_MAX_OUTPUT_BYTES - buf.len()).min(n);
-                    buf.extend_from_slice(&chunk[..take]);
-                }
-            }
-        }
-        buf
-    });
-    let err_thread = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 8192];
-        if let Some(pipe) = err_pipe.as_mut() {
-            while let Ok(n) = pipe.read(&mut chunk) {
-                if n == 0 {
-                    break;
-                }
-                if buf.len() < PLUGIN_NATIVE_MAX_OUTPUT_BYTES {
-                    let take = (PLUGIN_NATIVE_MAX_OUTPUT_BYTES - buf.len()).min(n);
-                    buf.extend_from_slice(&chunk[..take]);
+    let child_pid = child.id();
+    // Readers forward chunks over a channel (capped at the same byte budget) instead of
+    // returning one buffer at thread end: the caller collects with a timeout, so a pipe
+    // still held open after the group kill can never block it indefinitely.
+    fn spawn_reader_for<R: Read + Send + 'static>(
+        mut pipe: Option<R>,
+    ) -> std::sync::mpsc::Receiver<Vec<u8>> {
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move || {
+            let mut sent = 0usize;
+            let mut chunk = [0u8; 8192];
+            if let Some(pipe) = pipe.as_mut() {
+                while let Ok(n) = pipe.read(&mut chunk) {
+                    if n == 0 {
+                        break;
+                    }
+                    if sent < PLUGIN_NATIVE_MAX_OUTPUT_BYTES {
+                        let take = (PLUGIN_NATIVE_MAX_OUTPUT_BYTES - sent).min(n);
+                        sent += take;
+                        if tx.send(chunk[..take].to_vec()).is_err() {
+                            break;
+                        }
+                    }
                 }
             }
-        }
-        buf
-    });
+        });
+        rx
+    }
+    let out_rx = spawn_reader_for(child.stdout.take());
+    let err_rx = spawn_reader_for(child.stderr.take());
     let deadline =
         std::time::Instant::now() + std::time::Duration::from_millis(PLUGIN_CALL_TIMEOUT_MS);
     let status = loop {
@@ -99,6 +102,10 @@ fn run_process_bounded(
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             Ok(None) => {
+                #[cfg(unix)]
+                unsafe {
+                    libc::kill(-(child_pid as i32), libc::SIGKILL);
+                }
                 let _ = child.kill();
                 break child.wait().ok();
             }
@@ -106,8 +113,23 @@ fn run_process_bounded(
         }
     };
     let _ = child.wait();
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
+    fn collect(rx: std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
+        let mut buf = Vec::new();
+        let grace = std::time::Instant::now() + std::time::Duration::from_millis(500);
+        loop {
+            let now = std::time::Instant::now();
+            if now >= grace {
+                break;
+            }
+            match rx.recv_timeout(grace - now) {
+                Ok(chunk) => buf.extend_from_slice(&chunk),
+                Err(_) => break,
+            }
+        }
+        buf
+    }
+    let stdout = collect(out_rx);
+    let stderr = collect(err_rx);
     match status {
         Some(s) => Ok((s.code().unwrap_or(-1), stdout, stderr)),
         None => Err("process did not exit producing a status".to_string()),

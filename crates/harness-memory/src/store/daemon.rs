@@ -1055,8 +1055,12 @@ impl DaemonRuntime {
 
         let endpoint_json = serde_json::to_string_pretty(&endpoint_info)
             .map_err(|error| HarnessError::SerializationError(error.to_string()))?;
-        fs::write(&self.paths.endpoint_file, endpoint_json + "\n")
-            .map_err(|e| HarnessError::Io(e.to_string()))?;
+        // The endpoint file carries the daemon's bearer token; it must be owner-only.
+        harness_core::fsutil::write_private(
+            &self.paths.endpoint_file,
+            (endpoint_json + "\n").as_bytes(),
+        )
+        .map_err(|e| HarnessError::Io(e.to_string()))?;
 
         fs::write(&self.paths.pid_file, format!("{pid}\n"))
             .map_err(|e| HarnessError::Io(e.to_string()))?;

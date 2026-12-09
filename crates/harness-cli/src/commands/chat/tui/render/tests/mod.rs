@@ -145,3 +145,4 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
 
 mod modal_tests;
 mod render_tests;
+mod render_tests_part2;

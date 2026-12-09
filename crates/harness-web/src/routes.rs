@@ -230,9 +230,12 @@ async fn static_handler(
     // 2. Launch token exchange
     if let Some(token) = query.token {
         if let Some(session_token) = state.auth.exchange_launch_token(&token) {
+            // `Secure` when the advertised URL is HTTPS (proxy-terminated): without it a
+            // browser may also send this cookie over plain HTTP to the same host.
+            let secure_attr = if state.cookie_secure { "; Secure" } else { "" };
             let cookie_val = format!(
-                "luna_session={}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400",
-                session_token
+                "luna_session={}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400{}",
+                session_token, secure_attr
             );
             let mut redirect_headers = HeaderMap::new();
             redirect_headers.insert(SET_COOKIE, cookie_val.parse().unwrap());

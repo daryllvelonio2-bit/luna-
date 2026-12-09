@@ -58,7 +58,7 @@ See `docs/AGENT_RULES.md` §2 for the cold-build and shared-`target/` caveats.
   - Runs on `ubuntu-latest`.
   - Checks out the repo (ref from input, default is the dispatched ref).
   - Installs stable Rust toolchain (`dtolnay/rust-toolchain@stable`).
-  - Installs ALSA system dependency (`sudo apt-get install -y libasound2-dev`, required by `harness-voice`/`cpal`/`alsa-sys`).
+  - Installs ALSA system dependency (`sudo apt-get install -y libasound2-dev`, required by `cpal`/`alsa-sys`).
   - Builds the web frontend (`npm ci && npm run typecheck && npm run build` in `web/`), which is what `rust-embed` packs into the binary. `web/dist` is never committed.
   - Runs `cargo build --release --bin luna`.
   - Uploads the binary as artifact `luna-binary-linux` (Windows: `luna-binary-windows`) via `actions/upload-artifact@v4` (path: `target/release/luna`).

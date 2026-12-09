@@ -88,12 +88,21 @@ impl Drop for StoreLock {
 #[cfg(not(unix))]
 struct StoreLock {
     path: PathBuf,
+    /// Random ownership token written into the lock file. A holder that runs past the
+    /// stale-takeover threshold loses its lock to a successor; without the token its
+    /// `Drop` would delete the successor's lock file and a third writer could enter.
+    token: String,
 }
 
 #[cfg(not(unix))]
 impl Drop for StoreLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        // Only unlink while the file is still ours.
+        if let Ok(current) = fs::read_to_string(&self.path) {
+            if current.trim() == self.token {
+                let _ = fs::remove_file(&self.path);
+            }
+        }
     }
 }
 
@@ -280,7 +289,21 @@ impl CredentialManager {
                 .create_new(true)
                 .open(&lock_path)
             {
-                Ok(_) => return Ok(StoreLock { path: lock_path }),
+                Ok(mut file) => {
+                    use std::io::Write;
+                    let token = uuid::Uuid::new_v4().to_string();
+                    if let Err(error) = file.write_all(token.as_bytes()) {
+                        let _ = fs::remove_file(&lock_path);
+                        return Err(HarnessError::Io(format!(
+                            "failed to stamp credential lock file {}: {error}",
+                            lock_path.display()
+                        )));
+                    }
+                    return Ok(StoreLock {
+                        path: lock_path,
+                        token,
+                    });
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                     if let Ok(meta) = fs::metadata(&lock_path) {
                         if let Ok(mtime) = meta.modified() {

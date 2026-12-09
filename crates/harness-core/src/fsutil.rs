@@ -29,6 +29,35 @@ pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(path).map(strip_verbatim)
 }
 
+/// Write `bytes` to `path` readable only by its owner (mode 0600 on Unix).
+///
+/// For files that carry a live secret (a launch token, a daemon token): the default
+/// `fs::write` mode (0644) lets every local user read them, which voids the token.
+/// An existing file is also re-permissioned, so a file created by an older build at
+/// 0644 does not stay world-readable after its next write.
+pub fn write_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(bytes)?;
+        drop(file);
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, bytes)
+    }
+}
+
 /// Move `source` over `destination`, replacing it when it already exists.
 ///
 /// `std::fs::rename` replaces an existing destination on Unix but fails with "already exists" on

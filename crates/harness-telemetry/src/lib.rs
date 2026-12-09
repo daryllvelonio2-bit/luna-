@@ -1,52 +1,21 @@
-use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
-#[derive(Debug, Default, Clone, Serialize, Deserialize)]
-pub struct CostMetrics {
-    pub prompt_tokens: u64,
-    pub completion_tokens: u64,
-    pub total_tokens: u64,
-    pub estimated_cost_usd: f64,
-}
+/// A writer over a shared boxed sink: the fmt layer asks its make-writer for a fresh handle
+/// per event, and every handle must land in the same underlying file/stdout.
+struct SharedWriter(Arc<Mutex<Box<dyn Write + Send>>>);
 
-#[derive(Default)]
-pub struct TokenTracker {
-    prompt_tokens: AtomicU64,
-    completion_tokens: AtomicU64,
-}
-
-impl TokenTracker {
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self::default())
+impl Write for SharedWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.write(buf)
     }
 
-    pub fn record_usage(&self, prompt: u32, completion: u32) {
-        self.prompt_tokens
-            .fetch_add(prompt as u64, Ordering::Relaxed);
-        self.completion_tokens
-            .fetch_add(completion as u64, Ordering::Relaxed);
-    }
-
-    pub fn metrics(&self) -> CostMetrics {
-        let p = self.prompt_tokens.load(Ordering::Relaxed);
-        let c = self.completion_tokens.load(Ordering::Relaxed);
-        let total = p + c;
-        // Blended average estimate ($2.50 per 1M prompt, $10.00 per 1M completion)
-        let est_cost = (p as f64 * 0.0000025) + (c as f64 * 0.000010);
-        CostMetrics {
-            prompt_tokens: p,
-            completion_tokens: c,
-            total_tokens: total,
-            estimated_cost_usd: est_cost,
-        }
-    }
-
-    pub fn reset(&self) {
-        self.prompt_tokens.store(0, Ordering::Relaxed);
-        self.completion_tokens.store(0, Ordering::Relaxed);
+    fn flush(&mut self) -> std::io::Result<()> {
+        let mut guard = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        guard.flush()
     }
 }
 
@@ -56,62 +25,47 @@ impl TokenTracker {
 ///
 /// When `log_file` is provided (e.g. in interactive chat mode), tracing events are written
 /// to the file instead of stdout/stderr so that log lines never interleave with or corrupt
-/// the terminal UI.
+/// the terminal UI. A log file that cannot be opened falls back to a sink, as before.
 pub fn init_telemetry(json_format: bool, env_filter: &str, log_file: Option<&Path>) {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new(env_filter));
 
-    if let Some(path) = log_file {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            if json_format {
-                tracing_subscriber::registry()
-                    .with(filter)
-                    .with(tracing_subscriber::fmt::layer().json().with_writer(file))
-                    .try_init()
-                    .ok();
-            } else {
-                tracing_subscriber::registry()
-                    .with(filter)
-                    .with(tracing_subscriber::fmt::layer().compact().with_writer(file))
-                    .try_init()
-                    .ok();
+    let writer: Box<dyn Write + Send> = match log_file {
+        Some(path) => {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
             }
-            return;
-        } else {
-            let sink = std::io::sink;
-            if json_format {
-                tracing_subscriber::registry()
-                    .with(filter)
-                    .with(tracing_subscriber::fmt::layer().json().with_writer(sink))
-                    .try_init()
-                    .ok();
-            } else {
-                tracing_subscriber::registry()
-                    .with(filter)
-                    .with(tracing_subscriber::fmt::layer().compact().with_writer(sink))
-                    .try_init()
-                    .ok();
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                Ok(file) => Box::new(file),
+                Err(_) => Box::new(std::io::sink()),
             }
-            return;
         }
-    }
+        None => Box::new(std::io::stdout()),
+    };
+    let shared = Arc::new(Mutex::new(writer));
+    let make_writer = move || SharedWriter(shared.clone());
 
     if json_format {
         tracing_subscriber::registry()
             .with(filter)
-            .with(tracing_subscriber::fmt::layer().json())
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_writer(make_writer),
+            )
             .try_init()
             .ok();
     } else {
         tracing_subscriber::registry()
             .with(filter)
-            .with(tracing_subscriber::fmt::layer().compact())
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .compact()
+                    .with_writer(make_writer),
+            )
             .try_init()
             .ok();
     }

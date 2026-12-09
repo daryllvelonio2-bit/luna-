@@ -1,7 +1,7 @@
 use async_trait::async_trait;
 use base64::Engine;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -16,9 +16,12 @@ use crate::types::ToolResult;
 /// Session-scoped cache of read file contents to enforce read-before-write safety.
 static FS_WALK_SEMAPHORE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
+/// The cache only ever answers "was this path read this session", so it stores paths, not
+/// contents. Storing every file's full text retained a whole session's reads in memory
+/// forever — the stored content was never read back by the check.
 #[derive(Debug, Clone, Default)]
 pub struct ReadCache {
-    cached: Arc<RwLock<HashMap<PathBuf, String>>>,
+    cached: Arc<RwLock<HashSet<PathBuf>>>,
 }
 
 impl ReadCache {
@@ -26,25 +29,25 @@ impl ReadCache {
         Self::default()
     }
 
-    pub async fn record_read(&self, path: &Path, content: &str) {
+    pub async fn record_read(&self, path: &Path, _content: &str) {
         let mut map = self.cached.write().await;
-        map.insert(path.to_path_buf(), content.to_string());
+        map.insert(path.to_path_buf());
     }
 
     pub async fn verify_and_update(
         &self,
         path: &Path,
         _current_content: &str,
-        new_content: &str,
+        _new_content: &str,
     ) -> Result<(), String> {
         let mut map = self.cached.write().await;
-        if !map.contains_key(path) {
+        if !map.contains(path) {
             return Err(format!(
                 "Stale write refused for '{}': file was not read in this session prior to write or patch. Call read_file on this path first.",
                 path.display()
             ));
         }
-        map.insert(path.to_path_buf(), new_content.to_string());
+        map.insert(path.to_path_buf());
         Ok(())
     }
 
@@ -53,18 +56,24 @@ impl ReadCache {
         &self,
         path: &Path,
         _current_content: &str,
-        new_content: &str,
+        _new_content: &str,
     ) -> Result<(), String> {
         let mut map = self.cached.write().await;
-        map.insert(path.to_path_buf(), new_content.to_string());
+        map.insert(path.to_path_buf());
         Ok(())
     }
 
-    pub async fn record_new_file(&self, path: &Path, content: &str) {
+    pub async fn record_new_file(&self, path: &Path, _content: &str) {
         let mut map = self.cached.write().await;
-        map.insert(path.to_path_buf(), content.to_string());
+        map.insert(path.to_path_buf());
     }
 }
+
+/// Files above this size are refused rather than loaded whole: `read_to_string` would
+/// allocate the entire file (a 2 GB log or core dump in the workspace OOM-kills the
+/// harness) even though `max_chars` keeps only a slice for the answer. The same refusal
+/// shape as `view_image`'s cap; the terminal tool can still inspect slices of the file.
+const MAX_READ_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
 /// Resolves a user-supplied path relative to `workspace_root` and refuses anything outside it.
 ///
@@ -272,6 +281,29 @@ impl Tool for ReadFileTool {
                     resolved.display()
                 ),
             ));
+        }
+
+        // Refuse (do not load) a file past the size cap: reading it whole would allocate
+        // the full bytes for an answer that `max_chars` clips to a slice regardless.
+        match tokio::fs::metadata(&resolved).await {
+            Ok(meta) if meta.len() > MAX_READ_FILE_BYTES => {
+                return Ok(ToolResult::error(
+                    call_id,
+                    format!(
+                        "File '{}' is too large to read whole ({} bytes; limit is {} bytes). Inspect a slice with the terminal tool (head/tail/sed -n) instead.",
+                        path_str,
+                        meta.len(),
+                        MAX_READ_FILE_BYTES
+                    ),
+                ));
+            }
+            Ok(_) => {}
+            Err(e) => {
+                return Ok(ToolResult::error(
+                    call_id,
+                    format!("Failed to read file: {}", e),
+                ))
+            }
         }
 
         let content = match tokio::fs::read_to_string(&resolved).await {

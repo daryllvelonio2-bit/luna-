@@ -15,10 +15,11 @@ use async_trait::async_trait;
 use hmac::{Hmac, Mac};
 use reqwest::Client;
 use serde_json::{json, Value};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::Semaphore;
 use tracing::{debug, error, info, warn};
 
 use harness_core::error::HarnessError;
@@ -32,6 +33,14 @@ const MAX_HEAD_BYTES: usize = 16 * 1024;
 /// The most body bytes a delivery may carry. Meta's payloads are kilobytes; anything larger is a
 /// caller this process is not being asked to serve.
 const MAX_BODY_BYTES: usize = 1024 * 1024;
+
+/// Time one connection may take to deliver its whole request. Without it, a caller
+/// trickling a byte a minute holds its handler task and socket indefinitely (slow-loris).
+const WEBHOOK_READ_TIMEOUT_SECS: u64 = 10;
+
+/// Concurrent connection handlers. Beyond this, new connections are dropped instead of
+/// spawning unbounded tasks that starve real deliveries of file descriptors.
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
 
 /// WhatsApp Cloud platform adapter.
 pub struct WhatsAppAdapter {
@@ -115,10 +124,21 @@ async fn run_webhook_server(
         }
     };
 
+    let permits = Arc::new(Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
     loop {
         let (mut socket, peer) = match listener.accept().await {
             Ok(s) => s,
             Err(_) => continue,
+        };
+
+        let permit = match permits.clone().try_acquire_owned() {
+            Ok(permit) => permit,
+            Err(_) => {
+                warn!(
+                    "WhatsApp webhook: dropping connection from {peer}: {MAX_CONCURRENT_CONNECTIONS} handlers already busy"
+                );
+                continue;
+            }
         };
 
         let vt = verify_token.clone();
@@ -127,11 +147,24 @@ async fn run_webhook_server(
         let allowed_users = allowed_users.clone();
 
         tokio::spawn(async move {
-            let request = match read_request(&mut socket).await {
-                Ok(request) => request,
-                Err(error) => {
+            let _permit = permit;
+            let request = match tokio::time::timeout(
+                std::time::Duration::from_secs(WEBHOOK_READ_TIMEOUT_SECS),
+                read_request(&mut socket),
+            )
+            .await
+            {
+                Ok(Ok(request)) => request,
+                Ok(Err(error)) => {
                     warn!("WhatsApp webhook: cannot read the request from {peer}: {error}");
                     let _ = respond(&mut socket, 400, "Bad Request", "").await;
+                    return;
+                }
+                Err(_elapsed) => {
+                    warn!(
+                        "WhatsApp webhook: request from {peer} exceeded {WEBHOOK_READ_TIMEOUT_SECS}s; closing"
+                    );
+                    let _ = respond(&mut socket, 408, "Request Timeout", "").await;
                     return;
                 }
             };
@@ -141,7 +174,9 @@ async fn run_webhook_server(
                 let challenge = extract_query_param(&request.path, "hub.challenge");
                 let token = extract_query_param(&request.path, "hub.verify_token");
                 match (challenge, token) {
-                    (Some(challenge), Some(token)) if token == *vt => {
+                    (Some(challenge), Some(token))
+                        if constant_time_eq(token.as_bytes(), vt.as_bytes()) =>
+                    {
                         let _ = respond(&mut socket, 200, "OK", &challenge).await;
                     }
                     _ => {
@@ -297,6 +332,18 @@ fn signature_matches(secret: &str, body: &[u8], header: Option<&str>) -> bool {
     };
     mac.update(body);
     mac.verify_slice(&expected).is_ok()
+}
+
+/// Constant-time equality for the verification token: hash both sides (fixed-length
+/// digests, so length leaks nothing either) and fold the XOR of every byte.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    let digest_a = Sha256::digest(a);
+    let digest_b = Sha256::digest(b);
+    let mut diff: u8 = u8::from(a.len() != b.len());
+    for (x, y) in digest_a.iter().zip(digest_b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 /// Hex as bytes; `None` when the text is not an even run of hex digits.

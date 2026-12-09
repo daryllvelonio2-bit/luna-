@@ -7,7 +7,6 @@ members = [
     "crates/harness-memory",
     "crates/harness-notes",
     "crates/harness-note-graph",
-    "crates/harness-voice",
     "crates/harness-telemetry",
     "crates/harness-onboarding",
     "crates/harness-desktop",
@@ -75,7 +74,6 @@ harness-plugins = { path = "crates/harness-plugins" }
 harness-memory = { path = "crates/harness-memory" }
 harness-notes = { path = "crates/harness-notes" }
 harness-note-graph = { path = "crates/harness-note-graph" }
-harness-voice = { path = "crates/harness-voice" }
 harness-telemetry = { path = "crates/harness-telemetry" }
 harness-onboarding = { path = "crates/harness-onboarding" }
 harness-desktop = { path = "crates/harness-desktop" }

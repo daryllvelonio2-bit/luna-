@@ -434,9 +434,15 @@ mod tests {
         cfg.paths.skills_dir = data_dir.join("skills");
         cfg.paths.todos_dir = data_dir.join("todos");
 
-        let state = WebState::new(cfg, "127.0.0.1".to_string(), Vec::new(), Some("tok".into()))
-            .await
-            .unwrap();
+        let state = WebState::new(
+            cfg,
+            "127.0.0.1".to_string(),
+            Vec::new(),
+            Some("tok".into()),
+            false,
+        )
+        .await
+        .unwrap();
 
         // Create a full-stack plugin with tools, commands, live panels, settings, and custom UI
         let create_tool = PluginCreateTool::new(state.plugin_manager.clone());
@@ -727,9 +733,15 @@ export function apply(ctx: Context): void {
         cfg.paths.models_cache = data_dir.join("models_cache.json");
         cfg.paths.skills_dir = data_dir.join("skills");
         cfg.paths.todos_dir = data_dir.join("todos");
-        let state = WebState::new(cfg, "127.0.0.1".to_string(), Vec::new(), Some("tok".into()))
-            .await
-            .unwrap();
+        let state = WebState::new(
+            cfg,
+            "127.0.0.1".to_string(),
+            Vec::new(),
+            Some("tok".into()),
+            false,
+        )
+        .await
+        .unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = crate::routes::create_router(state.clone());

@@ -105,7 +105,8 @@ function renderInline(text: string, keyPrefix: string): React.ReactNode[] {
         const isSafe =
           href.startsWith('http://') ||
           href.startsWith('https://') ||
-          href.startsWith('/');
+          // Root-relative paths only: `//host` is protocol-relative and navigates off-site.
+          (href.startsWith('/') && !href.startsWith('//'));
         if (isSafe) {
           nodes.push(
             <a

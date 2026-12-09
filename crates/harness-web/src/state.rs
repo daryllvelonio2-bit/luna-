@@ -63,6 +63,8 @@ pub struct WebState {
     pub plugin_manager: Arc<PluginManager>,
     pub scheduler: Arc<SchedulerService>,
     pub auth: Arc<WebAuthState>,
+    /// Set the session cookie with `Secure` (advertised URL is HTTPS, via a proxy).
+    pub cookie_secure: bool,
     pub sessions: Mutex<HashMap<String, Arc<ActiveSessionHandle>>>,
     pub session_agents: RwLock<BTreeMap<String, String>>,
     pub session_profiles: RwLock<BTreeMap<String, String>>,
@@ -76,6 +78,7 @@ impl WebState {
         bound_host: String,
         trusted_hosts: Vec<String>,
         static_token: Option<String>,
+        cookie_secure: bool,
     ) -> Result<Arc<Self>, HarnessError> {
         let store = Arc::new(open_store(&config)?);
         let cred_manager = CredentialManager::new(Some(config.paths.credentials.clone()))?;
@@ -129,6 +132,7 @@ impl WebState {
             plugin_manager,
             scheduler,
             auth: Arc::new(WebAuthState::new(bound_host, trusted_hosts, static_token)),
+            cookie_secure,
             sessions: Mutex::new(HashMap::new()),
             session_agents: RwLock::new(BTreeMap::new()),
             session_profiles: RwLock::new(BTreeMap::new()),

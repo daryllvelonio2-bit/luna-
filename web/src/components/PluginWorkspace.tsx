@@ -86,7 +86,7 @@ export const PluginWorkspace: React.FC<PluginWorkspaceProps> = ({
     setSettingsDraft(plugin.settings || {});
     const win = iframeRef.current?.contentWindow;
     if (win) {
-      win.postMessage({ type: 'luna:plugin-updated', summary: plugin }, '*');
+      win.postMessage({ type: 'luna:plugin-updated', summary: plugin }, window.location.origin);
     }
   }, [plugin]);
 
@@ -119,13 +119,19 @@ export const PluginWorkspace: React.FC<PluginWorkspaceProps> = ({
   useEffect(() => {
     const win = iframeRef.current?.contentWindow;
     if (win) {
-      win.postMessage({ type: 'luna:theme', theme }, '*');
+      win.postMessage({ type: 'luna:theme', theme }, window.location.origin);
     }
   }, [theme]);
 
   // Handle postMessage events from custom plugin iframe (`window.lunaPlugin.*`)
   useEffect(() => {
     const onMessage = async (ev: MessageEvent) => {
+      // Only the plugin iframe itself may drive these actions: any other window holding a
+      // handle to this tab (e.g. it opened Luna via window.open) could otherwise inject a
+      // user turn (`luna:plugin:sendToChat`) into the agent. The plugin UI is same-origin,
+      // so source and origin must both match.
+      if (ev.source !== iframeRef.current?.contentWindow) return;
+      if (ev.origin !== window.location.origin) return;
       if (!ev.data || typeof ev.data !== 'object') return;
       if (ev.data.pluginId && ev.data.pluginId !== plugin.id) return;
 

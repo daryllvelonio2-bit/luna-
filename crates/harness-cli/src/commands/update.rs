@@ -51,6 +51,10 @@ fn build_commit_ts() -> Option<u64> {
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
 /// The artifact is tens of megabytes; the download must not inherit the launch timeout.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
+/// Hard cap on downloaded and extracted artifact bytes. Both download paths and zip
+/// extraction accumulated into an unbounded `Vec`; a huge or hostile asset would OOM-kill
+/// the updater mid-install. The cap is far above a real build (tens of megabytes).
+const MAX_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Cache beside `config.yaml`.
 const CACHE_FILE: &str = "update-check.json";
@@ -945,6 +949,7 @@ async fn download_release_asset(
     };
 
     let mut download_url = None;
+    let mut expected_digest: Option<String> = None;
     for target in target_names {
         if let Some(asset) = assets.iter().find(|a| {
             a.get("name")
@@ -953,6 +958,12 @@ async fn download_release_asset(
         }) {
             if let Some(url) = asset.get("browser_download_url").and_then(|u| u.as_str()) {
                 download_url = Some(url.to_string());
+                // The release API publishes a per-asset SHA-256 `digest`
+                // ("sha256:<hex>"); keep it to verify the download below.
+                expected_digest = asset
+                    .get("digest")
+                    .and_then(|digest| digest.as_str())
+                    .map(str::to_string);
                 break;
             }
         }
@@ -978,23 +989,34 @@ async fn download_release_asset(
         .map_err(|e| format!("release asset download failed: {e}"))?;
 
     let total = dl_res.content_length();
+    if total.is_some_and(|size| size > MAX_ARTIFACT_BYTES) {
+        return Err(format!(
+            "release asset is {total:?} bytes, over the {MAX_ARTIFACT_BYTES}-byte limit; refusing to download it"
+        ));
+    }
     if let Some(p) = progress {
         p.set_bytes(0, total);
     }
     let mut downloaded: u64 = 0;
-    let mut bytes = Vec::with_capacity(total.unwrap_or(0) as usize);
+    let mut bytes = Vec::with_capacity(total.unwrap_or(0).min(MAX_ARTIFACT_BYTES) as usize);
     while let Some(chunk) = dl_res
         .chunk()
         .await
         .map_err(|e| format!("could not read release asset bytes: {e}"))?
     {
         downloaded += chunk.len() as u64;
+        if downloaded > MAX_ARTIFACT_BYTES {
+            return Err(format!(
+                "release asset exceeded the {MAX_ARTIFACT_BYTES}-byte limit; aborting the download"
+            ));
+        }
         bytes.extend_from_slice(&chunk);
         if let Some(p) = progress {
             p.set_bytes(downloaded, total);
         }
     }
 
+    verify_sha256_digest(&bytes, expected_digest.as_deref())?;
     Ok(Some(bytes))
 }
 
@@ -1083,17 +1105,27 @@ async fn download_workflow_artifact(
         p.set_stage(Stage::Downloading);
     }
     let total = response.content_length();
+    if total.is_some_and(|size| size > MAX_ARTIFACT_BYTES) {
+        return Err(format!(
+            "artifact is {total:?} bytes, over the {MAX_ARTIFACT_BYTES}-byte limit; refusing to download it"
+        ));
+    }
     if let Some(p) = progress {
         p.set_bytes(0, total);
     }
     let mut downloaded: u64 = 0;
-    let mut bytes = Vec::with_capacity(total.unwrap_or(0) as usize);
+    let mut bytes = Vec::with_capacity(total.unwrap_or(0).min(MAX_ARTIFACT_BYTES) as usize);
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|error| format!("could not read the artifact: {error}"))?
     {
         downloaded += chunk.len() as u64;
+        if downloaded > MAX_ARTIFACT_BYTES {
+            return Err(format!(
+                "artifact exceeded the {MAX_ARTIFACT_BYTES}-byte limit; aborting the download"
+            ));
+        }
         bytes.extend_from_slice(&chunk);
         if let Some(p) = progress {
             p.set_bytes(downloaded, total);
@@ -1246,6 +1278,36 @@ pub async fn run_update_cli(config: &Config, force: bool) -> Result<(), String> 
     }
 }
 
+/// Verify `bytes` against the release API's `sha256:<hex>` digest, when one was published.
+///
+/// HTTPS plus the download token already authenticates the origin; the digest additionally
+/// guards against a corrupted or swapped asset becoming the installed binary. An absent
+/// digest, or one in an unrecognized format, is not an error — older releases publish none.
+fn verify_sha256_digest(bytes: &[u8], digest: Option<&str>) -> Result<(), String> {
+    let Some(digest) = digest else {
+        return Ok(());
+    };
+    let Some(expected) = digest.trim().strip_prefix("sha256:") else {
+        return Ok(());
+    };
+    let expected = expected.trim();
+    if expected.len() != 64 || !expected.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Ok(());
+    }
+    use sha2::Digest;
+    let actual: String = sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    if actual.eq_ignore_ascii_case(expected) {
+        Ok(())
+    } else {
+        Err(format!(
+            "downloaded asset failed its SHA-256 check (expected {expected}, got {actual}); refusing to install it"
+        ))
+    }
+}
+
 fn extract_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
     if bytes.starts_with(b"\x7fELF") || bytes.starts_with(b"MZ") {
         return Ok(bytes.to_vec());
@@ -1262,10 +1324,23 @@ fn extract_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 || name == "luna.exe"
                 || name.ends_with("/luna.exe")
             {
+                if entry.size() > MAX_ARTIFACT_BYTES {
+                    return Err(format!(
+                        "the luna binary in the artifact is {} bytes, over the {MAX_ARTIFACT_BYTES}-byte limit",
+                        entry.size()
+                    ));
+                }
                 let mut out = Vec::new();
                 entry
+                    .by_ref()
+                    .take(MAX_ARTIFACT_BYTES + 1)
                     .read_to_end(&mut out)
                     .map_err(|error| format!("could not read the luna binary: {error}"))?;
+                if out.len() as u64 > MAX_ARTIFACT_BYTES {
+                    return Err(format!(
+                        "the luna binary in the artifact exceeded the {MAX_ARTIFACT_BYTES}-byte limit"
+                    ));
+                }
                 return Ok(out);
             }
         }
@@ -1308,8 +1383,12 @@ fn replace_binary(target: &Path, staging: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(&old);
     std::fs::rename(target, &old)
         .map_err(|error| format!("could not move the old build aside: {error}"))?;
-    std::fs::rename(staging, target)
-        .map_err(|error| format!("could not install the new build: {error}"))?;
+    if let Err(error) = std::fs::rename(staging, target) {
+        // Roll back: a failed second rename (antivirus lock, permissions) must not leave
+        // the install with no `luna` at all and only the `.old` behind.
+        let _ = std::fs::rename(&old, target);
+        return Err(format!("could not install the new build: {error}"));
+    }
     let _ = std::fs::remove_file(&old);
     Ok(())
 }

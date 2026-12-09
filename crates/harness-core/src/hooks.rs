@@ -29,7 +29,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tracing::{debug, warn};
 
@@ -46,6 +46,9 @@ pub const PROJECT_HOOKS_RELATIVE: &str = ".luna/hooks.json";
 pub const USER_HOOKS_RELATIVE: &str = ".luna/hooks.json";
 /// How much of a hook's output is kept; a runaway hook must not become a prompt.
 pub const HOOK_OUTPUT_MAX_CHARS: usize = 4_000;
+/// Bytes of hook stdout/stderr buffered in memory; the rest is drained and discarded, so a
+/// `yes`-style hook cannot fill RAM before its timeout. Comfortably above the 4,000-char clip.
+const HOOK_MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// An event the harness emits. Names are the wire format: `pre_tool_use`, not `PreToolUse`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -402,17 +405,50 @@ impl HookRunner {
                 HarnessError::Io(format!("cannot spawn hook '{}': {error}", spec.command))
             })?;
 
-        if let Some(mut stdin) = child.stdin.take() {
-            let body = serde_json::to_vec(&payload).unwrap_or_default();
-            // A hook may exit without reading stdin; that is its right, and EPIPE is not an error.
-            let _ = stdin.write_all(&body).await;
-            let _ = stdin.shutdown().await;
-        }
+        // Stdin write, stdout/stderr reads and the wait all run under the one timeout. The
+        // stdin write used to be a plain `await` before the timed section: a payload larger
+        // than the pipe buffer (a big `write_file` argument) blocks forever against a hook
+        // that never reads, and the timeout never engages. Output is read capped (drained,
+        // not stored, past the cap) instead of `wait_with_output`'s unbounded buffering.
+        let stdin_pipe = child.stdin.take();
+        let stdout_pipe = child.stdout.take();
+        let stderr_pipe = child.stderr.take();
+        let body = serde_json::to_vec(&payload).unwrap_or_default();
+        let writer = tokio::spawn(async move {
+            if let Some(mut stdin) = stdin_pipe {
+                // A hook may exit without reading stdin; that is its right, and EPIPE is not an error.
+                let _ = stdin.write_all(&body).await;
+                let _ = stdin.shutdown().await;
+            }
+        });
+        let out_task = tokio::spawn(async move {
+            match stdout_pipe {
+                Some(pipe) => read_capped(pipe, HOOK_MAX_OUTPUT_BYTES).await,
+                None => Vec::new(),
+            }
+        });
+        let err_task = tokio::spawn(async move {
+            match stderr_pipe {
+                Some(pipe) => read_capped(pipe, HOOK_MAX_OUTPUT_BYTES).await,
+                None => Vec::new(),
+            }
+        });
 
-        let output = match tokio::time::timeout(timeout, child.wait_with_output()).await {
-            Ok(result) => result.map_err(|error| {
-                HarnessError::Io(format!("hook '{}' failed: {error}", spec.command))
-            })?,
+        let (status, out_bytes, err_bytes) = match tokio::time::timeout(timeout, async move {
+            let status = child.wait().await;
+            let _ = writer.await;
+            let stdout = out_task.await.unwrap_or_default();
+            let stderr = err_task.await.unwrap_or_default();
+            (status, stdout, stderr)
+        })
+        .await
+        {
+            Ok((status, stdout, stderr)) => {
+                let status = status.map_err(|error| {
+                    HarnessError::Io(format!("hook '{}' failed: {error}", spec.command))
+                })?;
+                (status, stdout, stderr)
+            }
             Err(_elapsed) => {
                 let reason = format!(
                     "hook '{}' timed out after {}s",
@@ -428,9 +464,9 @@ impl HookRunner {
             }
         };
 
-        let stdout = clip(&String::from_utf8_lossy(&output.stdout));
-        let stderr = clip(&String::from_utf8_lossy(&output.stderr));
-        let code = output.status.code().unwrap_or(-1);
+        let stdout = clip(&String::from_utf8_lossy(&out_bytes));
+        let stderr = clip(&String::from_utf8_lossy(&err_bytes));
+        let code = status.code().unwrap_or(-1);
 
         if code == HOOK_BLOCK_EXIT_CODE {
             let reason = first_non_empty(&[stderr.as_str(), stdout.as_str()])
@@ -623,6 +659,29 @@ fn first_non_empty<'a>(candidates: &[&'a str]) -> Option<&'a str> {
         .iter()
         .map(|text| text.trim())
         .find(|text| !text.is_empty())
+}
+
+/// Read a hook's pipe to EOF, keeping at most `cap` bytes. Past the cap the bytes are drained
+/// and discarded (not stored), so the hook never blocks on a full pipe and a runaway hook
+/// cannot grow memory without bound.
+async fn read_capped<R>(mut reader: R, cap: usize) -> Vec<u8>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match reader.read(&mut chunk).await {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                if buf.len() < cap {
+                    let take = (cap - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+    }
+    buf
 }
 
 fn clip(text: &str) -> String {

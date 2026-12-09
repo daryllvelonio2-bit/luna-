@@ -366,7 +366,7 @@ pub async fn run_background_voice_listener(
                     tts_cooldown_until = None;
                 }
 
-                let rms = harness_voice::AudioProcessor::calculate_rms_energy(&samples);
+                let rms = super::audio::calculate_rms_energy(&samples);
                 let base_threshold = (noise_floor * 2.6).clamp(130.0, 520.0);
                 let threshold = if playing {
                     (base_threshold * 3.5).max(1200.0)
@@ -428,7 +428,7 @@ pub async fn run_background_voice_listener(
                             let _ = voice_tx.send(VoiceEvent::Transcribing);
                             let trimmed_pcm = trim_trailing_silence(&speech_buffer, sample_rate, base_threshold * 0.4);
                             let resampled = downsample_to_16khz(trimmed_pcm, sample_rate);
-                            let wav_res = harness_voice::AudioProcessor::samples_to_wav(&resampled, 16_000);
+                            let wav_res = super::audio::samples_to_wav(&resampled, 16_000);
                             speech_buffer.clear();
                             if let Ok(wav_bytes) = wav_res {
                                 match super::stt::transcribe_audio_bytes(&wav_bytes, &config, &cred_manager).await {
@@ -506,7 +506,7 @@ pub fn trim_trailing_silence(samples: &[i16], sample_rate: u32, threshold: f32) 
     let mut end = samples.len();
     while end > win {
         let start = end - win;
-        let rms = harness_voice::AudioProcessor::calculate_rms_energy(&samples[start..end]);
+        let rms = super::audio::calculate_rms_energy(&samples[start..end]);
         if rms > threshold {
             break;
         }

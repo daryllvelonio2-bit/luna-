@@ -114,7 +114,10 @@ fn write_state(path: &Path, state: &WebServerState) -> Result<(), HarnessError> 
         std::fs::create_dir_all(parent).map_err(|e| HarnessError::Io(e.to_string()))?;
     }
     let body = serde_json::to_string_pretty(state).map_err(|e| HarnessError::Io(e.to_string()))?;
-    std::fs::write(path, body).map_err(|e| HarnessError::Io(e.to_string()))?;
+    // The state file carries the launch URL and its one-time token: owner-only, or any
+    // local user can exchange the token before the owner clicks the link.
+    harness_core::fsutil::write_private(path, body.as_bytes())
+        .map_err(|e| HarnessError::Io(e.to_string()))?;
     Ok(())
 }
 
@@ -143,6 +146,56 @@ fn is_pid_alive(pid: u32) -> bool {
             return false;
         };
         String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
+    }
+}
+
+/// Whether `pid` still belongs to a `luna web` daemon child.
+///
+/// A PID in a stale state file is just a number the OS may have reused for the owner's
+/// editor or build; signalling it blind would kill an unrelated process. The daemon
+/// child always carries `--daemon-child`, which is the identity we check (Linux
+/// `/proc/<pid>/cmdline`, `ps` on other Unix, the image name on Windows).
+fn pid_is_luna_web(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {
+            let args: Vec<String> = raw
+                .split(|byte| *byte == 0)
+                .filter(|arg| !arg.is_empty())
+                .map(|arg| String::from_utf8_lossy(arg).into_owned())
+                .collect();
+            if !args.is_empty() {
+                return args.iter().any(|arg| arg == "--daemon-child");
+            }
+        }
+    }
+    #[cfg(unix)]
+    {
+        if let Ok(output) = Command::new("ps")
+            .args(["-p", &pid.to_string(), "-o", "args="])
+            .output()
+        {
+            let text = String::from_utf8_lossy(&output.stdout);
+            return text.contains("--daemon-child");
+        }
+        false
+    }
+    #[cfg(windows)]
+    {
+        let Ok(output) = Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/NH"])
+            .output()
+        else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        text.split_whitespace()
+            .next()
+            .is_some_and(|image| image.eq_ignore_ascii_case("luna.exe"))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        false
     }
 }
 
@@ -202,7 +255,9 @@ fn spawn_detached_web(cmd: &WebCommand, config: &Config) -> Result<(), HarnessEr
     // explicit new static token was requested), surface its URL instead of failing bind.
     if cmd.token.is_none() {
         if let Some(existing) = read_state(&state_path) {
-            if is_pid_alive(existing.pid) && existing.host == cmd.host && existing.port == cmd.port
+            if pid_is_luna_web(existing.pid)
+                && existing.host == cmd.host
+                && existing.port == cmd.port
             {
                 println!(
                     "{} {} (already running, pid {})",
@@ -219,24 +274,37 @@ fn spawn_detached_web(cmd: &WebCommand, config: &Config) -> Result<(), HarnessEr
     if let Some(parent) = log_path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| HarnessError::Io(e.to_string()))?;
     }
-    let log_out = std::fs::OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&log_path)
-        .map_err(|e| {
-            HarnessError::Io(format!(
-                "failed to open web log '{}': {}",
-                log_path.display(),
-                e
-            ))
-        })?;
+    // Daemon mode redirects the child's stdout here, and the child prints the launch
+    // URL with its token: owner-only like the state file.
+    let mut log_options = std::fs::OpenOptions::new();
+    log_options.create(true).write(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        log_options.mode(0o600);
+    }
+    let log_out = log_options.open(&log_path).map_err(|e| {
+        HarnessError::Io(format!(
+            "failed to open web log '{}': {}",
+            log_path.display(),
+            e
+        ))
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&log_path, std::fs::Permissions::from_mode(0o600));
+    }
     let log_err = log_out
         .try_clone()
         .map_err(|e| HarnessError::Io(format!("failed to clone web log handle: {}", e)))?;
 
-    let ready_path =
-        std::env::temp_dir().join(format!("luna-web-ready-{}.json", std::process::id()));
+    // Unpredictable name in the shared temp dir: a predictable one (pid only) lets another
+    // local user pre-create or squat the file and feed the launcher a forged ready payload.
+    let ready_path = std::env::temp_dir().join(format!(
+        "luna-web-ready-{}.json",
+        uuid::Uuid::new_v4().simple()
+    ));
     let _ = std::fs::remove_file(&ready_path);
 
     let exe = std::env::current_exe().map_err(|e| HarnessError::Io(e.to_string()))?;
@@ -376,7 +444,7 @@ pub async fn handle_web_command(cmd: WebCommand, config: Config) -> Result<(), H
 
     if cmd.status {
         match read_state(&state_path) {
-            Some(st) if is_pid_alive(st.pid) => {
+            Some(st) if pid_is_luna_web(st.pid) => {
                 println!(
                     "luna web: running (pid {} · {} · log {})",
                     st.pid,
@@ -394,7 +462,8 @@ pub async fn handle_web_command(cmd: WebCommand, config: Config) -> Result<(), H
 
     if cmd.stop {
         match read_state(&state_path) {
-            Some(st) if stop_pid(st.pid) => {
+            // Identity first: a reused PID must never be signalled.
+            Some(st) if pid_is_luna_web(st.pid) && stop_pid(st.pid) => {
                 let _ = std::fs::remove_file(&state_path);
                 println!("luna web: stopped (pid {})", st.pid);
             }

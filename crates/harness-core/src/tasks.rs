@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -13,6 +13,9 @@ use tracing::info;
 use crate::error::HarnessError;
 
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// Finished job logs retained in the jobs dir; older ones are pruned on spawn.
+const MAX_RETAINED_JOB_LOGS: usize = 50;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSummary {
@@ -254,11 +257,47 @@ impl BackgroundTaskQueue {
         })
     }
 
+    /// Delete finished job logs beyond the newest [`MAX_RETAINED_JOB_LOGS`].
+    ///
+    /// Job output lands in `jobs_dir/<id>.log` and nothing ever removed it (checkpoints and
+    /// delegate records are pruned; job logs were not), so the directory grew without bound
+    /// for as long as the harness ran. Logs of jobs still in the map — running or not yet
+    /// reaped — are never candidates.
+    fn prune_finished_logs(&self) {
+        let running: HashSet<PathBuf> = self
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .map(|job| job.log_path.clone())
+            .collect();
+        let Ok(entries) = std::fs::read_dir(&self.jobs_dir) else {
+            return;
+        };
+        let mut logs: Vec<(PathBuf, std::time::SystemTime)> = entries
+            .flatten()
+            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "log"))
+            .filter(|entry| !running.contains(&entry.path()))
+            .filter_map(|entry| {
+                entry
+                    .metadata()
+                    .ok()
+                    .and_then(|meta| meta.modified().ok())
+                    .map(|modified| (entry.path(), modified))
+            })
+            .collect();
+        logs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
+        for (path, _) in logs.iter().skip(MAX_RETAINED_JOB_LOGS) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
     pub fn spawn(&self, command: &str, workdir: &Path) -> Result<String, HarnessError> {
         let num = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
         let id = format!("job_{:06x}", num);
         let log_path = self.jobs_dir.join(format!("{}.log", id));
 
+        self.prune_finished_logs();
         let log_file = self.open_log(&log_path)?;
 
         let (kill_tx, kill_rx) = oneshot::channel();
@@ -401,11 +440,17 @@ fn read_tail(path: &Path, count: usize) -> String {
     // event is pushed automatically, so this must stay proportional to the tail, not to a build
     // log that may be hundreds of megabytes.
     const CHUNK: u64 = 16 * 1024;
+    // Byte cap as well as a line cap: a log with fewer than `count` newlines in total (one
+    // 500 MB line from a minified blob) would otherwise be read in full to return `count`
+    // lines. Scanning stops after this many bytes from the end of the file.
+    const MAX_SCAN_BYTES: u64 = 1024 * 1024;
     let mut pos = len;
     let mut buf: Vec<u8> = Vec::new();
     let mut newlines = 0usize;
-    while pos > 0 && newlines <= count {
-        let read_size = CHUNK.min(pos);
+    let mut scanned: u64 = 0;
+    while pos > 0 && newlines <= count && scanned < MAX_SCAN_BYTES {
+        let read_size = CHUNK.min(pos).min(MAX_SCAN_BYTES - scanned);
+        scanned += read_size;
         pos -= read_size;
         if file.seek(SeekFrom::Start(pos)).is_err() {
             break;

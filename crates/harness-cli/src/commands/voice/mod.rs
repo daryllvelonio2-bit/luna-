@@ -17,6 +17,7 @@ use harness_providers::{CredentialManager, GenericProviderClient, ModelDiscovery
 
 use super::approval::{approval_settings, build_approver};
 
+pub mod audio;
 pub mod capture;
 pub mod catalog;
 pub mod live_tts;

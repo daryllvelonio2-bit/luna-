@@ -41,16 +41,27 @@ pub fn open_browser_detached(url: &str) -> Result<(), String> {
     open::that_detached(url).map_err(|e| e.to_string())
 }
 
+/// `[host]` for an IPv6 literal, `host` otherwise. `::1:3080` does not parse as a socket
+/// address and `http://::1:3080` is not a URL; both need the brackets.
+fn bracketed_host(host: &str) -> String {
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.to_string()
+    }
+}
+
 fn write_ready_file(path: Option<&PathBuf>, payload: &serde_json::Value) {
     if let Some(p) = path {
         if let Some(parent) = p.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        // The ready payload carries the launch URL and its one-time token: owner-only.
         let tmp = p.with_extension("tmp");
-        if std::fs::write(&tmp, payload.to_string()).is_ok() {
+        if harness_core::fsutil::write_private(&tmp, payload.to_string().as_bytes()).is_ok() {
             let _ = harness_core::fsutil::replace_file(&tmp, p);
         } else {
-            let _ = std::fs::write(p, payload.to_string());
+            let _ = harness_core::fsutil::write_private(p, payload.to_string().as_bytes());
         }
     }
 }
@@ -73,11 +84,16 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         return Err(HarnessError::ConfigurationError(msg));
     }
 
-    // TLS pair validation
-    if (options.tls_cert.is_some() && options.tls_key.is_none())
-        || (options.tls_cert.is_none() && options.tls_key.is_some())
-    {
-        let msg = "error: --tls-cert and --tls-key must be supplied together".to_string();
+    // TLS flags are refused, never silently ignored: this server speaks plain HTTP only, so
+    // accepting the flags and printing an https:// URL would send the launch token and
+    // session cookie over the LAN in clear text while claiming encryption. Terminate TLS at
+    // a reverse proxy and advertise it with --public-url (the same refusal the memory
+    // daemon's --tls-cert/--tls-key already make).
+    if options.tls_cert.is_some() || options.tls_key.is_some() {
+        let msg = "error: --tls-cert/--tls-key are not supported by this binary: the web \
+                   server speaks plain HTTP only; remove the flags and terminate TLS at a \
+                   reverse proxy (advertise it with --public-url https://...)"
+            .to_string();
         write_ready_file(
             ready_file.as_ref(),
             &serde_json::json!({ "ok": false, "error": msg }),
@@ -85,7 +101,7 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         return Err(HarnessError::ConfigurationError(msg));
     }
 
-    let bind_addr = format!("{}:{}", options.host, options.port);
+    let bind_addr = format!("{}:{}", bracketed_host(&options.host), options.port);
     let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -103,11 +119,21 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         .map_err(|e| HarnessError::Io(format!("failed to get listener address: {}", e)))?;
     let bound_port = local_addr.port();
 
+    // The session cookie gets `Secure` only when the advertised URL is HTTPS (a
+    // proxy-terminated --public-url); on a plain-HTTP bind, `Secure` would stop the
+    // browser sending it back at all.
+    let secure_cookies = options.public_url.as_deref().is_some_and(|url| {
+        url.trim_start()
+            .to_ascii_lowercase()
+            .starts_with("https://")
+    });
+
     let state = match WebState::new(
         config,
         options.host.clone(),
         options.trusted_hosts.clone(),
         options.static_token.clone(),
+        secure_cookies,
     )
     .await
     {
@@ -121,22 +147,19 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         }
     };
 
-    // Advertised root URL
-    let advertised_url = options.public_url.clone().unwrap_or_else(|| {
-        let proto = if options.tls_cert.is_some() {
-            "https"
-        } else {
-            "http"
-        };
-        format!("{}://{}:{}", proto, options.host, bound_port)
-    });
+    // Advertised root URL. Always http here: TLS flags are refused above, so an https
+    // advertised URL can only come from a --public-url in front of a TLS-terminating proxy.
+    let advertised_url = options
+        .public_url
+        .clone()
+        .unwrap_or_else(|| format!("http://{}:{}", bracketed_host(&options.host), bound_port));
     let advertised_url = advertised_url.trim_end_matches('/').to_string();
 
     // Set LUNA_WEB_URL environment variable for child tasks/processes
     std::env::set_var("LUNA_WEB_URL", &advertised_url);
 
     // Warning for plain HTTP on non-loopback
-    if !is_loopback_host(&options.host) && options.tls_cert.is_none() {
+    if !is_loopback_host(&options.host) && !secure_cookies {
         println!(
             "{} listening on {} over plain HTTP; restrict this port to a trusted proxy or network",
             "luna web:".yellow().bold(),
