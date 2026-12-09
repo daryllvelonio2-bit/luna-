@@ -1854,7 +1854,7 @@ mod tests {
 
     #[test]
     fn take_pending_sudo_pops_by_request_id() {
-        let (tx1, rx1) = oneshot::channel::<Option<String>>();
+        let (tx1, mut rx1) = oneshot::channel::<Option<String>>();
         let (tx2, _rx2) = oneshot::channel::<Option<String>>();
         let mut pending = HashMap::from([("req-1".to_string(), tx1), ("req-2".to_string(), tx2)]);
 
@@ -1871,7 +1871,7 @@ mod tests {
 
     #[test]
     fn take_pending_sudo_without_id_pops_first_and_cancel_sends_none() {
-        let (tx, rx) = oneshot::channel::<Option<String>>();
+        let (tx, mut rx) = oneshot::channel::<Option<String>>();
         let mut pending = HashMap::from([("req-1".to_string(), tx)]);
 
         let taken = take_pending_sudo(&mut pending, None).expect("sole pending resolves");
