@@ -49,6 +49,7 @@ pub struct ActiveSessionHandle {
     pub active_cancel: std::sync::Mutex<Option<CancellationToken>>,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>,
     pub pending_clarifies: Arc<Mutex<HashMap<String, oneshot::Sender<ClarifyResponse>>>>,
+    pub pending_sudos: Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>>,
     pub queued_messages: Arc<Mutex<VecDeque<String>>>,
     pub active_goal: Arc<Mutex<Option<ActiveGoalHandle>>>,
 }
@@ -384,6 +385,7 @@ impl WebState {
 
         let pending_approvals = Arc::new(Mutex::new(HashMap::new()));
         let pending_clarifies = Arc::new(Mutex::new(HashMap::new()));
+        let pending_sudos = Arc::new(Mutex::new(HashMap::new()));
 
         // Spawn background task for approval requests
         let mut approval_rx = std::mem::replace(
@@ -425,12 +427,35 @@ impl WebState {
             }
         });
 
+        // Spawn background task for sudo password requests. Without this drain the
+        // runtime's oneshot is never answered and a `sudo` command in a web session
+        // hangs until the turn is interrupted.
+        let mut sudo_rx = std::mem::replace(
+            &mut runtime.channels.sudo_rx,
+            tokio::sync::mpsc::unbounded_channel().1,
+        );
+        let sudo_map = pending_sudos.clone();
+        let evt_tx = self.event_tx.clone();
+        let s_id = session_id.to_string();
+        tokio::spawn(async move {
+            while let Some((command, reply_tx)) = sudo_rx.recv().await {
+                let req_id = uuid::Uuid::new_v4().to_string();
+                sudo_map.lock().await.insert(req_id.clone(), reply_tx);
+                let _ = evt_tx.send(AppEvent::SudoRequested {
+                    request_id: req_id,
+                    session_id: s_id.clone(),
+                    command,
+                });
+            }
+        });
+
         let handle = Arc::new(ActiveSessionHandle {
             runtime: Arc::new(Mutex::new(runtime)),
             turn_running: Arc::new(AtomicBool::new(false)),
             active_cancel: std::sync::Mutex::new(None),
             pending_approvals,
             pending_clarifies,
+            pending_sudos,
             queued_messages: Arc::new(Mutex::new(VecDeque::new())),
             active_goal: Arc::new(Mutex::new(None)),
         });

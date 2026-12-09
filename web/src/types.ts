@@ -339,6 +339,12 @@ export interface ClarifyItem {
   choices?: string[];
 }
 
+export interface SudoRequestPayload {
+  request_id: string;
+  session_id: string;
+  command: string;
+}
+
 export interface ClarifyRequestPayload {
   request_id?: string;
   question?: string;
@@ -610,7 +616,8 @@ export type AppEvent =
       request_id: string;
       session_id: string;
       request: ClarifyRequestPayload;
-    };
+    }
+  | { kind: 'sudo_requested'; request_id: string; session_id: string; command: string };
 
 export interface PluginBuilderSpec {
   name: string;

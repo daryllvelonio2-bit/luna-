@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use axum::Json;
 use axum::Router;
 use rust_embed::RustEmbed;
 use serde::{Deserialize, Serialize};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use harness_app::events::AppEvent;
@@ -115,6 +116,7 @@ pub fn create_router(state: Arc<WebState>) -> Router {
             post(resolve_approval),
         )
         .route("/api/sessions/{session_id}/clarify", post(resolve_clarify))
+        .route("/api/sessions/{session_id}/sudo", post(resolve_sudo))
         .route("/api/approval/question", post(ask_approval_question))
         .route("/api/providers", get(get_providers))
         .route(
@@ -1038,6 +1040,48 @@ async fn resolve_clarify(
 }
 
 #[derive(Deserialize)]
+struct SudoReq {
+    request_id: Option<String>,
+    /// `Some(password)` answers the prompt; `None` (or a missing field) cancels it,
+    /// which the sudo prompter surfaces as "no password" to the shell tool.
+    password: Option<String>,
+}
+
+/// Pop the pending sudo sender for `request_id`, or the first pending one when the
+/// caller did not name one (mirrors the approval/clarify resolvers).
+fn take_pending_sudo(
+    pending: &mut HashMap<String, oneshot::Sender<Option<String>>>,
+    request_id: Option<String>,
+) -> Option<oneshot::Sender<Option<String>>> {
+    match request_id {
+        Some(id) => pending.remove(&id),
+        None => pending
+            .keys()
+            .next()
+            .cloned()
+            .and_then(|k| pending.remove(&k)),
+    }
+}
+
+async fn resolve_sudo(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(payload): Json<SudoReq>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let map = state.sessions.lock().await;
+    let handle = map
+        .get(&session_id)
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "session not active".into()))?;
+
+    let mut pending = handle.pending_sudos.lock().await;
+    if let Some(tx) = take_pending_sudo(&mut pending, payload.request_id) {
+        let _ = tx.send(payload.password);
+    }
+
+    Ok(StatusCode::OK)
+}
+
+#[derive(Deserialize)]
 struct AskQuestionReq {
     tool_name: Option<String>,
     target: Option<String>,
@@ -1802,4 +1846,38 @@ async fn delete_schedule_task(
         .delete(&task_id)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(StatusCode::OK)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn take_pending_sudo_pops_by_request_id() {
+        let (tx1, rx1) = oneshot::channel::<Option<String>>();
+        let (tx2, _rx2) = oneshot::channel::<Option<String>>();
+        let mut pending = HashMap::from([("req-1".to_string(), tx1), ("req-2".to_string(), tx2)]);
+
+        let taken = take_pending_sudo(&mut pending, Some("req-1".to_string()))
+            .expect("named request resolves");
+        taken.send(Some("hunter2".to_string())).unwrap();
+        assert_eq!(rx1.try_recv(), Ok(Some("hunter2".to_string())));
+        assert_eq!(pending.len(), 1);
+
+        // Unknown id resolves nothing and leaves the rest untouched.
+        assert!(take_pending_sudo(&mut pending, Some("nope".to_string())).is_none());
+        assert_eq!(pending.len(), 1);
+    }
+
+    #[test]
+    fn take_pending_sudo_without_id_pops_first_and_cancel_sends_none() {
+        let (tx, rx) = oneshot::channel::<Option<String>>();
+        let mut pending = HashMap::from([("req-1".to_string(), tx)]);
+
+        let taken = take_pending_sudo(&mut pending, None).expect("sole pending resolves");
+        taken.send(None).unwrap();
+        assert_eq!(rx.try_recv(), Ok(None));
+        assert!(pending.is_empty());
+        assert!(take_pending_sudo(&mut pending, None).is_none());
+    }
 }

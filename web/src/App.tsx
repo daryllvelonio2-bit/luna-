@@ -18,6 +18,7 @@ import type {
   RotationStrategy,
   ScheduleTask,
   SkillSummary,
+  SudoRequestPayload,
   TodoItem,
   TranscriptMessageDto,
   WorkerProfile,
@@ -99,6 +100,9 @@ export const App: React.FC = () => {
 
   const [pendingApproval, setPendingApproval] = useState<ApprovalRequestPayload | null>(null);
   const [pendingClarify, setPendingClarify] = useState<ClarifyRequestPayload | null>(null);
+  const [pendingSudos, setPendingSudos] = useState<SudoRequestPayload[]>([]);
+  const [transcriptLoading, setTranscriptLoading] = useState(false);
+  const [wsConnected, setWsConnected] = useState(true);
 
   const [schedules, setSchedules] = useState<ScheduleTask[]>([]);
   const [plugins, setPlugins] = useState<PluginSummary[]>([]);
@@ -134,6 +138,9 @@ export const App: React.FC = () => {
   const liveToolSeqRef = useRef(0);
   const optimisticQueryRef = useRef<{ sid: string; query: string } | null>(null);
 
+  const pendingSudosRef = useRef<SudoRequestPayload[]>([]);
+  pendingSudosRef.current = pendingSudos;
+
   const pushNotice = useCallback((text: string, kind: 'info' | 'err' = 'info') => {
     const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
     setNotices((prev) => [...prev.slice(-3), { id, text, kind }]);
@@ -148,6 +155,18 @@ export const App: React.FC = () => {
     },
     [pushNotice]
   );
+
+  // A sudo prompt belongs to the turn that asked for it; when that turn ends
+  // (interrupted/failed) the backend oneshot receiver is gone, so answer the
+  // queued prompts with `null` to drop them instead of leaving senders stranded.
+  const clearPendingSudosForSession = useCallback((sid: string) => {
+    const mine = pendingSudosRef.current.filter((p) => p.session_id === sid);
+    if (mine.length === 0) return;
+    setPendingSudos((prev) => prev.filter((p) => p.session_id !== sid));
+    mine.forEach((p) => {
+      void api.resolveSudo(p.session_id, null, p.request_id).catch(() => {});
+    });
+  }, []);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -226,6 +245,7 @@ export const App: React.FC = () => {
 
   const loadTranscript = useCallback(
     async (sid: string) => {
+      setTranscriptLoading(true);
       try {
         const hist = await api.getTranscript(sid, 150);
         if (activeSessionIdRef.current === sid) {
@@ -234,6 +254,10 @@ export const App: React.FC = () => {
         refreshSessionState(sid);
       } catch (e) {
         console.error('Failed to load transcript', e);
+      } finally {
+        if (activeSessionIdRef.current === sid) {
+          setTranscriptLoading(false);
+        }
       }
     },
     [refreshSessionState]
@@ -281,6 +305,23 @@ export const App: React.FC = () => {
       }
     }).catch(() => {});
   }, [loadTranscript, showError]);
+
+  // Track socket health for the banner, and resync the visible session after a
+  // reconnect: events broadcast while the socket was down are simply missed.
+  useEffect(() => {
+    const unsubConnection = api.subscribeConnection(setWsConnected);
+    const unsubReconnect = api.subscribeReconnect(() => {
+      api.listSessions(150).then(setSessions).catch(() => {});
+      const sid = activeSessionIdRef.current;
+      if (sid) {
+        loadTranscript(sid);
+      }
+    });
+    return () => {
+      unsubConnection();
+      unsubReconnect();
+    };
+  }, [loadTranscript]);
 
   useEffect(() => {
     const unsub = api.subscribeEvents((event) => {
@@ -411,6 +452,24 @@ export const App: React.FC = () => {
           }
           break;
 
+        case 'sudo_requested':
+          // Queued regardless of the visible session: the prompt carries its origin
+          // session, and leaving the asking session stranded is how a sudo command
+          // used to hang. The modal answers the head of the queue.
+          setPendingSudos((prev) =>
+            prev.some((p) => p.request_id === event.request_id)
+              ? prev
+              : [
+                  ...prev,
+                  {
+                    request_id: event.request_id,
+                    session_id: event.session_id,
+                    command: event.command,
+                  },
+                ]
+          );
+          break;
+
         case 'model_changed':
           if (event.session_id === currSid) {
             setDefaultProvider(event.provider);
@@ -484,6 +543,7 @@ export const App: React.FC = () => {
           break;
 
         case 'interrupted':
+          clearPendingSudosForSession(event.session_id);
           if (event.session_id === currSid) {
             flushBufferedDeltas();
             setTurnRunning(false);
@@ -494,6 +554,7 @@ export const App: React.FC = () => {
           break;
 
         case 'turn_finished':
+          clearPendingSudosForSession(event.session_id);
           if (event.session_id === currSid) {
             flushBufferedDeltas();
             setTurnRunning(false);
@@ -511,6 +572,7 @@ export const App: React.FC = () => {
           break;
 
         case 'turn_failed':
+          clearPendingSudosForSession(event.session_id);
           if (event.session_id === currSid) {
             flushBufferedDeltas();
             setTurnRunning(false);
@@ -536,7 +598,14 @@ export const App: React.FC = () => {
         cancelAnimationFrame(rafIdRef.current);
       }
     };
-  }, [flushBufferedDeltas, loadTranscript, scheduleDeltaFlush, refreshSessionState, pushNotice]);
+  }, [
+    flushBufferedDeltas,
+    loadTranscript,
+    scheduleDeltaFlush,
+    refreshSessionState,
+    pushNotice,
+    clearPendingSudosForSession,
+  ]);
 
   const handleSelectSession = useCallback(
     (sid: string) => {
@@ -561,6 +630,8 @@ export const App: React.FC = () => {
       setActiveChatPluginId(null);
       setPendingApproval(null);
       setPendingClarify(null);
+      setMessages([]);
+      setTranscriptLoading(true);
       setTurnRunning(false);
       loadTranscript(sid);
       refreshProviders();
@@ -630,6 +701,7 @@ export const App: React.FC = () => {
           } else {
             setActiveSessionId(null);
             setMessages([]);
+            setTranscriptLoading(false);
           }
         }
       } catch (e) {
@@ -996,6 +1068,21 @@ export const App: React.FC = () => {
         return true;
       }
 
+      // Installed skills dispatch as a normal turn in the TUI (`/<skill-name> <task>`),
+      // so let those fall through to the model instead of calling them unknown.
+      if (skills.some((s) => s.name.toLowerCase() === workerKey)) {
+        return false;
+      }
+
+      // An unrecognized /command is almost always a typo (or a TUI-only command this
+      // surface does not have). Say so instead of sending it to the model as chat.
+      // Single-token command shapes only: paths and other slash-led text still go
+      // through as messages, matching the TUI's looks_like_path exemption.
+      if (/^\/[a-z][a-z0-9_-]*$/i.test(cmd)) {
+        showError(`Unrecognized command '${cmd}'. Type / to see available commands.`);
+        return true;
+      }
+
       return false;
     },
     [
@@ -1015,6 +1102,7 @@ export const App: React.FC = () => {
       handleSendMessage,
       pushNotice,
       showError,
+      skills,
     ]
   );
 
@@ -1060,6 +1148,20 @@ export const App: React.FC = () => {
       }
     },
     [pendingClarify, showError]
+  );
+
+  const handleResolveSudo = useCallback(
+    async (password: string | null) => {
+      const target = pendingSudosRef.current[0];
+      if (!target) return;
+      try {
+        await api.resolveSudo(target.session_id, password, target.request_id);
+        setPendingSudos((prev) => prev.filter((p) => p.request_id !== target.request_id));
+      } catch (e) {
+        showError(`Failed to submit sudo password: ${String(e)}`);
+      }
+    },
+    [showError]
   );
 
   const handleSelectModel = useCallback(
@@ -1467,6 +1569,12 @@ export const App: React.FC = () => {
       />
 
       <main className="main-content">
+        {!wsConnected && (
+          <div className="ws-status-banner" role="status">
+            Connection lost — reconnecting… The visible session resyncs automatically on
+            reconnect.
+          </div>
+        )}
         {currentTab === 'chat' && (
           <ChatView
             sessionId={activeSessionId}
@@ -1495,6 +1603,7 @@ export const App: React.FC = () => {
             notices={notices}
             onDismissNotice={(id) => setNotices((prev) => prev.filter((n) => n.id !== id))}
             messages={messages}
+            transcriptLoading={transcriptLoading}
             turnRunning={turnRunning}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -1529,6 +1638,8 @@ export const App: React.FC = () => {
             onResolveApproval={handleResolveApproval}
             pendingClarify={pendingClarify}
             onResolveClarify={handleResolveClarify}
+            pendingSudo={pendingSudos[0] ?? null}
+            onResolveSudo={handleResolveSudo}
             onAskApprovalQuestion={api.askApprovalQuestion.bind(api)}
             pinnedSkills={effectivePinnedSkills}
             onOpenSkillPin={() => setIsSkillPinOpen(true)}

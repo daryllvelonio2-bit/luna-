@@ -175,6 +175,37 @@ export const Composer: React.FC<ComposerProps> = React.memo(
     void accountLabel;
     void onOpenWorkspacePicker;
 
+    // Per-session drafts: switching conversations must not leak text or attached
+    // images typed for one session into another. The previous session's draft is
+    // parked and restored only when that session is selected again.
+    const draftsRef = useRef<Map<string, { input: string; images: string[] }>>(new Map());
+    const inputRef = useRef(input);
+    inputRef.current = input;
+    const imagesRef = useRef(images);
+    imagesRef.current = images;
+    const prevSessionIdRef = useRef(sessionId);
+
+    useEffect(() => {
+      const prevSessionId = prevSessionIdRef.current;
+      if (prevSessionId === sessionId) return;
+      if (prevSessionId) {
+        draftsRef.current.set(prevSessionId, {
+          input: inputRef.current,
+          images: imagesRef.current,
+        });
+      }
+      const draft = sessionId ? draftsRef.current.get(sessionId) : undefined;
+      setInput(draft?.input ?? '');
+      setImages(draft?.images ?? []);
+      setSlashDismissed(false);
+      setSlashIndex(0);
+      setThinkingOpen(false);
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+      setDictating(false);
+      prevSessionIdRef.current = sessionId;
+    }, [sessionId]);
+
     useEffect(() => {
       if (composerPrefill != null) {
         setInput(composerPrefill);

@@ -6,6 +6,7 @@ import type {
   GoalStatus,
   PluginSummary,
   SkillSummary,
+  SudoRequestPayload,
   TodoItem,
   ToolCallItem,
   TranscriptMessageDto,
@@ -71,6 +72,7 @@ interface ChatViewProps {
   notices: Array<{ id: string; text: string; kind: 'info' | 'err' }>;
   onDismissNotice: (id: string) => void;
   messages: TranscriptMessageDto[];
+  transcriptLoading?: boolean;
   turnRunning: boolean;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -97,6 +99,8 @@ interface ChatViewProps {
   ) => void;
   pendingClarify: ClarifyRequestPayload | null;
   onResolveClarify: (answers: Array<string | string[]>) => void;
+  pendingSudo: SudoRequestPayload | null;
+  onResolveSudo: (password: string | null) => void;
   onAskApprovalQuestion: (
     toolName: string | null,
     target: string | null,
@@ -571,6 +575,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   notices,
   onDismissNotice,
   messages,
+  transcriptLoading = false,
   turnRunning,
   sidebarOpen,
   onToggleSidebar,
@@ -592,6 +597,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onResolveApproval,
   pendingClarify,
   onResolveClarify,
+  pendingSudo,
+  onResolveSudo,
   onAskApprovalQuestion,
   pinnedSkills,
   onOpenSkillPin,
@@ -625,6 +632,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [clarifyQuestion, setClarifyQuestion] = useState('');
   const [clarifyQa, setClarifyQa] = useState<Array<{ q: string; a: string }>>([]);
   const [askingClarify, setAskingClarify] = useState(false);
+
+  // Sudo state
+  const [sudoPassword, setSudoPassword] = useState('');
 
   const messagesAreaRef = useRef<HTMLDivElement>(null);
   const prevTurnRunningRef = useRef(turnRunning);
@@ -672,6 +682,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
       setAskingClarify(false);
     }
   }, [pendingApproval, pendingClarify]);
+
+  useEffect(() => {
+    if (pendingSudo) {
+      setSudoPassword('');
+    }
+  }, [pendingSudo]);
 
   // Keep viewport anchored to bottom during live turns without laggy smooth-scroll fighting tokens
   useEffect(() => {
@@ -778,7 +794,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const modelLabel = model || provider || 'default';
   const workspaceFolder =
     workspaceRoot.split('/').filter(Boolean).pop() || workspaceRoot || 'Workspace';
-  const isLanding = !sessionId || turns.length === 0;
+  const isLanding = !sessionId || (turns.length === 0 && !transcriptLoading);
   const openTodosCount = todos.filter((t) => t.status !== 'done').length;
 
   return (
@@ -1122,6 +1138,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   </button>
                 </div>
               </div>
+            </div>
+          ) : transcriptLoading && turns.length === 0 ? (
+            <div className="chat-loading" role="status">
+              Loading conversation…
             </div>
           ) : turns.length === 0 ? (
             <div className="chat-landing-stage">
@@ -1629,6 +1649,68 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="modal-footer">
               <button type="button" className="btn btn-primary" onClick={handleClarifySubmit}>
                 Submit
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingSudo && (
+        <div className="modal-backdrop">
+          <div className="modal-card">
+            <div className="modal-header">
+              <div className="modal-title-row">
+                <ShieldAlert size={17} className="text-warning" />
+                <span>Sudo password required</span>
+              </div>
+              <span className="badge badge-mono">sudo</span>
+            </div>
+
+            <div className="modal-body">
+              <div className="form-group">
+                <span className="form-label">Command</span>
+                <div className="code-inline-block">{pendingSudo.command}</div>
+              </div>
+              <div className="form-group">
+                <span className="form-label">Password</span>
+                <input
+                  type="password"
+                  className="form-input"
+                  autoFocus
+                  autoComplete="current-password"
+                  placeholder="Sudo password"
+                  value={sudoPassword}
+                  onChange={(e) => setSudoPassword(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && sudoPassword) {
+                      onResolveSudo(sudoPassword);
+                      setSudoPassword('');
+                    } else if (e.key === 'Escape') {
+                      onResolveSudo(null);
+                    }
+                  }}
+                />
+                <span className="form-hint">
+                  Sent only to this Luna instance over your authenticated connection; not
+                  stored.
+                </span>
+              </div>
+            </div>
+
+            <div className="modal-footer modal-footer-between">
+              <button type="button" className="btn btn-secondary" onClick={() => onResolveSudo(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={!sudoPassword}
+                onClick={() => {
+                  onResolveSudo(sudoPassword);
+                  setSudoPassword('');
+                }}
+              >
+                Run with sudo
               </button>
             </div>
           </div>

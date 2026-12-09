@@ -34,14 +34,27 @@ import type {
 
 type EventListener = (event: AppEvent) => void;
 
+type ConnectionListener = (connected: boolean) => void;
+
 class ApiClient {
   private ws: WebSocket | null = null;
   private listeners: Set<EventListener> = new Set();
+  private connectionListeners: Set<ConnectionListener> = new Set();
+  private reconnectListeners: Set<() => void> = new Set();
   private reconnectTimer: number | null = null;
   private isConnecting = false;
+  private reconnectAttempt = 0;
+  private hasOpenedOnce = false;
+  private connected = false;
 
   constructor() {
     this.connectWs();
+  }
+
+  private setConnected(connected: boolean) {
+    if (this.connected === connected) return;
+    this.connected = connected;
+    this.connectionListeners.forEach((listener) => listener(connected));
   }
 
   private connectWs() {
@@ -58,9 +71,16 @@ class ApiClient {
 
       ws.onopen = () => {
         this.isConnecting = false;
+        this.reconnectAttempt = 0;
         if (this.reconnectTimer) {
           window.clearTimeout(this.reconnectTimer);
           this.reconnectTimer = null;
+        }
+        const isReconnect = this.hasOpenedOnce;
+        this.hasOpenedOnce = true;
+        this.setConnected(true);
+        if (isReconnect) {
+          this.reconnectListeners.forEach((listener) => listener());
         }
       };
 
@@ -82,6 +102,7 @@ class ApiClient {
       ws.onclose = () => {
         this.isConnecting = false;
         this.ws = null;
+        this.setConnected(false);
         this.scheduleReconnect();
       };
 
@@ -96,16 +117,37 @@ class ApiClient {
 
   private scheduleReconnect() {
     if (this.reconnectTimer) return;
+    // Exponential backoff (1s, 2s, 4s, … capped at 30s) with ±20% jitter so a
+    // restarting server is not hammered at a fixed rate.
+    const base = Math.min(30_000, 1000 * 2 ** this.reconnectAttempt);
+    this.reconnectAttempt += 1;
+    const delay = base * (0.8 + Math.random() * 0.4);
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
       this.connectWs();
-    }, 1500);
+    }, delay);
   }
 
   public subscribeEvents(cb: EventListener): () => void {
     this.listeners.add(cb);
     return () => {
       this.listeners.delete(cb);
+    };
+  }
+
+  public subscribeConnection(cb: ConnectionListener): () => void {
+    this.connectionListeners.add(cb);
+    cb(this.connected);
+    return () => {
+      this.connectionListeners.delete(cb);
+    };
+  }
+
+  /** Fires on every successful reconnect after the first connect, so callers can resync. */
+  public subscribeReconnect(cb: () => void): () => void {
+    this.reconnectListeners.add(cb);
+    return () => {
+      this.reconnectListeners.delete(cb);
     };
   }
 
@@ -374,6 +416,17 @@ class ApiClient {
     return this.request<void>(`/api/sessions/${encodeURIComponent(sessionId)}/clarify`, {
       method: 'POST',
       body: JSON.stringify({ request_id: requestId, answers }),
+    });
+  }
+
+  public async resolveSudo(
+    sessionId: string,
+    password: string | null,
+    requestId?: string
+  ): Promise<void> {
+    return this.request<void>(`/api/sessions/${encodeURIComponent(sessionId)}/sudo`, {
+      method: 'POST',
+      body: JSON.stringify({ request_id: requestId, password }),
     });
   }
 
