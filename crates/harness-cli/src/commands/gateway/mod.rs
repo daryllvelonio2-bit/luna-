@@ -111,7 +111,8 @@ pub async fn run_gateway(
                 &config.gateway.platform
             });
 
-    let mut adapters: Vec<Box<dyn PlatformAdapter>> = Vec::new();
+    let mut adapters: Vec<Arc<tokio::sync::Mutex<Box<dyn PlatformAdapter>>>> = Vec::new();
+    let mut adapter_names: Vec<&'static str> = Vec::new();
 
     // 1. Telegram
     let telegram_token = std::env::var("TELEGRAM_BOT_TOKEN")
@@ -137,7 +138,15 @@ pub async fn run_gateway(
             } else {
                 Vec::new()
             };
-            adapters.push(Box::new(TelegramAdapter::new(token, allowed)));
+            if allowed.is_empty() {
+                return Err(HarnessError::ConfigurationError(
+                    "Telegram gateway refused to start: no allowed users configured (set gateway.telegram_allowed_users or TELEGRAM_ALLOWED_USERS); an empty allowlist would let anyone drive the agent".to_string(),
+                ));
+            }
+            adapters.push(Arc::new(tokio::sync::Mutex::new(
+                Box::new(TelegramAdapter::new(token, allowed)) as Box<dyn PlatformAdapter>,
+            )));
+            adapter_names.push("telegram");
             info!("Telegram platform adapter enabled");
         }
     }
@@ -187,9 +196,16 @@ pub async fn run_gateway(
                 };
                 dir.join(format!("gateway-discord-{channel}.cursor"))
             });
-            adapters.push(Box::new(DiscordAdapter::new(
-                token, channel, allowed, cursor,
+            if allowed.is_empty() {
+                return Err(HarnessError::ConfigurationError(
+                    "Discord gateway refused to start: no allowed users configured (set gateway.discord_allowed_users or DISCORD_ALLOWED_USERS); an empty allowlist would let anyone drive the agent".to_string(),
+                ));
+            }
+            adapters.push(Arc::new(tokio::sync::Mutex::new(
+                Box::new(DiscordAdapter::new(token, channel, allowed, cursor))
+                    as Box<dyn PlatformAdapter>,
             )));
+            adapter_names.push("discord");
             info!("Discord platform adapter enabled");
         }
     }
@@ -259,8 +275,27 @@ pub async fn run_gateway(
                     }
                 )));
             };
-            let wa = WhatsAppAdapter::new(token, phone, wa_verify, secret, port).await?;
-            adapters.push(Box::new(wa));
+            let wa_allowed: Vec<String> = if !config.gateway.whatsapp_allowed_users.is_empty() {
+                config.gateway.whatsapp_allowed_users.clone()
+            } else if let Ok(val) = std::env::var("WHATSAPP_ALLOWED_USERS") {
+                val.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            if wa_allowed.is_empty() {
+                return Err(HarnessError::ConfigurationError(
+                    "WhatsApp gateway refused to start: no allowed senders configured (set gateway.whatsapp_allowed_users or WHATSAPP_ALLOWED_USERS); the webhook signature only proves Meta sent it, not who".to_string(),
+                ));
+            }
+            let wa =
+                WhatsAppAdapter::new(token, phone, wa_verify, secret, port, wa_allowed).await?;
+            adapters.push(Arc::new(tokio::sync::Mutex::new(
+                Box::new(wa) as Box<dyn PlatformAdapter>
+            )));
+            adapter_names.push("whatsapp");
             info!("WhatsApp Cloud platform adapter enabled on port {port} (signed with ${name})");
         }
     }
@@ -279,15 +314,7 @@ pub async fn run_gateway(
     }
 
     println!("{}", "🌙 Luna Messaging Gateway active".green().bold());
-    println!(
-        "Platforms: {}",
-        adapters
-            .iter()
-            .map(|a| a.name())
-            .collect::<Vec<_>>()
-            .join(", ")
-            .cyan()
-    );
+    println!("Platforms: {}", adapter_names.to_vec().join(", ").cyan());
     println!("Model:     {} / {}", provider_id.cyan(), model_id.cyan());
     println!("Listening for messages... Press Ctrl+C to stop.\n");
 
@@ -308,11 +335,16 @@ pub async fn run_gateway(
                 break;
             }
             _ = interval.tick() => {
-                for (index, adapter) in adapters.iter_mut().enumerate() {
+                for (index, adapter) in adapters.iter().enumerate() {
                     if tokio::time::Instant::now() < next_poll[index] {
                         continue;
                     }
-                    let messages = match adapter.poll_messages().await {
+                    // Poll under the lock, then release it: a long agent turn below runs in its
+                    // own task (finding: one turn must not block other platforms or Ctrl+C),
+                    // so the poll/select loop stays free to watch for shutdown.
+                    let messages = {
+                        let mut guard = adapter.lock().await;
+                        match guard.poll_messages().await {
                         Ok(msgs) => {
                             backoff[index] = std::time::Duration::ZERO;
                             msgs
@@ -322,41 +354,53 @@ pub async fn run_gateway(
                             next_poll[index] = tokio::time::Instant::now() + backoff[index];
                             warn!(
                                 "Adapter {} poll error ({}); retrying in {}s",
-                                adapter.name(),
+                                guard.name(),
                                 e,
                                 backoff[index].as_secs()
                             );
                             continue;
                         }
+                        }
                     };
 
                     for msg in messages {
+                        let adapter_c = adapter.clone();
+                        let adapter_name = adapter_names[index];
+                        let config_c = config.clone();
+                        let provider_c = provider.clone();
+                        let memory_c = memory.clone();
+                        let notes_c = notes.clone();
+                        let store_c = store.clone();
+                        let provider_id_c = provider_id.clone();
+                        let model_id_c = model_id.clone();
+                        let options_yes = options.yes;
+                        tokio::spawn(async move {
                         let session_id = format!("gateway-{}-{}", msg.platform, msg.chat_id.replace(':', "-"));
 
                         // Build agent for this turn
                         let registry = Arc::new(DefaultToolRegistry::new());
-                        if !config.memory.mode.is_background() {
-                            let _ = registry.register(Arc::new(SaveMemoryTool::new(memory.clone()))).await;
-                            let _ = registry.register(Arc::new(UpdateMemoryTool::new(memory.clone()))).await;
-                            let _ = registry.register(Arc::new(ForgetMemoryTool::new(memory.clone()))).await;
-                            let _ = registry.register(Arc::new(SaveNoteTool::new(notes.clone()))).await;
-                            let _ = registry.register(Arc::new(UpdateNoteTool::new(notes.clone()))).await;
-                            let _ = registry.register(Arc::new(DeleteNoteTool::new(notes.clone()))).await;
+                        if !config_c.memory.mode.is_background() {
+                            let _ = registry.register(Arc::new(SaveMemoryTool::new(memory_c.clone()))).await;
+                            let _ = registry.register(Arc::new(UpdateMemoryTool::new(memory_c.clone()))).await;
+                            let _ = registry.register(Arc::new(ForgetMemoryTool::new(memory_c.clone()))).await;
+                            let _ = registry.register(Arc::new(SaveNoteTool::new(notes_c.clone()))).await;
+                            let _ = registry.register(Arc::new(UpdateNoteTool::new(notes_c.clone()))).await;
+                            let _ = registry.register(Arc::new(DeleteNoteTool::new(notes_c.clone()))).await;
                         }
-                        let _ = registry.register(Arc::new(SearchNotesTool::new(notes.clone()))).await;
-                        let _ = registry.register(Arc::new(ListNotesTool::new(notes.clone()))).await;
-                        let _ = registry.register(Arc::new(ReadNoteTool::new(notes.clone()))).await;
-                        let _ = registry.register(Arc::new(MemorySearchTool::new(memory.clone()).with_notes(notes.clone()))).await;
+                        let _ = registry.register(Arc::new(SearchNotesTool::new(notes_c.clone()))).await;
+                        let _ = registry.register(Arc::new(ListNotesTool::new(notes_c.clone()))).await;
+                        let _ = registry.register(Arc::new(ReadNoteTool::new(notes_c.clone()))).await;
+                        let _ = registry.register(Arc::new(MemorySearchTool::new(memory_c.clone()).with_notes(notes_c.clone()))).await;
 
                         let reg_dyn: Arc<dyn ToolRegistry> = registry.clone();
                         let bg_queue = Arc::new(
-                            harness_core::tasks::BackgroundTaskQueue::new(config.paths.jobs_dir.clone())
-                                .with_network_policy(config.tools.network),
+                            harness_core::tasks::BackgroundTaskQueue::new(config_c.paths.jobs_dir.clone())
+                                .with_network_policy(config_c.tools.network),
                         );
-                        let todo_scope = harness_core::tools::TodoScope::new(config.paths.todos_dir.clone(), &session_id);
+                        let todo_scope = harness_core::tools::TodoScope::new(config_c.paths.todos_dir.clone(), &session_id);
                         let _ = harness_core::tools::register_core_tools_shared_queue(
                             &reg_dyn,
-                            &config,
+                            &config_c,
                             harness_core::tools::ReadCache::new(),
                             None,
                             None,
@@ -365,60 +409,66 @@ pub async fn run_gateway(
                         ).await;
 
                         let checkpoints = Arc::new(harness_core::CheckpointController::new(
-                            config.paths.checkpoints_dir.clone(),
-                            config.paths.workspace_root.clone(),
-                            &config.checkpoints,
+                            config_c.paths.checkpoints_dir.clone(),
+                            config_c.paths.workspace_root.clone(),
+                            &config_c.checkpoints,
                         ));
 
-                        let permissions = PermissionEngine::validate(config.tools.permissions.clone()).unwrap_or_default();
-                        let approver = headless_approver(&config, options.yes || config.gateway.allow_mutating_tools);
+                        let permissions = PermissionEngine::validate(config_c.tools.permissions.clone()).unwrap_or_default();
+                        let approver = headless_approver(&config_c, options_yes || config_c.gateway.allow_mutating_tools);
 
                         let mut agent_cfg = AgentConfig {
-                            require_hitl_for_mutation: config.agent.require_hitl_for_mutation,
+                            require_hitl_for_mutation: config_c.agent.require_hitl_for_mutation,
                             ..AgentConfig::default()
                         };
-                        agent_cfg.system_prompt_prefix = config.agent.system_prompt_prefix.clone();
-                        agent_cfg.profile_persona = config.agent.profile_persona.clone();
-                        agent_cfg.profile_behavior = config.agent.profile_behavior.clone();
-                        agent_cfg.workspace_root = Some(config.paths.workspace_root.clone());
-                        agent_cfg.memory_mode = config.memory.mode;
-                        agent_cfg.memory_enabled = config.memory_effective_enabled();
-                        agent_cfg.notes_enabled = config.notes_effective_enabled();
-                        agent_cfg.skills_enabled = config.skills_effective_enabled();
-                        agent_cfg.mcp_enabled = config.mcp_effective_enabled();
+                        agent_cfg.system_prompt_prefix = config_c.agent.system_prompt_prefix.clone();
+                        agent_cfg.profile_persona = config_c.agent.profile_persona.clone();
+                        agent_cfg.profile_behavior = config_c.agent.profile_behavior.clone();
+                        agent_cfg.workspace_root = Some(config_c.paths.workspace_root.clone());
+                        agent_cfg.memory_mode = config_c.memory.mode;
+                        agent_cfg.memory_enabled = config_c.memory_effective_enabled();
+                        agent_cfg.notes_enabled = config_c.notes_effective_enabled();
+                        agent_cfg.skills_enabled = config_c.skills_effective_enabled();
+                        agent_cfg.mcp_enabled = config_c.mcp_effective_enabled();
                         agent_cfg.context_window = Some(
                             crate::commands::context_window::context_window_for(
-                                &config,
-                                &provider_id,
-                                &model_id,
+                                &config_c,
+                                &provider_id_c,
+                                &model_id_c,
                             ) as usize,
                         );
 
-                        let hooks = Arc::new(harness_core::HookRunner::load(
-                            &config.paths.workspace_root,
-                            &config.hooks,
-                        )?);
+                        let hooks = match harness_core::HookRunner::load(
+                            &config_c.paths.workspace_root,
+                            &config_c.hooks,
+                        ) {
+                            Ok(h) => Arc::new(h),
+                            Err(e) => {
+                                error!("Gateway hook load error for session {session_id}: {e}");
+                                return;
+                            }
+                        };
 
                         let agent: ChatAgent = Agent::new(
-                            provider.clone(),
-                            memory.clone(),
-                            notes.clone(),
+                            provider_c.clone(),
+                            memory_c.clone(),
+                            notes_c.clone(),
                             registry,
                             agent_cfg,
                         )
                         .with_permissions(permissions)
                         .with_hooks(hooks)
                         .with_checkpoints(checkpoints)
-                        .with_approval(approver, approval_settings(&config))
+                        .with_approval(approver, approval_settings(&config_c))
                         .with_session(SessionBinding {
-                            store: store.clone(),
+                            store: store_c.clone(),
                             session_id: session_id.clone(),
-                            resume_max_messages: config.session.resume_max_messages,
+                            resume_max_messages: config_c.session.resume_max_messages,
                         });
 
                         println!(
                             "[{}] Inbound from {} (chat: {}): {}",
-                            adapter.name().cyan(),
+                            adapter_name.cyan(),
                             msg.sender_name.as_deref().unwrap_or(&msg.sender_id),
                             msg.chat_id,
                             msg.text
@@ -429,19 +479,20 @@ pub async fn run_gateway(
                             Ok(res) => {
                                 println!(
                                     "[{}] Reply to {}: {}",
-                                    adapter.name().cyan(),
+                                    adapter_name.cyan(),
                                     msg.chat_id,
                                     res.reply.lines().next().unwrap_or("")
                                 );
-                                if let Err(e) = adapter.send_message(&msg.chat_id, &res.reply).await {
+                                if let Err(e) = { let guard = adapter_c.lock().await; guard.send_message(&msg.chat_id, &res.reply).await } {
                                     error!("Failed to send reply to {}: {e}", msg.chat_id);
                                 }
                             }
                             Err(e) => {
                                 error!("Agent turn error for session {session_id}: {e}");
-                                let _ = adapter.send_message(&msg.chat_id, "I encountered an error processing your request.").await;
+                                let _ = { let guard = adapter_c.lock().await; guard.send_message(&msg.chat_id, "I encountered an error processing your request.").await };
                             }
                         }
+                        });
                     }
                 }
             }

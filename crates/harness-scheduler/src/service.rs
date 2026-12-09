@@ -140,12 +140,19 @@ impl SchedulerService {
                     return false;
                 }
                 Err(err) => {
+                    // Fail closed: creation validates the window, so an invalid one means a
+                    // hand-edited/corrupt row. Dispatching anyway would run a "weekdays 9-5"
+                    // job at 3am unattended; pause it visibly instead.
                     tracing::warn!(
                         task_id = %task.id,
-                        "invalid active_window '{}': {}",
+                        "invalid active_window '{}': {}; pausing task",
                         win,
                         err
                     );
+                    let _ = self
+                        .store
+                        .update(&task.id, None, None, None, None, Some(true));
+                    return false;
                 }
             }
         }
@@ -155,11 +162,17 @@ impl SchedulerService {
             let ws = self.workspace_root.lock().ok().and_then(|g| g.clone());
             let passed = run_trigger_command(cmd, ws.as_deref()).await;
             if !passed {
-                // Advance next_run_at cleanly without firing an LLM turn.
-                if let Ok(next) =
-                    compute_effective_next_run(&task.rule, task.active_window.as_deref(), now)
-                {
-                    let _ = self.store.set_next_run_at(&task.id, next);
+                // Advance next_run_at cleanly without firing an LLM turn. If the next run
+                // cannot be computed, back off a fixed minute instead of leaving the task due
+                // (which would re-run this shell trigger on every 5s tick forever).
+                match compute_effective_next_run(&task.rule, task.active_window.as_deref(), now) {
+                    Ok(next) => {
+                        let _ = self.store.set_next_run_at(&task.id, next);
+                    }
+                    Err(_) => {
+                        let retry = now + chrono::Duration::seconds(60);
+                        let _ = self.store.set_next_run_at(&task.id, Some(retry));
+                    }
                 }
                 return false;
             }

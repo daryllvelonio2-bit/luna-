@@ -451,8 +451,48 @@ pub fn write_file_value(path: &Path, value: &Value) -> Result<(), HarnessError> 
     }
     let text = serde_yaml::to_string(value)
         .map_err(|error| HarnessError::SerializationError(error.to_string()))?;
-    std::fs::write(path, text)
-        .map_err(|error| HarnessError::Io(format!("failed to write {}: {}", path.display(), error)))
+    // Atomic + owner-only: the config can hold bot tokens, so write a temp file in the same
+    // directory, sync, restrict to 0600 (unix), then rename over the old file. A crash mid-write
+    // leaves the previous valid config in place instead of torn YAML.
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "config.yaml".to_string());
+    let temp = path.with_file_name(format!(".{name}.tmp.{}.{nonce}", std::process::id()));
+    let write_result = (|| -> Result<(), HarnessError> {
+        use std::io::Write;
+        let mut file = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&temp)
+            .map_err(|e| HarnessError::Io(format!("failed to write {}: {}", temp.display(), e)))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
+        file.write_all(text.as_bytes())
+            .map_err(|e| HarnessError::Io(format!("failed to write {}: {}", temp.display(), e)))?;
+        file.sync_all()
+            .map_err(|e| HarnessError::Io(format!("failed to sync {}: {}", temp.display(), e)))?;
+        drop(file);
+        crate::fsutil::replace_file(&temp, path).map_err(|e| {
+            HarnessError::Io(format!(
+                "failed to replace {} with {}: {}",
+                path.display(),
+                temp.display(),
+                e
+            ))
+        })
+    })();
+    if write_result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    write_result
 }
 
 pub fn to_value<T: Serialize>(value: &T) -> Result<Value, HarnessError> {

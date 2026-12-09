@@ -1,6 +1,22 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::net::IpAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::RwLock;
+use std::time::{Duration, Instant};
+
+/// How long an exchanged web session stays valid.
+const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+
+fn constant_time_eq(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let mut diff = (a.len() ^ b.len()) as u8;
+    for i in 0..a.len().max(b.len()) {
+        let x = a.get(i).copied().unwrap_or(0);
+        let y = b.get(i).copied().unwrap_or(0);
+        diff |= x ^ y;
+    }
+    diff == 0
+}
 
 use axum::http::HeaderMap;
 use rand::RngCore;
@@ -9,8 +25,11 @@ use rand::RngCore;
 pub struct WebAuthState {
     /// Cryptographically random process launch token passed in the initial URL query.
     pub launch_token: String,
-    /// Active authorized session cookies issued after exchanging the launch token.
-    authorized_sessions: RwLock<HashSet<String>>,
+    /// Launch token is single-use: consumed on first successful exchange.
+    launch_consumed: AtomicBool,
+    /// Active authorized session cookies issued after exchanging the launch token,
+    /// with the instant each expires.
+    authorized_sessions: RwLock<HashMap<String, Instant>>,
     /// Bound listener host (e.g. "127.0.0.1").
     pub bound_host: String,
     /// Extra accepted authorities specified via `--trusted-host`.
@@ -31,7 +50,8 @@ impl WebAuthState {
 
         Self {
             launch_token,
-            authorized_sessions: RwLock::new(HashSet::new()),
+            launch_consumed: AtomicBool::new(false),
+            authorized_sessions: RwLock::new(HashMap::new()),
             bound_host,
             trusted_hosts,
         }
@@ -39,12 +59,16 @@ impl WebAuthState {
 
     /// Validate the launch token and issue a new authorized session token.
     pub fn exchange_launch_token(&self, token: &str) -> Option<String> {
-        if token.trim() == self.launch_token {
+        // Single-use: the printed/ready-file URL stops working after first exchange, so a
+        // token seen in scrollback or logs cannot mint sessions for the server's whole life.
+        if constant_time_eq(token.trim(), &self.launch_token)
+            && !self.launch_consumed.swap(true, Ordering::SeqCst)
+        {
             let mut bytes = [0u8; 16];
             rand::thread_rng().fill_bytes(&mut bytes);
             let session_token = format!("{:032x}", u128::from_be_bytes(bytes));
             if let Ok(mut set) = self.authorized_sessions.write() {
-                set.insert(session_token.clone());
+                set.insert(session_token.clone(), Instant::now() + SESSION_TTL);
             }
             Some(session_token)
         } else {
@@ -54,8 +78,10 @@ impl WebAuthState {
 
     /// Check if a session cookie token is valid.
     pub fn is_session_authorized(&self, token: &str) -> bool {
-        if let Ok(set) = self.authorized_sessions.read() {
-            set.contains(token)
+        if let Ok(mut set) = self.authorized_sessions.write() {
+            let now = Instant::now();
+            set.retain(|_, expiry| *expiry > now);
+            set.contains_key(token)
         } else {
             false
         }
@@ -134,6 +160,19 @@ pub fn is_loopback_host(host: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_token_is_single_use() {
+        let auth = WebAuthState::new("127.0.0.1".into(), Vec::new(), Some("launch-token".into()));
+        let session = auth
+            .exchange_launch_token("launch-token")
+            .expect("first exchange");
+        assert!(auth.is_session_authorized(&session));
+        assert!(
+            auth.exchange_launch_token("launch-token").is_none(),
+            "second exchange must fail"
+        );
+    }
 
     #[test]
     fn trust_fence_rejects_an_origin_it_cannot_parse() {

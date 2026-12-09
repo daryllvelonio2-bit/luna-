@@ -23,11 +23,13 @@ pub enum RotationStrategy {
     Never,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct CredentialEntry {
     pub id: String,
     pub label: String,
-    /// API key stored encrypted in the file. In production builds, encryption should use OS keyring.
+    /// API key. Stored in the OS keyring when available (then blank in the file with
+    /// `encrypted_in_keyring = Some(true)`); otherwise plaintext in the owner-only
+    /// (0600) credential file.
     pub api_key: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encrypted_in_keyring: Option<bool>,
@@ -35,6 +37,22 @@ pub struct CredentialEntry {
     pub usage_count: u64,
     pub last_used: Option<DateTime<Utc>>,
     pub is_temporarily_disabled: bool,
+}
+
+impl std::fmt::Debug for CredentialEntry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Redact the key: a stray `{:?}` log of a credential must not print the secret.
+        f.debug_struct("CredentialEntry")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("api_key", &"***")
+            .field("encrypted_in_keyring", &self.encrypted_in_keyring)
+            .field("is_priority", &self.is_priority)
+            .field("usage_count", &self.usage_count)
+            .field("last_used", &self.last_used)
+            .field("is_temporarily_disabled", &self.is_temporarily_disabled)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -68,7 +86,32 @@ impl Drop for StoreLock {
 }
 
 #[cfg(not(unix))]
-struct StoreLock;
+struct StoreLock {
+    path: PathBuf,
+}
+
+#[cfg(not(unix))]
+impl Drop for StoreLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+/// Keyring helpers: service per provider, user = credential id.
+fn keyring_entry(provider: &str, credential_id: &str) -> Option<keyring::Entry> {
+    keyring::Entry::new(&format!("luna-{provider}"), credential_id).ok()
+}
+
+fn keyring_set(provider: &str, credential_id: &str, key: &str) -> bool {
+    match keyring_entry(provider, credential_id) {
+        Some(entry) => entry.set_password(key).is_ok(),
+        None => false,
+    }
+}
+
+fn keyring_get(provider: &str, credential_id: &str) -> Option<String> {
+    keyring_entry(provider, credential_id).and_then(|e| e.get_password().ok())
+}
 
 pub struct CredentialManager {
     storage_path: PathBuf,
@@ -219,7 +262,49 @@ impl CredentialManager {
 
     #[cfg(not(unix))]
     fn acquire_store_lock(&self) -> Result<StoreLock, HarnessError> {
-        Ok(StoreLock)
+        // No windows-sys dependency: exclusive-create lock file (the same cooperative pattern
+        // harness-memory uses), with stale takeover so a crashed holder cannot wedge the store.
+        let lock_path = self.storage_path.with_extension("lock");
+        if let Some(parent) = lock_path.parent() {
+            fs::create_dir_all(parent).map_err(|error| {
+                HarnessError::Io(format!(
+                    "cannot create the credential store directory {}: {error}",
+                    parent.display()
+                ))
+            })?;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock_path)
+            {
+                Ok(_) => return Ok(StoreLock { path: lock_path }),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    if let Ok(meta) = fs::metadata(&lock_path) {
+                        if let Ok(mtime) = meta.modified() {
+                            if mtime.elapsed().map(|d| d.as_secs() > 30).unwrap_or(false) {
+                                let _ = fs::remove_file(&lock_path);
+                                continue;
+                            }
+                        }
+                    }
+                    if std::time::Instant::now() >= deadline {
+                        return Err(HarnessError::Io(
+                            "timed out acquiring credential store lock".into(),
+                        ));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                Err(e) => {
+                    return Err(HarnessError::Io(format!(
+                        "failed to open credential lock file {}: {e}",
+                        lock_path.display()
+                    )))
+                }
+            }
+        }
     }
 
     fn load_from_disk(path: &Path) -> Result<LunaAuthStorage, HarnessError> {
@@ -257,6 +342,18 @@ impl CredentialManager {
         // returns the stack unexamined.
         for p in state.providers.values_mut() {
             Self::dedupe_by_label(p);
+        }
+        // Hydrate keyring-backed secrets (blank in the file) into memory.
+        for (provider_id, p) in state.providers.iter_mut() {
+            for cred in &mut p.credentials {
+                if cred.encrypted_in_keyring == Some(true) && cred.api_key.is_empty() {
+                    if let Some(key) = keyring_get(provider_id, &cred.id) {
+                        cred.api_key = key;
+                    } else {
+                        warn!("credential {} for {provider_id} is keyring-backed but unavailable; key left blank", cred.label);
+                    }
+                }
+            }
         }
         Ok(state)
     }
@@ -369,7 +466,23 @@ impl CredentialManager {
         for p in disk.providers.values_mut() {
             Self::dedupe_by_label(p);
         }
-        let bytes = serde_json::to_string_pretty(&disk)
+        // Persist keyring-backed secrets as references only: blank them in the stored copy
+        // (the in-memory `disk` keeps the real key). Where no keyring is available, the
+        // owner-only file keeps the key as before.
+        let mut stored = disk.clone();
+        for (provider_id, p) in stored.providers.iter_mut() {
+            for cred in &mut p.credentials {
+                if !cred.api_key.is_empty() && keyring_set(provider_id, &cred.id, &cred.api_key) {
+                    cred.api_key = String::new();
+                    cred.encrypted_in_keyring = Some(true);
+                } else if cred.api_key.is_empty() {
+                    // Already keyring-backed (or genuinely empty): keep the stored flag.
+                } else {
+                    cred.encrypted_in_keyring = None;
+                }
+            }
+        }
+        let bytes = serde_json::to_string_pretty(&stored)
             .map_err(|e| HarnessError::SerializationError(e.to_string()))?;
         self.write_store(&bytes)?;
         Ok(disk)

@@ -2,7 +2,8 @@
 """Automated remote build + install for the rust-agent-harness `luna` binary.
 
 Triggers the `release-build.yml` workflow on GitHub Actions, waits for it to
-finish, downloads the `luna-binary` artifact, and installs it locally.
+finish, downloads the `luna-binary-linux`/`luna-binary-windows` artifact
+(by host platform), and installs it locally.
 
 Environment variables:
   GITHUB_TOKEN  - PAT with `workflow` + `contents` scope (required)
@@ -28,7 +29,9 @@ GITHUB_REPO = os.environ.get("GITHUB_REPO", "daryllvelonio2-bit/luna-")
 GITHUB_REF = os.environ.get("GITHUB_REF", "main")
 INSTALL_DIR = os.environ.get("INSTALL_DIR", os.path.expanduser("~/.local/bin"))
 WORKFLOW_ID = os.environ.get("WORKFLOW_ID", "release-build.yml")
-ARTIFACT_NAME = "luna-binary"
+ARTIFACT_NAME = (
+    "luna-binary-windows" if sys.platform.startswith("win") else "luna-binary-linux"
+)
 API_BASE = "https://api.github.com"
 POLL_INTERVAL = 15  # seconds
 TIMEOUT_SECS = 30 * 60  # 30 minutes
@@ -143,7 +146,7 @@ def wait_for_completion(run_id):
 
 
 def download_artifact(run_id):
-    """Download the luna-binary artifact zip; return raw bytes."""
+    """Download the platform artifact zip; return raw bytes."""
     artifacts = api_request(
         "GET", f"/repos/{GITHUB_REPO}/actions/runs/{run_id}/artifacts"
     )

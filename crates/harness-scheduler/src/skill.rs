@@ -45,7 +45,7 @@ Create and customize dedicated Luna profiles (`~/.luna/profiles/<name>/`) so dif
     - `daily:HH:MM` — daily at 24-hour UTC time.
     - `every:<seconds>` — fixed recurring interval, minimum `10` seconds (e.g. `every:3600`).
     - `once:<RFC3339>` — one-shot scheduled timestamp.
-    - `<min> <hour> <dom> <mon> <dow>` — 5-field UTC cron (e.g. `0 9 * * 1-5`).
+    - `<min> <hour> <dom> <mon> <dow>` — 5-field UTC cron (e.g. `0 9 * * 1-5`). When both day-of-month and day-of-week are restricted, either matching fires (standard cron OR rule).
     - `continuous` or `continuous:<cooldown_secs>` — never-stop worker mode (starts immediately; automatically resumes after `<cooldown_secs>` if a turn finishes).
   - `profile`: Optional Luna profile name (e.g. `"night-coder"`). Each run adopts that profile's persona, behavior/mindset, and model overrides.
   - `execution_mode`:

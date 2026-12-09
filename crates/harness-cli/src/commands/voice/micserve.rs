@@ -80,6 +80,13 @@ pub async fn run_mic_serve(addr: &str, cancel: CancellationToken) -> Result<(), 
     let bind_addr: SocketAddr = addr.parse().map_err(|e| {
         HarnessError::VoiceError(format!("Invalid mic-serve address '{addr}': {e}"))
     })?;
+    // Fail closed: this socket plays audio through the host's speakers with no auth, so it
+    // must stay on loopback. `--addr 0.0.0.0` would let anyone on the network do that.
+    if !bind_addr.ip().is_loopback() {
+        return Err(HarnessError::VoiceError(format!(
+            "refusing to serve microphone/speaker on non-loopback address {bind_addr}: unauthenticated audio must stay on this machine"
+        )));
+    }
 
     let listener = tokio::net::TcpListener::bind(bind_addr)
         .await
@@ -122,9 +129,24 @@ pub async fn run_mic_serve(addr: &str, cancel: CancellationToken) -> Result<(), 
 async fn handle_client_conn(
     mut stream: tokio::net::TcpStream,
     peer: SocketAddr,
-    _is_busy: Arc<AtomicBool>,
+    is_busy: Arc<AtomicBool>,
     cancel: CancellationToken,
 ) -> Result<(), std::io::Error> {
+    use std::sync::atomic::Ordering;
+    // One speaker at a time: reject extra connections while a client is streaming instead
+    // of spawning a second player process per connection.
+    if is_busy.swap(true, Ordering::SeqCst) {
+        use tokio::io::AsyncWriteExt;
+        let _ = stream.write_all(b"ERR busy\n").await;
+        return Ok(());
+    }
+    struct BusyGuard(Arc<AtomicBool>);
+    impl Drop for BusyGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    let _busy_guard = BusyGuard(is_busy);
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 
     let (reader, mut writer) = stream.split();

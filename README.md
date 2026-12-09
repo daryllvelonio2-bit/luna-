@@ -26,7 +26,7 @@ A production-grade, extensible **Autonomous AI Agent Harness** implemented in **
 4. **Ecosystem Extensibility**:
    - Model Context Protocol (MCP) client over stdio: servers are spawned from config and their
      tools are registered as `mcp__<server>__<tool>`.
-   - Sandboxed Wasm plugins with memory and execution constraints.
+   - JavaScript plugins running in an embedded QuickJS sandbox (no WebAssembly runtime).
    - Declarative Markdown prompt skills loader.
 
 5. **Adaptive Failure Detector & Safety Control**:
@@ -51,7 +51,7 @@ rust-agent-harness/
 │   ├── harness-core/            # Core primitives, traits, agent loop, 5-failure guardrail
 │   ├── harness-providers/       # LLM provider catalog, dynamic model discovery, Luna Auth & rotation
 │   ├── harness-mcp/             # Model Context Protocol (MCP) client implementation
-│   ├── harness-plugins/         # Sandboxed Wasm plugin runtime & skill loader
+│   ├── harness-plugins/         # QuickJS plugin runtime & skill loader
 │   ├── harness-memory/          # Model-driven persistent memory engine & memory tools
 │   ├── harness-notes/           # File-backed Markdown notes, 1-5 word pointer bridge
 │   ├── harness-voice/           # Hands-free "Luna" wake word, VAD, STT & streaming TTS
@@ -417,7 +417,7 @@ update:
   repo: daryllvelonio2-bit/luna-
   branch: main
   workflow: release-build.yml
-  artifact: luna-binary
+  artifact: luna-binary-linux  # luna-binary-windows on Windows
 ```
 
 ### 3. Interactive Chat REPL

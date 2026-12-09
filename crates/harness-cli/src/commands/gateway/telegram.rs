@@ -31,8 +31,10 @@ impl TelegramAdapter {
     }
 
     pub(crate) fn is_user_allowed(&self, user_id: i64, username: Option<&str>) -> bool {
+        // Fail closed: an empty allowlist allows nobody (the gateway also refuses to start
+        // Telegram without one), never everybody.
         if self.allowed_users.is_empty() {
-            return true;
+            return false;
         }
         let uid_str = user_id.to_string();
         for allowed in &self.allowed_users {

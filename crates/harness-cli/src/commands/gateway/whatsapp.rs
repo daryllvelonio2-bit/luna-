@@ -53,14 +53,16 @@ impl WhatsAppAdapter {
         verify_token: String,
         app_secret: String,
         port: u16,
+        allowed_users: Vec<String>,
     ) -> Result<Self, HarnessError> {
         let (tx, rx) = unbounded_channel();
 
         let vt = Arc::new(verify_token.clone());
         let secret = Arc::new(app_secret);
+        let allowed = Arc::new(allowed_users);
         let tx_clone = tx.clone();
         let handle = tokio::spawn(async move {
-            run_webhook_server(port, vt, secret, tx_clone).await;
+            run_webhook_server(port, vt, secret, tx_clone, allowed).await;
         });
 
         Ok(Self {
@@ -99,6 +101,7 @@ async fn run_webhook_server(
     verify_token: Arc<String>,
     app_secret: Arc<String>,
     tx: UnboundedSender<InboundMessage>,
+    allowed_users: Arc<Vec<String>>,
 ) {
     let addr = format!("0.0.0.0:{port}");
     let listener = match TcpListener::bind(&addr).await {
@@ -121,6 +124,7 @@ async fn run_webhook_server(
         let vt = verify_token.clone();
         let secret = app_secret.clone();
         let tx = tx.clone();
+        let allowed_users = allowed_users.clone();
 
         tokio::spawn(async move {
             let request = match read_request(&mut socket).await {
@@ -173,7 +177,7 @@ async fn run_webhook_server(
 
             match serde_json::from_slice::<Value>(&request.body) {
                 Ok(value) => {
-                    parse_and_enqueue_whatsapp_messages(&value, &tx);
+                    parse_and_enqueue_whatsapp_messages(&value, &tx, &allowed_users);
                     let _ = respond(&mut socket, 200, "OK", "").await;
                 }
                 Err(error) => {
@@ -321,7 +325,19 @@ pub(crate) fn extract_query_param(path: &str, key: &str) -> Option<String> {
     None
 }
 
-fn parse_and_enqueue_whatsapp_messages(payload: &Value, tx: &UnboundedSender<InboundMessage>) {
+fn whatsapp_sender_allowed(from: &str, allowed_users: &[String]) -> bool {
+    // Fail closed: empty allowlist allows nobody.
+    let from = from.trim().trim_start_matches('+');
+    allowed_users
+        .iter()
+        .any(|a| a.trim().trim_start_matches('+') == from)
+}
+
+fn parse_and_enqueue_whatsapp_messages(
+    payload: &Value,
+    tx: &UnboundedSender<InboundMessage>,
+    allowed_users: &[String],
+) {
     let Some(entries) = payload.get("entry").and_then(|e| e.as_array()) else {
         return;
     };
@@ -348,6 +364,11 @@ fn parse_and_enqueue_whatsapp_messages(payload: &Value, tx: &UnboundedSender<Inb
                     .unwrap_or("");
 
                 if text.trim().is_empty() || from.is_empty() {
+                    continue;
+                }
+                // Signature only proves Meta sent it; the sender must also be allowlisted.
+                if !whatsapp_sender_allowed(from, allowed_users) {
+                    warn!("WhatsApp: dropped message from non-allowlisted sender {from}");
                     continue;
                 }
 

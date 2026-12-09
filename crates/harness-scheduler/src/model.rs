@@ -128,15 +128,23 @@ pub fn compute_next_run(rule: &str, after: DateTime<Utc>) -> Result<Option<DateT
             .parse()
             .map_err(|e| format!("invalid continuous cooldown seconds '{cooldown_raw}': {e}"))?;
         let bounded = secs.clamp(1, 86_400);
-        return Ok(Some(after + Duration::seconds(bounded as i64)));
+        return after
+            .checked_add_signed(Duration::seconds(bounded as i64))
+            .map(Some)
+            .ok_or_else(|| "date overflow computing continuous next run".to_string());
     }
     if let Some(secs_raw) = trimmed.strip_prefix("every:") {
         let secs: u64 = secs_raw
             .trim()
             .parse()
             .map_err(|e| format!("invalid interval seconds '{secs_raw}': {e}"))?;
-        let bounded = secs.max(10);
-        return Ok(Some(after + Duration::seconds(bounded as i64)));
+        // Clamp like continuous: an unbounded u64 cast to i64 wraps negative and lands in the
+        // past, making the job due on every tick forever.
+        let bounded = secs.clamp(10, 86_400);
+        return after
+            .checked_add_signed(Duration::seconds(bounded as i64))
+            .map(Some)
+            .ok_or_else(|| "date overflow computing every next run".to_string());
     }
     if let Some(hm) = trimmed.strip_prefix("daily:") {
         let time = NaiveTime::parse_from_str(hm.trim(), "%H:%M")
@@ -434,6 +442,20 @@ pub fn next_active_window_start(spec: &str, after: DateTime<Utc>) -> Result<Date
     ))
 }
 
+/// Standard cron: when both day fields are restricted, a match in either fires (OR);
+/// otherwise both must match (an unrestricted field's set is full, so AND = the other).
+fn cron_day_matches(parts: &[&str], dom_set: &[u32], dow_set: &[u32], day: u32, dow: u32) -> bool {
+    let dom_restricted = parts[2].trim() != "*";
+    let dow_restricted = parts[4].trim() != "*";
+    let dom = dom_set.contains(&day);
+    let dow_m = dow_set.contains(&dow);
+    if dom_restricted && dow_restricted {
+        dom || dow_m
+    } else {
+        dom && dow_m
+    }
+}
+
 fn next_cron_match(parts: &[&str], after: DateTime<Utc>) -> Result<DateTime<Utc>, String> {
     let min_set = parse_cron_field(parts[0], 0, 59)?;
     let hour_set = parse_cron_field(parts[1], 0, 23)?;
@@ -455,9 +477,8 @@ fn next_cron_match(parts: &[&str], after: DateTime<Utc>) -> Result<DateTime<Utc>
         let dw = cursor.weekday().num_days_from_sunday();
         if min_set.contains(&m)
             && hour_set.contains(&h)
-            && dom_set.contains(&d)
+            && cron_day_matches(parts, &dom_set, &dow_set, d, dw)
             && mon_set.contains(&mo)
-            && dow_set.contains(&dw)
         {
             return Ok(cursor);
         }
@@ -487,9 +508,8 @@ fn next_local_cron_match(parts: &[&str], after: DateTime<Utc>) -> Result<DateTim
         let dw = local.weekday().num_days_from_sunday();
         if min_set.contains(&m)
             && hour_set.contains(&h)
-            && dom_set.contains(&d)
+            && cron_day_matches(parts, &dom_set, &dow_set, d, dw)
             && mon_set.contains(&mo)
-            && dow_set.contains(&dw)
         {
             return Ok(cursor);
         }
@@ -517,7 +537,13 @@ fn parse_cron_field(expr: &str, min: u32, max: u32) -> Result<Vec<u32>, String> 
         } else if let Some((a, b)) = range_part.split_once('-') {
             let sa: u32 = a.parse().map_err(|_| format!("invalid cron value '{a}'"))?;
             let sb: u32 = b.parse().map_err(|_| format!("invalid cron value '{b}'"))?;
-            (sa.max(min), sb.min(max))
+            if sa < min || sa > max || sb < min || sb > max {
+                return Err(format!("cron range {sa}-{sb} out of range {min}..={max}"));
+            }
+            if sa > sb {
+                return Err(format!("cron range {sa}-{sb} is reversed"));
+            }
+            (sa, sb)
         } else {
             let v: u32 = range_part
                 .parse()
@@ -597,5 +623,30 @@ mod tests {
         let next_open = next_active_window_start("Mon-Fri 09:00-17:00 UTC", sat_10).unwrap();
         assert_eq!(next_open.weekday(), Weekday::Mon);
         assert_eq!(next_open.hour(), 9);
+    }
+
+    #[test]
+    fn every_huge_value_clamps_instead_of_wrapping_into_past() {
+        let now = Utc.with_ymd_and_hms(2026, 11, 16, 10, 0, 0).unwrap();
+        let next = compute_next_run("every:18446744073709551615", now)
+            .unwrap()
+            .expect("clamped next run");
+        assert!(next > now, "wrapped interval would land in the past");
+        assert_eq!(next - now, chrono::Duration::seconds(86_400));
+    }
+
+    #[test]
+    fn cron_rejects_out_of_range_range_endpoints() {
+        let now = Utc::now();
+        assert!(compute_next_run("0 20-30 * * *", now).is_err());
+    }
+
+    #[test]
+    fn cron_day_fields_use_standard_or_rule() {
+        // Both day fields restricted: "1st OR Monday". From Wed 2026-01-07 the next
+        // match is Monday 2026-01-12, not the next month whose 1st is a Monday.
+        let after = Utc.with_ymd_and_hms(2026, 1, 7, 10, 0, 0).unwrap();
+        let next = compute_next_run("0 9 1 * 1", after).unwrap().expect("next");
+        assert_eq!(next, Utc.with_ymd_and_hms(2026, 1, 12, 9, 0, 0).unwrap());
     }
 }

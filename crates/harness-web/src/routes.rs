@@ -229,7 +229,7 @@ async fn static_handler(
     if let Some(token) = query.token {
         if let Some(session_token) = state.auth.exchange_launch_token(&token) {
             let cookie_val = format!(
-                "luna_session={}; HttpOnly; SameSite=Lax; Path=/",
+                "luna_session={}; HttpOnly; SameSite=Lax; Path=/; Max-Age=86400",
                 session_token
             );
             let mut redirect_headers = HeaderMap::new();

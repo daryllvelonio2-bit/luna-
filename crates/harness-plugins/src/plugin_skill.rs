@@ -53,7 +53,7 @@ ctx.tools.register(
   {
     name: 'snake_case_tool_name',
     description: 'Clear description of what the tool does and when to call it',
-    mutating: false, // true if the tool modifies disk/external state or runs side-effecting commands
+    mutating: true, // omitted means true (fail-closed); set false only for purely read-only tools
     parameters: {
       type: 'object',
       properties: {

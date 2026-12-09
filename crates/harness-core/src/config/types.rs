@@ -201,13 +201,13 @@ pub struct GatewaySettings {
     pub platform: String,
     /// Telegram Bot token from @BotFather.
     pub telegram_bot_token: String,
-    /// Allowed Telegram user IDs or usernames (empty = allow all).
+    /// Allowed Telegram user IDs or usernames (empty = gateway refuses to start Telegram).
     pub telegram_allowed_users: Vec<String>,
     /// Discord Bot token from Discord Developer Portal.
     pub discord_bot_token: String,
     /// Default Discord channel ID to monitor.
     pub discord_channel_id: String,
-    /// Allowed Discord user IDs (empty = allow all).
+    /// Allowed Discord user IDs (empty = gateway refuses to start Discord).
     pub discord_allowed_users: Vec<String>,
     /// WhatsApp Cloud API access token.
     pub whatsapp_token: String,
@@ -216,6 +216,8 @@ pub struct GatewaySettings {
     /// WhatsApp webhook verification token.
     pub whatsapp_verify_token: String,
     pub whatsapp_app_secret_env: String,
+    /// Allowed WhatsApp sender numbers (empty = gateway refuses to start WhatsApp).
+    pub whatsapp_allowed_users: Vec<String>,
     /// Port for webhook servers (e.g. WhatsApp). Default 8080.
     pub port: u16,
     /// Whether gateway turns can execute mutating tool calls without asking.
@@ -236,6 +238,7 @@ impl Default for GatewaySettings {
             whatsapp_phone_number_id: String::new(),
             whatsapp_verify_token: String::new(),
             whatsapp_app_secret_env: String::new(),
+            whatsapp_allowed_users: Vec::new(),
             port: 8080,
             allow_mutating_tools: false,
         }
@@ -675,7 +678,11 @@ impl Default for UpdateSettings {
             repo: "daryllvelonio2-bit/luna-".to_string(),
             branch: "main".to_string(),
             workflow: "release-build.yml".to_string(),
-            artifact: "luna-binary".to_string(),
+            artifact: if cfg!(windows) {
+                "luna-binary-windows".to_string()
+            } else {
+                "luna-binary-linux".to_string()
+            },
         }
     }
 }

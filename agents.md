@@ -28,7 +28,7 @@
 - **Reproduce before patching:** Identify the exact file and line, verify against current behavior, and write or run targeted tests.
 - **Behavior contracts over snapshots:** Tests must assert invariants and contracts, not brittle text snapshots.
 - **Verification gate (GitHub Actions):** Tests, lint, and builds run on GitHub Actions, not locally. `.github/workflows/ci.yml` runs on every push and PR: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo build --release --bin luna`. After pushing, confirm the resulting CI run succeeds. For an on-demand run use `python3 scripts/ci_run.py` (tests + build) with `GITHUB_TOKEN` set. Keep local cargo to fast develop-mode checks only (`cargo check -p <crate>`); do not run local multi-minute builds or full suites.
-- **Build and install (GitHub Actions):** Builds happen in CI. `python3 scripts/auto_build_install.py` triggers `release-build.yml`, downloads the `luna-binary` artifact, and installs it to `~/.local/bin/luna` so the environment runs the updated binary. Never `cargo install --path` locally.
+- **Build and install (GitHub Actions):** Builds happen in CI. `python3 scripts/auto_build_install.py` triggers `release-build.yml`, downloads the `luna-binary-linux` artifact (by platform), and installs it to `~/.local/bin/luna` so the environment runs the updated binary. Never `cargo install --path` locally.
 - **Keep only main & clean worktrees:** Delete all other worktrees and keep only `main`. Never leave implemented features stranded or unused in abandoned worktrees; any temporary worktrees must be merged and pruned immediately.
 - **Build artifacts never enter git.** `target/`, `web/dist/`, and `web/node_modules/` are outputs, not sources. `web/dist` is embedded by `rust-embed`, so CI builds the frontend (`npm run build` in `web/`) before `cargo build`; a clean clone is expected to lack it. `ci.yml` fails if anything under `web/dist` is tracked again, and untracking a directory already in history does not shrink clones — do not re-add it.
 - **Commit authorship:** Commits must be authored and committed as `Daryll <daryllvelonio2@gmail.com>`.
@@ -52,7 +52,7 @@ See `docs/AGENT_RULES.md` §2 for the cold-build and shared-`target/` caveats.
 
 ## 5. Remote Build Automation (off-device builds)
 
-- **Permanent policy:** every build and every install of `luna` happens on GitHub Actions and arrives here as the downloaded `luna-binary` artifact. This is not a fallback for when the disk is tight; it is the default path. Ask for it again by name — "build online via GitHub Actions and install" — and this section is the answer.
+- **Permanent policy:** every build and every install of `luna` happens on GitHub Actions and arrives here as the downloaded `luna-binary-linux`/`luna-binary-windows` artifact. This is not a fallback for when the disk is tight; it is the default path. Ask for it again by name — "build online via GitHub Actions and install" — and this section is the answer.
 - **Why:** `target/` can exceed 30 GB. On a full disk, building locally fills `/` and fails. Build on GitHub Actions instead — no local disk used.
 - **Workflow file:** `.github/workflows/release-build.yml` (`workflow_dispatch` trigger).
   - Runs on `ubuntu-latest`.
@@ -61,12 +61,12 @@ See `docs/AGENT_RULES.md` §2 for the cold-build and shared-`target/` caveats.
   - Installs ALSA system dependency (`sudo apt-get install -y libasound2-dev`, required by `harness-voice`/`cpal`/`alsa-sys`).
   - Builds the web frontend (`npm ci && npm run typecheck && npm run build` in `web/`), which is what `rust-embed` packs into the binary. `web/dist` is never committed.
   - Runs `cargo build --release --bin luna`.
-  - Uploads the binary as artifact `luna-binary` via `actions/upload-artifact@v4` (path: `target/release/luna`).
+  - Uploads the binary as artifact `luna-binary-linux` (Windows: `luna-binary-windows`) via `actions/upload-artifact@v4` (path: `target/release/luna`).
 - **Trigger + install script:** `scripts/auto_build_install.py`.
   1. Resolves the workflow ID from the GitHub Actions API (`GET /repos/{owner}/{repo}/actions/workflows`).
   2. Triggers `workflow_dispatch` via `POST /repos/{owner}/{repo}/actions/workflows/{workflow_id}/dispatches` with `ref: main`.
   3. Polls `GET /repos/{owner}/{repo}/actions/runs?per_page=1` until status is `completed`.
-  4. Lists artifacts for the run (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts`) and finds `luna-binary`.
+  4. Lists artifacts for the run (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/artifacts`) and finds the platform artifact (`luna-binary-linux` / `luna-binary-windows`).
   5. Downloads the ZIP (`GET /repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip`).
   6. Extracts and installs `luna` to `~/.local/bin/luna` (chmod +x).
 - **Run:** `GITHUB_TOKEN=$(gh auth token) GITHUB_REF=<branch> python3 scripts/auto_build_install.py`

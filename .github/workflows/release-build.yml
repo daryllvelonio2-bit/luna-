@@ -71,6 +71,9 @@ jobs:
           retention-days: 1
 
   publish-release:
+    # A plain dispatch only builds artifacts; publishing under a version tag is reserved for
+    # tag pushes / an explicit tag_name, so "build online" cannot silently replace a released binary.
+    if: github.event_name == 'push' || (github.event.inputs.tag_name != null && github.event.inputs.tag_name != '')
     needs: [build]
     runs-on: ubuntu-latest
     permissions:

@@ -67,8 +67,9 @@ impl DiscordAdapter {
     }
 
     pub(crate) fn is_user_allowed(&self, user_id: &str, username: Option<&str>) -> bool {
+        // Fail closed: an empty allowlist allows nobody (see Telegram adapter).
         if self.allowed_users.is_empty() {
-            return true;
+            return false;
         }
         for allowed in &self.allowed_users {
             let clean = allowed.trim().trim_start_matches('@');

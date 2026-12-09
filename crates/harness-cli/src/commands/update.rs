@@ -541,7 +541,7 @@ impl ProgressUi {
                     if stop.load(Ordering::Relaxed) {
                         break;
                     }
-                    let mut state = state.lock().unwrap();
+                    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
                     state.tick = state.tick.wrapping_add(1);
                     paint_centred(&render_progress_box(
                         &header,
@@ -561,7 +561,7 @@ impl ProgressUi {
     }
 
     fn set_stage(&self, stage: Stage) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.stage = stage;
         if stage == Stage::Downloading {
             state.downloaded = 0;
@@ -575,7 +575,7 @@ impl ProgressUi {
     }
 
     fn set_bytes(&self, downloaded: u64, total: Option<u64>) {
-        let mut state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.downloaded = downloaded;
         state.total = total;
     }
@@ -590,7 +590,7 @@ impl ProgressUi {
 }
 
 fn paint_progress(header: &ProgressHeader, state: &Mutex<ProgressState>) {
-    let state = state.lock().unwrap();
+    let state = state.lock().unwrap_or_else(|e| e.into_inner());
     paint_centred(&render_progress_box(
         header,
         &state,
@@ -1032,9 +1032,18 @@ async fn download_workflow_artifact(
         .get("artifacts")
         .and_then(|value| value.as_array())
         .and_then(|artifacts| {
+            // Legacy configs stored "luna-binary"; the workflow now uploads per-platform names.
+            let wanted = if config.update.artifact == "luna-binary" {
+                if cfg!(windows) {
+                    "luna-binary-windows"
+                } else {
+                    "luna-binary-linux"
+                }
+            } else {
+                config.update.artifact.as_str()
+            };
             artifacts.iter().find(|artifact| {
-                artifact.get("name").and_then(|name| name.as_str())
-                    == Some(config.update.artifact.as_str())
+                artifact.get("name").and_then(|name| name.as_str()) == Some(wanted)
             })
         })
         .and_then(|artifact| artifact.get("archive_download_url"))

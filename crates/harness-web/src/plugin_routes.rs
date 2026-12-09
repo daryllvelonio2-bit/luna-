@@ -710,4 +710,78 @@ export function apply(ctx: Context): void {
 
         srv.abort();
     }
+
+    /// One representative endpoint per merged router (routes, extra, knowledge,
+    /// plugin) plus the WebSocket must be 401 without a cookie and not-401 with one.
+    #[tokio::test]
+    async fn every_router_requires_the_session_cookie() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("luna");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        let mut cfg = Config::default();
+        cfg.paths.workspace_root = ws_dir;
+        cfg.paths.sessions_db = data_dir.join("sessions.db");
+        cfg.paths.credentials = data_dir.join("credentials.json");
+        cfg.paths.models_cache = data_dir.join("models_cache.json");
+        cfg.paths.skills_dir = data_dir.join("skills");
+        cfg.paths.todos_dir = data_dir.join("todos");
+        let state = WebState::new(cfg, "127.0.0.1".to_string(), Vec::new(), Some("tok".into()))
+            .await
+            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = crate::routes::create_router(state.clone());
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let base = format!("http://{addr}");
+        let probe = [
+            "/api/sessions",     // routes.rs
+            "/api/credentials",  // extra_routes.rs
+            "/api/settings",     // extra_routes.rs
+            "/api/memories?q=x", // knowledge_routes.rs
+            "/api/plugins",      // plugin_routes.rs
+            "/api/ws",           // websocket (routes.rs)
+        ];
+        let anon = reqwest::Client::new();
+        for path in probe {
+            let status = anon
+                .get(format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_eq!(
+                status,
+                reqwest::StatusCode::UNAUTHORIZED,
+                "anon {path} must be 401, got {status}"
+            );
+        }
+        let session_token = state.auth.exchange_launch_token("tok").unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::COOKIE,
+            format!("luna_session={session_token}").parse().unwrap(),
+        );
+        let authed = reqwest::Client::builder()
+            .default_headers(headers)
+            .build()
+            .unwrap();
+        for path in probe {
+            let status = authed
+                .get(format!("{base}{path}"))
+                .send()
+                .await
+                .unwrap()
+                .status();
+            assert_ne!(
+                status,
+                reqwest::StatusCode::UNAUTHORIZED,
+                "authed {path} must not be 401"
+            );
+        }
+        srv.abort();
+    }
 }

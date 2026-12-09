@@ -28,7 +28,6 @@ fn test_telegram_user_authorization() {
     let allowed = vec!["123456".to_string(), "janelle".to_string()];
     let adapter = TelegramAdapter::new("fake_token".to_string(), allowed);
 
-    // Empty list allows all, but here allowed has members
     assert!(adapter.is_user_allowed(123456, Some("other_user")));
     assert!(adapter.is_user_allowed(999999, Some("janelle")));
     assert!(adapter.is_user_allowed(999999, Some("@janelle")));
@@ -44,6 +43,16 @@ fn test_discord_user_authorization() {
     assert!(adapter.is_user_allowed("999999", Some("daryll")));
     assert!(adapter.is_user_allowed("999999", Some("@daryll")));
     assert!(!adapter.is_user_allowed("999999", Some("random_user")));
+    // Empty allowlist is fail-closed: nobody is allowed.
+    let nobody = DiscordAdapter::new(
+        "fake_token".to_string(),
+        "ch_1".to_string(),
+        Vec::new(),
+        None,
+    );
+    assert!(!nobody.is_user_allowed("112233", Some("daryll")));
+    let tg_nobody = TelegramAdapter::new("fake_token".to_string(), Vec::new());
+    assert!(!tg_nobody.is_user_allowed(999999, Some("janelle")));
 }
 
 /// The cursor is what makes a restart resume. Without it the adapter re-seeded from the newest

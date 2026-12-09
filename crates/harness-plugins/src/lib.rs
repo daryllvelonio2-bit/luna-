@@ -7,7 +7,6 @@ pub mod runtime;
 pub mod skills;
 pub mod storage;
 pub mod tools;
-pub mod wasm;
 
 pub use builder::{
     generate_plugin_files, slugify_plugin_id, BuilderPanelWidgetDef, BuilderParamDef,
@@ -31,4 +30,3 @@ pub use skills::{
 pub use tools::{
     register_plugin_tools, PluginCreateTool, PluginListTool, PluginReloadTool, PluginRemoveTool,
 };
-pub use wasm::{SandboxedPlugin, WasmPluginManifest};

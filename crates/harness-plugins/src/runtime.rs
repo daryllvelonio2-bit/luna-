@@ -33,6 +33,87 @@ const PLUGIN_STARTUP_TIMEOUT_MS: u64 = 15_000;
 
 const PLUGIN_CALL_TIMEOUT_MS: u64 = 5_000;
 
+/// Cap on native-call output a plugin can pull into the actor thread's memory.
+const PLUGIN_NATIVE_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
+
+/// Run a child process with the call deadline: poll, kill on expiry, cap captured output.
+/// The JS interrupt deadline cannot stop a blocking native call, so this is the bound that
+/// keeps one `sleep 9999` from wedging every plugin on the shared actor thread.
+fn run_process_bounded(
+    cmd: &str,
+    args: &[String],
+    cwd: &str,
+) -> Result<(i32, Vec<u8>, Vec<u8>), String> {
+    use std::io::Read;
+    use std::process::{Command, Stdio};
+    let mut command = Command::new(cmd);
+    command
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if !cwd.trim().is_empty() {
+        command.current_dir(cwd);
+    }
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let out_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        if let Some(pipe) = out_pipe.as_mut() {
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if buf.len() < PLUGIN_NATIVE_MAX_OUTPUT_BYTES {
+                    let take = (PLUGIN_NATIVE_MAX_OUTPUT_BYTES - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+        buf
+    });
+    let err_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        if let Some(pipe) = err_pipe.as_mut() {
+            while let Ok(n) = pipe.read(&mut chunk) {
+                if n == 0 {
+                    break;
+                }
+                if buf.len() < PLUGIN_NATIVE_MAX_OUTPUT_BYTES {
+                    let take = (PLUGIN_NATIVE_MAX_OUTPUT_BYTES - buf.len()).min(n);
+                    buf.extend_from_slice(&chunk[..take]);
+                }
+            }
+        }
+        buf
+    });
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(PLUGIN_CALL_TIMEOUT_MS);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Some(status),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                break child.wait().ok();
+            }
+            Err(_) => break None,
+        }
+    };
+    let _ = child.wait();
+    let stdout = out_thread.join().unwrap_or_default();
+    let stderr = err_thread.join().unwrap_or_default();
+    match status {
+        Some(s) => Ok((s.code().unwrap_or(-1), stdout, stderr)),
+        None => Err("process did not exit producing a status".to_string()),
+    }
+}
+
 fn now_millis() -> u64 {
     static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
     u64::try_from(
@@ -370,7 +451,7 @@ globalThis.__luna_create_ctx = function(pluginId) {
           name: String(def.name),
           description: String(def.description || ''),
           parameters: def.parameters || { type: 'object', properties: {} },
-          mutating: Boolean(def.mutating)
+          mutating: def.mutating === undefined ? true : Boolean(def.mutating) // fail closed: omitted mutating means the approval gate applies
         }));
       }
     },
@@ -1330,22 +1411,17 @@ fn install_host_bindings<'js>(
             ctx.clone(),
             |cmd: String, args_json: String, cwd: String| -> String {
                 let args: Vec<String> = serde_json::from_str(&args_json).unwrap_or_default();
-                let mut command = std::process::Command::new(&cmd);
-                command.args(&args);
-                if !cwd.trim().is_empty() {
-                    command.current_dir(cwd);
-                }
-                match command.output() {
-                    Ok(out) => serde_json::json!({
-                        "status": out.status.code().unwrap_or(-1),
-                        "stdout": String::from_utf8_lossy(&out.stdout).to_string(),
-                        "stderr": String::from_utf8_lossy(&out.stderr).to_string(),
+                match run_process_bounded(&cmd, &args, &cwd) {
+                    Ok((status, stdout, stderr)) => serde_json::json!({
+                        "status": status,
+                        "stdout": String::from_utf8_lossy(&stdout).to_string(),
+                        "stderr": String::from_utf8_lossy(&stderr).to_string(),
                     })
                     .to_string(),
                     Err(e) => serde_json::json!({
                         "status": -1,
                         "stdout": "",
-                        "stderr": e.to_string(),
+                        "stderr": e,
                     })
                     .to_string(),
                 }
@@ -1378,7 +1454,13 @@ fn install_host_bindings<'js>(
                         .unwrap_or_default();
 
                     let fut = async move {
-                        let client = reqwest::Client::new();
+                        let client = reqwest::Client::builder()
+                            .timeout(std::time::Duration::from_millis(PLUGIN_CALL_TIMEOUT_MS))
+                            .connect_timeout(std::time::Duration::from_millis(
+                                PLUGIN_CALL_TIMEOUT_MS,
+                            ))
+                            .build()
+                            .unwrap_or_default();
                         let method = reqwest::Method::from_bytes(method_str.as_bytes())
                             .unwrap_or(reqwest::Method::GET);
                         let mut req = client.request(method, &url);
@@ -1389,9 +1471,26 @@ fn install_host_bindings<'js>(
                             req = req.body(b);
                         }
                         match req.send().await {
-                            Ok(resp) => {
+                            Ok(mut resp) => {
                                 let status = resp.status().as_u16();
-                                let text = resp.text().await.unwrap_or_default();
+                                // Streamed and capped: never pull an unbounded body into memory.
+                                let mut bytes: Vec<u8> = Vec::new();
+                                while bytes.len() < PLUGIN_NATIVE_MAX_OUTPUT_BYTES {
+                                    match resp.chunk().await {
+                                        Ok(Some(chunk)) => {
+                                            let take = (PLUGIN_NATIVE_MAX_OUTPUT_BYTES
+                                                - bytes.len())
+                                            .min(chunk.len());
+                                            bytes.extend_from_slice(&chunk[..take]);
+                                            if take < chunk.len() {
+                                                break;
+                                            }
+                                        }
+                                        Ok(None) => break,
+                                        Err(_) => break,
+                                    }
+                                }
+                                let text = String::from_utf8_lossy(&bytes).to_string();
                                 serde_json::json!({
                                     "ok": (200..300).contains(&status),
                                     "status": status,
