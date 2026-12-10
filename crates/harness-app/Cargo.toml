@@ -14,7 +14,6 @@ harness-notes = { workspace = true }
 harness-note-graph = { workspace = true }
 harness-plugins = { workspace = true }
 harness-mcp = { workspace = true }
-harness-telemetry = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 async-trait = { workspace = true }

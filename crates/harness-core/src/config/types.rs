@@ -618,7 +618,10 @@ impl Default for ToolsSettings {
     }
 }
 
-/// Tracing/telemetry settings.
+/// Legacy tracing/telemetry settings, kept only so existing config files that still carry a
+/// `telemetry:` section keep parsing (`Config` denies unknown fields). Nothing reads these
+/// values anymore: no tracing subscriber is installed and no log file is written. Remove the
+/// section from your config at leisure; it has no effect either way.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct TelemetrySettings {

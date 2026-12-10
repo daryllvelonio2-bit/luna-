@@ -7,7 +7,6 @@ members = [
     "crates/harness-memory",
     "crates/harness-notes",
     "crates/harness-note-graph",
-    "crates/harness-telemetry",
     "crates/harness-onboarding",
     "crates/harness-desktop",
     "crates/harness-desktop-linux",
@@ -19,7 +18,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.30"
+version = "0.1.31"
 edition = "2021"
 authors = ["Luna Harness Team"]
 license = "MIT OR Apache-2.0"
@@ -33,8 +32,6 @@ serde_yaml = "0.9"
 async-trait = "0.1"
 thiserror = "1.0"
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-opentelemetry = "0.22"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream", "multipart"] }
 tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 eventsource-stream = "0.2"
@@ -74,7 +71,6 @@ harness-plugins = { path = "crates/harness-plugins" }
 harness-memory = { path = "crates/harness-memory" }
 harness-notes = { path = "crates/harness-notes" }
 harness-note-graph = { path = "crates/harness-note-graph" }
-harness-telemetry = { path = "crates/harness-telemetry" }
 harness-onboarding = { path = "crates/harness-onboarding" }
 harness-desktop = { path = "crates/harness-desktop" }
 harness-desktop-linux = { path = "crates/harness-desktop-linux" }

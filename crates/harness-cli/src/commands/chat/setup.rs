@@ -665,11 +665,13 @@ pub(super) async fn prepare(
     let usage = std::sync::Arc::new(crate::commands::usage::UsageRecorder::from_config(&config));
     let session =
         prepare_session(&mut config, &store, &discovery, selection, explicit_model).await?;
+    crate::startup_trace::mark("prepare_session_done");
 
     let ProviderSetup {
         provider,
         compaction,
     } = build_provider_setup(&config, &cred_manager, &discovery, &session)?;
+    crate::startup_trace::mark("prepare_provider_done");
 
     let (tooling, tool_setup) = build_tooling(
         &config,
@@ -680,6 +682,7 @@ pub(super) async fn prepare(
         &store,
     )
     .await?;
+    crate::startup_trace::mark("prepare_tooling_done");
 
     let is_attended = detect_attended_terminal();
     let job_rx = start_job_notifications(&tool_setup.bg_queue, is_attended);
@@ -713,6 +716,7 @@ pub(super) async fn prepare(
         display_settings.clone(),
     )?;
 
+    crate::startup_trace::mark("prepare_agent_done");
     tool_setup
         .delegate_tool
         .set_steer_handle(handles.steer_handle.clone());
@@ -836,7 +840,18 @@ async fn register_tools(
         harness_plugins::PluginManager::new(plugins_dir, Some(ws_plugins_dir))
             .with_workspace_root(config.paths.workspace_root.clone()),
     );
-    let _ = plugin_mgr.discover_and_load();
+    // Discovery compiles each plugin's TypeScript and spawns its QuickJS runtime,
+    // handshake-awaited per plugin — seconds of blocking work that the first frame does
+    // not need. Like MCP registration below, it now runs off the startup path: the
+    // management tools read the same shared manager and see loaded plugins as soon as
+    // the background load lands (a `plugin_list` asked for in the first instant may
+    // still show the not-yet-loaded state).
+    {
+        let mgr = plugin_mgr.clone();
+        tokio::task::spawn_blocking(move || {
+            let _ = mgr.discover_and_load();
+        });
+    }
     let reg_dyn: Arc<dyn ToolRegistry> = registry.clone();
     harness_plugins::register_plugin_tools(&reg_dyn, plugin_mgr).await?;
     harness_core::tools::register_profile_tools(&reg_dyn, config, true).await?;

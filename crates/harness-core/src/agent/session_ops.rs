@@ -8,7 +8,7 @@ use super::{Agent, ReplayNotice};
 use crate::error::HarnessError;
 use crate::hooks::{HookContext, HookEvent};
 use crate::saver::transcript_tail;
-use crate::session::{estimate_tokens, sendable_messages, StoredMessage};
+use crate::session::{estimate_tokens, sendable_messages, Estimate, StoredMessage};
 use crate::traits::*;
 use crate::types::Message;
 
@@ -393,7 +393,16 @@ where
     /// left the transcript.
     pub async fn estimate_session_tokens(&self) -> Result<u32, HarnessError> {
         let (history, _replay_notice) = self.load_history().await?;
-        Ok(estimate_tokens(&self.replay_messages(&history)).tokens)
+        Ok(self.estimate_tokens_for_history(&history).tokens)
+    }
+
+    /// [`Self::estimate_session_tokens`] over history the caller already replayed.
+    ///
+    /// Startup used to replay the transcript once for display and again through
+    /// `estimate_session_tokens` for the context gauge — two store reads and two parses of
+    /// the same rows before the first frame. Callers holding a replay pass it here instead.
+    pub fn estimate_tokens_for_history(&self, history: &[StoredMessage]) -> Estimate {
+        estimate_tokens(&self.replay_messages(history))
     }
 
     /// The session's recent transcript, plus the notice the console prints about the bound.

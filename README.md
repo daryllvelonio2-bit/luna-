@@ -54,7 +54,6 @@ rust-agent-harness/
 │   ├── harness-plugins/         # QuickJS plugin runtime & skill loader
 │   ├── harness-memory/          # Model-driven persistent memory engine & memory tools
 │   ├── harness-notes/           # File-backed Markdown notes, 1-5 word pointer bridge
-│   ├── harness-telemetry/       # Structured logging / tracing setup
 │   └── harness-cli/             # CLI frontend, `luna auth`, `luna voice`, REPL & supervisor
 ```
 

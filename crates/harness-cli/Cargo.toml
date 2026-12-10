@@ -26,7 +26,6 @@ harness-note-graph = { workspace = true }
 harness-plugins = { workspace = true }
 harness-mcp = { workspace = true }
 hound = "3.5"
-harness-telemetry = { workspace = true }
 harness-onboarding = { workspace = true }
 harness-desktop = { workspace = true }
 harness-scheduler = { workspace = true }

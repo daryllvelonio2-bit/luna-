@@ -5,9 +5,9 @@ use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use harness_core::config::{self, Config};
 use harness_core::HarnessError;
 use harness_providers::{CredentialManager, ModelDiscovery};
-use harness_telemetry::init_telemetry;
 
 mod commands;
+mod startup_trace;
 
 mod eval;
 #[cfg(test)]
@@ -42,9 +42,6 @@ const VERSION: &str = env!("LUNA_VERSION");
     about = "Autonomous AI Agent Harness in Rust"
 )]
 struct Cli {
-    #[arg(long, global = true, help = "Output telemetry logs in JSON format")]
-    json: bool,
-
     /// Provider id; without it, `model.provider` from the config file
     #[arg(short, long)]
     provider: Option<String>,
@@ -501,7 +498,7 @@ fn interactive_chat(cli: &Cli) -> bool {
 
 /// First-run onboarding.
 ///
-/// It runs before telemetry, credentials or a session are touched, so a user who has never
+/// It runs before credentials or a session are touched, so a user who has never
 /// configured Luna gets the briefing instead of an agent loop that fails on a missing provider. It
 /// only ever runs on an attended `luna`/`luna chat`: `exec`, pipes and CI stay headless, and
 /// `LUNA_FIRST_RUN=false` or `luna config set first_run false` skips it. It configures the built-in
@@ -530,37 +527,21 @@ async fn maybe_run_first_run_onboarding(
     Ok(false)
 }
 
-fn setup_telemetry(cli_json: bool, config: &Config, is_interactive_chat: bool) {
-    let log_file_path = if is_interactive_chat {
-        let luna_dir = config
-            .paths
-            .sessions_db
-            .parent()
-            .unwrap_or(std::path::Path::new("."));
-        Some(luna_dir.join("luna.log"))
-    } else {
-        None
-    };
-
-    init_telemetry(
-        cli_json || config.telemetry.json,
-        &config.telemetry.level,
-        log_file_path.as_deref(),
-    );
-}
-
-/// Build the credential manager and answer the launch-time update question.
+/// Build the credential manager for the launch.
 ///
-/// Returns `None` when an update was installed and the process should exit so the new build is
-/// used on the next launch.
-async fn prepare_credentials_and_updates(
+/// The launch-time build-update question deliberately does **not** happen here: it used to
+/// run synchronously before any UI existed, which put up to three sequential GitHub calls
+/// (each with a 2s timeout) on the critical path to the first frame. The TUI now runs the
+/// same check in the background at startup and surfaces a newer build as an in-UI notice
+/// with `/update` to install it (`luna update` remains the standalone path).
+async fn prepare_credentials(
     config: &mut Config,
     layers: &harness_core::config::Layers,
     is_interactive_chat: bool,
     ran_first_run_onboarding: bool,
-) -> Result<Option<Arc<CredentialManager>>, HarnessError> {
+) -> Result<Arc<CredentialManager>, HarnessError> {
     // The credential manager's own error (unreadable/corrupt store) must reach the user: the
-    // corrupt-store defect this merge fixes is exactly a `CredentialManager::new` that used to
+    // corrupt-store defect this fixes is exactly a `CredentialManager::new` that used to
     // silently fall back to an empty store. It now reads the config-resolved path.
     let cred_manager = CredentialManager::new(Some(config.paths.credentials.clone()))?;
 
@@ -569,32 +550,7 @@ async fn prepare_credentials_and_updates(
         *config = config::resolve(layers)?.into_config();
     }
 
-    // The build question comes before the chat UI exists, so the first frame on screen is the
-    // answer to something the launch itself asked. It is only asked on an attended chat, and the
-    // check itself is silent unless a newer build was actually found.
-    if is_interactive_chat {
-        if let Some(status) = commands::update::check_at_launch(config).await {
-            match commands::update::ask_and_install(&status, config).await {
-                commands::update::LaunchOutcome::Installed(path) => {
-                    println!(
-                        "{} Installed {} → {} at {}. Restart luna to use it.",
-                        "✔".green().bold(),
-                        status.current_label(),
-                        status.latest_label(),
-                        path.display()
-                    );
-                    return Ok(None);
-                }
-                // The modal already showed the reason. Launching the old build is the safe
-                // fallback, and running the same update question again now would only repeat it.
-                commands::update::LaunchOutcome::Failed(_) => {}
-                commands::update::LaunchOutcome::Remind => {}
-                commands::update::LaunchOutcome::Later => {}
-            }
-        }
-    }
-
-    Ok(Some(cred_manager))
+    Ok(cred_manager)
 }
 
 /// Create the model-discovery cache and fill in the provider/model defaults it implies.
@@ -642,6 +598,7 @@ fn session_selection(
 /// overflowed and died on launch under Windows. Running the runtime on a thread with the Linux
 /// headroom makes both platforms behave the same.
 fn main() -> Result<(), HarnessError> {
+    startup_trace::init();
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
@@ -663,31 +620,31 @@ async fn main_async() -> Result<(), HarnessError> {
         mut layers,
         profile_name,
     } = parse_cli_invocation()?;
+    startup_trace::mark("cli_parsed");
 
     // CLI flags are the highest-precedence layer.
     let explicit_model = apply_model_flags(&cli, &mut layers);
 
     let mut config = resolve_chat_config(&layers, &profile_name)?;
+    startup_trace::mark("config_resolved");
     let is_interactive_chat = interactive_chat(&cli);
 
     let ran_first_run_onboarding =
         maybe_run_first_run_onboarding(&mut config, &layers, &profile_name, is_interactive_chat)
             .await?;
+    startup_trace::mark("onboarding_checked");
 
-    setup_telemetry(cli.json, &config, is_interactive_chat);
-
-    let Some(cred_manager) = prepare_credentials_and_updates(
+    let cred_manager = prepare_credentials(
         &mut config,
         &layers,
         is_interactive_chat,
         ran_first_run_onboarding,
     )
-    .await?
-    else {
-        return Ok(());
-    };
+    .await?;
+    startup_trace::mark("credentials_loaded");
 
     let discovery = resolve_discovery_and_defaults(&mut config, &cred_manager).await;
+    startup_trace::mark("dispatch");
 
     dispatch_command(
         cli,

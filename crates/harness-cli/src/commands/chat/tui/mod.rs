@@ -124,7 +124,28 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
     let mut env = Env::new(runtime);
     theme::set_active_theme(env.config.display.theme);
+    crate::startup_trace::mark("tui_terminal_entered");
     let mut st = init_tui_state(&mut env).await?;
+
+    // Provider picker rows in the background (see the `provider_items` field): the modal
+    // opens from cached rows and `apply_picker_load` folds these in when they land.
+    {
+        let tx = st.picker_tx.clone();
+        let cred_manager = env.cred_manager.clone();
+        let config_providers = env.config.providers.clone();
+        let current_provider = env.current_provider.clone();
+        let usage_db = env.config.paths.usage_db.clone();
+        tokio::spawn(async move {
+            let items = actions::build_provider_items_with_usage(
+                cred_manager,
+                Some(&config_providers),
+                &current_provider,
+                Some(&usage_db),
+            )
+            .await;
+            let _ = tx.send(state::PickerLoad::Providers(items));
+        });
+    }
 
     // Warm model catalog in the background so `/model` and context window sizing stay crisp.
     {
@@ -156,6 +177,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let mut needs_redraw = true;
+    let mut first_frame = true;
     let mut snap = {
         let w = terminal.size().map(|s| s.width as usize).unwrap_or(100);
         env.ui.tui_snapshot(w)
@@ -222,6 +244,10 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 features,
             };
             terminal.draw(|frame| draw(frame, &mut st, &snap, &info))?;
+            if first_frame {
+                first_frame = false;
+                crate::startup_trace::mark("first_frame_drawn");
+            }
             trace_event(&format!("draw {:?}", t_draw.elapsed()));
             needs_redraw = false;
         }
@@ -747,6 +773,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
             env.config.session.resume_max_messages,
         )
         .await?;
+    crate::startup_trace::mark("tui_replay_done");
     let turns = parse_turns_from_history(&replayed.history);
     let turn_meta: Vec<TurnMeta> = turns
         .iter()
@@ -765,7 +792,9 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     );
     let (ctx_used, reasoning_effort, template_agent) = {
         let ag = env.agent.lock().await;
-        let used = ag.estimate_session_tokens().await.unwrap_or(0);
+        // Score the gauge from the replay above instead of replaying the store a second
+        // time through `estimate_session_tokens` — same measurement, one store read.
+        let used = ag.estimate_tokens_for_history(&replayed.history).tokens;
         let effort = ag.reasoning_effort();
         let tmpl = ag.fork_for_session(
             ag.provider().clone(),
@@ -896,13 +925,11 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         version: env!("CARGO_PKG_VERSION").to_string(),
         update_notice: None,
         last_rendered_rect: (120, 34),
-        provider_items: actions::build_provider_items_with_usage(
-            env.cred_manager.clone(),
-            Some(&env.config.providers),
-            env.current_provider.as_str(),
-            Some(&env.config.paths.usage_db),
-        )
-        .await,
+        // Filled in by a background task right after init (see `run`): the picker rows need
+        // a credential-file re-read and a usage-ledger aggregation, neither of which should
+        // sit between the terminal opening and its first frame. `apply_picker_load` folds
+        // the result into the picker (open or not) when it lands.
+        provider_items: Vec::new(),
         picker_loading: None,
         picker_tx: picker_tx.clone(),
         picker_rx,
@@ -984,7 +1011,9 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     if voice_active {
         actions::activate_voice(env, &mut st).await;
     }
+    crate::startup_trace::mark("tui_state_before_tabs");
     refresh_tabs(env, &mut st).await;
+    crate::startup_trace::mark("tui_state_ready");
     Ok(st)
 }
 

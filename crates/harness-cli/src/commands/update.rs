@@ -142,6 +142,7 @@ pub async fn check_at_launch(config: &Config) -> Option<UpdateStatus> {
         .as_ref()
         .filter(|entry| cache_entry_is_fresh(entry, now, ttl, BUILD_SHA));
 
+    let was_fresh = fresh.is_some();
     let (latest, latest_commit_ts, latest_version, run_id, skipped) = match fresh {
         Some(entry) => (
             entry.latest.clone(),
@@ -182,15 +183,27 @@ pub async fn check_at_launch(config: &Config) -> Option<UpdateStatus> {
     if !cached_build_is_newer_than_running(BUILD_SHA, &latest) {
         return None;
     }
-    if !is_candidate_newer(
-        &config.update,
-        BUILD_SHA,
-        build_commit_ts(),
-        &latest,
-        latest_commit_ts,
-    )
-    .await
-    {
+    // A fresh cache entry already survived the compare call when it was written, so deciding
+    // from it must not cost another network round trip — that call on every launch is what
+    // made opening Luna wait on GitHub. With both commit clocks known the comparison is
+    // local; without them, `latest` came from the newest successful run and differing from
+    // the running build is the only signal left, so it counts as newer.
+    let candidate_newer = if was_fresh {
+        match (build_commit_ts(), latest_commit_ts) {
+            (Some(current), Some(candidate)) => candidate > current,
+            _ => true,
+        }
+    } else {
+        is_candidate_newer(
+            &config.update,
+            BUILD_SHA,
+            build_commit_ts(),
+            &latest,
+            latest_commit_ts,
+        )
+        .await
+    };
+    if !candidate_newer {
         return None;
     }
 
@@ -1460,14 +1473,36 @@ pub(crate) fn select_latest_successful_run(body: &serde_json::Value) -> Option<L
     })
 }
 
+/// True when `value` could be a commit id (hex, at least a short SHA). Release metadata
+/// sometimes names a branch (`target_commitish: "main"`) instead of a commit; accepting that
+/// as a "latest build" is what poisoned the launch cache — it never equals the running SHA,
+/// so the compare call fired on every launch.
+fn looks_like_sha(value: &str) -> bool {
+    value.len() >= 7 && value.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 /// The newest successful run of the release workflow or latest GitHub release.
+///
+/// Both sources are asked concurrently under one `CHECK_TIMEOUT` budget: sequentially they
+/// cost up to 2s *each* on a slow or unreachable network, which is exactly the stall a
+/// launch check must not become.
 async fn fetch_latest(settings: &config::UpdateSettings) -> Option<LatestBuild> {
     let client = reqwest::Client::builder()
         .timeout(CHECK_TIMEOUT)
         .build()
         .ok()?;
+    let (release, runs) = tokio::join!(
+        fetch_latest_release(&client, settings),
+        fetch_latest_runs(&client, settings),
+    );
+    release.or(runs)
+}
 
-    // 1. Try public GitHub Releases API first
+/// Latest GitHub release, when it names an actual commit.
+async fn fetch_latest_release(
+    client: &reqwest::Client,
+    settings: &config::UpdateSettings,
+) -> Option<LatestBuild> {
     let rel_url = format!(
         "https://api.github.com/repos/{}/releases/latest",
         settings.repo
@@ -1479,29 +1514,35 @@ async fn fetch_latest(settings: &config::UpdateSettings) -> Option<LatestBuild> 
     if let Ok(tok) = github_token() {
         rel_req = rel_req.bearer_auth(tok);
     }
-    if let Ok(Ok(resp)) = tokio::time::timeout(CHECK_TIMEOUT, rel_req.send()).await {
-        if resp.status().is_success() {
-            if let Ok(body) = resp.json::<serde_json::Value>().await {
-                if let Some(tag) = body.get("tag_name").and_then(|v| v.as_str()) {
-                    let commit_ts =
-                        parse_rfc3339_secs(body.get("published_at").and_then(|v| v.as_str()));
-                    let sha = body
-                        .get("target_commitish")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(tag)
-                        .to_string();
-                    let run_id = body.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-                    return Some(LatestBuild {
-                        sha,
-                        run_id,
-                        commit_ts,
-                    });
-                }
-            }
-        }
+    let resp = tokio::time::timeout(CHECK_TIMEOUT, rel_req.send())
+        .await
+        .ok()?
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
     }
+    let body: serde_json::Value = resp.json().await.ok()?;
+    let tag = body.get("tag_name")?.as_str()?;
+    let sha = body
+        .get("target_commitish")
+        .and_then(|v| v.as_str())
+        .unwrap_or(tag)
+        .to_string();
+    if !looks_like_sha(&sha) {
+        return None;
+    }
+    Some(LatestBuild {
+        sha,
+        commit_ts: parse_rfc3339_secs(body.get("published_at").and_then(|v| v.as_str())),
+        run_id: body.get("id").and_then(|v| v.as_u64()).unwrap_or(0),
+    })
+}
 
-    // 2. Fall back to workflow runs
+/// Newest successful run of the release workflow.
+async fn fetch_latest_runs(
+    client: &reqwest::Client,
+    settings: &config::UpdateSettings,
+) -> Option<LatestBuild> {
     let url = format!(
         "https://api.github.com/repos/{}/actions/workflows/{}/runs",
         settings.repo, settings.workflow
@@ -1723,6 +1764,17 @@ mod tests {
             latest_installed
         ));
         assert!(!cached_build_is_newer_than_running("", latest_installed));
+    }
+
+    #[test]
+    fn branch_names_are_not_commit_ids() {
+        // The cache-poisoning shape: a release targeted at a branch reports the branch name
+        // as `target_commitish`, which must never be accepted as the latest build's SHA.
+        assert!(!looks_like_sha("main"));
+        assert!(!looks_like_sha("v0.1.30"));
+        assert!(!looks_like_sha(""));
+        assert!(looks_like_sha("66716603"));
+        assert!(looks_like_sha("667166030159b3c3394fdcf8b7e7faa8585340d0"));
     }
 
     #[test]
