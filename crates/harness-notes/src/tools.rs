@@ -83,6 +83,16 @@ impl Tool for SaveNoteTool {
             .unwrap_or_default();
 
         let note = self.engine.save_note(title, content, &tags).await?;
+        // Keep the project's graph in step, as the background saver does. Best
+        // effort: the note is already stored, so a graph failure only warns.
+        let project = crate::projects::project_from_tags(&tags)
+            .unwrap_or_else(|| crate::projects::DEFAULT_PROJECT.to_string());
+        if let Err(error) = self.engine.refresh_graph(&project).await {
+            tracing::warn!(
+                "saved note '{}' but could not refresh project '{project}' graph: {error}",
+                note.id
+            );
+        }
         let output = serde_json::to_string_pretty(&note).unwrap_or_default();
         Ok(ToolResult::success(call_id, output))
     }

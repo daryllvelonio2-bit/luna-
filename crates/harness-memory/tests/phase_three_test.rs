@@ -639,3 +639,65 @@ async fn test_phase3_exit_criterion_traverse_and_cross_links() {
     assert!(root.join("search_index").join("graph.json").is_file());
     assert!(root.join("search_index").join("kg.jsonl").is_file());
 }
+
+#[test]
+fn reindex_derives_kg_links_and_graph_from_saver_records() {
+    // Saver-shaped records: `Record::from_memory` leaves `entities` empty, which is
+    // every real record. Derivation must still produce KG triples, links, and a
+    // traversable subject graph from subject/predicate/object alone.
+    let root = temp_root("derive");
+    let engine = MarkdownMemoryEngine::from_root(root.clone()).unwrap();
+
+    let mut rec = Record::from_memory(&MemoryRecord {
+        id: "rootbound_stack".to_string(),
+        subject: "project.rootbound".to_string(),
+        predicate: "stack".to_string(),
+        object: "bevy".to_string(),
+        name: None,
+        path: None,
+        raw_content: "Rust + Bevy".to_string(),
+        category: MemoryCategory::Fact,
+        confidence: 1.0,
+        created_at: Utc::now(),
+        updated_at: Utc::now(),
+        is_active: true,
+        superseded_by: None,
+    });
+    rec.domain = "project-rootbound".to_string();
+    rec.topic = "stack".to_string();
+    assert!(rec.entities.is_empty());
+    engine.write_record(rec).unwrap();
+
+    engine.store().reindex().unwrap();
+
+    let stats = engine.store().kg_stats().unwrap();
+    assert!(
+        stats.triples >= 1,
+        "reindex must derive KG triples: {stats:?}"
+    );
+
+    let queried = engine
+        .store()
+        .kg_query("project.rootbound", None, Some("outgoing"))
+        .unwrap();
+    assert!(
+        queried
+            .facts
+            .iter()
+            .any(|t| t.predicate == "stack" && t.object == "bevy"),
+        "derived triple must be queryable: {:?}",
+        queried.facts
+    );
+
+    let links = engine
+        .store()
+        .list_links(Some("project-rootbound"))
+        .unwrap();
+    assert!(!links.is_empty(), "reindex must derive domain links");
+
+    let steps = engine.traverse("project.rootbound", 1).unwrap();
+    assert!(
+        steps.iter().any(|s| s.node == "project-rootbound/stack"),
+        "subject must be traversable to its topic node: {steps:?}"
+    );
+}

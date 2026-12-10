@@ -10,10 +10,12 @@ use std::path::PathBuf;
 use harness_core::HarnessError;
 use serde::{Deserialize, Serialize};
 
+use harness_core::MemoryCategory;
+
 use super::atomic;
 use super::crosslinks::CrossLink;
-use super::ids::slugify;
-use super::links::DomainLink;
+use super::ids::{canonical_entity_name, slugify};
+use super::links::{is_generic_entity, DomainLink};
 use super::Record;
 
 fn graph_err(msg: impl Into<String>) -> HarnessError {
@@ -118,8 +120,28 @@ impl GraphIndex {
                 });
             entry.count += 1;
 
-            // Also entity nodes
-            for ent in &r.entities {
+            // Also entity nodes. Saver-written records always have empty `entities`, so
+            // derive the same entity set `links.rs` uses (subject + short object) or
+            // the graph contains only topic nodes with no edges. Transcripts add no
+            // entities: their subjects are one-off hashes that would flood the graph.
+            let mut ent_set: BTreeSet<String> = BTreeSet::new();
+            if r.category != MemoryCategory::Transcript {
+                for ent in &r.entities {
+                    if !is_generic_entity(ent) {
+                        ent_set.insert(canonical_entity_name(ent));
+                    }
+                }
+                if !r.subject.trim().is_empty() && !is_generic_entity(&r.subject) {
+                    ent_set.insert(canonical_entity_name(&r.subject));
+                }
+                if !r.object.trim().is_empty()
+                    && r.object.len() < 50
+                    && !is_generic_entity(&r.object)
+                {
+                    ent_set.insert(canonical_entity_name(&r.object));
+                }
+            }
+            for ent in ent_set {
                 let ent_entry = nodes.entry(ent.clone()).or_insert_with(|| GraphNode {
                     name: ent.clone(),
                     domains: Vec::new(),

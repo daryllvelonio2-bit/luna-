@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use harness_core::MemoryCategory;
 use sha2::{Digest, Sha256};
 
 use crate::store::frontmatter;
@@ -110,6 +111,11 @@ impl Layer1 {
         let active: Vec<&Record> = records
             .iter()
             .filter(|r| r.is_active)
+            // Transcripts are never part of the always-loaded prompt (see
+            // `MemoryCategory::Transcript`): without this they dominate L1 by
+            // recency, since they are the newest and most numerous records.
+            // An explicit domain filter still reaches them.
+            .filter(|r| domain.is_some() || r.category != MemoryCategory::Transcript)
             .filter(|r| {
                 if let Some(d) = domain {
                     r.domain.eq_ignore_ascii_case(d)
@@ -127,8 +133,16 @@ impl Layer1 {
         let mut scored: Vec<(f32, &Record)> = active
             .into_iter()
             .map(|r| {
-                // Importance defaults to 3.0, scaled by confidence
-                let imp = 3.0 * r.confidence;
+                // Importance defaults to 3.0, scaled by confidence, plus a durable-kind
+                // bonus so profile/workflow facts outrank equally-confident newer trivia.
+                let bonus = match r.category {
+                    MemoryCategory::UserProfile => 2.0,
+                    MemoryCategory::WorkflowRule => 1.5,
+                    MemoryCategory::CodePattern => 1.0,
+                    MemoryCategory::Fact | MemoryCategory::NotePointer => 0.5,
+                    MemoryCategory::Transcript => 0.0,
+                };
+                let imp = 3.0 * r.confidence + bonus;
                 (imp, r)
             })
             .collect();
@@ -482,6 +496,33 @@ mod tests {
         );
         assert!(wake_up.contains("## L1 — ESSENTIAL STORY"));
         assert!(wake_up.contains("Luna is an autonomous assistant"));
+    }
+
+    #[test]
+    fn test_layer1_excludes_transcripts_and_ranks_durable_facts_first() {
+        let mut transcript = sample_record("rec_t", "transcript", "abc123", "hi there");
+        transcript.category = MemoryCategory::Transcript;
+        transcript.filed_at = Utc::now();
+        let mut profile = sample_record("rec_p", "user-profile", "name", "The user is Daryll");
+        profile.category = MemoryCategory::UserProfile;
+        // Older than the transcript: recency alone would bury it.
+        profile.filed_at = Utc::now() - chrono::Duration::days(30);
+        let fact = sample_record("rec_f", "project-rootbound", "graphics", "Use Bevy 0.20");
+
+        let l1 = Layer1::default();
+        let rendered = l1.generate(&[transcript.clone(), profile, fact], None);
+        assert!(
+            rendered.contains("The user is Daryll"),
+            "durable profile fact must reach L1: {rendered}"
+        );
+        assert!(
+            !rendered.contains("hi there"),
+            "transcript text must not enter the always-loaded prompt: {rendered}"
+        );
+
+        // Explicit domain filter still reaches transcripts.
+        let only_transcript = l1.generate(&[transcript], Some("transcript"));
+        assert!(only_transcript.contains("hi there"));
     }
 
     #[test]

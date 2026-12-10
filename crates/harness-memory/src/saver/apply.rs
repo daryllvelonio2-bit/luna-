@@ -555,9 +555,14 @@ impl MemorySaver {
     /// Best effort: the note is already stored, so a graph that cannot be rebuilt is a warning,
     /// never a failed save. Engines that keep no graph return `Ok(())`.
     async fn refresh_graph(&self, project: Option<&str>) {
-        let Some(project) = project.map(str::trim).filter(|slug| !slug.is_empty()) else {
-            return;
-        };
+        // `None` means no project tag and no source workspace, which `save_note`
+        // files under the default `inbox` project (harness-notes
+        // `projects::DEFAULT_PROJECT`). Refresh that project instead of skipping,
+        // or inbox notes never get a graph.
+        let project = project
+            .map(str::trim)
+            .filter(|slug| !slug.is_empty())
+            .unwrap_or("inbox");
         if let Err(error) = self.notes.refresh_graph(project).await {
             tracing::warn!(
                 "background saver wrote a note but could not refresh project '{}' graph: {}",

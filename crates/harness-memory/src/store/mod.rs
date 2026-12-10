@@ -1246,6 +1246,12 @@ impl MemoryStore {
             warn!("knowledge-graph reindex failed: {error}");
         }
         let records: Vec<Record> = cache.docs.iter().map(|d| d.record.clone()).collect();
+        // Derive the KG triples and domain links from the records themselves. Every
+        // record already is a subject/predicate/object triple, but nothing turned
+        // them into KG/link files unless a human ran the individual commands, so
+        // both stayed empty on real stores. Best-effort: these are derived files.
+        self.derive_kg_triples(&records);
+        self.derive_domain_links(&records);
         self.refresh_graph_index(&records);
 
         Ok(count)
@@ -1441,6 +1447,73 @@ impl MemoryStore {
 
     pub fn list_crosslinks(&self) -> Result<Vec<crosslinks::CrossLink>, HarnessError> {
         self.crosslinks_store().list_all_crosslinks()
+    }
+
+    /// Seed KG triples from active durable records whose object reads as an entity
+    /// (short, non-generic). Long objects are prose, not entities, and stay only in
+    /// search/L1. Secret-shaped subjects/predicates are skipped so derivation never
+    /// copies credentials into additional files. `add_triple` dedups, so reindex is
+    /// idempotent.
+    fn derive_kg_triples(&self, records: &[Record]) {
+        let kg = self.kg();
+        for record in records {
+            if !record.is_active || record.category == MemoryCategory::Transcript {
+                continue;
+            }
+            let subject = record.subject.trim();
+            let object = record.object.trim();
+            if subject.is_empty() || record.predicate.trim().is_empty() || object.is_empty() {
+                continue;
+            }
+            if subject.chars().count() > 80 || object.chars().count() > 80 {
+                continue;
+            }
+            if links::is_generic_entity(subject) || links::is_generic_entity(object) {
+                continue;
+            }
+            let marker = format!("{subject} {}", record.predicate).to_lowercase();
+            if marker.contains("password") || marker.contains("secret") || marker.contains("token")
+            {
+                continue;
+            }
+            let created = record.created_at.to_rfc3339();
+            if let Err(error) = kg.add_triple(
+                subject,
+                record.predicate.trim(),
+                object,
+                Some(&created),
+                None,
+                Some(record.confidence),
+                None,
+                None,
+                Some(&record.id),
+                Some("derived-from-record"),
+            ) {
+                warn!(
+                    "could not derive KG triple for record '{}': {error}",
+                    record.id
+                );
+            }
+        }
+    }
+
+    /// Recompute within-domain links for every durable domain. Transcript-shaped
+    /// domains are skipped: their one-off subjects would only pair with chat text.
+    fn derive_domain_links(&self, records: &[Record]) {
+        let domains: std::collections::BTreeSet<String> = records
+            .iter()
+            .filter(|r| r.is_active && r.category != MemoryCategory::Transcript)
+            .map(|r| ids::slugify(&r.domain))
+            .filter(|d| d != "transcript" && d != "conversations")
+            .collect();
+        for domain in domains {
+            if let Err(error) = self
+                .links_store()
+                .compute_links_for_domain(&domain, records)
+            {
+                warn!("could not derive links for domain '{domain}': {error}");
+            }
+        }
     }
 
     /// Rebuild the derived graph adjacency. A failure here is logged, not propagated: the graph
