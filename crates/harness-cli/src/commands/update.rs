@@ -14,6 +14,7 @@
 //! [`CHECK_TIMEOUT`] and any failure means no notice), and an install must never corrupt the
 //! running binary (the write goes to a sibling and is renamed into place).
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1412,6 +1413,16 @@ mod tests {
         assert!(!looks_like_sha(""));
         assert!(looks_like_sha("66716603"));
         assert!(looks_like_sha("667166030159b3c3394fdcf8b7e7faa8585340d0"));
+    }
+
+    fn status() -> UpdateStatus {
+        UpdateStatus {
+            current: "1111111111111111".to_string(),
+            current_version: "0.1.4 (11111111)".to_string(),
+            latest: "2222222222222222".to_string(),
+            latest_version: "0.1.4".to_string(),
+            run_id: Some(7),
+        }
     }
 
     #[test]
