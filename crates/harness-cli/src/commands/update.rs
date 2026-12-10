@@ -1,24 +1,19 @@
-//! The launch-time build check, its popup, and the in-place update.
+//! The launch-time build check and the in-place update.
 //!
 //! `luna` binaries are published by the `release-build` GitHub Actions workflow, so "is there a new
 //! build?" is "does the newest successful run of that workflow point at a different commit than the
 //! one this binary was built from?" The commit is baked in by `build.rs`.
 //!
-//! The answer is asked *before* the chat exists, as a centred modal: the first thing on screen is
-//! the question, with the transcript untouched behind it. Three answers are offered:
-//!
-//! - **Update now** downloads the artifact that run already produced and swaps it in beside the
-//!   running binary, keeping the modal up with staged progress and a byte-counted bar. The running
-//!   process keeps its old inode; the next launch starts the new build.
-//! - **Remind me on the next update** records this commit as skipped, so an even newer build asks
-//!   again but this one does not.
-//! - **Later** asks again on the next launch.
+//! The check runs in the background once the chat is up: the TUI surfaces a newer build as a
+//! notice with `/update` to install it, and `luna update` runs the same check-and-install from
+//! the command line. **Update now** downloads the artifact that run already produced and swaps
+//! it in beside the running binary, with staged progress and a byte-counted bar. The running
+//! process keeps its old inode; the next launch starts the new build.
 //!
 //! Two rules shape the rest: a launch must not wait on the network (the check gives up after
-//! [`CHECK_TIMEOUT`] and any failure means no popup), and an install must never corrupt the
+//! [`CHECK_TIMEOUT`] and any failure means no notice), and an install must never corrupt the
 //! running binary (the write goes to a sibling and is renamed into place).
 
-use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,8 +27,7 @@ use zip::ZipArchive;
 
 use harness_core::config::{self, Config};
 
-use super::chat::keys::{self, AppKey};
-use super::chat::modal::{paint_centred, ModalScreen};
+use super::chat::modal::paint_centred;
 use super::chat::ui::get_terminal_width;
 
 /// The commit `build.rs` stamped into this binary, or `unknown` without git metadata.
@@ -62,37 +56,6 @@ const USER_AGENT: &str = "luna-update-check/1.0";
 const GITHUB_ACCEPT: &str = "application/vnd.github+json";
 /// GitHub renders a commit short-sha best at seven; the same cut is used here and in the popup.
 const SHORT_SHA: usize = 8;
-
-/// The three answers the popup offers, in focus order.
-const ACTIONS: [&str; 3] = [
-    "[u] Update now",
-    "[r] Remind me on the next update",
-    "[l] Later",
-];
-/// "Later" is focused first: a stray Enter must not start a download.
-const DEFAULT_ACTION: usize = 2;
-
-/// What the launch question produced.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LaunchOutcome {
-    /// The new build is on disk. The caller prints the last line and exits.
-    Installed(PathBuf),
-    /// The user asked for an update and it failed; the modal already showed why.
-    Failed(String),
-    /// This build was recorded as skipped.
-    Remind,
-    /// Nothing was recorded; the question returns on the next launch.
-    Later,
-}
-
-/// The three answers, kept separate from [`LaunchOutcome`] because two of them have no result
-/// beyond what the popup already showed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Choice {
-    Update,
-    Remind,
-    Later,
-}
 
 /// What a successful check found.
 #[derive(Debug, Clone, PartialEq)]
@@ -230,222 +193,6 @@ pub async fn check_at_launch(config: &Config) -> Option<UpdateStatus> {
         latest_version,
         run_id,
     })
-}
-
-/// Remember that this build is not wanted; the popup returns only when an even newer one appears.
-pub fn remind(status: &UpdateStatus) {
-    let path = cache_path();
-    let mut entry = read_cache(&path).unwrap_or_default();
-    entry.checked_at = now_secs();
-    entry.checked_for = BUILD_SHA.to_string();
-    entry.latest = status.latest.clone();
-    entry.latest_version = status.latest_version.clone();
-    entry.run_id = status.run_id.or(entry.run_id);
-    entry.skipped = Some(status.latest.clone());
-    write_cache(&path, &entry);
-}
-
-// ---------------------------------------------------------------- popup
-
-/// Ask the question and, if the answer is Update, keep the modal up while it runs.
-///
-/// The progress belongs on the same alternate screen as the question: the install is the only part
-/// of a launch that can take tens of seconds, and giving the screen back first leaves the user
-/// staring at a blank terminal with no evidence that anything is happening.
-pub async fn ask_and_install(status: &UpdateStatus, config: &Config) -> LaunchOutcome {
-    let Some(_raw) = PopupTerminal::enter() else {
-        return LaunchOutcome::Later;
-    };
-    let _screen = ModalScreen::enter();
-
-    match read_choice(status) {
-        Choice::Later => LaunchOutcome::Later,
-        Choice::Remind => {
-            remind(status);
-            LaunchOutcome::Remind
-        }
-        Choice::Update => {
-            let progress = ProgressUi::start(status);
-            let result = install(status, config, Some(&progress)).await;
-            progress.finish();
-            match result {
-                Ok(path) => {
-                    show_result(&ResultView::Installed(&path));
-                    LaunchOutcome::Installed(path)
-                }
-                Err(error) => {
-                    show_result(&ResultView::Failed(&error));
-                    LaunchOutcome::Failed(error)
-                }
-            }
-        }
-    }
-    // `_screen` drops before `_raw` (reverse declaration order): the alternate buffer is left while
-    // still in raw mode, then raw mode is released, so a later `println!` is not translated by a
-    // terminal that has not settled yet.
-}
-
-/// The question itself: focus, keys, repaint on resize.
-fn read_choice(status: &UpdateStatus) -> Choice {
-    let mut selected = DEFAULT_ACTION;
-    let mut width = get_terminal_width().saturating_sub(2);
-    paint_centred(&render_update_box(status, selected, width));
-
-    loop {
-        let key = match keys::read_key() {
-            Ok(key) => key,
-            // A pause or a signal interrupted the read; the popup owns the terminal here, so
-            // simply ask again.
-            Err(_) => continue,
-        };
-        let chosen = match key {
-            AppKey::Up | AppKey::Left | AppKey::BackTab => {
-                selected = (selected + ACTIONS.len() - 1) % ACTIONS.len();
-                None
-            }
-            AppKey::Down | AppKey::Right | AppKey::Tab => {
-                selected = (selected + 1) % ACTIONS.len();
-                None
-            }
-            AppKey::Char('u') | AppKey::Char('U') | AppKey::Char('1') => Some(Choice::Update),
-            AppKey::Char('r') | AppKey::Char('R') | AppKey::Char('2') => Some(Choice::Remind),
-            AppKey::Char('l') | AppKey::Char('L') | AppKey::Char('3') => Some(Choice::Later),
-            AppKey::Enter | AppKey::Char(' ') => Some(match selected {
-                0 => Choice::Update,
-                1 => Choice::Remind,
-                _ => Choice::Later,
-            }),
-            AppKey::Escape | AppKey::CtrlC | AppKey::Ctrl('c') => Some(Choice::Later),
-            AppKey::Resize => {
-                width = get_terminal_width().saturating_sub(2);
-                paint_centred(&render_update_box(status, selected, width));
-                continue;
-            }
-            _ => continue,
-        };
-        if let Some(choice) = chosen {
-            return choice;
-        }
-        paint_centred(&render_update_box(status, selected, width));
-    }
-}
-
-/// Hold the result on screen until a key is pressed.
-///
-/// Without this the alt screen is torn down the instant the rename finishes and the only evidence
-/// of a successful install is one line in the scrollback the user never saw appear. Success and
-/// failure both wait here, so neither path can drop the user back to a blank terminal.
-fn show_result(view: &ResultView<'_>) {
-    let mut width = get_terminal_width().saturating_sub(2);
-    paint_centred(&render_result_box(view, width));
-    loop {
-        match keys::read_key() {
-            Ok(AppKey::Resize) => {
-                width = get_terminal_width().saturating_sub(2);
-                paint_centred(&render_result_box(view, width));
-            }
-            Ok(_) => return,
-            Err(_) => continue,
-        }
-    }
-}
-
-/// Raw mode for the popup alone. Unlike the chat's `RawTerminal`, this one lets crossterm disable
-/// signals too, so Ctrl-C is a key the popup can answer with "Later" and clean up from.
-struct PopupTerminal;
-
-impl PopupTerminal {
-    fn enter() -> Option<Self> {
-        if !std::io::stdin().is_terminal() {
-            return None;
-        }
-        crossterm::terminal::enable_raw_mode().ok().map(|_| Self)
-    }
-}
-
-impl Drop for PopupTerminal {
-    fn drop(&mut self) {
-        let _ = crossterm::terminal::disable_raw_mode();
-    }
-}
-
-fn render_update_box(status: &UpdateStatus, selected: usize, width: usize) -> String {
-    let total = width.clamp(32, 76);
-    let visible_len = |s: &str| dialoguer::console::strip_ansi_codes(s).chars().count();
-    let cut = |s: &str, room: usize| -> String {
-        if visible_len(s) > room {
-            format!(
-                "{}…",
-                dialoguer::console::strip_ansi_codes(s)
-                    .chars()
-                    .take(room.saturating_sub(1))
-                    .collect::<String>()
-            )
-        } else {
-            s.to_string()
-        }
-    };
-
-    let row = |content: &str| -> String {
-        let max_content = total.saturating_sub(4);
-        let truncated = cut(content, max_content);
-        let pad = max_content.saturating_sub(visible_len(&truncated));
-        format!("│ {}{} │", truncated, " ".repeat(pad))
-    };
-    let blank = row("");
-    let inner_row = |payload: &str| -> String {
-        let max_inner = total.saturating_sub(10);
-        let truncated = cut(payload, max_inner);
-        let pad = max_inner.saturating_sub(visible_len(&truncated));
-        row(&format!(" │ {}{} │ ", truncated, " ".repeat(pad)))
-    };
-    let inner_top = |label: &str| -> String {
-        let dashes = total.saturating_sub(label.len() + 11);
-        row(&format!(" ┌─ {} {}┐ ", label.cyan(), "─".repeat(dashes)))
-    };
-    let inner_bottom =
-        || -> String { row(&format!(" └{}┘ ", "─".repeat(total.saturating_sub(8)))) };
-
-    let mut lines = Vec::new();
-    let title = "Update available";
-    let dashes = total.saturating_sub(title.len() + 5);
-    lines.push(format!("╭─ {} {}╮", title.bold(), "─".repeat(dashes)));
-
-    lines.push(blank.clone());
-    let lead = if total >= 48 {
-        " A newer build of Luna is ready to install."
-    } else {
-        " New build ready."
-    };
-    lines.push(row(lead));
-    lines.push(blank.clone());
-
-    lines.push(inner_top("Build"));
-    lines.push(inner_row(&format!(
-        "{} {} → {}",
-        "running".dimmed(),
-        status.current_label().bold(),
-        status.latest_label().cyan().bold()
-    )));
-    lines.push(inner_bottom());
-    lines.push(blank.clone());
-
-    lines.push(row(&format!(" {}", "Action".dimmed())));
-    for (index, action) in ACTIONS.iter().enumerate() {
-        if index == selected {
-            lines.push(row(&format!(" {} {}", "❯".cyan().bold(), action.bold())));
-        } else {
-            lines.push(row(&format!("   {}", action.dimmed())));
-        }
-    }
-    lines.push(blank.clone());
-    lines.push(row(&format!(
-        " {}",
-        "↑/↓ selects • Enter confirms • Esc later".dimmed()
-    )));
-    lines.push(format!("╰{}╯", "─".repeat(total.saturating_sub(2))));
-
-    lines.join("\n") + "\n"
 }
 
 // ---------------------------------------------------------------- progress
@@ -758,73 +505,6 @@ fn human_bytes(bytes: u64) -> String {
     }
 }
 
-// ---------------------------------------------------------------- result
-
-#[derive(Clone, Copy)]
-enum ResultView<'a> {
-    Installed(&'a Path),
-    Failed(&'a str),
-}
-
-fn render_result_box(view: &ResultView<'_>, width: usize) -> String {
-    let total = width.clamp(32, 76);
-    let (title, ok) = match view {
-        ResultView::Installed(_) => ("Update installed".green().bold().to_string(), true),
-        ResultView::Failed(_) => ("Update failed".red().bold().to_string(), false),
-    };
-
-    let mut lines = Vec::new();
-    lines.push(format!(
-        "╭─ {} {}╮",
-        title,
-        "─".repeat(total.saturating_sub(visible_len(&title) + 5))
-    ));
-    lines.push(box_blank(total));
-
-    match view {
-        ResultView::Installed(path) => {
-            push_wrapped(
-                &mut lines,
-                total,
-                &format!("{} ", "✔".green().bold()),
-                &format!(
-                    "The new build is installed at {}.",
-                    path.display().to_string().bold()
-                ),
-            );
-            lines.push(box_blank(total));
-            push_wrapped(
-                &mut lines,
-                total,
-                &format!("{} ", "→".cyan().bold()),
-                "Luna exits now. The new build starts the next time you launch it.",
-            );
-        }
-        ResultView::Failed(error) => {
-            push_wrapped(&mut lines, total, &format!("{} ", "✖".red().bold()), error);
-            lines.push(box_blank(total));
-            push_wrapped(
-                &mut lines,
-                total,
-                &format!("{} ", "•".dimmed()),
-                "Nothing on disk was changed — the build you are running is still the current one.",
-            );
-        }
-    }
-
-    lines.push(box_blank(total));
-    let hint = if ok {
-        "Press any key to finish."
-    } else {
-        "Press any key to continue without updating."
-    };
-    lines.push(box_row(total, &format!(" {}", hint.bold())));
-    lines.push(format!("╰{}╯", "─".repeat(total.saturating_sub(2))));
-    lines.join("\n") + "\n"
-}
-
-// ---------------------------------------------------------------- box helpers
-
 fn visible_len(text: &str) -> usize {
     dialoguer::console::strip_ansi_codes(text).chars().count()
 }
@@ -872,49 +552,6 @@ fn box_inner_bottom(total: usize) -> String {
 }
 
 /// A paragraph as full box rows, wrapping long text and hanging continuation lines under it.
-fn push_wrapped(lines: &mut Vec<String>, total: usize, prefix: &str, text: &str) {
-    let prefix_width = visible_len(prefix);
-    let text_width = total.saturating_sub(4).saturating_sub(prefix_width).max(8);
-    for (index, line) in wrap_words(text, text_width).into_iter().enumerate() {
-        let lead = if index == 0 {
-            prefix.to_string()
-        } else {
-            " ".repeat(prefix_width)
-        };
-        lines.push(box_row(total, &format!("{lead}{line}")));
-    }
-}
-
-fn wrap_words(text: &str, width: usize) -> Vec<String> {
-    let width = width.max(1);
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    for word in text.split_whitespace() {
-        let word_len = visible_len(word);
-        if current.is_empty() {
-            if word_len > width {
-                lines.push(truncate_visible(word, width));
-            } else {
-                current.push_str(word);
-            }
-        } else if visible_len(&current) + 1 + word_len <= width {
-            current.push(' ');
-            current.push_str(word);
-        } else {
-            lines.push(std::mem::take(&mut current));
-            if word_len > width {
-                lines.push(truncate_visible(word, width));
-            } else {
-                current.push_str(word);
-            }
-        }
-    }
-    if !current.is_empty() || lines.is_empty() {
-        lines.push(current);
-    }
-    lines
-}
-
 // ---------------------------------------------------------------- install
 
 async fn download_release_asset(
@@ -1784,27 +1421,6 @@ mod tests {
         assert_eq!(short(""), "");
     }
 
-    fn status() -> UpdateStatus {
-        UpdateStatus {
-            current: "1111111111111111".to_string(),
-            current_version: "0.1.4 (11111111)".to_string(),
-            latest: "2222222222222222".to_string(),
-            latest_version: "0.1.4".to_string(),
-            run_id: Some(7),
-        }
-    }
-
-    #[test]
-    fn the_popup_names_both_builds_and_every_action() {
-        let frame = render_update_box(&status(), DEFAULT_ACTION, 76);
-        assert!(frame.contains("Update available"));
-        assert!(frame.contains("0.1.4 (11111111)"));
-        assert!(frame.contains("0.1.4 (22222222)"));
-        for action in ACTIONS {
-            assert!(frame.contains(action), "missing {action}: {frame}");
-        }
-    }
-
     #[test]
     fn the_workspace_version_is_parsed_from_the_manifest() {
         assert_eq!(
@@ -1822,30 +1438,6 @@ mod tests {
             None
         );
         assert_eq!(parse_workspace_version(""), None);
-    }
-
-    #[test]
-    fn every_popup_row_has_the_same_width() {
-        for width in [20, 32, 44, 76, 120] {
-            for selected in 0..ACTIONS.len() {
-                let frame = render_update_box(&status(), selected, width);
-                let widths: Vec<usize> = frame
-                    .lines()
-                    .map(|line| dialoguer::console::strip_ansi_codes(line).chars().count())
-                    .collect();
-                assert!(
-                    widths.iter().all(|value| *value == widths[0]),
-                    "widths at width={width}, selected={selected}: {widths:?}"
-                );
-                assert!(widths[0] <= width.clamp(32, 76));
-            }
-        }
-    }
-
-    #[test]
-    fn later_is_the_default_focus() {
-        let frame = render_update_box(&status(), DEFAULT_ACTION, 76);
-        assert!(frame.contains("❯ [l] Later"), "{frame}");
     }
 
     fn progress(stage: Stage, downloaded: u64, total: Option<u64>) -> ProgressState {
@@ -1934,29 +1526,5 @@ mod tests {
         assert_eq!(human_bytes(512), "512 B");
         assert_eq!(human_bytes(1024), "1.0 KB");
         assert_eq!(human_bytes(3 * 1024 * 1024), "3.0 MB");
-    }
-
-    #[test]
-    fn result_boxes_hold_success_and_failure_without_overflow() {
-        let path = Path::new("/home/u/.local/bin/luna");
-        let failure = "could not download the artifact: connection reset by peer";
-        for width in [20, 32, 44, 76, 120] {
-            for view in [ResultView::Installed(path), ResultView::Failed(failure)] {
-                let frame = render_result_box(&view, width);
-                let widths = rows(&frame);
-                assert!(
-                    widths.iter().all(|value| *value == widths[0]),
-                    "widths at width={width}: {widths:?}"
-                );
-                assert!(widths[0] <= width.clamp(32, 76));
-                let text = plain(&frame);
-                assert!(text.contains("Press any key"), "{text}");
-            }
-        }
-        assert!(plain(&render_result_box(&ResultView::Installed(path), 76))
-            .contains("Update installed"));
-        assert!(
-            plain(&render_result_box(&ResultView::Failed(failure), 76)).contains("Update failed")
-        );
     }
 }
