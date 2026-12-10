@@ -490,7 +490,8 @@ fn set_in_file_validates_auto_compact_bounds() {
 
     // Invalid threshold rejected
     assert!(set_in_file(&layers, "auto_compact_threshold", "50000").is_err());
-    assert!(set_in_file(&layers, "auto_compact_threshold", "900000").is_err());
+    assert!(set_in_file(&layers, "auto_compact_threshold", "900000").is_ok());
+    assert!(set_in_file(&layers, "auto_compact_threshold", "1000001").is_err());
     // Invalid percent rejected
     assert!(set_in_file(&layers, "auto_compact_percent", "0").is_err());
     assert!(set_in_file(&layers, "auto_compact_percent", "95").is_err());
