@@ -437,7 +437,9 @@ fn config_file_path_follows_luna_config() {
 fn auto_compact_config_defaults_and_validation() {
     let cfg = Config::default();
     assert!(cfg.auto_compact_enabled);
-    assert_eq!(cfg.auto_compact_threshold, 150_000);
+    assert_eq!(cfg.auto_compact_threshold, 1_000_000);
+    assert_eq!(cfg.agent.auto_compact_threshold, 1_000_000);
+    assert_eq!(cfg.agent.compact_at_tokens, 1_000_000);
     assert_eq!(cfg.auto_compact_percent, Some(50));
     assert_eq!(cfg.auto_compact_turns, 20);
     assert!(cfg.validate().is_ok());
@@ -447,7 +449,7 @@ fn auto_compact_config_defaults_and_validation() {
     assert!(bad_threshold_low.validate().is_err());
 
     let mut bad_threshold_high = cfg.clone();
-    bad_threshold_high.auto_compact_threshold = 700_001;
+    bad_threshold_high.auto_compact_threshold = 1_000_001;
     assert!(bad_threshold_high.validate().is_err());
 
     let mut bad_turns = cfg.clone();

@@ -433,10 +433,10 @@ luna --provider openai --model gpt-4o
 Luna automatically bounds session context tokens before making model requests and dynamically updates in-flight turns:
 - **Configuration** in `~/.luna/config.yaml`:
   - `auto_compact_enabled: true` (default `true`)
-  - `auto_compact_threshold: 150000` (valid range `100_000` to `700_000`, default `150_000`)
+  - `auto_compact_threshold: 1000000` (valid range `100_000` to `1_000_000`, default `1_000_000` — the 1M default context window; the effective fold bar is clamped to 70% of the model's known window, so a known 200k model still folds at 140k)
   - `auto_compact_percent: 50` (percentage of context to fold away, range `1` to `90`, default `50`)
   - `auto_compact_turns: 20` (backwards-compatible turn count fallback)
-- **First-run Onboarding**: Prompted during setup to enable/disable auto-compaction, select token threshold between 100k and 700k, and specify the context percentage to compact (1%-90%).
+- **First-run Onboarding**: Prompted during setup to enable/disable auto-compaction, select token threshold between 100k and 1M, and specify the context percentage to compact (1%-90%).
 - **Interactive Slash Command**:
   - `/auto-compact` — opens the interactive setup box with live feedback (warning if ≤10%, healthy status for balanced ranges, aggressive indicator above 60%).
   - `/auto-compact on` | `/auto-compact off` — toggle auto-compaction.

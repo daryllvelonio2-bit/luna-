@@ -157,7 +157,7 @@ pub struct AgentConfig {
     /// Whether automatic compaction is enabled when transcript crosses threshold.
     #[serde(default = "default_auto_compact_enabled")]
     pub auto_compact_enabled: bool,
-    /// Token threshold at which automatic compaction triggers (100k - 700k).
+    /// Token threshold at which automatic compaction triggers (100k - 1M).
     #[serde(default = "default_auto_compact_threshold")]
     pub auto_compact_threshold: usize,
     /// Turns kept verbatim when automatic compaction triggers.
@@ -244,7 +244,7 @@ pub fn retry_delay_with_jitter(error: &HarnessError, attempt: u32) -> std::time:
 }
 
 fn default_auto_compact_threshold() -> usize {
-    150_000
+    crate::config::AUTO_COMPACT_DEFAULT_THRESHOLD
 }
 
 fn default_auto_compact_turns() -> usize {
@@ -263,7 +263,12 @@ impl Default for AgentConfig {
             tui_output: false,
             voice_mode: false,
             orchestrator_prompt: None,
-            compact_at_tokens: 500_000,
+            // Same 1M default as the auto-compact bar: this caps the auto bar
+            // (`auto_compact_threshold.min(compact_at_tokens)`) and is the
+            // non-auto fold bar, so a 500k value here would fold a 1M-default
+            // model at 500k no matter what the auto threshold says. Fold
+            // time still clamps to 70% of the model's known window.
+            compact_at_tokens: 1_000_000,
             keep_recent_turns: 8,
             compaction_model: None,
             compaction_provider: None,
@@ -277,7 +282,7 @@ impl Default for AgentConfig {
             memory_mode: crate::config::MemoryMode::Session,
             memory_project_filter: None,
             auto_compact_enabled: true,
-            auto_compact_threshold: 150_000,
+            auto_compact_threshold: crate::config::AUTO_COMPACT_DEFAULT_THRESHOLD,
             auto_compact_percent: None,
             auto_compact_turns: 20,
             pinned_skills: Vec::new(),
@@ -1166,6 +1171,12 @@ mod tests {
     #[test]
     fn the_fold_bar_never_sits_above_the_model_window() {
         assert_eq!(fold_threshold(300_000, Some(256_000)), 179_200);
+        // The 1M default bar folds a 1M-window (unknown) model at 70%, not at a
+        // small guessed threshold — and a known 200k model at its own 70%.
+        assert_eq!(fold_threshold(1_000_000, Some(1_000_000)), 700_000);
+        assert_eq!(fold_threshold(1_000_000, Some(200_000)), 140_000);
+        assert_eq!(AgentConfig::default().auto_compact_threshold, 1_000_000);
+        assert_eq!(AgentConfig::default().compact_at_tokens, 1_000_000);
         assert_eq!(fold_threshold(150_000, Some(1_000_000)), 150_000);
         assert_eq!(fold_threshold(300_000, None), 300_000);
         assert_eq!(fold_threshold(300_000, Some(0)), 300_000);

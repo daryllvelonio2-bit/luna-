@@ -408,9 +408,9 @@ fn compact_step_parsers() {
 
     assert_eq!(parse_threshold("150000").unwrap(), 150_000);
     assert_eq!(parse_threshold("200k").unwrap(), 200_000);
-    assert_eq!(parse_threshold("").unwrap(), 150_000);
+    assert_eq!(parse_threshold("").unwrap(), 1_000_000);
     assert!(parse_threshold("50k").is_err()); // below 100k
-    assert!(parse_threshold("800k").is_err()); // above 700k
+    assert!(parse_threshold("1100k").is_err()); // above 1M
 
     assert_eq!(parse_percent("50").unwrap(), 50);
     assert_eq!(parse_percent("50%").unwrap(), 50);

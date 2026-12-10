@@ -1,6 +1,6 @@
 //! Phase 2c: automatic context compaction setup.
 //!
-//! Asks the user whether to enable auto-compaction, what token threshold to trigger at (100k-700k),
+//! Asks the user whether to enable auto-compaction, what token threshold to trigger at (100k-1M),
 //! and how many recent turns a fold keeps verbatim.
 
 use std::io::{BufRead, Write};
@@ -26,7 +26,7 @@ pub const PANEL: Panel = Panel {
 };
 
 pub const PROMPT: &str = "Select 1-2 ▸ ";
-pub const THRESHOLD_PROMPT: &str = "Threshold (100k-700k, default 150k) ▸ ";
+pub const THRESHOLD_PROMPT: &str = "Threshold (100k-1M, default 1M) ▸ ";
 pub const TURNS_PROMPT: &str = "Recent turns to keep (default 20) ▸ ";
 pub const PERCENT_PROMPT: &str = "Context to compact % (1-90, default 50) ▸ ";
 

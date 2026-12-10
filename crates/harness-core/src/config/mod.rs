@@ -82,7 +82,7 @@ pub struct Config {
     /// Whether automatic compaction is enabled when transcript crosses threshold.
     #[serde(default = "default_auto_compact_enabled")]
     pub auto_compact_enabled: bool,
-    /// Token threshold at which automatic compaction triggers (100k - 700k).
+    /// Token threshold at which automatic compaction triggers (100k - 1M).
     #[serde(default = "default_auto_compact_threshold")]
     pub auto_compact_threshold: usize,
     /// Percentage of transcript context to compact into a summary (1% - 90%).
@@ -118,8 +118,14 @@ pub struct Config {
 }
 
 pub const AUTO_COMPACT_MIN_THRESHOLD: usize = 100_000;
-pub const AUTO_COMPACT_MAX_THRESHOLD: usize = 700_000;
-pub const AUTO_COMPACT_DEFAULT_THRESHOLD: usize = 150_000;
+pub const AUTO_COMPACT_MAX_THRESHOLD: usize = 1_000_000;
+/// Default auto-compact bar: the full 1M default context window.
+///
+/// The bar is clamped to 70% of the model's actual window at fold time
+/// (`agent::fold_threshold`), so a 1M default does not overstate a known
+/// smaller model — it only stops an unknown (1M-default) model from being
+/// folded at 150k while it still has most of its window free.
+pub const AUTO_COMPACT_DEFAULT_THRESHOLD: usize = 1_000_000;
 pub const AUTO_COMPACT_DEFAULT_TURNS: usize = 20;
 pub const AUTO_COMPACT_DEFAULT_PERCENT: usize = 50;
 pub const AUTO_COMPACT_MIN_PERCENT: usize = 1;

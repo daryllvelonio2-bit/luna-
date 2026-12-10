@@ -25,7 +25,7 @@ pub(super) struct ValuePrompt {
 pub(super) const THRESHOLD_PROMPT: ValuePrompt = ValuePrompt {
     title: "Auto-Compact — Threshold",
     question: "Fold the oldest turns into a summary once the transcript reaches this many tokens.",
-    example: "Example: 150k — or 150000. Range: 100k to 700k.",
+    example: "Example: 1m — or 1000000. Range: 100k to 1m.",
 };
 
 pub(super) const PERCENT_PROMPT: ValuePrompt = ValuePrompt {
@@ -293,13 +293,13 @@ mod value_box_tests {
     /// on screen while the value is typed.
     #[test]
     fn the_value_box_carries_the_example_and_the_bounds() {
-        let text = render_value_box(&THRESHOLD_PROMPT, "", "150000", None, None, 76);
+        let text = render_value_box(&THRESHOLD_PROMPT, "", "1000000", None, None, 76);
         let plain = dialoguer::console::strip_ansi_codes(&text).to_string();
         assert!(plain.contains("Auto-Compact"));
-        assert!(plain.contains("150k"));
-        assert!(plain.contains("100k to 700k"));
+        assert!(plain.contains("1m"));
+        assert!(plain.contains("100k to 1m"));
         assert!(
-            plain.contains("150000"),
+            plain.contains("1000000"),
             "the current value is shown: {plain}"
         );
         assert!(plain.contains("Esc cancels"));
@@ -346,7 +346,7 @@ mod value_box_tests {
     fn a_blank_line_keeps_the_default() {
         assert_eq!(
             harness_onboarding::compact_step::parse_threshold(""),
-            Ok(150_000)
+            Ok(1_000_000)
         );
         assert_eq!(harness_onboarding::compact_step::parse_percent(""), Ok(50));
         assert_eq!(harness_onboarding::compact_step::parse_turns(""), Ok(20));
