@@ -22,6 +22,14 @@ const TITLE_MAX_CHARS: usize = 80;
 /// Longest user-assigned session name kept (`/name`).
 const NAME_MAX_CHARS: usize = 64;
 
+/// True for a delegated subagent's child session, minted as `sub_<ts>_<pid>_<seq>` by
+/// `new_child_session_id` (`tools::delegate`) and persisted in this same store so the jobs
+/// viewer can replay the child's transcript by id. It is not a user session, so the
+/// user-facing history (`list`, `most_recent`) excludes it; `get`/`replay` by id still work.
+fn is_subagent_session_id(id: &str) -> bool {
+    id.starts_with("sub_")
+}
+
 /// Field separator inside the `sessions.model` column, which packs `provider` and `model` into
 /// one string. U+001F is the unit-separator control character: it cannot appear in a provider id
 /// or model id (model ids are URL-path segments and provider ids are catalog slugs), so it is an
@@ -63,6 +71,11 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 
 CREATE INDEX IF NOT EXISTS messages_session_seq ON messages (session_id, seq);
+-- Covering index for the live/ordinary message counts: without `compacted_at` and
+-- `is_summary` in the index, every count visits the heap row for each of a session's
+-- messages, and `list()` (one count per session) becomes seconds of random I/O on a
+-- large store at TUI startup.
+CREATE INDEX IF NOT EXISTS messages_session_live ON messages (session_id, compacted_at, is_summary);
 "#;
 
 /// One row of `messages`, before the JSON columns are parsed.
@@ -575,8 +588,38 @@ fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessErr
         )
         .map_err(|error| session_error(&format!("session '{}' not found", id), error))?;
 
+    let message_count = count_live(conn, id)?;
+    Ok(build_record(
+        id,
+        &created_at,
+        &updated_at,
+        title,
+        name,
+        &model,
+        &compact_model,
+        &credential_priorities,
+        &pinned_skills,
+        message_count,
+    ))
+}
+
+/// Assemble a `SessionRecord` from its stored columns (shared by the single-row read and
+/// the aggregated `list()` query so the two can never drift on parsing).
+#[allow(clippy::too_many_arguments)]
+fn build_record(
+    id: &str,
+    created_at: &str,
+    updated_at: &str,
+    title: String,
+    name: String,
+    model: &str,
+    compact_model: &str,
+    credential_priorities: &str,
+    pinned_skills: &str,
+    message_count: usize,
+) -> SessionRecord {
     let mut parsed_priorities: std::collections::HashMap<String, String> =
-        serde_json::from_str(&credential_priorities).unwrap_or_default();
+        serde_json::from_str(credential_priorities).unwrap_or_default();
     if let Some(agy_val) = parsed_priorities.get("agy").cloned() {
         parsed_priorities
             .entry("antigravity".to_string())
@@ -586,16 +629,15 @@ fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessErr
             .entry("agy".to_string())
             .or_insert(antigravity_val);
     }
-    let parsed_pinned_skills: Vec<String> =
-        serde_json::from_str(&pinned_skills).unwrap_or_default();
+    let parsed_pinned_skills: Vec<String> = serde_json::from_str(pinned_skills).unwrap_or_default();
 
-    Ok(SessionRecord {
+    SessionRecord {
         id: id.to_string(),
-        created_at: parse_time(&created_at),
-        updated_at: parse_time(&updated_at),
+        created_at: parse_time(created_at),
+        updated_at: parse_time(updated_at),
         title,
         name,
-        message_count: count_live(conn, id)?,
+        message_count,
         // The column stores `provider\x1Fmodel` when the session has a model of its own and an
         // empty string otherwise; a legacy or never-switched row resumes on the config default.
         model: model
@@ -608,7 +650,7 @@ fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessErr
             .map(|(provider, m)| (provider.to_string(), m.to_string())),
         credential_priorities: parsed_priorities,
         pinned_skills: parsed_pinned_skills,
-    })
+    }
 }
 
 #[async_trait]
@@ -1115,16 +1157,73 @@ impl SessionStore for SqliteSessionStore {
 
     async fn list(&self) -> Result<Vec<SessionRecord>, HarnessError> {
         self.with_conn(|conn| {
+            // One aggregated pass instead of a `read_session` (plus a separate count query)
+            // per row: on a store with hundreds of sessions and hundreds of thousands of
+            // messages the per-row form cost seconds at TUI startup (`refresh_tabs`).
+            // The joined count matches `count_live` exactly (`compacted_at IS NULL`).
             let mut stmt = conn
-                .prepare("SELECT id FROM sessions ORDER BY updated_at DESC")
+                .prepare(
+                    "SELECT s.id, s.created_at, s.updated_at, s.title, s.name, s.model, \
+                     s.compact_model, s.credential_priorities, s.pinned_skills, COUNT(m.id) \
+                     FROM sessions s \
+                     LEFT JOIN messages m ON m.session_id = s.id AND m.compacted_at IS NULL \
+                     GROUP BY s.id \
+                     ORDER BY s.updated_at DESC",
+                )
                 .map_err(|error| session_error("failed to list sessions", error))?;
-            let ids = stmt
-                .query_map([], |row| row.get::<_, String>(0))
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
+                        row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                        row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                        row.get::<_, i64>(9)?,
+                    ))
+                })
                 .map_err(|error| session_error("failed to list sessions", error))?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(|error| session_error("failed to list sessions", error))?;
 
-            ids.iter().map(|id| read_session(conn, id)).collect()
+            // Subagent child sessions live in this store only so their transcripts stay
+            // replayable by id (the jobs viewer); they are not user sessions and must not
+            // appear in anyone's session history — see `is_subagent_session_id`.
+            Ok(rows
+                .into_iter()
+                .filter(|row| !is_subagent_session_id(&row.0))
+                .map(
+                    |(
+                        id,
+                        created_at,
+                        updated_at,
+                        title,
+                        name,
+                        model,
+                        compact_model,
+                        credential_priorities,
+                        pinned_skills,
+                        count,
+                    )| {
+                        build_record(
+                            &id,
+                            &created_at,
+                            &updated_at,
+                            title,
+                            name,
+                            &model,
+                            &compact_model,
+                            &credential_priorities,
+                            &pinned_skills,
+                            count.max(0) as usize,
+                        )
+                    },
+                )
+                .collect())
         })
         .await
     }
@@ -1132,8 +1231,12 @@ impl SessionStore for SqliteSessionStore {
     async fn most_recent(&self) -> Result<Option<String>, HarnessError> {
         self.with_conn(|conn| {
             conn.query_row(
+                // `NOT GLOB 'sub_*'` is the SQL spelling of `is_subagent_session_id`: a
+                // subagent child is usually the newest row, and `--continue` must resume the
+                // conversation that spawned it, not the child.
                 "SELECT id FROM sessions 
-                 WHERE EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
+                 WHERE id NOT GLOB 'sub_*'
+                   AND EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
                  ORDER BY updated_at DESC LIMIT 1",
                 [],
                 |row| row.get::<_, String>(0),

@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "harness-app"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "harness-cli"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "arboard",
  "async-trait",
@@ -1569,7 +1569,6 @@ dependencies = [
  "hmac",
  "hound",
  "image",
- "indicatif",
  "libc",
  "pulldown-cmark",
  "ratatui",
@@ -1595,7 +1594,7 @@ dependencies = [
 
 [[package]]
 name = "harness-core"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1621,7 +1620,7 @@ dependencies = [
 
 [[package]]
 name = "harness-desktop"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "rand 0.8.8",
  "serde",
@@ -1630,19 +1629,18 @@ dependencies = [
 
 [[package]]
 name = "harness-desktop-linux"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "harness-desktop",
  "serde",
  "serde_json",
- "thiserror 1.0.69",
  "tracing",
  "zbus 5.19.0",
 ]
 
 [[package]]
 name = "harness-mcp"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -1659,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "harness-memory"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1681,7 +1679,7 @@ dependencies = [
 
 [[package]]
 name = "harness-note-graph"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "chrono",
  "harness-core",
@@ -1693,13 +1691,12 @@ dependencies = [
 
 [[package]]
 name = "harness-notes"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "async-trait",
  "chrono",
  "harness-core",
  "harness-note-graph",
- "pulldown-cmark",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1714,7 +1711,7 @@ dependencies = [
 
 [[package]]
 name = "harness-onboarding"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "crossterm",
  "harness-core",
@@ -1727,7 +1724,7 @@ dependencies = [
 
 [[package]]
 name = "harness-plugins"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1756,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "harness-providers"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1782,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "harness-scheduler"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1801,7 +1798,7 @@ dependencies = [
 
 [[package]]
 name = "harness-web"
-version = "0.1.30"
+version = "0.1.31"
 dependencies = [
  "axum",
  "chrono",
@@ -2252,19 +2249,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown 0.17.1",
-]
-
-[[package]]
-name = "indicatif"
-version = "0.17.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "183b3088984b400f4cfac3620d5e076c84da5364016b4f49473de574b2586235"
-dependencies = [
- "console",
- "number_prefix",
- "portable-atomic",
- "unicode-width 0.2.0",
- "web-time",
 ]
 
 [[package]]
@@ -2859,12 +2843,6 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
-
-[[package]]
-name = "number_prefix"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "830b246a0e5f20af87141b25c173cd1b609bd7779a4617d6ec582abaf90870f3"
 
 [[package]]
 name = "objc2"
@@ -3516,12 +3494,6 @@ dependencies = [
  "rustix 1.1.5",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "portable-atomic"
-version = "1.15.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85"
 
 [[package]]
 name = "postcard"
