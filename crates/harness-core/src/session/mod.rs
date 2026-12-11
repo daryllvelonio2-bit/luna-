@@ -192,10 +192,14 @@ pub trait SessionStore: Send + Sync {
     /// a request sent against the transcript the fold replaced cannot raise the bar a second time.
     async fn clear_usage_reports(&self, session_id: &str) -> Result<(), HarnessError>;
 
-    /// Every session, most recently updated first.
+    /// Every user session, most recently updated first. Delegated subagent child sessions
+    /// (`sub_*`) are persisted in the same store so their transcripts stay replayable by id,
+    /// but they are not user sessions and are excluded here — this is what every session
+    /// picker, `luna sessions list`, and sidebar renders.
     async fn list(&self) -> Result<Vec<SessionRecord>, HarnessError>;
 
-    /// The most recently updated session id, if any.
+    /// The most recently updated user session id, if any. Subagent child sessions never win,
+    /// so `--continue` resumes the conversation that spawned them, not a child.
     async fn most_recent(&self) -> Result<Option<String>, HarnessError>;
 
     /// Delete a session and every message it holds. Returns `true` when a session row was

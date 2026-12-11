@@ -309,6 +309,56 @@ async fn list_reports_the_first_user_line_and_the_most_recent_session() {
     assert_eq!(store.most_recent().await.unwrap().as_deref(), Some("s1"));
 }
 
+/// A delegated subagent's child session is persisted in this same store (so the jobs viewer can
+/// replay its transcript), but it is not a user session: it must never surface in `list()` —
+/// every session picker, `luna sessions list`, and the web sidebar read from there — and it must
+/// never win `most_recent()`, or `--continue` would resume the child instead of the conversation
+/// that spawned it. Hidden is not deleted: reading the child by id still works.
+#[tokio::test]
+async fn subagent_child_sessions_stay_out_of_the_user_session_history() {
+    let (_dir, _path, store) = temp_store();
+    store.ensure_session("s1").await.unwrap();
+    store
+        .append("s1", &Message::user("real conversation"), false)
+        .await
+        .unwrap();
+
+    // Appended last, so the child is also the most recently updated row in the store.
+    let child = "sub_20261211_135419031_167695_6";
+    store.ensure_session(child).await.unwrap();
+    store
+        .append(child, &Message::user("GOAL: audit the repo"), false)
+        .await
+        .unwrap();
+    store
+        .append(child, &Message::assistant("findings"), false)
+        .await
+        .unwrap();
+
+    let sessions = store.list().await.unwrap();
+    assert_eq!(
+        sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        vec!["s1"],
+        "the subagent child does not appear in the user session history"
+    );
+    assert_eq!(store.most_recent().await.unwrap().as_deref(), Some("s1"));
+
+    // The child transcript itself is untouched: the viewer replays it by id.
+    assert!(store.get(child).await.is_ok());
+    let transcript = store.replay_transcript(child, 200).await.unwrap();
+    assert_eq!(transcript.total, 2);
+
+    // A store holding only a subagent child has no user history at all.
+    let (_dir2, _path2, only_child) = temp_store();
+    only_child.ensure_session(child).await.unwrap();
+    only_child
+        .append(child, &Message::user("GOAL: audit the repo"), false)
+        .await
+        .unwrap();
+    assert!(only_child.list().await.unwrap().is_empty());
+    assert_eq!(only_child.most_recent().await.unwrap(), None);
+}
+
 #[tokio::test]
 async fn delete_session_removes_the_session_and_its_messages() {
     let (_dir, path, store) = temp_store();
