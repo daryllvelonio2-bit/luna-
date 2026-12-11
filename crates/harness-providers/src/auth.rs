@@ -941,7 +941,7 @@ impl CredentialManager {
                 .disk_stamp
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .clone();
+                .copied();
             if known == current {
                 return Ok(());
             }
