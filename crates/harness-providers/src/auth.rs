@@ -938,10 +938,7 @@ impl CredentialManager {
         let current = Self::disk_stamp_for(&self.storage_path);
         {
             // The stamp is `Copy`, so deref the guard to read it (no clone needed).
-            let known = *self
-                .disk_stamp
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
+            let known = *self.disk_stamp.lock().unwrap_or_else(|e| e.into_inner());
             if known == current {
                 return Ok(());
             }
