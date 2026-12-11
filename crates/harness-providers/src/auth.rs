@@ -126,6 +126,10 @@ pub struct CredentialManager {
     storage_path: PathBuf,
     state: RwLock<LunaAuthStorage>,
     session_priorities: std::sync::RwLock<HashMap<(String, String), String>>,
+    /// `(mtime, len)` of the credential file as last seen by this process. Acquire runs per
+    /// request, and used to re-read, re-parse, and re-hydrate the whole store from disk on
+    /// every call; when the stamp is unchanged that work is skipped entirely.
+    disk_stamp: std::sync::Mutex<Option<(std::time::SystemTime, u64)>>,
 }
 
 /// The indices of the credentials that have not been retired.
@@ -217,10 +221,12 @@ impl CredentialManager {
             ))?,
         };
 
+        let state = Self::load_from_disk(&path)?;
         Ok(Arc::new(Self {
             storage_path: path.clone(),
-            state: RwLock::new(Self::load_from_disk(&path)?),
+            state: RwLock::new(state),
             session_priorities: std::sync::RwLock::new(HashMap::new()),
+            disk_stamp: std::sync::Mutex::new(Self::disk_stamp_for(&path)),
         }))
     }
 
@@ -648,6 +654,9 @@ impl CredentialManager {
                 error = %e,
                 "cannot persist credential rotation state; usage counts may reset on restart"
             );
+        } else {
+            // We just wrote the file; the stamp keeps the next absorb on the fast path.
+            self.stamp_disk_seen();
         }
     }
 
@@ -906,11 +915,43 @@ impl CredentialManager {
         Ok(found)
     }
 
+    /// `(mtime, len)` of the credential file right now, or `None` when it does not exist.
+    fn disk_stamp_for(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+        let metadata = fs::metadata(path).ok()?;
+        Some((metadata.modified().ok()?, metadata.len()))
+    }
+
+    /// Record the current on-disk stamp as seen (after a load or our own write).
+    fn stamp_disk_seen(&self) {
+        let stamp = Self::disk_stamp_for(&self.storage_path);
+        *self.disk_stamp.lock().unwrap_or_else(|e| e.into_inner()) = stamp;
+    }
+
     /// Fold the on-disk store into the in-memory one, in place. Every load path funnels through
     /// this so the two never disagree about which rows exist.
+    ///
+    /// Fast path: when the file's `(mtime, len)` stamp is unchanged since this process last
+    /// loaded or wrote it, the in-memory view is already current and the full load (read,
+    /// parse, dedupe, keyring hydration per keyring-backed row) is skipped. A write by
+    /// another process changes the stamp and the next absorb reloads as before.
     async fn absorb_disk_state(&self) -> Result<(), HarnessError> {
+        let current = Self::disk_stamp_for(&self.storage_path);
+        {
+            let known = self
+                .disk_stamp
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            if known == current {
+                return Ok(());
+            }
+        }
         let disk = Self::load_from_disk(&self.storage_path)?;
         self.sync_memory_from_disk(&disk).await;
+        // Stamp the value captured *before* the load: a concurrent external write during
+        // the load changes the stamp again, so the next absorb reloads instead of
+        // mistaking this snapshot for current.
+        *self.disk_stamp.lock().unwrap_or_else(|e| e.into_inner()) = current;
         Ok(())
     }
 

@@ -68,9 +68,13 @@ impl Tool for McpToolAdapter {
         &self,
         call_id: &str,
         arguments: &serde_json::Value,
-        _cancel_token: &CancellationToken,
+        cancel_token: &CancellationToken,
     ) -> Result<ToolResult, HarnessError> {
-        match self.client.call_tool(&self.info.name, arguments).await {
+        match self
+            .client
+            .call_tool_cancelled(&self.info.name, arguments, Some(cancel_token))
+            .await
+        {
             Ok(output) => Ok(ToolResult::success(call_id, output)),
             Err(e) => Ok(ToolResult::error(call_id, e.to_string())),
         }

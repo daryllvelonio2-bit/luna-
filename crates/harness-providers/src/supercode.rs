@@ -210,7 +210,14 @@ async fn send_supercode_request(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let err_body = resp.text().await.unwrap_or_default();
+        let err_body = crate::client::cap_error_text(
+            String::from_utf8_lossy(
+                &crate::client::read_body_capped(resp, 65536)
+                    .await
+                    .unwrap_or_default(),
+            )
+            .into_owned(),
+        );
         return Err(HarnessError::ProviderError {
             provider: "supercode".to_string(),
             message: format!("Supercode API error (HTTP {}): {}", status, err_body),

@@ -130,17 +130,27 @@ pub async fn refresh_kiro_token(
         })?;
 
     if !resp.status().is_success() {
-        let err_body = resp.text().await.unwrap_or_default();
+        let err_body = crate::client::cap_error_text(
+            String::from_utf8_lossy(
+                &crate::client::read_body_capped(resp, 65536)
+                    .await
+                    .unwrap_or_default(),
+            )
+            .into_owned(),
+        );
         return Err(HarnessError::ProviderError {
             provider: "kiro".to_string(),
             message: format!("Token refresh failed: {}", err_body),
         });
     }
 
-    let data: serde_json::Value = resp.json().await.map_err(|e| HarnessError::ProviderError {
-        provider: "kiro".to_string(),
-        message: format!("Token refresh response parse error: {}", e),
-    })?;
+    let data: serde_json::Value =
+        crate::client::read_json_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES)
+            .await
+            .map_err(|e| HarnessError::ProviderError {
+                provider: "kiro".to_string(),
+                message: format!("Token refresh response parse error: {}", e),
+            })?;
 
     let access_token = data
         .get("accessToken")
@@ -305,7 +315,9 @@ pub async fn fetch_kiro_models(
     }
 
     if resp.status().is_success() {
-        if let Ok(data) = resp.json::<serde_json::Value>().await {
+        if let Ok(data) =
+            crate::client::read_json_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES).await
+        {
             if let Some(models) = data.get("models").and_then(|m| m.as_array()) {
                 let mut names = Vec::new();
                 for m in models {
@@ -502,7 +514,10 @@ fn next_kiro_frame(buffer: &mut Vec<u8>) -> Option<Option<serde_json::Value>> {
         let headers_len = u32::from_be_bytes(buffer[4..8].try_into().ok()?) as usize;
 
         if total_len < headers_len + 16 {
-            buffer.drain(..total_len.min(buffer.len()));
+            // A zero-length frame would drain nothing and spin here forever on the same
+            // bytes; drop one byte to resync instead of looping in place.
+            let skip = total_len.max(1).min(buffer.len());
+            buffer.drain(..skip);
             continue;
         }
 
@@ -622,7 +637,14 @@ pub async fn stream_kiro_completion(
 
     if !resp.status().is_success() {
         let status = resp.status();
-        let err_body = resp.text().await.unwrap_or_default();
+        let err_body = crate::client::cap_error_text(
+            String::from_utf8_lossy(
+                &crate::client::read_body_capped(resp, 65536)
+                    .await
+                    .unwrap_or_default(),
+            )
+            .into_owned(),
+        );
         return Err(HarnessError::ProviderError {
             provider: "kiro".to_string(),
             message: format!("Kiro API error (HTTP {}): {}", status, err_body),

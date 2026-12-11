@@ -86,13 +86,19 @@ impl ModelDiscovery {
     }
 
     pub fn get_override(&self, provider_id: &str) -> Option<ProviderOverride> {
-        self.overrides.read().unwrap().get(provider_id).cloned()
+        // Poison recovery: one panic elsewhere under this lock must not turn every later
+        // lookup into a panic cascade.
+        self.overrides
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(provider_id)
+            .cloned()
     }
 
     pub fn set_override(&self, provider_id: impl Into<String>, override_cfg: ProviderOverride) {
         self.overrides
             .write()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .insert(provider_id.into(), override_cfg);
     }
 
@@ -269,7 +275,12 @@ impl ModelDiscovery {
                 providers.push(p);
             }
         }
-        for p in self.overrides.read().unwrap().keys() {
+        for p in self
+            .overrides
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+        {
             if !providers.contains(p) {
                 providers.push(p.clone());
             }
@@ -496,7 +507,14 @@ impl ModelDiscovery {
                     );
                 }
             }
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::client::cap_error_text(
+                String::from_utf8_lossy(
+                    &crate::client::read_body_capped(resp, 65536)
+                        .await
+                        .unwrap_or_default(),
+                )
+                .into_owned(),
+            );
             return Err(HarnessError::AuthenticationFailed {
                 provider: provider_id.to_string(),
                 message: format!("HTTP {} from model discovery: {}", status, body),
@@ -504,10 +522,12 @@ impl ModelDiscovery {
         }
 
         let body_json: serde_json::Value =
-            resp.json().await.map_err(|e| HarnessError::ProviderError {
-                provider: provider_id.to_string(),
-                message: format!("Failed to parse JSON response: {}", e),
-            })?;
+            crate::client::read_json_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES)
+                .await
+                .map_err(|e| HarnessError::ProviderError {
+                    provider: provider_id.to_string(),
+                    message: format!("Failed to parse JSON response: {}", e),
+                })?;
 
         let mut listing = listing_from_catalog(&body_json);
         listing.models.sort();

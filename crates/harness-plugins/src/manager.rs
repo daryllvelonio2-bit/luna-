@@ -183,6 +183,21 @@ impl PluginManager {
         let compiled_path = dir.join(&manifest.compiled);
 
         if entry_path.is_file() {
+            // Skip the oxc compile entirely when the compiled bundle is at least as new as
+            // the TypeScript source: recompiling on every load was pure startup waste.
+            if compiled_path.is_file() {
+                let fresh = match (
+                    std::fs::metadata(&entry_path).and_then(|m| m.modified()),
+                    std::fs::metadata(&compiled_path).and_then(|m| m.modified()),
+                ) {
+                    (Ok(entry_mtime), Ok(compiled_mtime)) => compiled_mtime >= entry_mtime,
+                    _ => false,
+                };
+                if fresh {
+                    return std::fs::read_to_string(&compiled_path)
+                        .map_err(|e| format!("failed to read {}: {e}", compiled_path.display()));
+                }
+            }
             let ts_source = std::fs::read_to_string(&entry_path)
                 .map_err(|e| format!("failed to read {}: {e}", entry_path.display()))?;
             let js_code =

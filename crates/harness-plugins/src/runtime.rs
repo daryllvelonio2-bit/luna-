@@ -1476,16 +1476,30 @@ fn install_host_bindings<'js>(
                         .unwrap_or_default();
 
                     let fut = async move {
-                        let client = reqwest::Client::builder()
-                            .timeout(std::time::Duration::from_millis(PLUGIN_CALL_TIMEOUT_MS))
-                            .connect_timeout(std::time::Duration::from_millis(
-                                PLUGIN_CALL_TIMEOUT_MS,
-                            ))
-                            .build()
-                            .unwrap_or_default();
+                        // Shared client (connection pool reused across fetches instead of a
+                        // fresh TLS pool per call), plus a per-request timeout so the
+                        // deadline holds even if the shared builder ever fell back to a
+                        // default client.
+                        static PLUGIN_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> =
+                            std::sync::OnceLock::new();
+                        let client = PLUGIN_HTTP_CLIENT
+                            .get_or_init(|| {
+                                reqwest::Client::builder()
+                                    .timeout(std::time::Duration::from_millis(
+                                        PLUGIN_CALL_TIMEOUT_MS,
+                                    ))
+                                    .connect_timeout(std::time::Duration::from_millis(
+                                        PLUGIN_CALL_TIMEOUT_MS,
+                                    ))
+                                    .build()
+                                    .unwrap_or_default()
+                            })
+                            .clone();
                         let method = reqwest::Method::from_bytes(method_str.as_bytes())
                             .unwrap_or(reqwest::Method::GET);
-                        let mut req = client.request(method, &url);
+                        let mut req = client
+                            .request(method, &url)
+                            .timeout(std::time::Duration::from_millis(PLUGIN_CALL_TIMEOUT_MS));
                         for (k, v) in headers {
                             req = req.header(k, v);
                         }

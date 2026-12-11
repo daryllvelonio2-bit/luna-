@@ -263,14 +263,28 @@ async fn post_antigravity_turn(
             retry_after_secs: Some(OVERLOADED_RETRY_AFTER_SECS),
         }),
         503 => {
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::client::cap_error_text(
+                String::from_utf8_lossy(
+                    &crate::client::read_body_capped(resp, 65536)
+                        .await
+                        .unwrap_or_default(),
+                )
+                .into_owned(),
+            );
             Err(HarnessError::ProviderError {
                 provider: "antigravity".to_string(),
                 message: format!("Model is overloaded (HTTP 503): {}", body),
             })
         }
         status if !resp.status().is_success() => {
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::client::cap_error_text(
+                String::from_utf8_lossy(
+                    &crate::client::read_body_capped(resp, 65536)
+                        .await
+                        .unwrap_or_default(),
+                )
+                .into_owned(),
+            );
             let is_overloaded = status == 503 || body.to_lowercase().contains("overloaded");
             Err(HarnessError::ProviderError {
                 provider: "antigravity".to_string(),
@@ -571,7 +585,11 @@ pub async fn execute_antigravity_completion(
     if thought_buf.is_empty() {
         for (open_tag, close_tag) in &[(" thinking", "</think>"), ("<thought>", "</thought>")] {
             if let Some(start) = full_text.find(open_tag) {
-                if let Some(end) = full_text.find(close_tag) {
+                // Close tag must come after the open tag (see `reasoning_and_content` in
+                // client.rs): searching the whole string slices backwards and panics when
+                // the text merely mentions the close tag first.
+                if let Some(rel_end) = full_text[start + open_tag.len()..].find(close_tag) {
+                    let end = start + open_tag.len() + rel_end;
                     let think_text = full_text[start + open_tag.len()..end].trim().to_string();
                     let rest = format!(
                         "{}{}",

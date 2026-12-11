@@ -74,13 +74,49 @@ impl Drop for AttachmentFiles {
     }
 }
 
+/// How long stdout may stay silent before the run is declared wedged and killed. A hung
+/// `opencode` binary otherwise blocks the turn until manual cancellation.
+const OPENCODE_CLI_IDLE_TIMEOUT_SECS: u64 = 180;
+/// Stderr collection caps for the drain task (memory bound; draining continues past the
+/// cap so the child never blocks on a full pipe).
+const MAX_STDERR_BYTES: usize = 64 * 1024;
+const MAX_STDERR_LINES: usize = 200;
+
 /// A spawned `opencode run` with its output readers and the attachment files it reads.
 struct OpencodeRun {
     child: tokio::process::Child,
     stdout: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
-    stderr: Option<tokio::process::ChildStderr>,
+    /// Drains stderr concurrently from spawn (see `spawn_stderr_drain`); yields the capped
+    /// collected text when awaited after the child exits.
+    stderr_task: Option<tokio::task::JoinHandle<String>>,
     /// Kept alive for as long as the child that reads the decoded images.
     attachments: AttachmentFiles,
+}
+
+/// Drain stderr concurrently, keeping only the first `MAX_STDERR_LINES`/`MAX_STDERR_BYTES`.
+///
+/// The previous arrangement read stderr only *after* stdout reached EOF: a child writing
+/// more than a pipe buffer of stderr blocked on the full pipe while the parent blocked
+/// reading stdout — a permanent per-turn deadlock for the opencode-cli provider.
+fn spawn_stderr_drain(
+    stderr: Option<tokio::process::ChildStderr>,
+) -> tokio::task::JoinHandle<String> {
+    tokio::spawn(async move {
+        let Some(stderr) = stderr else {
+            return String::new();
+        };
+        let mut reader = BufReader::new(stderr).lines();
+        let mut lines: Vec<String> = Vec::new();
+        let mut bytes = 0usize;
+        while let Ok(Some(line)) = reader.next_line().await {
+            if lines.len() < MAX_STDERR_LINES && bytes < MAX_STDERR_BYTES {
+                bytes += line.len() + 1;
+                lines.push(line);
+            }
+            // Past the cap: keep draining (discarding) so the child never wedges.
+        }
+        lines.join("\n")
+    })
 }
 
 /// Spawn `opencode run` with the prompt on stdin and the pasted images as files.
@@ -105,7 +141,8 @@ async fn start_opencode_run(
     ])
     .stdin(Stdio::piped())
     .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
     for path in attachments.paths() {
         cmd.arg("--file").arg(path);
     }
@@ -133,25 +170,26 @@ async fn start_opencode_run(
             message: "Failed to open stdout of opencode process".to_string(),
         })?;
 
+    let stderr_task = spawn_stderr_drain(child.stderr.take());
     Ok(OpencodeRun {
-        stderr: child.stderr.take(),
+        stderr_task: Some(stderr_task),
         child,
         stdout: BufReader::new(stdout).lines(),
         attachments,
     })
 }
 
-/// Read whatever the child wrote to stderr, joined line by line.
-async fn collect_stderr(stderr: Option<tokio::process::ChildStderr>) -> String {
-    let Some(stderr) = stderr else {
+/// Collect the drain task's capped stderr text. The child has exited by the time this is
+/// called, so the drain is at EOF; the short timeout is belt-and-braces against a wedged
+/// reader task outliving its pipe.
+async fn collect_stderr(task: Option<tokio::task::JoinHandle<String>>) -> String {
+    let Some(task) = task else {
         return String::new();
     };
-    let mut err_reader = BufReader::new(stderr).lines();
-    let mut err_lines = Vec::new();
-    while let Ok(Some(line)) = err_reader.next_line().await {
-        err_lines.push(line);
+    match tokio::time::timeout(std::time::Duration::from_secs(2), task).await {
+        Ok(Ok(text)) => text,
+        _ => String::new(),
     }
-    err_lines.join("\n")
 }
 
 /// Fold one JSON line of `execute` output into the accumulating reply.
@@ -208,7 +246,26 @@ pub async fn execute_opencode_completion_cli(
     let mut token_usage = None;
     let mut last_error = None;
 
-    while let Ok(Some(line)) = run.stdout.next_line().await {
+    loop {
+        let next = tokio::time::timeout(
+            std::time::Duration::from_secs(OPENCODE_CLI_IDLE_TIMEOUT_SECS),
+            run.stdout.next_line(),
+        )
+        .await;
+        let line = match next {
+            Ok(Ok(Some(line))) => line,
+            Ok(_) => break,
+            Err(_) => {
+                let _ = run.child.kill().await;
+                return Err(HarnessError::ProviderError {
+                    provider: "opencode".to_string(),
+                    message: format!(
+                        "opencode run produced no output for {}s; killed",
+                        OPENCODE_CLI_IDLE_TIMEOUT_SECS
+                    ),
+                });
+            }
+        };
         let line = line.trim();
         if line.is_empty() || !line.starts_with('{') {
             continue;
@@ -235,7 +292,7 @@ pub async fn execute_opencode_completion_cli(
         })?;
 
     if !status.success() && full_text.trim().is_empty() {
-        let stderr_msg = collect_stderr(run.stderr.take()).await;
+        let stderr_msg = collect_stderr(run.stderr_task.take()).await;
 
         let err_detail = last_error.unwrap_or_else(|| {
             if !stderr_msg.is_empty() {
@@ -475,12 +532,34 @@ pub async fn stream_opencode_completion_cli(
         let OpencodeRun {
             mut child,
             mut stdout,
-            stderr,
+            stderr_task,
             attachments: _attachments,
         } = run;
         let mut state = CliStreamState::new();
 
-        while let Ok(Some(line)) = stdout.next_line().await {
+        loop {
+            let next = tokio::time::timeout(
+                std::time::Duration::from_secs(OPENCODE_CLI_IDLE_TIMEOUT_SECS),
+                stdout.next_line(),
+            )
+            .await;
+            let line = match next {
+                Ok(Ok(Some(line))) => line,
+                Ok(_) => break,
+                Err(_) => {
+                    let _ = child.kill().await;
+                    let _ = tx
+                        .send(Err(HarnessError::ProviderError {
+                            provider: "opencode".to_string(),
+                            message: format!(
+                                "opencode run produced no output for {}s; killed",
+                                OPENCODE_CLI_IDLE_TIMEOUT_SECS
+                            ),
+                        }))
+                        .await;
+                    return;
+                }
+            };
             let line = line.trim();
             if line.is_empty() || !line.starts_with('{') {
                 continue;
@@ -497,7 +576,7 @@ pub async fn stream_opencode_completion_cli(
         let success = status.as_ref().map(|s| s.success()).unwrap_or(false);
 
         if (!success || state.last_error.is_some()) && !state.saw_output {
-            let stderr_msg = collect_stderr(stderr).await;
+            let stderr_msg = collect_stderr(Some(stderr_task)).await;
 
             let err_detail = state.last_error.unwrap_or_else(|| {
                 if !stderr_msg.is_empty() {

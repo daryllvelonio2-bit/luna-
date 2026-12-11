@@ -230,6 +230,51 @@ pub fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, HarnessEr
         })
 }
 
+/// Hard cap on a buffered response body. Provider JSON (completions, model lists) is
+/// single-digit MB at most; anything beyond this is a misbehaving gateway, and reading it
+/// whole with `resp.text()`/`resp.json()` would happily OOM the process on an endless or
+/// gigantic body.
+pub(crate) const MAX_RESPONSE_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// Cap for error-body excerpts interpolated into error strings.
+pub(crate) const MAX_ERROR_BODY_CHARS: usize = 8192;
+
+/// Read a response body up to `cap` bytes, truncating (and dropping the connection) beyond
+/// it instead of accumulating without bound.
+pub(crate) async fn read_body_capped(
+    mut resp: reqwest::Response,
+    cap: usize,
+) -> Result<Vec<u8>, reqwest::Error> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if out.len() + chunk.len() > cap {
+            break;
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// Read and JSON-parse a response body under the same cap as [`read_body_capped`].
+pub(crate) async fn read_json_capped(
+    resp: reqwest::Response,
+    cap: usize,
+) -> Result<serde_json::Value, String> {
+    let bytes = read_body_capped(resp, cap)
+        .await
+        .map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
+/// Truncate an error-body excerpt to [`MAX_ERROR_BODY_CHARS`] chars with a visible marker.
+pub(crate) fn cap_error_text(mut text: String) -> String {
+    if text.chars().count() > MAX_ERROR_BODY_CHARS {
+        text = text.chars().take(MAX_ERROR_BODY_CHARS).collect();
+        text.push_str("…[truncated]");
+    }
+    text
+}
+
 /// How many times one request may be re-sent with another credential before the provider's
 /// error is handed back to the caller.
 ///
@@ -307,7 +352,10 @@ fn reasoning_and_content(msg_val: &serde_json::Value) -> (Option<String>, Option
     if reasoning.is_none() {
         if let Some(c) = &content {
             if let Some(start) = c.find("<think>") {
-                if let Some(end) = c.find("</think>") {
+                // Search after the opening tag: a close tag earlier in the text (quoted by
+                // the model, or mangled by a gateway) must not slice backwards and panic.
+                if let Some(rel_end) = c[start + 7..].find("</think>") {
+                    let end = start + 7 + rel_end;
                     let think_text = c[start + 7..end].trim().to_string();
                     let rest = format!("{}{}", &c[..start], &c[end + 8..])
                         .trim()
@@ -906,7 +954,14 @@ impl GenericProviderClient {
                     );
                     continue;
                 }
-                let body_text = resp.text().await.unwrap_or_default();
+                let body_text = crate::client::cap_error_text(
+                    String::from_utf8_lossy(
+                        &crate::client::read_body_capped(resp, 65536)
+                            .await
+                            .unwrap_or_default(),
+                    )
+                    .into_owned(),
+                );
                 return Err(HarnessError::ProviderError {
                     provider: self.provider_id.clone(),
                     message: format!("HTTP {}: {}", status, body_text),
@@ -978,7 +1033,14 @@ impl GenericProviderClient {
                     );
                     continue;
                 }
-                let body_text = resp.text().await.unwrap_or_default();
+                let body_text = crate::client::cap_error_text(
+                    String::from_utf8_lossy(
+                        &crate::client::read_body_capped(resp, 65536)
+                            .await
+                            .unwrap_or_default(),
+                    )
+                    .into_owned(),
+                );
                 let is_overloaded =
                     status.as_u16() == 503 || body_text.to_lowercase().contains("overloaded");
                 return Err(HarnessError::ProviderError {
@@ -1340,10 +1402,12 @@ impl GenericProviderClient {
         let resp = self.send_complete_request(body).await?;
 
         let resp_json: serde_json::Value =
-            resp.json().await.map_err(|e| HarnessError::ProviderError {
-                provider: self.provider_id.clone(),
-                message: format!("Failed to parse response JSON: {}", e),
-            })?;
+            crate::client::read_json_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES)
+                .await
+                .map_err(|e| HarnessError::ProviderError {
+                    provider: self.provider_id.clone(),
+                    message: format!("Failed to parse response JSON: {}", e),
+                })?;
 
         self.completion_from_response(&resp_json)
     }
@@ -1446,10 +1510,12 @@ impl GenericProviderClient {
             })?;
 
         let json_val: serde_json::Value =
-            resp.json().await.map_err(|e| HarnessError::ProviderError {
-                provider: self.provider_id.clone(),
-                message: format!("Failed to parse embeddings JSON: {}", e),
-            })?;
+            crate::client::read_json_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES)
+                .await
+                .map_err(|e| HarnessError::ProviderError {
+                    provider: self.provider_id.clone(),
+                    message: format!("Failed to parse embeddings JSON: {}", e),
+                })?;
 
         let mut embeddings = Vec::new();
         if let Some(data) = json_val.get("data").and_then(|d| d.as_array()) {

@@ -236,7 +236,14 @@ async fn request_antigravity_token(
         })?;
 
     if !resp.status().is_success() {
-        let err_body = resp.text().await.unwrap_or_default();
+        let err_body = crate::client::cap_error_text(
+            String::from_utf8_lossy(
+                &crate::client::read_body_capped(resp, 65536)
+                    .await
+                    .unwrap_or_default(),
+            )
+            .into_owned(),
+        );
         return Err(HarnessError::AuthenticationFailed {
             provider: "antigravity".to_string(),
             message: format!("Failed to refresh Antigravity OAuth token: {}", err_body),
@@ -369,7 +376,12 @@ pub async fn resolve_antigravity_email_strict(
                 .await
             {
                 if resp.status().is_success() {
-                    if let Ok(info) = resp.json::<serde_json::Value>().await {
+                    if let Ok(info) = crate::client::read_json_capped(
+                        resp,
+                        crate::client::MAX_RESPONSE_BODY_BYTES,
+                    )
+                    .await
+                    {
                         if let Some(email) = info.get("email").and_then(|e| e.as_str()) {
                             return Some(email.to_string());
                         }

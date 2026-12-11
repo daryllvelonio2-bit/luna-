@@ -318,9 +318,10 @@ pub async fn retrieve_antigravity_quota(
     }
 
     let mut summary = if let Some(resp) = resp_opt {
-        resp.json::<AntigravityQuotaSummary>()
+        let bytes = crate::client::read_body_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES)
             .await
-            .unwrap_or_default()
+            .unwrap_or_default();
+        serde_json::from_slice::<AntigravityQuotaSummary>(&bytes).unwrap_or_default()
     } else {
         AntigravityQuotaSummary::default()
     };
@@ -330,7 +331,10 @@ pub async fn retrieve_antigravity_quota(
     for ep in model_endpoints {
         if let Ok(resp) = send(ep, bearer_token.clone()).await {
             if resp.status().is_success() {
-                if let Ok(val) = resp.json::<serde_json::Value>().await {
+                if let Ok(val) =
+                    crate::client::read_json_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES)
+                        .await
+                {
                     if let Some(models_map) = val.get("models").and_then(|m| m.as_object()) {
                         for (model_name, m_val) in models_map {
                             if let Some(q_val) = m_val.get("quotaInfo") {
@@ -736,7 +740,12 @@ pub async fn fetch_antigravity_models(
             .await
         {
             Ok(response) if response.status().is_success() => {
-                match response.json::<serde_json::Value>().await {
+                match crate::client::read_json_capped(
+                    response,
+                    crate::client::MAX_RESPONSE_BODY_BYTES,
+                )
+                .await
+                {
                     Ok(body) => {
                         let models = models_from_listing(&body);
                         if !models.is_empty() {

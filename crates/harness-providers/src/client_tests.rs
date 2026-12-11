@@ -364,3 +364,24 @@ fn test_nvidia_deepseek_reasoning_effort_normalization() {
         Some("medium")
     );
 }
+
+#[test]
+fn a_close_tag_before_the_open_tag_does_not_panic() {
+    // A reply that mentions `</think>` before ever opening one (quoting tags, gateway
+    // mangling) used to slice `content[start + 7..end]` with end < start and panic.
+    let value = serde_json::json!({
+        "content": "the tags are </think> and later <think>real reasoning</think> done"
+    });
+    let (reasoning, content) = reasoning_and_content(&value);
+    assert_eq!(reasoning.as_deref(), Some("real reasoning"));
+    assert_eq!(
+        content.as_deref(),
+        Some("the tags are </think> and later  done")
+    );
+
+    // No closing tag at all: text is left untouched, not lifted.
+    let value = serde_json::json!({ "content": "a <think> that never closes" });
+    let (reasoning, content) = reasoning_and_content(&value);
+    assert_eq!(reasoning, None);
+    assert_eq!(content.as_deref(), Some("a <think> that never closes"));
+}

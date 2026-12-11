@@ -142,14 +142,24 @@ pub async fn fetch_codex_models(
 
     if !resp.status().is_success() {
         let status = resp.status().as_u16();
-        let body = resp.text().await.unwrap_or_default();
+        let body = crate::client::cap_error_text(
+            String::from_utf8_lossy(
+                &crate::client::read_body_capped(resp, 65536)
+                    .await
+                    .unwrap_or_default(),
+            )
+            .into_owned(),
+        );
         return Err(models_error(status, &body));
     }
 
-    let parsed: serde_json::Value = resp.json().await.map_err(|e| HarnessError::ProviderError {
-        provider: "codex".to_string(),
-        message: format!("model list was not JSON: {e}"),
-    })?;
+    let parsed: serde_json::Value =
+        crate::client::read_json_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES)
+            .await
+            .map_err(|e| HarnessError::ProviderError {
+                provider: "codex".to_string(),
+                message: format!("model list was not JSON: {e}"),
+            })?;
 
     let models: Vec<String> = parsed
         .get("models")
@@ -222,7 +232,14 @@ async fn post_codex_turn(
             retry_after_secs: Some(RATE_LIMIT_COOLDOWN_SECS),
         }),
         status if !resp.status().is_success() => {
-            let body = resp.text().await.unwrap_or_default();
+            let body = crate::client::cap_error_text(
+                String::from_utf8_lossy(
+                    &crate::client::read_body_capped(resp, 65536)
+                        .await
+                        .unwrap_or_default(),
+                )
+                .into_owned(),
+            );
             Err(HarnessError::ProviderError {
                 provider: "codex".to_string(),
                 message: turn_error_message(status, &body),

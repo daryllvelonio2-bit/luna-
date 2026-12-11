@@ -75,7 +75,9 @@ async fn fetch_models_from_service(
     if !resp.status().is_success() {
         return None;
     }
-    let val = resp.json::<serde_json::Value>().await.ok()?;
+    let val = crate::client::read_json_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES)
+        .await
+        .ok()?;
     let arr = val.get("data")?.as_array()?;
     let mut list = Vec::new();
     for item in arr {

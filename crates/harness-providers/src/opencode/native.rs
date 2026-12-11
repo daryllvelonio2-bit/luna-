@@ -118,7 +118,14 @@ async fn connect_event_stream(
 
     if !sse_resp.status().is_success() {
         let status = sse_resp.status();
-        let body = sse_resp.text().await.unwrap_or_default();
+        let body = crate::client::cap_error_text(
+            String::from_utf8_lossy(
+                &crate::client::read_body_capped(sse_resp, 65536)
+                    .await
+                    .unwrap_or_default(),
+            )
+            .into_owned(),
+        );
         return Err(HarnessError::ProviderError {
             provider: "opencode".to_string(),
             message: format!("OpenCode event stream returned HTTP {}: {}", status, body),
@@ -171,7 +178,14 @@ async fn create_native_session(
 
     if !ses_res.status().is_success() {
         let status = ses_res.status();
-        let body = ses_res.text().await.unwrap_or_default();
+        let body = crate::client::cap_error_text(
+            String::from_utf8_lossy(
+                &crate::client::read_body_capped(ses_res, 65536)
+                    .await
+                    .unwrap_or_default(),
+            )
+            .into_owned(),
+        );
         return Err(HarnessError::ProviderError {
             provider: "opencode".to_string(),
             message: format!(
@@ -181,9 +195,12 @@ async fn create_native_session(
         });
     }
 
-    let ses_json: serde_json::Value = ses_res.json().await.map_err(|e| {
-        HarnessError::SerializationError(format!("Failed to parse session JSON: {}", e))
-    })?;
+    let ses_json: serde_json::Value =
+        crate::client::read_json_capped(ses_res, crate::client::MAX_RESPONSE_BODY_BYTES)
+            .await
+            .map_err(|e| {
+                HarnessError::SerializationError(format!("Failed to parse session JSON: {}", e))
+            })?;
 
     Ok(ses_json
         .get("data")
@@ -244,7 +261,14 @@ async fn send_native_prompt(
 
     if !prompt_res.status().is_success() {
         let status = prompt_res.status();
-        let body = prompt_res.text().await.unwrap_or_default();
+        let body = crate::client::cap_error_text(
+            String::from_utf8_lossy(
+                &crate::client::read_body_capped(prompt_res, 65536)
+                    .await
+                    .unwrap_or_default(),
+            )
+            .into_owned(),
+        );
         let clean_url = format!(
             "{}/api/session/{}",
             service.url.trim_end_matches('/'),
@@ -833,7 +857,14 @@ async fn submit_form_reply(
             Ok(res) if res.status().is_success() => {}
             Ok(res) => {
                 let status = res.status();
-                let body = res.text().await.unwrap_or_default();
+                let body = crate::client::cap_error_text(
+                    String::from_utf8_lossy(
+                        &crate::client::read_body_capped(res, 65536)
+                            .await
+                            .unwrap_or_default(),
+                    )
+                    .into_owned(),
+                );
                 tracing::warn!("OpenCode form reply failed (HTTP {status}): {body}");
             }
             Err(error) => tracing::warn!("OpenCode form reply failed: {error}"),
@@ -851,7 +882,14 @@ async fn submit_form_reply(
             Ok(res) if res.status().is_success() => {}
             Ok(res) => {
                 let status = res.status();
-                let body = res.text().await.unwrap_or_default();
+                let body = crate::client::cap_error_text(
+                    String::from_utf8_lossy(
+                        &crate::client::read_body_capped(res, 65536)
+                            .await
+                            .unwrap_or_default(),
+                    )
+                    .into_owned(),
+                );
                 tracing::warn!("OpenCode form cancel failed (HTTP {status}): {body}");
             }
             Err(error) => tracing::warn!("OpenCode form cancel failed: {error}"),
