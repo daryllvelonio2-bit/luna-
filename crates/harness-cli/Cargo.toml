@@ -42,7 +42,6 @@ serde_yaml = { workspace = true }
 clap = { workspace = true }
 colored = { workspace = true }
 dialoguer = { workspace = true }
-indicatif = { workspace = true }
 tracing = { workspace = true }
 chrono = { workspace = true }
 uuid = { workspace = true }

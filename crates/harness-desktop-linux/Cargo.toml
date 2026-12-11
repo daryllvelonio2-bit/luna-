@@ -10,7 +10,6 @@ description = "AT-SPI platform adapter for the Luna harness's desktop tools"
 harness-desktop = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-thiserror = { workspace = true }
 tracing = { workspace = true }
 
 # AT-SPI is a Linux accessibility bus; on other platforms the crate is empty (`#![cfg]` in lib.rs),
