@@ -937,11 +937,11 @@ impl CredentialManager {
     async fn absorb_disk_state(&self) -> Result<(), HarnessError> {
         let current = Self::disk_stamp_for(&self.storage_path);
         {
-            let known = self
+            // The stamp is `Copy`, so deref the guard to read it (no clone needed).
+            let known = *self
                 .disk_stamp
                 .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .copied();
+                .unwrap_or_else(|e| e.into_inner());
             if known == current {
                 return Ok(());
             }
