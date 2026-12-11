@@ -552,7 +552,6 @@ fn box_inner_bottom(total: usize) -> String {
     )
 }
 
-/// A paragraph as full box rows, wrapping long text and hanging continuation lines under it.
 // ---------------------------------------------------------------- install
 
 async fn download_release_asset(
