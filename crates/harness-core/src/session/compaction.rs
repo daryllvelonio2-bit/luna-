@@ -474,9 +474,6 @@ pub fn fold_boundary_percent(history: &[StoredMessage], percent: usize) -> usize
 /// it.
 pub const FALLBACK_KEEP_TOKENS: usize = 16_000;
 
-/// Default token budget retained during an explicit compaction (/compact), targeting ~50k context.
-pub const COMPACTION_TARGET_KEEP_TOKENS: usize = 50_000;
-
 /// Find the boundary in `history` that folds the oldest content so the kept tail lands
 /// at approximately `target_keep_tokens`.
 pub fn fold_boundary_tokens(history: &[StoredMessage], target_keep_tokens: usize) -> usize {
@@ -931,6 +928,24 @@ pub async fn compact_tokens(
         }
     }
     compact_at_boundary(provider, model, history, boundary).await
+}
+
+/// Summarise the entire live `history` into one model call, keeping nothing verbatim.
+///
+/// This is the explicit `/compact` fold, asked for between turns by a user who wants the
+/// context gauge back near zero — system prompt plus checkpoint, nothing else. It is *not*
+/// the automatic fold: that one runs while a turn may still be mid-flight (its newest tool
+/// rounds are the working state the next request needs), so it keeps a percent/turns tail
+/// via [`compact_percent`] / [`compact`]. Folding to the very end here strands no tool
+/// result, because the kept tail is empty and the fold only runs between turns.
+///
+/// Returns `Ok(None)` when there is nothing live to fold (empty, or already only summaries).
+pub async fn compact_all(
+    provider: &dyn ModelProvider,
+    model: &str,
+    history: &[StoredMessage],
+) -> Result<Option<CompactionOutcome>, HarnessError> {
+    compact_at_boundary(provider, model, history, history.len()).await
 }
 
 async fn compact_at_boundary(

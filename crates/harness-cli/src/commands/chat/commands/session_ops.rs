@@ -968,8 +968,9 @@ pub(crate) async fn handle_summarize_and_new_command(
     Ok(())
 }
 
-/// `/compact`: fold the current session's oldest turns into a summary in place — the session
-/// keeps its id and name, only the context shrinks.
+/// `/compact`: fold the current session's whole live transcript into a summary in place —
+/// the session keeps its id and name, and the next request is system prompt + checkpoint
+/// alone. (Auto-compact is the partial fold: it keeps a recent tail, mid-process.)
 ///
 /// The fold runs as its own task and reports through the agent's compaction events, so the
 /// composer stays live and animates while the summary call is in flight. The agent lock is what

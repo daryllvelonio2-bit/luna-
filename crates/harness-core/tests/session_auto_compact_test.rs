@@ -837,6 +837,92 @@ async fn compact_current_session_folds_beyond_resume_max_messages() {
     );
 }
 
+/// `/compact` is a *full* compaction, not the automatic fold with a forced trigger: it
+/// folds the whole live transcript and keeps nothing verbatim, whatever the auto-compact
+/// percent/turns (or `keep_recent_turns`) say. Regression: the explicit policy targeted a
+/// ~50k-token kept tail, so the gauge landed anywhere from 5k to 100k — set by however
+/// large the newest kept turns happened to be — instead of back near zero.
+#[tokio::test]
+async fn explicit_compact_folds_the_whole_transcript_not_a_kept_tail() {
+    let (_dir, _path, store) = temp_store();
+    let store = Arc::new(store);
+    store.ensure_session("s1").await.unwrap();
+
+    for turn in 0..3 {
+        store
+            .append(
+                "s1",
+                &Message::user(format!("turn {turn} {}", "x".repeat(30_000))),
+                false,
+            )
+            .await
+            .unwrap();
+        store
+            .append(
+                "s1",
+                &Message::assistant(format!("reply {turn} {}", "y".repeat(30_000))),
+                false,
+            )
+            .await
+            .unwrap();
+    }
+
+    let main = Arc::new(RecordingProvider::new("done"));
+    let summariser = Arc::new(CannedProvider::new("FULL CHECKPOINT"));
+    let mut cfg = agent_config();
+    // Every kept-tail setting the old explicit target could have honoured, set wide.
+    cfg.auto_compact_enabled = true;
+    cfg.auto_compact_threshold = 1_000_000;
+    cfg.auto_compact_percent = Some(50);
+    cfg.auto_compact_turns = 20;
+    cfg.keep_recent_turns = 8;
+
+    let agent = Agent::new(
+        main,
+        Arc::new(MockMemory),
+        Arc::new(MockNotes),
+        Arc::new(DefaultToolRegistry::new()),
+        cfg,
+    )
+    .with_session(SessionBinding {
+        store: store.clone(),
+        session_id: "s1".to_string(),
+        resume_max_messages: 200,
+    })
+    .with_compaction(CompactionSetup {
+        provider: summariser.clone(),
+        model: "canned-model".to_string(),
+    });
+
+    let before = agent.estimate_session_tokens().await.unwrap();
+    let notice = agent.compact_current_session().await.unwrap();
+    assert_eq!(notice.turns, 3, "every user turn was folded");
+    assert_eq!(notice.messages, 6, "every live message was folded");
+
+    let live = store.replay("s1", usize::MAX).await.unwrap();
+    assert_eq!(live.history.len(), 1, "only the checkpoint stays live");
+    assert!(live.history[0].is_summary);
+    assert_eq!(
+        live.history[0].message.content.as_deref(),
+        Some("FULL CHECKPOINT")
+    );
+
+    let after = agent.estimate_session_tokens().await.unwrap();
+    assert!(
+        after < before / 10,
+        "a full fold lands near zero, not on a kept tail: before={before}, after={after}"
+    );
+
+    // A second `/compact` has nothing live left to fold, and must not spend another
+    // summariser call re-folding its own checkpoint.
+    let error = agent.compact_current_session().await.unwrap_err();
+    assert!(
+        error.to_string().contains("nothing to compact"),
+        "got: {error}"
+    );
+    assert_eq!(summariser.calls.load(Ordering::SeqCst), 1);
+}
+
 #[tokio::test]
 async fn most_recent_ignores_empty_sessions() {
     let (_dir, _path, store) = temp_store();

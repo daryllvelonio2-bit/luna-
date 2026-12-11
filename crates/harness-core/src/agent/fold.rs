@@ -7,8 +7,8 @@ use tracing::{debug, warn};
 use super::{Agent, AgentEvent, CompactionNotice, FoldInFlight, FoldPolicy, FoldTarget};
 use crate::error::HarnessError;
 use crate::session::{
-    compact, compact_percent, compact_tokens, estimate_tokens, heuristic_tokens, last_fold_seq,
-    CompactionOutcome, SessionStore, StoredMessage,
+    compact, compact_all, compact_percent, compact_tokens, estimate_tokens, heuristic_tokens,
+    last_fold_seq, CompactionOutcome, SessionStore, StoredMessage,
 };
 use crate::traits::*;
 use crate::types::Message;
@@ -27,10 +27,12 @@ where
     N: NotesEngine + 'static,
     R: ToolRegistry + 'static,
 {
-    /// Fold the oldest turns of the current session into a summary, ignoring
-    /// `agent.compact_at_tokens` — this is the `/compact` command. Nothing to fold (the session
-    /// holds no more turns than `agent.keep_recent_turns`), no compaction setup, or a failed
-    /// summary is an error, because the user asked for the fold explicitly.
+    /// Fold the *entire* live transcript of the current session into a summary, ignoring
+    /// `agent.compact_at_tokens`, `keep_recent_turns`, and every auto-compact setting —
+    /// this is the `/compact` command, a full compaction between turns. Nothing is kept
+    /// verbatim, so the next request is system prompt + checkpoint alone. Nothing live to
+    /// fold (empty, or already only a summary), no compaction setup, or a failed summary
+    /// is an error, because the user asked for the fold explicitly.
     ///
     /// Every outcome is also announced as a [`AgentEvent::CompactionFinished`] with `forced: true`,
     /// including the failures raised here before `compact_now` would have run — a UI that reports
@@ -74,7 +76,7 @@ where
             Some((notice, _)) => notice,
             None => {
                 let error = HarnessError::SessionError(
-                    "nothing to compact: the transcript holds no more turns than agent.keep_recent_turns and fits the compaction budget"
+                    "nothing to compact: the live transcript is empty or already only a summary"
                         .to_string(),
                 );
                 self.announce_compaction_failure(&error);
@@ -699,6 +701,7 @@ async fn run_fold(
         FoldTarget::Tokens(target_tokens) => {
             compact_tokens(provider, model, history, target_tokens).await?
         }
+        FoldTarget::All => compact_all(provider, model, history).await?,
     };
     let Some(mut outcome) = outcome else {
         return Ok(None);

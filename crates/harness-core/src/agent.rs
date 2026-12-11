@@ -335,20 +335,24 @@ impl AgentConfig {
     }
 }
 
-/// What the fold targets (percentage of tokens, count of turns, or specific token budget).
+/// What the fold targets (percentage of tokens, count of turns, a token budget, or everything).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FoldTarget {
     Percent(usize),
     Turns(usize),
     Tokens(usize),
+    /// Fold the whole live transcript; nothing stays verbatim. Explicit `/compact` only.
+    All,
 }
 
 /// When the transcript gets folded, and how much of it stays verbatim afterwards.
 ///
 /// There is one fold in this harness, so there is one policy for it: the auto-compact settings
 /// when that feature is on, the long-standing `compact_at_tokens` / `keep_recent_turns` pair when
-/// it is not. Auto-compact moves the bar and the kept tail — nothing else. Everything a fold does
-/// (summarising, writing the summary back, bounding the sent vector, announcing the new size) comes
+/// it is not — plus the explicit `/compact` policy ([`Agent::explicit_fold_policy`]), which
+/// folds everything and ignores both. Auto-compact moves the bar and the kept tail — nothing
+/// else. Everything a fold does (summarising, writing the summary back, bounding the sent
+/// vector, announcing the new size) comes
 /// from [`Agent::compact_now`] either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FoldPolicy {
@@ -757,12 +761,16 @@ where
     }
 
     /// The policy a fold the user asked for by hand runs under: the threshold is irrelevant
-    /// (`force` skips the check), and the target keeps a lean working context landing around 50k tokens.
+    /// (`force` skips the check), and the target is the *whole* live transcript. `/compact`
+    /// is a full compaction between turns — it must land on system prompt + checkpoint
+    /// alone, not on the automatic fold's kept tail (auto-compact percent/turns,
+    /// `keep_recent_turns`, or a nominal token budget), which left the gauge anywhere
+    /// from 5k to 100k depending on what the newest kept turns happened to carry.
     pub(super) fn explicit_fold_policy(&self) -> FoldPolicy {
         FoldPolicy {
             threshold: self.bounded_threshold(self.config.compact_at_tokens),
             ceiling: urgent_fold_threshold(self.config.context_window),
-            target: FoldTarget::Tokens(crate::session::COMPACTION_TARGET_KEEP_TOKENS),
+            target: FoldTarget::All,
         }
     }
 

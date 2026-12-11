@@ -180,7 +180,7 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "/compact",
-        details: "Fold oldest turns into a summary in this session",
+        details: "Fold the whole session into a summary in place (full compaction)",
     },
     SlashCommand {
         name: "/auto-compact",
