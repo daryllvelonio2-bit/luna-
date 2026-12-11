@@ -59,6 +59,7 @@ impl ScheduleStore {
             None => Connection::open_in_memory().map_err(|e| e.to_string())?,
         };
         let _ = conn.pragma_update(None, "journal_mode", "WAL");
+        let _ = conn.pragma_update(None, "busy_timeout", 5000);
         conn.execute(
             "CREATE TABLE IF NOT EXISTS schedules (
                 id TEXT PRIMARY KEY,
@@ -81,6 +82,13 @@ impl ScheduleStore {
                 updated_at TEXT NOT NULL,
                 history_json TEXT NOT NULL DEFAULT '[]'
             )",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+        // Supports the due-tasks range scan (paused/completed/next_run_at) so the 5s
+        // scheduler tick does not full-scan and JSON-parse history for every row.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS schedules_due_idx ON schedules (paused, completed, next_run_at)",
             [],
         )
         .map_err(|e| e.to_string())?;
@@ -421,11 +429,34 @@ impl ScheduleStore {
 
     /// Return tasks currently due (not paused, not completed, `next_run_at <= now`).
     pub fn due_tasks(&self, now: DateTime<Utc>) -> Result<Vec<ScheduleTask>, String> {
-        let all = self.list()?;
-        Ok(all
-            .into_iter()
-            .filter(|t| !t.paused && !t.completed && t.next_run_at.is_some_and(|n| n <= now))
-            .collect())
+        // Index range scan instead of `list()` + in-Rust filter: the tick runs every few
+        // seconds for the life of the process, and the old form parsed every task's
+        // history JSON on every tick. The SQL bound is padded a day ahead (lexical
+        // RFC3339 comparison is only exact for uniform offsets) and the precise
+        // `next_run_at <= now` check still happens on parsed values below.
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let horizon = (now + chrono::Duration::days(1)).to_rfc3339();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, instruction, rule, delivery_target, plugin_id, require_approval,
+                        profile, execution_mode, active_window, trigger_command, trigger_logic,
+                        paused, completed, next_run_at, last_run_at, created_at, updated_at, history_json
+                 FROM schedules
+                 WHERE paused = 0 AND completed = 0 AND next_run_at IS NOT NULL AND next_run_at <= ?1
+                 ORDER BY next_run_at ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![horizon], row_to_task)
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            let task = r.map_err(|e| e.to_string())?;
+            if task.next_run_at.is_some_and(|n| n <= now) {
+                out.push(task);
+            }
+        }
+        Ok(out)
     }
 
     /// Record a delivery receipt and advance `next_run_at` (or mark one-shot completed).

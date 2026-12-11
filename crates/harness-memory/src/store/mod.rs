@@ -524,34 +524,53 @@ impl MemoryStore {
 
     /// Write a record. This is the only mutation path for record files.
     pub fn write_record(&self, record: Record) -> Result<(), HarnessError> {
-        let _lock = atomic::lock(&self.config.root.join("search_index").join(".lock"))?;
-        self.ensure_topic(&record.domain, &record.topic)?;
-        let path = self.record_path(&record.domain, &record.topic, &record.id);
-        atomic::cleanup_temp(&path);
-        atomic::write_str(&path, &record.to_document()).map_err(io_err)?;
+        self.write_records_batch(vec![record])
+    }
 
-        // If the id moved domains/topics, remove the old file. The new copy is already durable, so
-        // a failed cleanup leaves a stale duplicate to report rather than failing the write.
-        if let Some(old) = self.find_path(&record.id) {
-            if old != path {
-                if let Err(error) = fs::remove_file(&old) {
-                    warn!(
-                        "could not remove the old record file '{}': {error}",
-                        old.display()
-                    );
+    /// Write many records under one lock acquisition, one cache sort, and one manifest
+    /// rewrite. The per-record form paid all three per record — mining a corpus was
+    /// O(N² log N) in cache sorts alone, plus a manifest fsync per record.
+    pub fn write_records_batch(&self, records: Vec<Record>) -> Result<(), HarnessError> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let _lock = atomic::lock(&self.config.root.join("search_index").join(".lock"))?;
+        let mut written: Vec<Indexed> = Vec::with_capacity(records.len());
+        for record in records {
+            self.ensure_topic(&record.domain, &record.topic)?;
+            let path = self.record_path(&record.domain, &record.topic, &record.id);
+            atomic::cleanup_temp(&path);
+            atomic::write_str(&path, &record.to_document()).map_err(io_err)?;
+
+            // If the id moved domains/topics, remove the old file. The new copy is already durable, so
+            // a failed cleanup leaves a stale duplicate to report rather than failing the write.
+            if let Some(old) = self.find_path(&record.id) {
+                if old != path {
+                    if let Err(error) = fs::remove_file(&old) {
+                        warn!(
+                            "could not remove the old record file '{}': {error}",
+                            old.display()
+                        );
+                    }
                 }
             }
+
+            let vector = embed::embed(&search_text(&record));
+            written.push(Indexed {
+                path,
+                record,
+                vector,
+            });
         }
 
-        let vector = embed::embed(&search_text(&record));
+        let ids: std::collections::HashSet<&str> =
+            written.iter().map(|doc| doc.record.id.as_str()).collect();
         let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
         cache.loaded = true;
-        cache.docs.retain(|doc| doc.record.id != record.id);
-        cache.docs.push(Indexed {
-            path,
-            record,
-            vector,
-        });
+        cache
+            .docs
+            .retain(|doc| !ids.contains(doc.record.id.as_str()));
+        cache.docs.extend(written);
         cache
             .docs
             .sort_by_key(|a| std::cmp::Reverse(a.record.updated_at));
@@ -1477,7 +1496,7 @@ impl MemoryStore {
                 continue;
             }
             let created = record.created_at.to_rfc3339();
-            if let Err(error) = kg.add_triple(
+            if let Err(error) = kg.add_triple_no_index(
                 subject,
                 record.predicate.trim(),
                 object,
@@ -1494,6 +1513,10 @@ impl MemoryStore {
                     record.id
                 );
             }
+        }
+        // One index rebuild for the whole derivation, not one per triple.
+        if let Err(error) = kg.rebuild_index() {
+            warn!("could not rebuild KG index after derivation: {error}");
         }
     }
 

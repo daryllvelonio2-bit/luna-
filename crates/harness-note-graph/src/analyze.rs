@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::cluster::cohesion;
+use crate::cluster::cohesion_map;
 use crate::model::{Confidence, NodeKind, NoteGraph, Relation};
 
 /// How many hubs to report.
@@ -102,10 +102,10 @@ pub fn analyze(
     labels: &BTreeMap<usize, String>,
 ) -> Analysis {
     let node_community = invert(communities);
-    let degree: BTreeMap<&str, usize> = graph
-        .nodes
-        .keys()
-        .map(|id| (id.as_str(), graph.degree(id)))
+    let degree_map = graph.degree_map();
+    let degree: BTreeMap<&str, usize> = degree_map
+        .iter()
+        .map(|(id, count)| (id.as_str(), *count))
         .collect();
 
     let god_nodes = god_nodes(graph, &degree);
@@ -312,6 +312,7 @@ fn community_summaries(
     communities: &BTreeMap<usize, Vec<String>>,
     labels: &BTreeMap<usize, String>,
 ) -> Vec<CommunitySummary> {
+    let cohesions = cohesion_map(graph, communities);
     communities
         .iter()
         .map(|(cid, members)| CommunitySummary {
@@ -321,16 +322,17 @@ fn community_summaries(
                 .cloned()
                 .unwrap_or_else(|| format!("Community {cid}")),
             size: members.len(),
-            cohesion: cohesion(graph, members),
+            cohesion: cohesions.get(cid).copied().unwrap_or(0.0),
             members: members.clone(),
         })
         .collect()
 }
 
 fn isolated_questions(graph: &NoteGraph) -> Vec<QuestionKind> {
+    let degrees = graph.degree_map();
     let mut isolated: Vec<&str> = graph
         .nodes_of_kind(NodeKind::Note)
-        .filter(|node| graph.degree(&node.id) == 0)
+        .filter(|node| degrees.get(&node.id).copied().unwrap_or(0) == 0)
         .map(|node| node.id.as_str())
         .collect();
     isolated.sort();

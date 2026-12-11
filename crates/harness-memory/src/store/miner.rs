@@ -152,12 +152,9 @@ pub fn chunk_text(
     chunk_overlap: usize,
     min_chunk_size: usize,
 ) -> Vec<TextChunk> {
-    assert!(
-        chunk_overlap <= chunk_size / 2,
-        "chunk_overlap ({}) must be at most chunk_size / 2 ({})",
-        chunk_overlap,
-        chunk_size / 2
-    );
+    // Clamp instead of asserting: `mine()` always passes a fixed overlap, so a configured
+    // chunk size below twice the overlap used to panic the whole mining pass.
+    let chunk_overlap = chunk_overlap.min(chunk_size / 2);
 
     let trimmed = content.trim();
     if trimmed.is_empty() {
@@ -430,6 +427,7 @@ pub fn mine(
             DEFAULT_MIN_CHUNK_SIZE,
         );
         let mut new_ids = HashSet::new();
+        let mut batch: Vec<Record> = Vec::with_capacity(chunks.len());
 
         for chunk in &chunks {
             let id = ids::record_id_from_chunk(&domain, &topic, &source_file, chunk.chunk_index);
@@ -462,9 +460,11 @@ pub fn mine(
                 superseded_by: None,
                 body: chunk.content.clone(),
             };
-            store.write_record(record)?;
-            report.records += 1;
+            batch.push(record);
         }
+        let written = batch.len();
+        store.write_records_batch(batch)?;
+        report.records += written;
 
         // Purge records from this source that no longer exist in the file.
         for stale in existing.iter().filter(|record| {

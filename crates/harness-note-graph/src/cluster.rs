@@ -6,7 +6,7 @@
 //! algorithm, seeded and ordered by node id so two runs on the same graph always
 //! produce the same communities.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::model::NoteGraph;
 
@@ -20,15 +20,18 @@ pub fn community_labels(
     graph: &NoteGraph,
     communities: &BTreeMap<usize, Vec<String>>,
 ) -> BTreeMap<usize, String> {
+    let degrees = graph.degree_map();
     let mut labels = BTreeMap::new();
     for (cid, members) in communities {
         let hub = members
             .iter()
             .filter(|id| graph.node(id).is_some())
             .max_by(|a, b| {
-                graph
-                    .degree(a)
-                    .cmp(&graph.degree(b))
+                degrees
+                    .get(a.as_str())
+                    .copied()
+                    .unwrap_or(0)
+                    .cmp(&degrees.get(b.as_str()).copied().unwrap_or(0))
                     .then_with(|| b.as_str().cmp(a.as_str()))
             });
         let label = hub
@@ -97,6 +100,56 @@ pub fn cluster(graph: &NoteGraph) -> BTreeMap<usize, Vec<String>> {
     let mut ordered: Vec<Vec<String>> = groups.into_values().collect();
     ordered.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
     ordered.into_iter().enumerate().collect()
+}
+
+/// Cohesion for every community in one pass over the edges (distinct in-community pairs
+/// bucketed by community), instead of one full edge scan per community.
+pub fn cohesion_map(
+    graph: &NoteGraph,
+    communities: &BTreeMap<usize, Vec<String>>,
+) -> BTreeMap<usize, f32> {
+    let node_community: HashMap<&str, usize> = communities
+        .iter()
+        .flat_map(|(cid, members)| members.iter().map(move |member| (member.as_str(), *cid)))
+        .collect();
+    let mut pairs: BTreeMap<usize, BTreeSet<(&str, &str)>> = BTreeMap::new();
+    for edge in &graph.edges {
+        if edge.source == edge.target {
+            continue;
+        }
+        let (Some(&a), Some(&b)) = (
+            node_community.get(edge.source.as_str()),
+            node_community.get(edge.target.as_str()),
+        ) else {
+            continue;
+        };
+        if a != b {
+            continue;
+        }
+        let pair = if edge.source.as_str() < edge.target.as_str() {
+            (edge.source.as_str(), edge.target.as_str())
+        } else {
+            (edge.target.as_str(), edge.source.as_str())
+        };
+        pairs.entry(a).or_default().insert(pair);
+    }
+    communities
+        .iter()
+        .map(|(cid, members)| {
+            let n = members.len();
+            let value = if n <= 1 {
+                1.0
+            } else {
+                let possible = (n * (n - 1)) as f32 / 2.0;
+                if possible <= 0.0 {
+                    0.0
+                } else {
+                    pairs.get(cid).map_or(0, BTreeSet::len) as f32 / possible
+                }
+            };
+            (*cid, value)
+        })
+        .collect()
 }
 
 /// Ratio of present distinct pairs to possible distinct pairs in a community.

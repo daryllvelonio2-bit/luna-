@@ -105,6 +105,7 @@ pub fn mine_convos(
         let mut chunks = Vec::new();
         let mut new_ids = HashSet::new();
         let mut all_text = String::new();
+        let mut batch: Vec<Record> = Vec::new();
 
         for (exchange_idx, exchange_body) in exchanges.into_iter().enumerate() {
             let id = ids::record_id_from_chunk(&domain, &topic, &source_file, exchange_idx);
@@ -144,8 +145,7 @@ pub fn mine_convos(
                 body: exchange_body.clone(),
             };
 
-            store.write_record(record)?;
-            report.records += 1;
+            batch.push(record);
 
             if !all_text.is_empty() {
                 all_text.push_str("\n\n");
@@ -160,6 +160,9 @@ pub fn mine_convos(
             });
         }
 
+        let written = batch.len();
+        store.write_records_batch(batch)?;
+        report.records += written;
         miner::write_content_index(store, &domain, &topic, &source_file, &chunks, &new_ids)?;
         miner::write_summary(store, &domain, &topic, &source_file, &all_text, &chunks)?;
         report.files += 1;

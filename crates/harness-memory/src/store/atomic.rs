@@ -53,7 +53,9 @@ pub fn write_str(path: &Path, contents: &str) -> io::Result<()> {
     write(path, contents.as_bytes())
 }
 
-/// Remove a temp file left behind by a crashed writer, if any.
+/// Remove a temp file left behind by a crashed writer, if any. Only temps older than the
+/// stale-lock threshold are removed: a younger temp may belong to a writer that is alive
+/// right now (paused, slow disk), and deleting it mid-write corrupts that write.
 pub fn cleanup_temp(path: &Path) {
     let Some(parent) = path.parent() else {
         return;
@@ -64,7 +66,7 @@ pub fn cleanup_temp(path: &Path) {
     let prefix = format!(".{name}.tmp.");
     if let Ok(entries) = fs::read_dir(parent) {
         for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) && is_stale(&entry.path()) {
                 let _ = fs::remove_file(entry.path());
             }
         }
@@ -72,14 +74,35 @@ pub fn cleanup_temp(path: &Path) {
 }
 
 /// A cooperative exclusive lock held for the duration of a write batch.
+///
+/// The lock file carries an owner token, and `Drop` only removes the file while it still
+/// carries *this* holder's token. A holder paused long enough to be declared stale loses
+/// the lock to a successor; without the token check, the original holder's `Drop` would
+/// delete the successor's live lock and admit a third writer.
 pub struct StoreLock {
     path: PathBuf,
+    token: String,
 }
 
 impl Drop for StoreLock {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
+        let still_mine = fs::read_to_string(&self.path)
+            .map(|contents| contents.contains(&format!("token={}", self.token)))
+            .unwrap_or(false);
+        if still_mine {
+            let _ = fs::remove_file(&self.path);
+        }
     }
+}
+
+fn lock_token() -> String {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let nonce = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("{}-{nonce}-{seq}", std::process::id())
 }
 
 /// Acquire the store lock. Waits up to ten seconds, clearing a stale lock
@@ -92,17 +115,20 @@ pub fn lock(path: &Path) -> Result<StoreLock, HarnessError> {
     loop {
         match OpenOptions::new().create_new(true).write(true).open(path) {
             Ok(mut file) => {
+                let token = lock_token();
                 let _ = writeln!(
                     file,
-                    "pid={} at={}",
+                    "pid={} at={} token={}",
                     std::process::id(),
                     SystemTime::now()
                         .duration_since(SystemTime::UNIX_EPOCH)
                         .map(|d| d.as_secs())
-                        .unwrap_or(0)
+                        .unwrap_or(0),
+                    token
                 );
                 return Ok(StoreLock {
                     path: path.to_path_buf(),
+                    token,
                 });
             }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {

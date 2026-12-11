@@ -164,7 +164,9 @@ pub fn tokenize(text: &str) -> Vec<String> {
     }
     let lower = text.to_lowercase();
     let re = token_regex();
-    let stop_set: HashSet<&'static str> = STOPWORDS.iter().copied().collect();
+    // Built once per process, not once per document: tokenize runs over the whole corpus.
+    static STOP_SET: OnceLock<HashSet<&'static str>> = OnceLock::new();
+    let stop_set = STOP_SET.get_or_init(|| STOPWORDS.iter().copied().collect());
     re.find_iter(&lower)
         .map(|m| m.as_str().to_string())
         .filter(|t| !stop_set.contains(t.as_str()))

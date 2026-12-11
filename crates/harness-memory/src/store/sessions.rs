@@ -154,11 +154,9 @@ fn session_topic(
     } else if !title.trim().is_empty() {
         title.trim().to_string()
     } else {
-        let short_id = if session_id.len() > 8 {
-            &session_id[..8]
-        } else {
-            session_id
-        };
+        // `chars().take(8)`, not `&session_id[..8]`: byte 8 of a non-ASCII session id is
+        // not a char boundary and the slice panics.
+        let short_id: String = session_id.chars().take(8).collect();
         format!("session_{short_id}")
     }
 }
@@ -236,6 +234,7 @@ fn write_session(
     let mut chunks = Vec::new();
     let mut new_ids = HashSet::new();
     let mut all_text = String::new();
+    let mut batch: Vec<Record> = Vec::new();
 
     for (exchange_idx, (exchange_body, authored_at, line_start, line_end)) in
         exchanges.into_iter().enumerate()
@@ -277,8 +276,7 @@ fn write_session(
             body: exchange_body.clone(),
         };
 
-        store.write_record(record)?;
-        report.records += 1;
+        batch.push(record);
 
         if !all_text.is_empty() {
             all_text.push_str("\n\n");
@@ -293,6 +291,9 @@ fn write_session(
         });
     }
 
+    let written = batch.len();
+    store.write_records_batch(batch)?;
+    report.records += written;
     miner::write_content_index(store, domain, topic, source_file, &chunks, &new_ids)?;
     miner::write_summary(store, domain, topic, source_file, &all_text, &chunks)?;
     report.files += 1;

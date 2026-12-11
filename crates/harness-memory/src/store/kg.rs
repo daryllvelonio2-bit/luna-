@@ -603,6 +603,15 @@ impl KnowledgeGraph {
         Ok(())
     }
 
+    /// Whether an entity file exists for `name` by its canonical id path.
+    ///
+    /// `get_entity` falls back to scanning and parsing *every* entity file on a miss, which
+    /// makes bulk derivation O(entities²) file reads (every new entity scans all existing
+    /// ones). Existence for auto-creation only needs the canonical path check.
+    fn entity_file_exists(&self, name: &str) -> bool {
+        self.entity_file_path(&entity_id_for_name(name)).is_file()
+    }
+
     /// Add a relationship triple: subject → predicate → object.
     /// Deduplicates open triples and identical closed triples (replays).
     #[allow(clippy::too_many_arguments)]
@@ -619,6 +628,69 @@ impl KnowledgeGraph {
         source_record_id: Option<&str>,
         adapter_name: Option<&str>,
     ) -> Result<String, HarnessError> {
+        self.add_triple_inner(
+            subject,
+            predicate,
+            object,
+            valid_from,
+            valid_to,
+            confidence,
+            source_record,
+            source_file,
+            source_record_id,
+            adapter_name,
+            true,
+        )
+    }
+
+    /// `add_triple` without rebuilding the derived index afterwards. Bulk derivation
+    /// (`reindex`) adds thousands of triples and rebuilds the index once at the end;
+    /// rebuilding per triple re-reads every triple file each time — effectively
+    /// non-terminating on a large store.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn add_triple_no_index(
+        &self,
+        subject: &str,
+        predicate: &str,
+        object: &str,
+        valid_from: Option<&str>,
+        valid_to: Option<&str>,
+        confidence: Option<f32>,
+        source_record: Option<&str>,
+        source_file: Option<&str>,
+        source_record_id: Option<&str>,
+        adapter_name: Option<&str>,
+    ) -> Result<String, HarnessError> {
+        self.add_triple_inner(
+            subject,
+            predicate,
+            object,
+            valid_from,
+            valid_to,
+            confidence,
+            source_record,
+            source_file,
+            source_record_id,
+            adapter_name,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_triple_inner(
+        &self,
+        subject: &str,
+        predicate: &str,
+        object: &str,
+        valid_from: Option<&str>,
+        valid_to: Option<&str>,
+        confidence: Option<f32>,
+        source_record: Option<&str>,
+        source_file: Option<&str>,
+        source_record_id: Option<&str>,
+        adapter_name: Option<&str>,
+        rebuild_index: bool,
+    ) -> Result<String, HarnessError> {
         self.ensure_dirs()?;
         validate_temporal_interval(valid_from, valid_to)?;
 
@@ -627,10 +699,10 @@ impl KnowledgeGraph {
         let obj_id = entity_id_for_name(object);
 
         // Auto-create entity files if missing
-        if self.get_entity(subject)?.is_none() {
+        if !self.entity_file_exists(subject) {
             self.add_entity(subject, None, None, None)?;
         }
-        if self.get_entity(object)?.is_none() {
+        if !self.entity_file_exists(object) {
             self.add_entity(object, None, None, None)?;
         }
 
@@ -687,7 +759,9 @@ impl KnowledgeGraph {
 
         triples.push(new_triple);
         self.save_subject_triples(subject_to_use, &triples)?;
-        self.rebuild_index()?;
+        if rebuild_index {
+            self.rebuild_index()?;
+        }
 
         Ok(triple_id)
     }

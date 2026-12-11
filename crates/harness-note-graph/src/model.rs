@@ -182,6 +182,29 @@ impl NoteGraph {
         self.neighbours(id).len()
     }
 
+    /// Distinct-neighbour count for every node, in one pass over the edges.
+    ///
+    /// `degree(id)` rescans all edges per call, so callers that need every node's degree
+    /// (analysis, labelling, exporters) build this once instead of paying O(nodes × edges).
+    pub fn degree_map(&self) -> std::collections::BTreeMap<String, usize> {
+        let mut sets: std::collections::BTreeMap<&str, std::collections::BTreeSet<&str>> =
+            std::collections::BTreeMap::new();
+        for edge in &self.edges {
+            if edge.source == edge.target {
+                continue;
+            }
+            sets.entry(edge.source.as_str())
+                .or_default()
+                .insert(edge.target.as_str());
+            sets.entry(edge.target.as_str())
+                .or_default()
+                .insert(edge.source.as_str());
+        }
+        sets.into_iter()
+            .map(|(id, neighbours)| (id.to_string(), neighbours.len()))
+            .collect()
+    }
+
     /// Nodes of one kind, in id order.
     pub fn nodes_of_kind(&self, kind: NodeKind) -> impl Iterator<Item = &Node> {
         self.nodes.values().filter(move |node| node.kind == kind)

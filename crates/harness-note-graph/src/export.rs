@@ -142,6 +142,11 @@ pub fn to_wiki(
     let mut used: BTreeSet<String> = BTreeSet::new();
     used.insert("index".to_string());
 
+    // One pass each, shared by every article: per-article `degree`/`cohesion` calls rescanned
+    // all edges per member/community.
+    let degrees = graph.degree_map();
+    let cohesions = crate::cluster::cohesion_map(graph, communities);
+
     let mut community_files: BTreeMap<usize, String> = BTreeMap::new();
     for (cid, members) in communities {
         let base = labels
@@ -151,7 +156,14 @@ pub fn to_wiki(
             .unwrap_or_else(|| format!("community-{cid}"));
         let stem = unique_stem(&base, &mut used);
         community_files.insert(*cid, stem.clone());
-        let article = community_article(graph, *cid, members, labels);
+        let article = community_article(
+            graph,
+            *cid,
+            members,
+            labels,
+            cohesions.get(cid).copied().unwrap_or(0.0),
+            &degrees,
+        );
         write_changed(&dir.join(format!("{stem}.md")), &article)?;
     }
 
@@ -190,6 +202,8 @@ fn community_article(
     cid: usize,
     members: &[String],
     labels: &BTreeMap<usize, String>,
+    cohesion: f32,
+    degrees: &BTreeMap<String, usize>,
 ) -> String {
     let label = labels
         .get(&cid)
@@ -200,7 +214,7 @@ fn community_article(
     out.push_str(&format!(
         "Community {cid} · {} node(s) · {:.2} cohesion\n\n",
         members.len(),
-        crate::cluster::cohesion(graph, members)
+        cohesion
     ));
     out.push_str("## Members\n\n");
     for id in members {
@@ -211,7 +225,7 @@ fn community_article(
         out.push_str(&format!(
             "- {link} — `{}` · {} connection(s)\n",
             kind_label(node.kind),
-            graph.degree(id)
+            degrees.get(id).copied().unwrap_or(0)
         ));
     }
     out.push('\n');
@@ -275,6 +289,12 @@ fn hub_article(
     }
     out.push('\n');
 
+    // Inverted node→community lookup: the old per-edge `members.contains` scan was
+    // O(incident edges × communities × members).
+    let node_community: std::collections::HashMap<&str, usize> = communities
+        .iter()
+        .flat_map(|(cid, members)| members.iter().map(move |member| (member.as_str(), *cid)))
+        .collect();
     let mut seen: BTreeSet<usize> = BTreeSet::new();
     for edge in &graph.edges {
         let other = if edge.source == god.id {
@@ -284,8 +304,8 @@ fn hub_article(
         } else {
             continue;
         };
-        for (cid, members) in communities {
-            if members.contains(other) && seen.insert(*cid) {
+        if let Some(cid) = node_community.get(other.as_str()) {
+            if seen.insert(*cid) {
                 let label = labels
                     .get(cid)
                     .cloned()
@@ -633,6 +653,7 @@ fn push_svg_nodes(
     positions: &BTreeMap<String, (f32, f32)>,
     node_community: &BTreeMap<&str, usize>,
 ) {
+    let degrees = graph.degree_map();
     for node in graph.nodes.values() {
         let Some(position) = positions.get(&node.id) else {
             continue;
@@ -640,7 +661,7 @@ fn push_svg_nodes(
         let cid = node_community.get(node.id.as_str()).copied();
         let color = cid.map(community_color).unwrap_or("#8b93a3");
         let radius = svg_radius(node.kind);
-        let degree = graph.degree(&node.id);
+        let degree = degrees.get(&node.id).copied().unwrap_or(0);
         out.push_str(&format!(
             r##"<circle cx="{:.1}" cy="{:.1}" r="{radius:.1}" fill="{color}" fill-opacity="0.85" stroke="#ffffff" stroke-width="0.9"><title>{} — {} · {} connection(s)</title></circle>"##,
             position.0,
