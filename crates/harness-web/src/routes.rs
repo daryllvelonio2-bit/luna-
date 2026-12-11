@@ -291,12 +291,27 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<WebState>) {
                 match event {
                     Ok(evt) => {
                         if let Ok(json) = serde_json::to_string(&evt) {
-                            if socket.send(WsMessage::Text(json.into())).await.is_err() {
+                            // Bounded send: a half-dead client must not pin this handler
+                            // (and its broadcast slot) forever.
+                            let sent = tokio::time::timeout(
+                                std::time::Duration::from_secs(5),
+                                socket.send(WsMessage::Text(json.into())),
+                            )
+                            .await;
+                            if !matches!(sent, Ok(Ok(()))) {
                                 break;
                             }
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        // Events were dropped (including approval/completion ones): tell
+                        // the client to resync from the REST transcript instead of
+                        // silently continuing out of sync.
+                        let resync = serde_json::json!({ "kind": "resync" }).to_string();
+                        if socket.send(WsMessage::Text(resync.into())).await.is_err() {
+                            break;
+                        }
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -760,10 +775,22 @@ fn spawn_session_turn(
             let plugin_gen_before = state.plugin_manager.generation();
 
             let (result, provider, model) = {
-                let rt = handle.runtime.lock().await;
-                let ag = rt.agent.lock().await;
-                let res = ag.run_turn(&full_msg, cancel.clone()).await;
-                (res, rt.current_provider.clone(), rt.current_model.clone())
+                // Clone the agent handle out and drop the runtime guard before the turn:
+                // holding it across `run_turn` stalled status/settings/interrupt for this
+                // session until the turn ended.
+                let (agent, provider, model) = {
+                    let rt = handle.runtime.lock().await;
+                    (
+                        rt.agent.clone(),
+                        rt.current_provider.clone(),
+                        rt.current_model.clone(),
+                    )
+                };
+                let res = {
+                    let ag = agent.lock().await;
+                    ag.run_turn(&full_msg, cancel.clone()).await
+                };
+                (res, provider, model)
             };
 
             handle.turn_running.store(false, Ordering::SeqCst);
@@ -845,7 +872,14 @@ async fn send_message(
 
     if handle.turn_running.load(Ordering::SeqCst) {
         if payload.mode.as_deref() == Some("queue") {
-            handle.queued_messages.lock().await.push_back(composed);
+            let mut queue = handle.queued_messages.lock().await;
+            if queue.len() >= 20 {
+                return Err((
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "queued messages full for this session".into(),
+                ));
+            }
+            queue.push_back(composed);
         } else {
             let rt = handle.runtime.lock().await;
             if let Ok(mut q) = rt.steer_handle.lock() {
@@ -864,8 +898,14 @@ async fn interrupt_turn(
     State(state): State<Arc<WebState>>,
     Path(session_id): Path<String>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let map = state.sessions.lock().await;
-    if let Some(handle) = map.get(&session_id) {
+    // Clone the handle out, then drop the sessions map before touching the runtime lock:
+    // holding the map while waiting on a runtime whose turn is in progress stalls every
+    // session open behind the very turn being interrupted.
+    let handle = {
+        let map = state.sessions.lock().await;
+        map.get(&session_id).cloned()
+    };
+    if let Some(handle) = handle {
         if let Some(c) = handle
             .active_cancel
             .lock()
@@ -931,6 +971,7 @@ async fn delete_session(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     state.sessions.lock().await.remove(&session_id);
     state.session_agents.write().await.remove(&session_id);
+    state.session_profiles.write().await.remove(&session_id);
     Ok(StatusCode::OK)
 }
 

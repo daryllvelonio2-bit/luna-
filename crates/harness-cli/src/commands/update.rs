@@ -44,6 +44,32 @@ fn build_commit_ts() -> Option<u64> {
 /// A launch check may not feel like a stall. Two seconds is longer than a healthy request and
 /// shorter than the point where the user notices the screen has not settled.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Cap for the small JSON/text API bodies this module reads (release metadata, run lists,
+/// the remote manifest). `resp.json()`/`resp.text()` accumulate without bound; a wedged or
+/// compromised endpoint returning an endless body must not OOM the updater.
+const MAX_API_BODY_BYTES: usize = 8 * 1024 * 1024;
+
+/// Read a response body up to `cap` bytes, truncating past it.
+async fn read_capped_bytes(
+    mut resp: reqwest::Response,
+    cap: usize,
+) -> Result<Vec<u8>, reqwest::Error> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if out.len() + chunk.len() > cap {
+            break;
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+/// `read_capped_bytes` + JSON parse, as an `Option` for the `ok()?` call sites.
+async fn read_json_capped(resp: reqwest::Response) -> Option<serde_json::Value> {
+    let bytes = read_capped_bytes(resp, MAX_API_BODY_BYTES).await.ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
 /// The artifact is tens of megabytes; the download must not inherit the launch timeout.
 const INSTALL_TIMEOUT: Duration = Duration::from_secs(120);
 /// Hard cap on downloaded and extracted artifact bytes. Both download paths and zip
@@ -580,9 +606,9 @@ async fn download_release_asset(
         _ => return Ok(None),
     };
 
-    let body: serde_json::Value = match response.json().await {
-        Ok(b) => b,
-        Err(_) => return Ok(None),
+    let body: serde_json::Value = match read_json_capped(response).await {
+        Some(b) => b,
+        None => return Ok(None),
     };
 
     let assets = match body.get("assets").and_then(|a| a.as_array()) {
@@ -1158,7 +1184,7 @@ async fn fetch_latest_release(
     if !resp.status().is_success() {
         return None;
     }
-    let body: serde_json::Value = resp.json().await.ok()?;
+    let body: serde_json::Value = read_json_capped(resp).await?;
     let tag = body.get("tag_name")?.as_str()?;
     let sha = body
         .get("target_commitish")
@@ -1201,7 +1227,7 @@ async fn fetch_latest_runs(
     if !response.status().is_success() {
         return None;
     }
-    let body: serde_json::Value = response.json().await.ok()?;
+    let body: serde_json::Value = read_json_capped(response).await?;
     select_latest_successful_run(&body)
 }
 
@@ -1273,7 +1299,8 @@ async fn fetch_remote_version(settings: &config::UpdateSettings, sha: &str) -> O
     if !response.status().is_success() {
         return None;
     }
-    let manifest = response.text().await.ok()?;
+    let manifest_bytes = read_capped_bytes(response, 1024 * 1024).await.ok()?;
+    let manifest = String::from_utf8_lossy(&manifest_bytes).into_owned();
     parse_workspace_version(&manifest)
 }
 

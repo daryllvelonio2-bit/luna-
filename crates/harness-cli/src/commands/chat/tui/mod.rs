@@ -178,6 +178,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
     let mut needs_redraw = true;
     let mut first_frame = true;
+    // The subagent inspector refresh replays a full transcript and re-reads the wing log;
+    // at the 80ms animation tick that starved key input. 500ms is plenty for a live tail.
+    let mut last_subagent_refresh: Option<std::time::Instant> = None;
     let mut snap = {
         let w = terminal.size().map(|s| s.width as usize).unwrap_or(100);
         env.ui.tui_snapshot(w)
@@ -450,7 +453,13 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
                 st.prune_stale_notices();
                 actions::sync_worker_turns(&env, &mut st).await;
-                actions::refresh_subagents_if_open(&env, &mut st).await;
+                let now = std::time::Instant::now();
+                if last_subagent_refresh
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(500))
+                {
+                    last_subagent_refresh = Some(now);
+                    actions::refresh_subagents_if_open(&env, &mut st).await;
+                }
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
                 }
@@ -493,7 +502,13 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
                 st.prune_stale_notices();
                 actions::sync_worker_turns(&env, &mut st).await;
-                actions::refresh_subagents_if_open(&env, &mut st).await;
+                let now = std::time::Instant::now();
+                if last_subagent_refresh
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(500))
+                {
+                    last_subagent_refresh = Some(now);
+                    actions::refresh_subagents_if_open(&env, &mut st).await;
+                }
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
                 }

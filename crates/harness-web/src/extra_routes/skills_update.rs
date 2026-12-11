@@ -3,6 +3,27 @@
 
 use super::*;
 
+/// Read a response body up to `cap` bytes (truncating past it) instead of `resp.bytes()` /
+/// `resp.json()`, which accumulate without bound.
+async fn read_capped(mut resp: reqwest::Response, cap: usize) -> Result<Vec<u8>, reqwest::Error> {
+    let mut out = Vec::new();
+    while let Some(chunk) = resp.chunk().await? {
+        if out.len() + chunk.len() > cap {
+            break;
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+async fn read_json_capped_local(
+    resp: reqwest::Response,
+    cap: usize,
+) -> Result<serde_json::Value, String> {
+    let bytes = read_capped(resp, cap).await.map_err(|e| e.to_string())?;
+    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+}
+
 #[derive(Deserialize)]
 pub struct PinnedSkillsQuery {
     pub session_id: Option<String>,
@@ -271,8 +292,9 @@ pub struct UpdateCheckResponse {
 pub async fn get_update_status(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<UpdateCheckResponse>, (StatusCode, String)> {
-    let cfg = state.config.read().await;
-    let repo = &cfg.update.repo;
+    // Clone the repo and drop the config guard before any network call: holding the
+    // read lock across the request stalled config writes for its whole duration.
+    let repo = state.config.read().await.update.repo.clone();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(4))
         .build()
@@ -291,7 +313,7 @@ pub async fn get_update_status(
     let res = req.send().await;
     if let Ok(resp) = res {
         if resp.status().is_success() {
-            if let Ok(body) = resp.json::<serde_json::Value>().await {
+            if let Ok(body) = read_json_capped_local(resp, 8 * 1024 * 1024).await {
                 if let Some(tag) = body.get("tag_name").and_then(|v| v.as_str()) {
                     let latest_ver = tag.strip_prefix('v').unwrap_or(tag).to_string();
                     let has_update = is_version_newer(&current, &latest_ver);
@@ -339,8 +361,7 @@ pub struct UpdateApplyResponse {
 pub async fn apply_update(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<UpdateApplyResponse>, (StatusCode, String)> {
-    let cfg = state.config.read().await;
-    let repo = &cfg.update.repo;
+    let repo = state.config.read().await.update.repo.clone();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
         .build()
@@ -360,12 +381,14 @@ pub async fn apply_update(
             format!("Failed to fetch release info: {e}"),
         )
     })?;
-    let body: serde_json::Value = resp.json().await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to parse release response: {e}"),
-        )
-    })?;
+    let body: serde_json::Value = read_json_capped_local(resp, 8 * 1024 * 1024)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to parse release response: {e}"),
+            )
+        })?;
 
     let assets = body
         .get("assets")
@@ -406,7 +429,7 @@ pub async fn apply_update(
         )
     })?;
 
-    let bytes = client
+    let download_resp = client
         .get(&download_url)
         .header("User-Agent", "luna-web/1.0")
         .send()
@@ -416,8 +439,10 @@ pub async fn apply_update(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("Download failed: {e}"),
             )
-        })?
-        .bytes()
+        })?;
+    // Streamed into one Vec under a hard cap (release artifacts are tens of MB): the old
+    // `.bytes()` + `.to_vec()` copy held the asset twice in memory.
+    let bytes = read_capped(download_resp, 256 * 1024 * 1024)
         .await
         .map_err(|e| {
             (
@@ -427,7 +452,7 @@ pub async fn apply_update(
         })?;
 
     let binary = if bytes.starts_with(b"\x7fELF") || bytes.starts_with(b"MZ") {
-        bytes.to_vec()
+        bytes
     } else {
         let cursor = std::io::Cursor::new(&bytes);
         let mut archive = zip::ZipArchive::new(cursor).map_err(|e| {
@@ -448,9 +473,18 @@ pub async fn apply_update(
                 || name.ends_with("/luna.exe")
             {
                 use std::io::Read;
+                const MAX_BINARY_BYTES: u64 = 512 * 1024 * 1024;
                 let mut buf = Vec::new();
-                file.read_to_end(&mut buf)
+                file.by_ref()
+                    .take(MAX_BINARY_BYTES + 1)
+                    .read_to_end(&mut buf)
                     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                if buf.len() as u64 > MAX_BINARY_BYTES {
+                    return Err((
+                        StatusCode::BAD_GATEWAY,
+                        "Binary inside zip is too large".to_string(),
+                    ));
+                }
                 extracted = Some(buf);
                 break;
             }
@@ -476,27 +510,38 @@ pub async fn apply_update(
         .unwrap_or_else(|| "luna".to_string());
     let staging = exe.with_file_name(format!("{name}.new"));
 
-    std::fs::write(&staging, &binary).map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to write new binary: {e}"),
-        )
-    })?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755));
-    }
     let old = exe.with_file_name(format!("{name}.old"));
-    let _ = std::fs::remove_file(&old);
-    let _ = std::fs::rename(&exe, &old);
-    std::fs::rename(&staging, &exe).map_err(|e| {
+    // Blocking write + rename off the async worker (a slow disk stalled a runtime thread).
+    tokio::task::spawn_blocking(move || -> Result<(), (StatusCode, String)> {
+        std::fs::write(&staging, &binary).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to write new binary: {e}"),
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755));
+        }
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(&exe, &old);
+        std::fs::rename(&staging, &exe).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to replace binary: {e}"),
+            )
+        })?;
+        let _ = std::fs::remove_file(&old);
+        Ok(())
+    })
+    .await
+    .map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to replace binary: {e}"),
+            format!("update install task failed: {e}"),
         )
-    })?;
-    let _ = std::fs::remove_file(&old);
+    })??;
 
     let tag = body
         .get("tag_name")

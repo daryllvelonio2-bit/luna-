@@ -207,6 +207,21 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
     }
 }
 
+/// Largest char boundary at or below `index` (clamped to `s.len()`).
+///
+/// Indent widths above are measured in *bytes* across lines, but a line indented with
+/// fullwidth spaces (3 bytes each) shares a byte count with no char boundary at the cut
+/// another line proposed — slicing there panics mid-char in the render path.
+fn floor_char_boundary(s: &str, mut index: usize) -> usize {
+    if index > s.len() {
+        index = s.len();
+    }
+    while index > 0 && !s.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
 pub(crate) fn strip_terminal_indent(lines: &[String]) -> Vec<String> {
     let non_empty: Vec<&str> = lines
         .iter()
@@ -226,7 +241,7 @@ pub(crate) fn strip_terminal_indent(lines: &[String]) -> Vec<String> {
             .iter()
             .map(|s| {
                 if s.len() >= min_indent {
-                    s[min_indent..].to_string()
+                    s[floor_char_boundary(s, min_indent)..].to_string()
                 } else {
                     s.trim_start().to_string()
                 }
@@ -241,7 +256,7 @@ pub(crate) fn strip_terminal_indent(lines: &[String]) -> Vec<String> {
             .map(|s| {
                 let lead = s.len().saturating_sub(s.trim_start().len());
                 if lead >= cutoff {
-                    s[cutoff..].to_string()
+                    s[floor_char_boundary(s, cutoff)..].to_string()
                 } else {
                     s.clone()
                 }

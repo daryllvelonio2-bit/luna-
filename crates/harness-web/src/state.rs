@@ -192,10 +192,15 @@ impl WebState {
         plugin_agent_id: Option<String>,
         approval_mode_override: Option<harness_core::ApprovalMode>,
     ) -> Result<Arc<ActiveSessionHandle>, HarnessError> {
-        let mut map = self.sessions.lock().await;
+        let map = self.sessions.lock().await;
         if let Some(handle) = map.get(session_id) {
             return Ok(handle.clone());
         }
+        // Release the sessions map before the (seconds-long) runtime preparation below:
+        // holding it across `prepare` blocked every other session open, interrupt, and
+        // eviction in the process. The insert at the end re-checks under the lock, so a
+        // racing opener wins and this prepared runtime is simply dropped.
+        drop(map);
 
         let resolved_agent_id = match &plugin_agent_id {
             Some(id) => Some(id.clone()),
@@ -464,7 +469,13 @@ impl WebState {
             active_goal: Arc::new(Mutex::new(None)),
         });
 
-        map.insert(session_id.to_string(), handle.clone());
+        {
+            let mut map = self.sessions.lock().await;
+            if let Some(existing) = map.get(session_id) {
+                return Ok(existing.clone());
+            }
+            map.insert(session_id.to_string(), handle.clone());
+        }
         if let Some(agent_id) = plugin_agent_id {
             self.session_agents
                 .write()
@@ -561,16 +572,27 @@ impl WebState {
         let is_existing_target =
             matches!(task.delivery_target, DeliveryTarget::ExistingSession { .. });
         let (result, provider, model) = {
-            let rt = handle.runtime.lock().await;
-            let prev_allow_all = rt
-                .allow_all_session
-                .swap(!task.require_approval, Ordering::SeqCst);
-            let ag = rt.agent.lock().await;
-            let res = ag.run_turn(&effective_prompt, cancel).await;
+            // Clone the agent/runtimes handles out and drop the runtime guard before the
+            // turn: holding it across `run_turn` stalled every other endpoint for this
+            // session for the whole turn.
+            let (agent, allow_all, provider, model) = {
+                let rt = handle.runtime.lock().await;
+                (
+                    rt.agent.clone(),
+                    rt.allow_all_session.clone(),
+                    rt.current_provider.clone(),
+                    rt.current_model.clone(),
+                )
+            };
+            let prev_allow_all = allow_all.swap(!task.require_approval, Ordering::SeqCst);
+            let res = {
+                let ag = agent.lock().await;
+                ag.run_turn(&effective_prompt, cancel).await
+            };
             if is_existing_target {
-                rt.allow_all_session.store(prev_allow_all, Ordering::SeqCst);
+                allow_all.store(prev_allow_all, Ordering::SeqCst);
             }
-            (res, rt.current_provider.clone(), rt.current_model.clone())
+            (res, provider, model)
         };
 
         handle.turn_running.store(false, Ordering::SeqCst);

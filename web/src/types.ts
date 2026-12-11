@@ -572,6 +572,7 @@ export type AppEvent =
       completion_tokens: number;
     }
   | { kind: 'turn_failed'; session_id: string; error: string }
+  | { kind: 'resync' }
   | { kind: 'reasoning_delta'; session_id: string; delta: string }
   | { kind: 'content_delta'; session_id: string; delta: string }
   | { kind: 'tool_executing'; session_id: string; name: string; arguments: unknown }

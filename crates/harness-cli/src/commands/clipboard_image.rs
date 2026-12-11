@@ -25,6 +25,30 @@ impl ClipboardImage {
     }
 }
 
+/// How long a clipboard helper may take before it is killed. These run synchronously from
+/// the TUI event loop: a wedged `wl-copy`/`xclip` (a dying clipboard owner is common on
+/// Wayland) would otherwise freeze input, the spinner, and Ctrl-C handling forever.
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Wait for `child`, killing it at `timeout`. Returns true only on a successful exit.
+fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> bool {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Err(_) => return false,
+        }
+    }
+}
+
 /// Write plain text to the system clipboard (used by transcript mouse selection).
 pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     #[cfg(not(target_os = "windows"))]
@@ -103,10 +127,7 @@ fn write_windows_powershell_clipboard(text: &str) -> bool {
         use std::io::Write;
         let _ = stdin.write_all(text.as_bytes());
     }
-    match child.wait() {
-        Ok(s) => s.success(),
-        Err(_) => false,
-    }
+    wait_with_timeout(&mut child, COMMAND_TIMEOUT)
 }
 
 fn write_via_command(program: &str, args: &[&str], text: &str) -> bool {
@@ -124,10 +145,7 @@ fn write_via_command(program: &str, args: &[&str], text: &str) -> bool {
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(text.as_bytes());
     }
-    match child.wait() {
-        Ok(s) => s.success(),
-        Err(_) => false,
-    }
+    wait_with_timeout(&mut child, COMMAND_TIMEOUT)
 }
 
 /// Read plain text from the system clipboard.
@@ -390,14 +408,23 @@ fn png_sniff(bytes: &[u8]) -> bool {
 /// missing, it fails, or it produces nothing (all mean "this source has no
 /// image", not an error worth reporting).
 fn command_bytes(program: &str, args: &[&str]) -> Option<Vec<u8>> {
-    let out = std::process::Command::new(program)
+    use std::io::Read;
+    let mut child = std::process::Command::new(program)
         .args(args)
-        .output()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .ok()?;
-    if !out.status.success() || out.stdout.is_empty() {
+    if !wait_with_timeout(&mut child, COMMAND_TIMEOUT) {
         return None;
     }
-    Some(out.stdout)
+    let mut out = Vec::new();
+    child.stdout.take()?.read_to_end(&mut out).ok()?;
+    if out.is_empty() {
+        return None;
+    }
+    Some(out)
 }
 
 fn save_image_file(png: &[u8]) -> Result<PathBuf, String> {

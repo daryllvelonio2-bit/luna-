@@ -328,6 +328,15 @@ export const App: React.FC = () => {
       const currSid = activeSessionIdRef.current;
 
       switch (event.kind) {
+        case 'resync': {
+          // The server's broadcast overflowed and dropped events for this socket;
+          // reload the visible transcript rather than staying silently out of sync.
+          const sid = activeSessionIdRef.current;
+          if (sid) {
+            loadTranscript(sid);
+          }
+          break;
+        }
         case 'turn_started':
           if (event.session_id === currSid) {
             setTurnRunning(true);
