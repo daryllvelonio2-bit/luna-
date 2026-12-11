@@ -31,7 +31,8 @@ pub fn walk(
     root: &AtspiElement,
     options: &TreeOptions,
 ) -> Result<AccessibilityNode, DesktopError> {
-    walk_at(connection, root, options, 0, &mut MAX_WALK_NODES)
+    let mut budget = MAX_WALK_NODES;
+    walk_at(connection, root, options, 0, &mut budget)
 }
 
 fn walk_at(

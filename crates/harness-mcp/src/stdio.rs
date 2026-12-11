@@ -357,7 +357,7 @@ impl McpStdioClient {
                 continue;
             }
 
-            let response_line = String::from_utf8_lossy(&line_bytes);
+            let response_line = String::from_utf8_lossy(&line_bytes).into_owned();
             let trimmed = response_line.trim();
             line_bytes.clear();
             if trimmed.is_empty() {

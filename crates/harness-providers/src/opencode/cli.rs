@@ -576,7 +576,7 @@ pub async fn stream_opencode_completion_cli(
         let success = status.as_ref().map(|s| s.success()).unwrap_or(false);
 
         if (!success || state.last_error.is_some()) && !state.saw_output {
-            let stderr_msg = collect_stderr(Some(stderr_task)).await;
+            let stderr_msg = collect_stderr(stderr_task).await;
 
             let err_detail = state.last_error.unwrap_or_else(|| {
                 if !stderr_msg.is_empty() {
