@@ -20,6 +20,11 @@ const RTK_REWRITE_TIMEOUT_MS: u64 = 1500;
 /// How long the non-interactive `sudo -n` probe may take before sudo is treated as unavailable.
 const SUDO_PROBE_TIMEOUT_MS: u64 = 500;
 
+/// Ceiling for a model-supplied `timeout_s`. The configured default (800s) already covers cold
+/// builds, and a model may ask for more — but an unbounded value turns a wedged command into a
+/// turn that only manual cancellation can end, so explicit requests cap at one hour.
+const MAX_TERMINAL_TIMEOUT_SECS: u64 = 3600;
+
 #[async_trait]
 pub trait SudoPrompter: Send + Sync {
     async fn prompt_sudo_password(&self, command: &str) -> Result<Option<String>, HarnessError>;
@@ -487,21 +492,37 @@ where
                 }
                 if let Some(progress) = &progress {
                     pending.extend_from_slice(chunk);
-                    if let Ok(text) = std::str::from_utf8(&pending) {
-                        coalesced.push_str(text);
-                        pending.clear();
-                    } else {
-                        // `valid_up_to` is always a UTF-8 boundary; only the incomplete tail stays.
-                        let valid = std::str::from_utf8(&pending)
-                            .err()
-                            .map(|error| error.valid_up_to())
-                            .unwrap_or(0);
-                        if valid > 0 {
-                            // SAFETY: `valid` is a boundary reported by the UTF-8 validator.
-                            if let Ok(text) = std::str::from_utf8(&pending[..valid]) {
+                    // Decode everything decodable, lossily replacing invalid sequences.
+                    // The previous guard only drained when `valid_up_to > 0`, so a stream
+                    // starting with an invalid byte accumulated its entire output in
+                    // `pending` (re-validated from scratch on every chunk — unbounded
+                    // memory, quadratic CPU). `error_len() == None` means the tail is an
+                    // incomplete multi-byte char (< 4 bytes); that tail alone is kept.
+                    loop {
+                        match std::str::from_utf8(&pending) {
+                            Ok(text) => {
                                 coalesced.push_str(text);
+                                pending.clear();
+                                break;
                             }
-                            pending.drain(..valid);
+                            Err(error) => {
+                                let valid = error.valid_up_to();
+                                if valid > 0 {
+                                    if let Ok(text) = std::str::from_utf8(&pending[..valid]) {
+                                        coalesced.push_str(text);
+                                    }
+                                    pending.drain(..valid);
+                                    continue;
+                                }
+                                match error.error_len() {
+                                    Some(bad_len) => {
+                                        coalesced.push('\u{FFFD}');
+                                        pending.drain(..bad_len.min(pending.len()));
+                                        continue;
+                                    }
+                                    None => break,
+                                }
+                            }
                         }
                     }
                     flush_progress(progress, &mut coalesced, &mut last_flush, false);
@@ -684,7 +705,8 @@ impl Tool for TerminalTool {
         let timeout_secs = args
             .get("timeout_s")
             .and_then(|t| t.as_u64())
-            .unwrap_or(self.default_timeout_secs);
+            .unwrap_or(self.default_timeout_secs)
+            .min(MAX_TERMINAL_TIMEOUT_SECS);
 
         let (exec_command, sudo_stdin) = self
             .prepare_exec_command(&effective_command, &resolved_workdir)

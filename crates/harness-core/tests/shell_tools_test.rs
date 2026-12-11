@@ -109,6 +109,43 @@ async fn terminal_forwards_output_while_the_command_runs() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn terminal_progress_survives_binary_output() {
+    // Regression: the progress drain kept undecodable bytes in a pending buffer that only
+    // drained when the valid prefix was non-empty, so output starting with an invalid byte
+    // accumulated without bound (and was re-validated per chunk). Binary output must lossily
+    // decode and finish promptly.
+    let dir = tempdir().unwrap();
+    let term = TerminalTool::new(dir.path().to_path_buf(), 10, 50_000);
+    let cancel = CancellationToken::new();
+    let streamed = Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = streamed.clone();
+    let progress: harness_core::ToolProgress =
+        Arc::new(move |chunk: &str| sink.lock().unwrap().push_str(chunk));
+
+    let started = std::time::Instant::now();
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        term.execute_with_progress(
+            "call_binary",
+            &json!({ "command": "printf '\\377\\376binary \\200 tail\\n'" }),
+            &cancel,
+            Some(&progress),
+        ),
+    )
+    .await
+    .expect("binary output must not wedge the progress drain")
+    .unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(!res.is_error, "{}", res.content);
+    let streamed = streamed.lock().unwrap().clone();
+    assert!(
+        streamed.contains("binary"),
+        "valid text around invalid bytes is forwarded: {streamed:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn terminal_flushes_a_line_before_a_slow_command_finishes() {
     let dir = tempdir().unwrap();
     let term = TerminalTool::new(dir.path().to_path_buf(), 10, 50_000);

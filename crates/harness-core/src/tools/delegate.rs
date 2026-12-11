@@ -139,6 +139,11 @@ type SubagentActivityNotifier = Arc<dyn Fn(SubagentActivity) + Send + Sync>;
 #[derive(Clone)]
 struct SubagentLogger {
     path: std::path::PathBuf,
+    /// Opened once and buffered: this logger is appended to per streamed delta, so the
+    /// previous open/write/close per call was a syscall trio per token. `append_line`
+    /// flushes (status events are the ones a tail reader cares about promptly); `append`
+    /// (the per-delta path) relies on the buffer flushing by capacity and at drop.
+    writer: Arc<std::sync::Mutex<Option<std::io::BufWriter<std::fs::File>>>>,
 }
 
 impl SubagentLogger {
@@ -153,26 +158,41 @@ impl SubagentLogger {
                 );
             }
         }
-        Self { path }
+        Self {
+            path,
+            writer: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+
+    fn with_writer<R>(
+        &self,
+        f: impl FnOnce(&mut std::io::BufWriter<std::fs::File>) -> R,
+    ) -> Option<R> {
+        let mut guard = self.writer.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            match std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&self.path)
+            {
+                Ok(file) => *guard = Some(std::io::BufWriter::new(file)),
+                Err(error) => {
+                    warn!(
+                        "could not open subagent log {}: {error}",
+                        self.path.display()
+                    );
+                    return None;
+                }
+            }
+        }
+        guard.as_mut().map(f)
     }
 
     fn append_line(&self, line: &str) {
-        let mut file = match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
-            Ok(file) => file,
-            Err(error) => {
-                warn!(
-                    "could not open subagent log {}: {error}",
-                    self.path.display()
-                );
-                return;
-            }
-        };
         use std::io::Write;
-        if let Err(error) = writeln!(file, "{line}") {
+        if let Some(Err(error)) =
+            self.with_writer(|file| writeln!(file, "{line}").and_then(|()| file.flush()))
+        {
             warn!(
                 "could not write subagent log {}: {error}",
                 self.path.display()
@@ -181,22 +201,8 @@ impl SubagentLogger {
     }
 
     fn append(&self, text: &str) {
-        let mut file = match std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-        {
-            Ok(file) => file,
-            Err(error) => {
-                warn!(
-                    "could not open subagent log {}: {error}",
-                    self.path.display()
-                );
-                return;
-            }
-        };
         use std::io::Write;
-        if let Err(error) = write!(file, "{text}") {
+        if let Some(Err(error)) = self.with_writer(|file| write!(file, "{text}")) {
             warn!(
                 "could not write subagent log {}: {error}",
                 self.path.display()
@@ -1720,6 +1726,19 @@ impl DelegateTaskTool {
         event_notifier: Option<SubagentTaskEventNotifier>,
         not_started: usize,
     ) -> Result<ToolResult, HarnessError> {
+        // The concurrency cap is global, not per call: repeated spawn calls must not pile
+        // up unbounded children (each a full agent) behind separate per-call allowances.
+        let running = self
+            .tasks_state
+            .read()
+            .await
+            .values()
+            .filter(|record| matches!(record.status, SubagentStatus::Running))
+            .count();
+        let allowed = self.max_concurrent.saturating_sub(running);
+        let not_started = not_started + tasks_to_run.len().saturating_sub(allowed);
+        let tasks_to_run: Vec<SubagentTaskSpec> = tasks_to_run.into_iter().take(allowed).collect();
+
         let mut dispatched = Vec::new();
         let now = Utc::now();
         let current_cfg = self.config.read().await.clone();

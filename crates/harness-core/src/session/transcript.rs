@@ -122,13 +122,59 @@ pub fn trim_messages_to_tokens(messages: Vec<Message>, max_tokens: usize) -> Vec
 
     // Smallest number of oldest non-summary messages whose removal fits. Removal is monotonic:
     // the candidate for a larger count is a subsequence of the one for a smaller count, so it
-    // cannot measure larger after orphaned results are dropped.
+    // cannot measure larger after orphaned results are dropped. Probes measure by char
+    // arithmetic over prefix positions instead of deep-cloning the whole transcript per
+    // binary-search step (the old probe cloned every message, tool arguments included).
+    let chars: Vec<usize> = messages
+        .iter()
+        .map(super::compaction::message_chars)
+        .collect();
+    let total_chars: usize = chars.iter().sum();
+    let non_summary_indices: Vec<usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, message)| message.role != Role::System)
+        .map(|(index, _)| index)
+        .collect();
+    let candidate_tokens = |drop_count: usize| -> usize {
+        let dropped_chars: usize = non_summary_indices[..drop_count.min(non_summary_indices.len())]
+            .iter()
+            .map(|&index| chars[index])
+            .sum();
+        // Orphaned leading tool results (after any leading summaries) leave with the cut.
+        let cut = if drop_count == 0 {
+            0
+        } else {
+            non_summary_indices[drop_count - 1] + 1
+        };
+        let mut orphan_chars = 0usize;
+        let mut orphan_count = 0usize;
+        let mut index = cut;
+        while index < messages.len() {
+            match messages[index].role {
+                Role::System => index += 1,
+                Role::Tool => {
+                    orphan_chars += chars[index];
+                    orphan_count += 1;
+                    index += 1;
+                }
+                _ => break,
+            }
+        }
+        let kept_len = messages.len() - drop_count - orphan_count;
+        if kept_len == 0 {
+            return 0;
+        }
+        let kept_chars = total_chars - dropped_chars - orphan_chars;
+        kept_chars
+            .div_ceil(super::compaction::CHARS_PER_TOKEN)
+            .max(1)
+    };
     let mut low = 1usize;
     let mut high = non_summary;
     while low < high {
         let mid = (low + high) / 2;
-        let candidate = drop_oldest_non_summaries(&messages, mid);
-        if super::compaction::heuristic_tokens(&candidate) as usize <= max_tokens {
+        if candidate_tokens(mid) <= max_tokens {
             high = mid;
         } else {
             low = mid + 1;

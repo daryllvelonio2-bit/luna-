@@ -200,7 +200,7 @@ pub fn text_content_chars(text: &str) -> usize {
 /// signature is opaque, megabytes in a long session, and replayed beside its call. Leaving either
 /// out understated a long transcript badly enough that the fold bar could be crossed without the
 /// estimator noticing.
-fn message_chars(message: &Message) -> usize {
+pub(crate) fn message_chars(message: &Message) -> usize {
     let mut chars = message
         .content
         .as_ref()
@@ -213,13 +213,68 @@ fn message_chars(message: &Message) -> usize {
         chars += text_content_chars(&result.content);
     }
     for call in &message.tool_calls {
-        chars += call.name.len() + call.arguments.to_string().len();
+        chars += call.name.len() + json_chars(&call.arguments);
         if let Some(signature) = &call.signature {
             // Signatures are dense opaque strings; weight them equivalently.
             chars += signature.len().saturating_mul(2);
         }
     }
     chars
+}
+
+/// Approximate serialized size of a JSON value without building the string.
+///
+/// `Value::to_string()` on a tool-call argument copies every string body in it (a `write_file`
+/// call carries the whole file), and estimation runs over the whole transcript per tool round —
+/// that allocation-dominated pass is what this replaces. The count ignores escaping inside
+/// strings and object punctuation beyond the structural minimum, which is fine for a heuristic
+/// whose unit is already "about four chars per token".
+fn json_chars(value: &serde_json::Value) -> usize {
+    match value {
+        serde_json::Value::Null => 4,
+        serde_json::Value::Bool(b) => {
+            if *b {
+                4
+            } else {
+                5
+            }
+        }
+        serde_json::Value::Number(n) => n.to_string().len(),
+        serde_json::Value::String(s) => s.len() + 2,
+        serde_json::Value::Array(items) => {
+            2 + items.iter().map(json_chars).sum::<usize>() + items.len().saturating_sub(1)
+        }
+        serde_json::Value::Object(map) => {
+            2 + map
+                .iter()
+                .map(|(key, val)| key.len() + 3 + json_chars(val))
+                .sum::<usize>()
+                + map.len().saturating_sub(1)
+        }
+    }
+}
+
+/// Per-message heuristic tokens, computed once per message.
+///
+/// Fold-boundary scans used to re-sum `heuristic_tokens` over every suffix for every candidate
+/// turn — O(messages × turns) estimations, each re-walking the suffix's messages. The prefix
+/// sums built from this vector make every suffix sum O(1) while preserving the exact
+/// per-message rounding the old loops summed.
+fn per_message_tokens(history: &[StoredMessage]) -> Vec<usize> {
+    history
+        .iter()
+        .map(|stored| heuristic_tokens(std::slice::from_ref(&stored.message)) as usize)
+        .collect()
+}
+
+/// Prefix sums of per-message tokens: `prefix[i]` is the token total of `history[..i]`.
+fn token_prefix_sums(per_message: &[usize]) -> Vec<usize> {
+    let mut prefix = Vec::with_capacity(per_message.len() + 1);
+    prefix.push(0);
+    for &tokens in per_message {
+        prefix.push(prefix.last().copied().unwrap_or(0) + tokens);
+    }
+    prefix
 }
 
 /// The character heuristic over a whole slice. Every message costs at least one token, so an empty
@@ -361,10 +416,9 @@ pub fn fold_boundary_percent(history: &[StoredMessage], percent: usize) -> usize
         return 0;
     }
     let percent = percent.clamp(1, 90);
-    let total: usize = history
-        .iter()
-        .map(|stored| heuristic_tokens(std::slice::from_ref(&stored.message)) as usize)
-        .sum();
+    let per_message = per_message_tokens(history);
+    let prefix = token_prefix_sums(&per_message);
+    let total: usize = prefix.last().copied().unwrap_or(0);
     if total == 0 {
         return 0;
     }
@@ -381,10 +435,7 @@ pub fn fold_boundary_percent(history: &[StoredMessage], percent: usize) -> usize
     // Prefer keeping whole user turns that fit within the budget
     let mut chosen_user_idx = None;
     for &u_idx in user_indices.iter().rev() {
-        let kept_tokens: usize = history[u_idx..]
-            .iter()
-            .map(|stored| heuristic_tokens(std::slice::from_ref(&stored.message)) as usize)
-            .sum();
+        let kept_tokens: usize = total - prefix[u_idx];
         if kept_tokens <= budget {
             chosen_user_idx = Some(u_idx);
         } else {
@@ -432,10 +483,9 @@ pub fn fold_boundary_tokens(history: &[StoredMessage], target_keep_tokens: usize
     if history.is_empty() {
         return 0;
     }
-    let total: usize = history
-        .iter()
-        .map(|stored| heuristic_tokens(std::slice::from_ref(&stored.message)) as usize)
-        .sum();
+    let per_message = per_message_tokens(history);
+    let prefix = token_prefix_sums(&per_message);
+    let total: usize = prefix.last().copied().unwrap_or(0);
     if total == 0 {
         return 0;
     }
@@ -455,10 +505,7 @@ pub fn fold_boundary_tokens(history: &[StoredMessage], target_keep_tokens: usize
 
     let mut chosen_user_idx = None;
     for &u_idx in user_indices.iter().rev() {
-        let kept_tokens: usize = history[u_idx..]
-            .iter()
-            .map(|stored| heuristic_tokens(std::slice::from_ref(&stored.message)) as usize)
-            .sum();
+        let kept_tokens: usize = total - prefix[u_idx];
         if kept_tokens <= budget {
             chosen_user_idx = Some(u_idx);
         } else {
@@ -491,14 +538,14 @@ pub fn fold_boundary_tokens(history: &[StoredMessage], target_keep_tokens: usize
 /// at the head of a kept tail — an assistant tool-call row whose tool results follow it.
 /// Zero means nothing is foldable: the transcript fits the budget on its own.
 fn oldest_foldable_boundary(history: &[StoredMessage], budget: usize) -> usize {
-    if heuristic_tokens(
-        &history
-            .iter()
-            .map(|s| s.message.clone())
-            .collect::<Vec<_>>(),
-    ) as usize
-        <= budget
-    {
+    // Whole-transcript heuristic without cloning every message into a Vec just to measure it.
+    let all_chars: usize = history.iter().map(|s| message_chars(&s.message)).sum();
+    let all_tokens = if history.is_empty() {
+        0
+    } else {
+        all_chars.div_ceil(CHARS_PER_TOKEN).max(1)
+    };
+    if all_tokens <= budget {
         return 0;
     }
 

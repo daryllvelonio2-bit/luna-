@@ -613,8 +613,8 @@ impl CheckpointStore {
         let dir = self.session_dir(session_id);
         std::fs::create_dir_all(&dir)?;
 
-        let seq = self
-            .list(session_id)?
+        let existing = self.list(session_id)?;
+        let seq = existing
             .last()
             .map(|checkpoint| checkpoint.seq + 1)
             .unwrap_or(1);
@@ -641,7 +641,12 @@ impl CheckpointStore {
             scan_note: Mutex::new(None),
         };
         snapshot.persist()?;
-        self.prune(session_id)?;
+        // Reuse the list above (plus the turn just persisted) instead of re-reading and
+        // re-parsing every manifest a second time just to prune.
+        let mut seqs: Vec<u32> = existing.iter().map(|checkpoint| checkpoint.seq).collect();
+        seqs.push(seq);
+        seqs.sort_unstable();
+        self.prune_seqs(session_id, &seqs)?;
         Ok(snapshot)
     }
 
@@ -823,14 +828,13 @@ impl CheckpointStore {
     }
 
     /// Drop the oldest turns past `keep_turns`.
-    fn prune(&self, session_id: &str) -> Result<(), HarnessError> {
-        let checkpoints = self.list(session_id)?;
-        if checkpoints.len() <= self.keep_turns {
+    fn prune_seqs(&self, session_id: &str, seqs: &[u32]) -> Result<(), HarnessError> {
+        if seqs.len() <= self.keep_turns {
             return Ok(());
         }
         let dir = self.session_dir(session_id);
-        for checkpoint in checkpoints.iter().take(checkpoints.len() - self.keep_turns) {
-            let path = dir.join(turn_dir_name(checkpoint.seq));
+        for seq in seqs.iter().take(seqs.len() - self.keep_turns) {
+            let path = dir.join(turn_dir_name(*seq));
             if let Err(error) = std::fs::remove_dir_all(&path) {
                 warn!(path = %path.display(), "cannot prune checkpoint: {error}");
             }

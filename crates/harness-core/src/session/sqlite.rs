@@ -41,6 +41,8 @@ const MODEL_FIELD_SEPARATOR: char = '\u{1F}';
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
+PRAGMA busy_timeout = 5000;
+PRAGMA synchronous = NORMAL;
 
 CREATE TABLE IF NOT EXISTS sessions (
     id                    TEXT PRIMARY KEY,
@@ -935,16 +937,19 @@ impl SessionStore for SqliteSessionStore {
         let message = message.clone();
         self.with_conn(move |conn| {
             let timestamp = now();
+            let tx = conn
+                .transaction()
+                .map_err(|error| session_error("failed to begin append transaction", error))?;
             // Defensive: an append can only land against an existing session (the row is a foreign
             // key), and losing a whole turn to a missing session row would be a bad trade for one
             // statement.
-            conn.execute(
+            tx.execute(
                 "INSERT OR IGNORE INTO sessions (id, created_at, updated_at, title) VALUES (?1, ?2, ?2, '')",
                 params![session_id, timestamp],
             )
             .map_err(|error| session_error("failed to create the session", error))?;
 
-            let seq: i64 = conn
+            let seq: i64 = tx
                 .query_row(
                     "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?1",
                     params![session_id],
@@ -980,7 +985,7 @@ impl SessionStore for SqliteSessionStore {
                 None => None,
             };
 
-            conn.execute(
+            tx.execute(
                 "INSERT INTO messages
                     (session_id, seq, role, content, reasoning, tool_calls_json, tool_result_json,
                      usage_json, is_summary, created_at)
@@ -1006,7 +1011,7 @@ impl SessionStore for SqliteSessionStore {
                     let cleaned = clean_user_display_text(content);
                     let title: String = cleaned.trim().chars().take(TITLE_MAX_CHARS).collect();
                     if !title.is_empty() {
-                        conn.execute(
+                        tx.execute(
                             "UPDATE sessions SET title = ?1 WHERE id = ?2 AND title = ''",
                             params![title, session_id],
                         )
@@ -1015,13 +1020,16 @@ impl SessionStore for SqliteSessionStore {
                 }
             }
 
-            conn.execute(
+            tx.execute(
                 "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
                 params![timestamp, session_id],
             )
             .map_err(|error| session_error("failed to touch the session", error))?;
 
-            Ok(conn.last_insert_rowid())
+            let rowid = tx.last_insert_rowid();
+            tx.commit()
+                .map_err(|error| session_error("failed to commit the appended message", error))?;
+            Ok(rowid)
         })
         .await
     }
