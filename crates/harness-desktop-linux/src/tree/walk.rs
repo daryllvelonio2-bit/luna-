@@ -13,6 +13,13 @@ use crate::tree::node::{read_actions, read_extents, read_node};
 const COMPONENT_INTERFACE: &str = "org.a11y.atspi.Component";
 const ACTION_INTERFACE: &str = "org.a11y.atspi.Action";
 
+/// Hard bounds on one walk. A browser/Electron tree can hold tens of thousands of nodes
+/// at ~7 D-Bus calls each, and `max_depth` defaults to unbounded — a snapshot of such a
+/// tree was tens of thousands of sequential blocking calls (and recursion depth with no
+/// floor). The budget truncates with `subtree_truncated` reporting instead of grinding.
+const MAX_WALK_NODES: usize = 10_000;
+const MAX_WALK_DEPTH: u32 = 100;
+
 /// Read the tree below an element.
 ///
 /// The walk is depth-first and every node is read once. A node's actions are
@@ -24,7 +31,7 @@ pub fn walk(
     root: &AtspiElement,
     options: &TreeOptions,
 ) -> Result<AccessibilityNode, DesktopError> {
-    walk_at(connection, root, options, 0)
+    walk_at(connection, root, options, 0, &mut MAX_WALK_NODES)
 }
 
 fn walk_at(
@@ -32,6 +39,7 @@ fn walk_at(
     element: &AtspiElement,
     options: &TreeOptions,
     depth: u32,
+    budget: &mut usize,
 ) -> Result<AccessibilityNode, DesktopError> {
     let raw = read_node(connection, element)?;
 
@@ -78,7 +86,9 @@ fn walk_at(
         children: Vec::new(),
     };
 
-    let cut_by_depth = options.max_depth.is_some_and(|limit| depth >= limit);
+    *budget = budget.saturating_sub(1);
+    let depth_limit = options.max_depth.unwrap_or(MAX_WALK_DEPTH);
+    let cut_by_depth = depth >= depth_limit;
     let cut_by_skeleton = options.skeleton && depth >= 1;
     // In compact mode, do not recurse into nested submenus (menus inside menus)
     // as their popup contents are not visible on screen until opened.
@@ -96,7 +106,12 @@ fn walk_at(
     }
 
     for child in &raw.children {
-        let child_node = walk_at(connection, child, options, depth + 1)?;
+        if *budget == 0 {
+            node.subtree_truncated = true;
+            node.children_count = Some(raw.children.len() as u32);
+            break;
+        }
+        let child_node = walk_at(connection, child, options, depth + 1, budget)?;
         if options.interactive_only && !child_node.is_addressable() {
             // A container that is not itself actionable still holds actionable
             // descendants, so its children are kept and it is dropped.
