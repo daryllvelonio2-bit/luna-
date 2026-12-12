@@ -102,12 +102,6 @@ impl<'a> Env<'a> {
         }
     }
 
-    /// Whether approvals are effectively on for this session (`/approvals`).
-    pub(in crate::commands::chat) fn approvals_enabled(&self) -> bool {
-        harness_core::approval_policy_of(&self.approval_policy)
-            .approvals_enabled(self.config.tools.approval)
-    }
-
     /// Turn approvals on/off for this session. A hard `tools.approval=deny`
     /// config keeps the gate effectively on (see `deny_all`).
     pub(in crate::commands::chat) fn set_approvals_enabled(&self, enabled: bool) {
