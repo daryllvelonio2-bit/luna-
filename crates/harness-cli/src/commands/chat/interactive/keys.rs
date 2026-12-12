@@ -221,8 +221,8 @@ fn toggle_plan_mode(env: &mut Env<'_>) {
 }
 
 fn enable_yolo(env: &mut Env<'_>) {
-    env.allow_all_session
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // Approvals-only: /yolo never changes the working mode.
+    env.set_approvals_enabled(false);
     env.ui.set_yolo(true);
 }
 

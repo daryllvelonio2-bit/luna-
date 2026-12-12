@@ -695,22 +695,33 @@ impl WebState {
             // Clone the agent/runtimes handles out and drop the runtime guard before the
             // turn: holding it across `run_turn` stalled every other endpoint for this
             // session for the whole turn.
-            let (agent, allow_all, provider, model) = {
+            let (agent, allow_all, approval_policy, config_approval, provider, model) = {
                 let rt = handle.runtime.lock().await;
                 (
                     rt.agent.clone(),
                     rt.allow_all_session.clone(),
+                    rt.approval_policy.clone(),
+                    rt.config.tools.approval,
                     rt.current_provider.clone(),
                     rt.current_model.clone(),
                 )
             };
-            let prev_allow_all = allow_all.swap(!task.require_approval, Ordering::SeqCst);
+            // Automations borrow the approvals axis only (never the working
+            // mode): save the session policy, apply the task's, restore after.
+            let prev_policy = harness_core::approval_policy_of(&approval_policy);
+            harness_core::set_approvals_enabled(
+                &approval_policy,
+                &allow_all,
+                config_approval,
+                task.require_approval,
+            );
             let res = {
                 let ag = agent.lock().await;
                 ag.run_turn(&effective_prompt, cancel).await
             };
             if is_existing_target {
-                allow_all.store(prev_allow_all, Ordering::SeqCst);
+                *approval_policy.lock().unwrap_or_else(|e| e.into_inner()) = prev_policy;
+                allow_all.store(prev_policy.is_allow_all(config_approval), Ordering::SeqCst);
             }
             (res, provider, model)
         };

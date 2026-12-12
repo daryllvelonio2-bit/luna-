@@ -121,6 +121,7 @@ pub struct TuiLiveSnapshot {
     pub context_max: u32,
     pub yolo: bool,
     pub plan_mode: bool,
+    pub work_mode: bool,
     pub goal_progress: Option<(usize, usize)>,
     pub session_name: String,
     pub queue_depth: usize,
@@ -356,6 +357,7 @@ impl ChatUi {
             snap.context_max = st.context_max;
             snap.yolo = st.yolo;
             snap.plan_mode = st.plan_mode;
+            snap.work_mode = st.work_mode;
             snap.goal_progress = st.goal_progress;
             snap.session_name = st.session_name.clone();
         }

@@ -8,15 +8,26 @@ use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use harness_core::{
-    AllowAll, ApprovalDecision, ApprovalMode, ApprovalRequest, ApprovalSettings, Approver, Config,
-    DenyAll, HarnessError, NonInteractive,
+    approval_policy_of, outcome_of, AllowAll, ApprovalDecision, ApprovalMode, ApprovalPolicyCell,
+    ApprovalRequest, ApprovalSettings, ApprovalStats, Approver, Config, DenyAll, HarnessError,
+    NonInteractive, SessionApprovalPolicy,
 };
 
 /// Approver for interactive sessions (TUI or GUI): routes approval requests through a channel.
+///
+/// Two independent gates, in order:
+/// 1. the *working-mode* gate — `plan_mode` is true exactly in
+///    [`harness_core::WorkingMode::Plan`]; mutating calls never run there;
+/// 2. the *approvals* gate — the session [`SessionApprovalPolicy`] against
+///    `config_mode`. This gate knows nothing about working modes, and the
+///    mode gate knows nothing about approvals.
 pub struct ChannelApprover {
     request_tx: mpsc::UnboundedSender<(ApprovalRequest, oneshot::Sender<ApprovalDecision>)>,
     allow_all: Arc<AtomicBool>,
     plan_mode: Arc<AtomicBool>,
+    policy: Option<ApprovalPolicyCell>,
+    config_mode: ApprovalMode,
+    stats: ApprovalStats,
     activity: Arc<Notify>,
 }
 
@@ -30,7 +41,40 @@ impl ChannelApprover {
             request_tx,
             allow_all,
             plan_mode,
+            policy: None,
+            config_mode: ApprovalMode::Ask,
+            stats: ApprovalStats::default(),
             activity: Arc::new(Notify::new()),
+        }
+    }
+
+    /// Resolve approvals against the config's `tools.approval` value.
+    pub fn with_config_mode(mut self, config_mode: ApprovalMode) -> Self {
+        self.config_mode = config_mode;
+        self
+    }
+
+    /// Consult the shared session policy cell (mirrored into `allow_all`).
+    pub fn with_policy(mut self, policy: ApprovalPolicyCell) -> Self {
+        self.policy = Some(policy);
+        self
+    }
+
+    /// Share outcome counters with the session owner (the Work loop reads
+    /// consecutive denials at turn end).
+    pub fn with_stats(mut self, stats: ApprovalStats) -> Self {
+        self.stats = stats;
+        self
+    }
+
+    pub fn stats_handle(&self) -> ApprovalStats {
+        self.stats.clone()
+    }
+
+    fn effective_policy(&self) -> SessionApprovalPolicy {
+        match &self.policy {
+            Some(cell) => approval_policy_of(cell),
+            None => SessionApprovalPolicy::Inherited,
         }
     }
 
@@ -46,13 +90,29 @@ impl Approver for ChannelApprover {
     }
 
     async fn approve(&self, request: &ApprovalRequest) -> Result<ApprovalDecision, HarnessError> {
+        // Working-mode gate (Plan): not an approval decision, not counted
+        // in approval stats, and unaffected by /approvals on/off.
         if self.plan_mode.load(Ordering::SeqCst) {
             return Err(HarnessError::ApprovalRejected(
-                "plan mode active: mutating tool calls are disabled (press Tab to toggle plan mode off)"
+                "plan mode (WorkingMode::Plan) active: mutating tool calls are disabled \
+                 (Tab or /plan switches the working mode; /approvals does not affect this)"
                     .to_string(),
             ));
         }
-        if self.allow_all.load(Ordering::SeqCst) {
+        // Approvals gate: session policy against config. A dropped channel
+        // or a hard config deny fails closed.
+        let policy = self.effective_policy();
+        if policy.deny_all(self.config_mode) {
+            self.stats.record(harness_core::ApprovalOutcome::Deny);
+            return Ok(ApprovalDecision::Deny);
+        }
+        let bypass = if self.policy.is_some() {
+            policy.is_allow_all(self.config_mode)
+        } else {
+            self.allow_all.load(Ordering::SeqCst)
+        };
+        if bypass {
+            self.stats.record(harness_core::ApprovalOutcome::Run);
             return Ok(ApprovalDecision::Run);
         }
         let (decision_tx, decision_rx) = oneshot::channel();
@@ -61,11 +121,18 @@ impl Approver for ChannelApprover {
             .send((request.clone(), decision_tx))
             .is_err()
         {
+            self.stats.record(harness_core::ApprovalOutcome::Deny);
             return Ok(ApprovalDecision::Deny);
         }
         match decision_rx.await {
-            Ok(decision) => Ok(decision),
-            Err(_) => Ok(ApprovalDecision::Deny),
+            Ok(decision) => {
+                self.stats.record(outcome_of(&decision));
+                Ok(decision)
+            }
+            Err(_) => {
+                self.stats.record(harness_core::ApprovalOutcome::Deny);
+                Ok(ApprovalDecision::Deny)
+            }
         }
     }
 }

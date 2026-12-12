@@ -825,6 +825,38 @@ impl Default for GoalSettings {
     }
 }
 
+/// Autonomous Work-mode loop defaults (`work:` in config).
+///
+/// Work mode is the 24/7 principle: it relaunches itself after each turn
+/// until the objective completes or blocks. These knobs bound it: a cooldown
+/// between turns (also the sleep after a successful turn), a cap on
+/// consecutive turn failures, and a cap on consecutive approval denials
+/// before the loop pauses for a human instead of spinning.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WorkSettings {
+    /// Seconds to sleep between Work turns. `0` relaunches immediately.
+    pub cooldown_secs: u64,
+    /// Consecutive turn failures before the run blocks for a human.
+    pub max_consecutive_failures: usize,
+    /// Consecutive approval denials/timeouts before the run pauses.
+    pub max_consecutive_approval_denials: usize,
+    /// Optional working-time window, same syntax as scheduler automations
+    /// (e.g. `"Mon-Fri 09:00-17:00"`). Reserved for parity; `None` = always.
+    pub active_window: Option<String>,
+}
+
+impl Default for WorkSettings {
+    fn default() -> Self {
+        Self {
+            cooldown_secs: 30,
+            max_consecutive_failures: 5,
+            max_consecutive_approval_denials: 3,
+            active_window: None,
+        }
+    }
+}
+
 /// Persistent timed-disable schedules for optional features.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

@@ -210,7 +210,6 @@ pub(super) async fn approval(
 ) {
     let Env {
         ui,
-        allow_all_session,
         in_flight_tools,
         ..
     } = env;
@@ -227,8 +226,9 @@ pub(super) async fn approval(
     // verdict below is what lands in the transcript.
     let choice = prompt_approval_choice(key_rx, &request, &mut decision_tx, ui).await;
     if matches!(choice, ApprovalChoice::AllSession) {
-        // Sticky "approve all": flip the gate once and it stays for this chat.
-        allow_all_session.store(true, std::sync::atomic::Ordering::SeqCst);
+        // Sticky "approve all": approvals off for this session (approvals
+        // only — the working mode is untouched).
+        env.set_approvals_enabled(false);
     }
     let is_run = matches!(choice, ApprovalChoice::Once | ApprovalChoice::AllSession);
     let decision = if is_run {

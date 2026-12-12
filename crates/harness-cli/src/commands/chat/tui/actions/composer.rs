@@ -627,7 +627,7 @@ pub async fn run_slash_command(
         }
         "/plan" => {
             let next = if st.mode == AgentMode::Plan {
-                AgentMode::Build
+                AgentMode::Default
             } else {
                 AgentMode::Plan
             };
@@ -635,12 +635,153 @@ pub async fn run_slash_command(
             return Ok(Flow::Continue);
         }
         "/yolo" => {
-            let next = if st.mode == AgentMode::Auto {
-                AgentMode::Build
-            } else {
-                AgentMode::Auto
+            // Deprecated alias for the approvals toggle only — /yolo never
+            // changes the working mode (use Tab or /work for that).
+            match toggle_approvals(env) {
+                Ok(msg) => st.system_notices.push(SystemNotice::new(msg)),
+                Err(e) => env.ui.set_transient_error(Some(e)),
+            }
+            return Ok(Flow::Continue);
+        }
+        "/approvals" | "/approval" => {
+            let trimmed = arg.map(str::trim).unwrap_or("");
+            let lower = trimmed.to_ascii_lowercase();
+            let result = match lower.as_str() {
+                "" => toggle_approvals(env),
+                "on" | "enable" | "enabled" | "true" | "ask" => set_approvals(env, true),
+                "off" | "disable" | "disabled" | "false" | "allow" => set_approvals(env, false),
+                "status" => {
+                    let policy = harness_core::approval_policy_of(&env.approval_policy);
+                    Ok(format!(
+                        "Approvals: {} (session policy {}, config tools.approval={} \
+                         — /approvals on|off|status; independent of working mode {})",
+                        if env.approvals_enabled() { "ON" } else { "OFF" },
+                        policy.as_str(),
+                        env.config.tools.approval.as_str(),
+                        st.mode.label(),
+                    ))
+                }
+                other => Err(format!("Usage: /approvals [on|off|status] (got '{other}')")),
             };
-            apply_agent_mode(env, st, next);
+            match result {
+                Ok(msg) => st.system_notices.push(SystemNotice::new(msg)),
+                Err(e) => env.ui.set_transient_error(Some(e)),
+            }
+            return Ok(Flow::Continue);
+        }
+        "/work" => {
+            let trimmed = arg.map(str::trim).unwrap_or("");
+            let lower = trimmed.to_ascii_lowercase();
+            if matches!(lower.as_str(), "off" | "stop" | "exit") {
+                apply_agent_mode(env, st, AgentMode::Default);
+                st.system_notices
+                    .push(SystemNotice::new("◼ Work mode OFF — approvals unchanged"));
+                return Ok(Flow::Continue);
+            }
+            if matches!(lower.as_str(), "status" | "") && lower == "status" {
+                let msg = match &st.active_work {
+                    Some(run) => format!(
+                        "Work: {} iteration {} — {} (approvals {})",
+                        run.phase.as_str(),
+                        run.iteration,
+                        run.objective,
+                        if env.approvals_enabled() { "ON" } else { "OFF" },
+                    ),
+                    None => format!(
+                        "Work: no active run (mode {}, approvals {}) — /work <objective> to start",
+                        st.mode.label(),
+                        if env.approvals_enabled() { "ON" } else { "OFF" },
+                    ),
+                };
+                st.system_notices.push(SystemNotice::new(msg));
+                return Ok(Flow::Continue);
+            }
+            if matches!(lower.as_str(), "resume" | "restart") {
+                let Some(run) = st.active_work.as_mut() else {
+                    env.ui.set_transient_error(Some(
+                        "No paused/blocked Work run to resume — /work <objective> to start one"
+                            .into(),
+                    ));
+                    return Ok(Flow::Continue);
+                };
+                if !matches!(
+                    run.phase,
+                    harness_core::WorkPhase::Paused | harness_core::WorkPhase::Blocked
+                ) {
+                    env.ui.set_transient_error(Some(format!(
+                        "Work run is {}, nothing to resume (/work status)",
+                        run.phase.as_str()
+                    )));
+                    return Ok(Flow::Continue);
+                }
+                run.resume();
+                env.approval_stats
+                    .consecutive_denials
+                    .store(0, std::sync::atomic::Ordering::SeqCst);
+                st.work_wake_at = Some(std::time::Instant::now());
+                st.system_notices.push(SystemNotice::new(
+                    "▶ Work resumed — next turn launches on the next tick",
+                ));
+                return Ok(Flow::Continue);
+            }
+            // Bare "/work" or "/work <objective>".
+            let objective = if trimmed.is_empty() {
+                match st.active_goal.take() {
+                    Some(goal) => {
+                        env.ui.set_goal_status(None);
+                        goal.objective
+                    }
+                    None => {
+                        env.ui.set_transient_error(Some(
+                            "Usage: /work <objective> | /work off | /work resume | /work status \
+                             (a bare /work adopts the active /goal objective, if any)"
+                                .into(),
+                        ));
+                        return Ok(Flow::Continue);
+                    }
+                }
+            } else {
+                trimmed.to_string()
+            };
+            let run = match harness_core::WorkRunState::new(objective) {
+                Ok(run) => run,
+                Err(e) => {
+                    env.ui.set_transient_error(Some(e.to_string()));
+                    return Ok(Flow::Continue);
+                }
+            };
+            let objective = run.objective.clone();
+            st.active_work = Some(run);
+            st.work_wake_at = None;
+            apply_agent_mode(env, st, AgentMode::Work);
+            // apply_agent_mode only stops a run when *leaving* Work; the run
+            // armed above must survive entering Work mode.
+            st.system_notices.push(SystemNotice::new(format!(
+                "▶ Work armed: {objective} (approvals {}; /work off to stop)",
+                if env.approvals_enabled() { "ON" } else { "OFF" },
+            )));
+            if st.active_turn.is_none() && agent_is_free(&env.agent) {
+                let display = format!("/work {objective}");
+                launch_turn(
+                    &objective,
+                    Some(&display),
+                    &env.ui,
+                    &st.turns,
+                    st.process_expanded,
+                    &st.pending_images,
+                    &env.plan_mode,
+                    &env.agent,
+                    &env.in_flight_tools,
+                    &mut st.current_cancel,
+                    &mut st.current_query,
+                    &mut st.turn_start,
+                    &mut st.active_turn,
+                );
+            } else {
+                st.system_notices.push(SystemNotice::new(
+                    "Work starts when the current turn finishes",
+                ));
+            }
             return Ok(Flow::Continue);
         }
         "/clear" => {

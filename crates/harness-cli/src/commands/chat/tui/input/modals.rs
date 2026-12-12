@@ -9,16 +9,16 @@ use ratatui::Terminal;
 
 use super::super::super::interactive::state::{Env, Flow};
 use super::super::actions::{
-    self, apply_agent_mode, apply_approval_model_choice, apply_model_target,
-    apply_thinking_selection, ask_approval_model, open_models_for_target, open_provider_picker_for,
-    open_thinking_picker, open_thinking_picker_with_current, run_palette_action, switch_to_session,
+    self, apply_approval_model_choice, apply_model_target, apply_thinking_selection,
+    ask_approval_model, open_models_for_target, open_provider_picker_for, open_thinking_picker,
+    open_thinking_picker_with_current, run_palette_action, set_approvals, switch_to_session,
 };
 use super::super::render::{
     filtered_models, filtered_palette_items, filtered_providers, filtered_sessions,
 };
 use super::super::state::{
-    self as state, ActiveModal, AgentMode, ApprovalInputMode, ModelTarget, TuiState,
-    APPROVAL_ASK_INDEX, APPROVAL_CHOICE_COUNT, APPROVAL_SUGGEST_INDEX,
+    self as state, ActiveModal, ApprovalInputMode, ModelTarget, TuiState, APPROVAL_ASK_INDEX,
+    APPROVAL_CHOICE_COUNT, APPROVAL_SUGGEST_INDEX,
 };
 use super::handle_paste;
 use crate::commands::clarify::{ClarifyAnswer, ClarifyResponse};
@@ -1003,7 +1003,7 @@ pub async fn handle_modal_key(
                         let _ = resp_tx.send(ApprovalDecision::Run);
                     }
                     KeyCode::Char('a') | KeyCode::Char('A') | KeyCode::Char('2') => {
-                        apply_agent_mode(env, st, AgentMode::Auto);
+                        let _ = set_approvals(env, false);
                         let _ = resp_tx.send(ApprovalDecision::Run);
                     }
                     KeyCode::Char('3') => {
@@ -1177,7 +1177,7 @@ pub async fn handle_modal_key(
                             let _ = resp_tx.send(ApprovalDecision::Run);
                         }
                         1 => {
-                            apply_agent_mode(env, st, AgentMode::Auto);
+                            let _ = set_approvals(env, false);
                             let _ = resp_tx.send(ApprovalDecision::Run);
                         }
                         2 => {

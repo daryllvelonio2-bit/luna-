@@ -46,7 +46,7 @@ pub use types::{
     McpServerConfig, McpSettings, MemoryMode, MemorySettings, MemoryStoreSettings, ModelSettings,
     OrchestratorConfig, OrchestratorModelSpec, PathsSettings, ProviderOverride, SessionSettings,
     Source, TelemetrySettings, ThemeMode, ToolsSettings, UpdateSettings, UsageSettings,
-    VoiceSettings, WorkerProfile, WORKER_NAME_MAX_CHARS,
+    VoiceSettings, WorkSettings, WorkerProfile, WORKER_NAME_MAX_CHARS,
 };
 pub use web::{
     web_tools_blocked_reason, SearchBackend, WebSettings, DEFAULT_WEB_USER_AGENT, SEARCH_BACKENDS,
@@ -109,6 +109,9 @@ pub struct Config {
     /// Autonomous `/goal` and `luna goal` loop defaults.
     #[serde(default)]
     pub goal: GoalSettings,
+    /// Autonomous Work-mode loop defaults (cooldown, failure/denial caps).
+    #[serde(default)]
+    pub work: WorkSettings,
     /// Persistent timed-disable schedules for optional features (`mcp`, `skills`, `memory`, `notes`).
     #[serde(default)]
     pub features: FeatureSettings,
@@ -174,6 +177,7 @@ impl Default for Config {
             orchestrators: BTreeMap::new(),
             display: DisplaySettings::default(),
             goal: GoalSettings::default(),
+            work: WorkSettings::default(),
             features: FeatureSettings::default(),
             voice: VoiceSettings::default(),
         }
@@ -316,6 +320,22 @@ impl Config {
             )));
         }
         crate::goal::validate_max_iterations(self.goal.max_iterations)?;
+        if self.work.cooldown_secs > 3600 {
+            return Err(HarnessError::ConfigurationError(format!(
+                "work.cooldown_secs must be at most 3600, got {}",
+                self.work.cooldown_secs
+            )));
+        }
+        if self.work.max_consecutive_failures == 0 {
+            return Err(HarnessError::ConfigurationError(
+                "work.max_consecutive_failures must be positive, got 0".to_string(),
+            ));
+        }
+        if self.work.max_consecutive_approval_denials == 0 {
+            return Err(HarnessError::ConfigurationError(
+                "work.max_consecutive_approval_denials must be positive, got 0".to_string(),
+            ));
+        }
         self.voice.validate()?;
         Ok(())
     }

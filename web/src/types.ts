@@ -78,7 +78,7 @@ export type RotationStrategy =
   | 'random'
   | 'never';
 
-export type AgentMode = 'build' | 'auto' | 'plan';
+export type AgentMode = 'default' | 'work' | 'plan';
 
 export type ReasoningEffort =
   | 'off'
@@ -437,6 +437,8 @@ export interface GoalStatus {
 
 export interface SessionStatePayload {
   mode: AgentMode;
+  working_mode?: AgentMode;
+  approvals_enabled?: boolean;
   reasoning_effort: string | null;
   context_tokens: number;
   context_window: number;

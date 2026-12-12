@@ -51,6 +51,12 @@ pub(in crate::commands::chat) struct Env<'a> {
     pub(in crate::commands::chat) delegate_tool: Arc<harness_core::tools::DelegateTaskTool>,
     pub(in crate::commands::chat) plan_mode: Arc<AtomicBool>,
     pub(in crate::commands::chat) allow_all_session: Arc<AtomicBool>,
+    /// True exactly while the working mode is `WorkingMode::Work`.
+    pub(in crate::commands::chat) work_mode: Arc<AtomicBool>,
+    /// The `/approvals` axis: session policy, mirrored into `allow_all_session`.
+    pub(in crate::commands::chat) approval_policy: harness_core::ApprovalPolicyCell,
+    /// Approval outcome counters shared with the approver (Work loop input).
+    pub(in crate::commands::chat) approval_stats: harness_core::ApprovalStats,
     pub(in crate::commands::chat) compacting: Arc<AtomicBool>,
     pub(in crate::commands::chat) in_flight_tools: Arc<Mutex<Vec<TurnProcessItem>>>,
     pub(in crate::commands::chat) interruptions: Arc<Mutex<Vec<turn::InterruptNotice>>>,
@@ -83,6 +89,36 @@ pub(in crate::commands::chat) struct Env<'a> {
 }
 
 impl<'a> Env<'a> {
+    /// Current working mode from the mode flags. Approvals are never
+    /// consulted: the two axes are independent.
+    pub(in crate::commands::chat) fn working_mode(&self) -> harness_core::WorkingMode {
+        use std::sync::atomic::Ordering::SeqCst;
+        if self.plan_mode.load(SeqCst) {
+            harness_core::WorkingMode::Plan
+        } else if self.work_mode.load(SeqCst) {
+            harness_core::WorkingMode::Work
+        } else {
+            harness_core::WorkingMode::Default
+        }
+    }
+
+    /// Whether approvals are effectively on for this session (`/approvals`).
+    pub(in crate::commands::chat) fn approvals_enabled(&self) -> bool {
+        harness_core::approval_policy_of(&self.approval_policy)
+            .approvals_enabled(self.config.tools.approval)
+    }
+
+    /// Turn approvals on/off for this session. A hard `tools.approval=deny`
+    /// config keeps the gate effectively on (see `deny_all`).
+    pub(in crate::commands::chat) fn set_approvals_enabled(&self, enabled: bool) {
+        harness_core::set_approvals_enabled(
+            &self.approval_policy,
+            &self.allow_all_session,
+            self.config.tools.approval,
+            enabled,
+        );
+    }
+
     pub(in crate::commands::chat) fn new(rt: &'a mut ChatRuntime) -> Self {
         Self {
             ui: rt.ui.clone(),
@@ -97,6 +133,9 @@ impl<'a> Env<'a> {
             delegate_tool: rt.delegate_tool.clone(),
             plan_mode: rt.plan_mode.clone(),
             allow_all_session: rt.allow_all_session.clone(),
+            work_mode: rt.work_mode.clone(),
+            approval_policy: rt.approval_policy.clone(),
+            approval_stats: rt.approval_stats.clone(),
             compacting: rt.compacting.clone(),
             in_flight_tools: rt.in_flight_tools.clone(),
             interruptions: rt.interruptions.clone(),

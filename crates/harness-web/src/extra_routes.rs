@@ -59,6 +59,10 @@ pub fn extra_router() -> Router<Arc<WebState>> {
         .route("/api/sessions/{session_id}/state", get(get_session_state))
         .route("/api/sessions/{session_id}/mode", post(set_session_mode))
         .route(
+            "/api/sessions/{session_id}/approvals",
+            post(set_session_approvals),
+        )
+        .route(
             "/api/sessions/{session_id}/reasoning",
             post(set_session_reasoning),
         )
@@ -590,13 +594,10 @@ async fn get_session_state(
             .as_ref()
             .map(|g| g.status.clone());
         let rt = handle.runtime.lock().await;
-        let mode = if rt.plan_mode.load(Ordering::SeqCst) {
-            "plan"
-        } else if rt.allow_all_session.load(Ordering::SeqCst) {
-            "auto"
-        } else {
-            "build"
-        };
+        // Working mode and approvals are independent axes: report each from
+        // its own state, never derive one from the other.
+        let mode = rt.working_mode().as_str();
+        let approvals_enabled = rt.approvals_enabled();
         let todo_snap = read_todo_snapshot(&rt.todo_scope.path());
         let (reasoning_effort, memory_project_filter, context_tokens, context_window) = {
             if let Ok(ag) = rt.agent.try_lock() {
@@ -623,6 +624,8 @@ async fn get_session_state(
 
         return Ok(Json(serde_json::json!({
             "mode": mode,
+            "working_mode": mode,
+            "approvals_enabled": approvals_enabled,
             "reasoning_effort": reasoning_effort,
             "context_tokens": context_tokens,
             "context_window": context_window,
@@ -639,11 +642,8 @@ async fn get_session_state(
     let todos_path =
         harness_core::tools::TodoScope::new(cfg.paths.todos_dir.clone(), &session_id).path();
     let todo_snap = read_todo_snapshot(&todos_path);
-    let mode = if cfg.tools.approval == harness_core::ApprovalMode::Allow {
-        "auto"
-    } else {
-        "build"
-    };
+    let mode = "default";
+    let approvals_enabled = cfg.tools.approval != harness_core::ApprovalMode::Allow;
     let (prov, modl) = match state
         .store
         .get(&session_id)
@@ -658,6 +658,8 @@ async fn get_session_state(
 
     Ok(Json(serde_json::json!({
         "mode": mode,
+        "working_mode": mode,
+        "approvals_enabled": approvals_enabled,
         "reasoning_effort": null,
         "context_tokens": 0,
         "context_window": window,
@@ -674,6 +676,12 @@ struct ModeReq {
     mode: String,
 }
 
+/// Working-mode endpoint. Approvals are a separate axis (see
+/// `set_session_approvals`): switching mode never touches the approval
+/// policy. Legacy values from the old combined endpoint map for one cycle:
+/// `auto|yolo|allow` -> approvals off (mode unchanged),
+/// `build|ask|normal` -> Default mode + approvals on, `plan` -> Plan mode
+/// (approvals preserved — intentional change from the old coupling).
 async fn set_session_mode(
     State(state): State<Arc<WebState>>,
     Path(session_id): Path<String>,
@@ -684,27 +692,86 @@ async fn set_session_mode(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let rt = handle.runtime.lock().await;
-    let mode = match payload.mode.trim().to_ascii_lowercase().as_str() {
+    let raw = payload.mode.trim().to_ascii_lowercase();
+    let mode = match raw.as_str() {
         "plan" => {
-            rt.plan_mode.store(true, Ordering::SeqCst);
-            rt.allow_all_session.store(false, Ordering::SeqCst);
+            rt.set_working_mode(harness_core::WorkingMode::Plan);
             "plan"
         }
-        "auto" | "yolo" | "allow" => {
-            rt.plan_mode.store(false, Ordering::SeqCst);
-            rt.allow_all_session.store(true, Ordering::SeqCst);
-            "auto"
+        "work" | "continuous" => {
+            rt.set_working_mode(harness_core::WorkingMode::Work);
+            "work"
         }
-        "build" | "ask" | "normal" => {
-            rt.plan_mode.store(false, Ordering::SeqCst);
-            rt.allow_all_session.store(false, Ordering::SeqCst);
-            "build"
+        "default" | "normal" => {
+            rt.set_working_mode(harness_core::WorkingMode::Default);
+            "default"
+        }
+        // Legacy combined-endpoint values (deprecated): approvals axis only.
+        "auto" | "yolo" | "allow" => {
+            rt.set_approvals_enabled(false);
+            rt.working_mode().as_str()
+        }
+        "build" | "ask" => {
+            rt.set_working_mode(harness_core::WorkingMode::Default);
+            rt.set_approvals_enabled(true);
+            "default"
         }
         other => {
             return Err((StatusCode::BAD_REQUEST, format!("unknown mode: {other}")));
         }
     };
-    Ok(Json(serde_json::json!({ "mode": mode })))
+    Ok(Json(serde_json::json!({
+        "mode": mode,
+        "working_mode": mode,
+        "approvals_enabled": rt.approvals_enabled(),
+    })))
+}
+
+#[derive(Deserialize)]
+struct ApprovalsReq {
+    /// Preferred shape: `{"enabled": true}` turns the gate on.
+    enabled: Option<bool>,
+    /// Accepted alias: `{"approvals_enabled": false}`.
+    approvals_enabled: Option<bool>,
+    /// Accepted alias: `{"action": "on"|"off"|"toggle"|"status"}`.
+    action: Option<String>,
+}
+
+/// Approvals endpoint (`/approvals` on the web): turn the mutating-call
+/// gate on/off for this session. Independent of the working mode. A hard
+/// `tools.approval=deny` config keeps the gate effectively on.
+async fn set_session_approvals(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(payload): Json<ApprovalsReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let handle = state
+        .get_or_open_session(&session_id, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rt = handle.runtime.lock().await;
+    let enabled = match (payload.enabled, payload.approvals_enabled) {
+        (Some(v), _) => Some(v),
+        (None, Some(v)) => Some(v),
+        (None, None) => match payload.action.as_deref().map(str::trim) {
+            Some("on" | "enable" | "enabled" | "ask") => Some(true),
+            Some("off" | "disable" | "disabled" | "allow") => Some(false),
+            Some("toggle") => Some(!rt.approvals_enabled()),
+            Some("status") | None => None,
+            Some(other) => {
+                return Err((StatusCode::BAD_REQUEST, format!("unknown action: {other}")));
+            }
+        },
+    };
+    if let Some(enabled) = enabled {
+        rt.set_approvals_enabled(enabled);
+    }
+    Ok(Json(serde_json::json!({
+        "working_mode": rt.working_mode().as_str(),
+        "mode": rt.working_mode().as_str(),
+        "approvals_enabled": rt.approvals_enabled(),
+        "policy": harness_core::approval_policy_of(&rt.approval_policy).as_str(),
+    })))
 }
 
 #[derive(Deserialize)]

@@ -90,6 +90,12 @@ pub struct AppRuntime {
     pub checkpoints: Arc<CheckpointController>,
     pub allow_all_session: Arc<AtomicBool>,
     pub plan_mode: Arc<AtomicBool>,
+    /// True exactly while the working mode is [`harness_core::WorkingMode::Work`].
+    pub work_mode: Arc<AtomicBool>,
+    /// The `/approvals` axis: session policy, mirrored into `allow_all_session`.
+    pub approval_policy: harness_core::ApprovalPolicyCell,
+    /// Approval outcome counters shared with the approver (Work loop input).
+    pub approval_stats: harness_core::ApprovalStats,
     pub agent: Arc<tokio::sync::Mutex<AppAgent>>,
     pub steer_handle: Arc<Mutex<VecDeque<String>>>,
     pub interrupt_handle: Arc<InterruptHandle>,
@@ -97,6 +103,44 @@ pub struct AppRuntime {
 }
 
 impl AppRuntime {
+    /// Current working mode, derived from the mode flags. Approvals are not
+    /// consulted: switching mode never changes them and vice versa.
+    pub fn working_mode(&self) -> harness_core::WorkingMode {
+        if self.plan_mode.load(std::sync::atomic::Ordering::SeqCst) {
+            harness_core::WorkingMode::Plan
+        } else if self.work_mode.load(std::sync::atomic::Ordering::SeqCst) {
+            harness_core::WorkingMode::Work
+        } else {
+            harness_core::WorkingMode::Default
+        }
+    }
+
+    /// Switch the working mode. Touches only the mode flags — never the
+    /// approval policy / allow-all mirror.
+    pub fn set_working_mode(&self, mode: harness_core::WorkingMode) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.plan_mode
+            .store(mode == harness_core::WorkingMode::Plan, SeqCst);
+        self.work_mode
+            .store(mode == harness_core::WorkingMode::Work, SeqCst);
+    }
+
+    /// Whether approvals are effectively on for this session.
+    pub fn approvals_enabled(&self) -> bool {
+        harness_core::approval_policy_of(&self.approval_policy)
+            .approvals_enabled(self.config.tools.approval)
+    }
+
+    /// Turn approvals on/off for this session (`/approvals`).
+    pub fn set_approvals_enabled(&self, enabled: bool) {
+        harness_core::set_approvals_enabled(
+            &self.approval_policy,
+            &self.allow_all_session,
+            self.config.tools.approval,
+            enabled,
+        );
+    }
+
     /// Assemble a complete headless session runtime.
     pub async fn prepare(
         mut config: Config,
@@ -323,15 +367,24 @@ impl AppRuntime {
             effective_approval == harness_core::ApprovalMode::Allow,
         ));
         let plan_mode = Arc::new(AtomicBool::new(false));
+        let work_mode = Arc::new(AtomicBool::new(false));
+        let approval_policy =
+            harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Inherited);
+        let approval_stats = harness_core::ApprovalStats::default();
         let (approver, approval_activity): (
             Arc<dyn harness_core::Approver>,
             Arc<tokio::sync::Notify>,
         ) = if options.interactive && effective_approval != harness_core::ApprovalMode::Deny {
-            let ch = Arc::new(ChannelApprover::new(
-                approval_tx.clone(),
-                allow_all_session.clone(),
-                plan_mode.clone(),
-            ));
+            let ch = Arc::new(
+                ChannelApprover::new(
+                    approval_tx.clone(),
+                    allow_all_session.clone(),
+                    plan_mode.clone(),
+                )
+                .with_config_mode(effective_approval)
+                .with_policy(approval_policy.clone())
+                .with_stats(approval_stats.clone()),
+            );
             let act = ch.activity_handle();
             (ch, act)
         } else {
@@ -468,6 +521,9 @@ impl AppRuntime {
             checkpoints,
             allow_all_session,
             plan_mode,
+            work_mode,
+            approval_policy,
+            approval_stats,
             agent,
             steer_handle,
             interrupt_handle,

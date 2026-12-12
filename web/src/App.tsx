@@ -90,7 +90,8 @@ export const App: React.FC = () => {
   const [mcpServers, setMcpServers] = useState<McpServerSummary[]>([]);
 
   // Active session live state
-  const [sessionMode, setSessionMode] = useState<AgentMode>('build');
+  const [sessionMode, setSessionMode] = useState<AgentMode>('default');
+  const [approvalsEnabled, setApprovalsEnabled] = useState(true);
   const [reasoningEffort, setReasoningEffort] = useState<string | null>(null);
   const [contextTokens, setContextTokens] = useState(0);
   const [contextWindow, setContextWindow] = useState(0);
@@ -224,7 +225,8 @@ export const App: React.FC = () => {
     try {
       const st = await api.getSessionState(sid);
       if (activeSessionIdRef.current !== sid) return;
-      setSessionMode(st.mode);
+      setSessionMode(st.working_mode ?? st.mode);
+      if (typeof st.approvals_enabled === 'boolean') setApprovalsEnabled(st.approvals_enabled);
       setReasoningEffort(st.reasoning_effort);
       setContextTokens(st.context_tokens);
       setContextWindow(st.context_window);
@@ -812,10 +814,29 @@ export const App: React.FC = () => {
       try {
         await api.setSessionMode(sid, mode);
         pushNotice(
-          `Mode: ${mode === 'build' ? 'Build (ask on edits)' : mode === 'auto' ? 'Auto (auto-approve)' : 'Plan (read-only)'}`
+          `Mode: ${mode === 'default' ? 'Default (one turn at a time)' : mode === 'work' ? 'Work (24/7 autonomous loop)' : 'Plan (read-only)'} — approvals unchanged (${approvalsEnabled ? 'on' : 'off'})`
         );
       } catch (e) {
         showError(`Failed to change mode: ${String(e)}`);
+      }
+    },
+    [showError, pushNotice]
+  );
+
+  const handleSetApprovals = useCallback(
+    async (enabled: boolean) => {
+      const sid = activeSessionIdRef.current;
+      if (!sid) return;
+      setApprovalsEnabled(enabled);
+      try {
+        const res = await api.setSessionApprovals(sid, enabled);
+        setApprovalsEnabled(res.approvals_enabled);
+        if (res.working_mode) setSessionMode(res.working_mode);
+        pushNotice(
+          `Approvals ${res.approvals_enabled ? 'ON' : 'OFF'} for this session (working mode unchanged: ${res.working_mode})`
+        );
+      } catch (e) {
+        showError(`Failed to change approvals: ${String(e)}`);
       }
     },
     [showError, pushNotice]
@@ -914,17 +935,31 @@ export const App: React.FC = () => {
         return true;
       }
       if (cmd === '/plan') {
-        handleChangeMode(sessionMode === 'plan' ? 'build' : 'plan');
+        handleChangeMode(sessionMode === 'plan' ? 'default' : 'plan');
         return true;
       }
       if (cmd === '/mode') {
-        if (arg === 'build' || arg === 'auto' || arg === 'plan') {
+        if (arg === 'default' || arg === 'work' || arg === 'plan') {
           handleChangeMode(arg);
         } else {
           handleChangeMode(
-            sessionMode === 'build' ? 'auto' : sessionMode === 'auto' ? 'plan' : 'build'
+            sessionMode === 'default' ? 'work' : sessionMode === 'work' ? 'plan' : 'default'
           );
         }
+        return true;
+      }
+      if (cmd === '/work') {
+        handleChangeMode('work');
+        return true;
+      }
+      if (cmd === '/approvals' || cmd === '/yolo') {
+        const next =
+          arg === 'off' || arg === 'disable'
+            ? false
+            : arg === 'on' || arg === 'enable'
+              ? true
+              : !approvalsEnabled;
+        void handleSetApprovals(next);
         return true;
       }
       if (cmd === '/compact') {
@@ -1138,6 +1173,8 @@ export const App: React.FC = () => {
       workers,
       handleChangeReasoning,
       handleChangeMode,
+      handleSetApprovals,
+      approvalsEnabled,
       handleCompactSession,
       handleSummarizeSession,
       handleRememberSession,
@@ -1630,6 +1667,7 @@ export const App: React.FC = () => {
             model={activeModel}
             accountLabel={activeAccount?.label || null}
             mode={sessionMode}
+            approvalsEnabled={approvalsEnabled}
             reasoningEffort={reasoningEffort}
             contextTokens={contextTokens}
             contextWindow={contextWindow}
@@ -1675,6 +1713,7 @@ export const App: React.FC = () => {
             onSlashCommand={handleSlashCommand}
             onInterrupt={handleInterrupt}
             onChangeMode={handleChangeMode}
+            onSetApprovals={handleSetApprovals}
             onChangeReasoning={handleChangeReasoning}
             onOpenThinkingPicker={(rect) => {
               const menu = document.querySelector('.thinking-menu');

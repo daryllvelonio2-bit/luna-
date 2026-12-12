@@ -177,6 +177,12 @@ pub async fn handle_turn_end(
     // Who continues the conversation after this turn, when a preset handed control across models.
     // The payload travels with it: the plan for the executor, the report for the planner.
     let mut handoff: Option<harness_core::TurnHandoff> = None;
+    // Work-mode inputs for advance_work_tui: the reply to evaluate, a turn
+    // error to back off on, or a user cancellation (Esc stops the turn and
+    // pauses the loop; /work off exits the mode entirely).
+    let mut work_reply: Option<String> = None;
+    let mut work_error: Option<String> = None;
+    let mut work_cancelled = false;
 
     match turn_res {
         Ok(Ok(outcome)) => {
@@ -284,10 +290,14 @@ pub async fn handle_turn_end(
             st.voice_ack_sent = false;
             st.voice_speech_queue.set_turn_muted(false);
             if st.active_goal.is_some() {
-                goal_reply = Some(outcome.reply);
+                goal_reply = Some(outcome.reply.clone());
+            }
+            if st.mode == AgentMode::Work || st.active_work.is_some() {
+                work_reply = Some(outcome.reply);
             }
         }
         Ok(Err(HarnessError::Cancelled)) => {
+            work_cancelled = true;
             if let Some(c) = st.voice_reply_cancel.take() {
                 c.cancel();
             }
@@ -326,6 +336,7 @@ pub async fn handle_turn_end(
             }
         }
         Ok(Err(e)) => {
+            work_error = Some(e.to_string());
             // A failed turn is still a chat the user had: keep its records in the transcript
             // (the core has already persisted the prompt and any partial reply), so a dropped
             // connection does not make the latest exchange vanish from the TUI.
@@ -363,6 +374,7 @@ pub async fn handle_turn_end(
             }
         }
         Err(e) => {
+            work_error = Some(format!("turn task panicked: {e}"));
             env.ui
                 .set_transient_error(Some(format!("Turn task panicked: {e}")));
             if st.active_goal.take().is_some() {
@@ -404,7 +416,11 @@ pub async fn handle_turn_end(
     }
 
     if let Some(reply) = goal_reply {
-        advance_goal_tui(env, st, &reply);
+        // An armed Work run owns the loop for this objective; the goal loop
+        // stands down so the two never launch competing turns.
+        if st.active_work.is_none() {
+            advance_goal_tui(env, st, &reply);
+        }
     }
 
     // Hand control to the other model of the preset and run its half immediately: the person
@@ -460,6 +476,12 @@ pub async fn handle_turn_end(
         st.prune_stale_notices();
         return;
     }
+
+    // Work loop: evaluate this turn and schedule the next one. Runs after
+    // goal and hand-off handling, and only in Work mode / with an armed run.
+    // A queued user message still drains first below; the wake timer then
+    // relaunches only when the agent is free again.
+    advance_work_tui(env, st, work_reply, work_error, work_cancelled);
 
     st.current_query.clear();
     st.live_content_cache = Default::default();
@@ -531,6 +553,9 @@ pub async fn handle_background_turn_end(
 
     let turn_dur = slot.turn_start.elapsed();
     let mut goal_reply: Option<String> = None;
+    let mut bg_work_reply: Option<String> = None;
+    let mut bg_work_error: Option<String> = None;
+    let mut bg_work_cancelled = false;
 
     match turn_res {
         Ok(Ok(outcome)) => {
@@ -595,10 +620,14 @@ pub async fn handle_background_turn_end(
                 slot.expanded_live_tools.clear();
             }
             if slot.active_goal.is_some() {
-                goal_reply = Some(outcome.reply);
+                goal_reply = Some(outcome.reply.clone());
+            }
+            if slot.active_work.is_some() {
+                bg_work_reply = Some(outcome.reply);
             }
         }
         Ok(Err(HarnessError::Cancelled)) => {
+            bg_work_cancelled = true;
             if let Some((r, secs)) = trailing_reasoning
                 .as_ref()
                 .filter(|(s, _)| !s.trim().is_empty())
@@ -629,6 +658,7 @@ pub async fn handle_background_turn_end(
             }
         }
         Ok(Err(e)) => {
+            bg_work_error = Some(e.to_string());
             if let Some((r, secs)) = trailing_reasoning
                 .as_ref()
                 .filter(|(s, _)| !s.trim().is_empty())
@@ -663,6 +693,7 @@ pub async fn handle_background_turn_end(
             }
         }
         Err(e) => {
+            bg_work_error = Some(format!("turn task panicked: {e}"));
             slot.ui
                 .set_transient_error(Some(format!("Turn task panicked: {e}")));
             if slot.active_goal.take().is_some() {
@@ -727,6 +758,69 @@ pub async fn handle_background_turn_end(
                             &mut slot.active_turn,
                         );
                     }
+                }
+            }
+        }
+    }
+
+    // Work evaluation for the parked session: record the verdict now; a
+    // Sleeping run wakes when the session is reselected (foreground tick).
+    if slot.active_work.is_some() {
+        let settings = env.config.work.clone();
+        if bg_work_cancelled {
+            if let Some(run) = slot.active_work.as_mut() {
+                run.phase = harness_core::WorkPhase::Paused;
+            }
+            slot.work_wake_at = None;
+            slot.system_notices.push(SystemNotice::new(
+                "⏸ Work turn cancelled — loop paused. /work resume to continue.",
+            ));
+        } else {
+            let verdict = {
+                let run = slot.active_work.as_mut().expect("checked above");
+                match &bg_work_error {
+                    Some(err) => run.on_turn_error(err, &settings),
+                    None => run.on_turn_reply(
+                        bg_work_reply.as_deref().unwrap_or(""),
+                        env.approval_stats.consecutive_denials(),
+                        &settings,
+                    ),
+                }
+            };
+            match verdict {
+                harness_core::WorkVerdict::Complete { summary } => {
+                    let objective = slot
+                        .active_work
+                        .take()
+                        .map(|r| r.objective)
+                        .unwrap_or_default();
+                    slot.work_wake_at = None;
+                    slot.mode = AgentMode::Default;
+                    slot.system_notices.push(SystemNotice::new(format!(
+                        "✔ Work complete: {objective} — {summary}"
+                    )));
+                }
+                harness_core::WorkVerdict::Blocked { reason }
+                | harness_core::WorkVerdict::Failed { reason } => {
+                    slot.work_wake_at = None;
+                    slot.system_notices
+                        .push(SystemNotice::new(format!("⛔ Work blocked: {reason}")));
+                }
+                harness_core::WorkVerdict::Paused { reason } => {
+                    slot.work_wake_at = None;
+                    slot.system_notices
+                        .push(SystemNotice::new(format!("⏸ Work paused: {reason}")));
+                }
+                harness_core::WorkVerdict::Continue {
+                    cooldown_secs,
+                    iteration,
+                } => {
+                    slot.work_wake_at = Some(
+                        std::time::Instant::now() + std::time::Duration::from_secs(cooldown_secs),
+                    );
+                    slot.system_notices.push(SystemNotice::new(format!(
+                        "▶ Work sleeping {cooldown_secs}s — iteration {iteration} next (reselect this session to wake it)"
+                    )));
                 }
             }
         }
@@ -805,6 +899,163 @@ pub(crate) fn advance_goal_tui(env: &Env<'_>, st: &mut TuiState, reply: &str) {
             }
         }
     }
+}
+
+/// Work-mode turn-end evaluation: apply the turn's verdict to the armed run
+/// and schedule (or refuse) the next automatic turn.
+///
+/// Precedence: cancellation pauses; an explicit run beats implicit arming;
+/// complete > blocked > approval-denial cap > failure backoff > sleep.
+pub(crate) fn advance_work_tui(
+    env: &Env<'_>,
+    st: &mut TuiState,
+    reply: Option<String>,
+    error: Option<String>,
+    cancelled: bool,
+) {
+    if st.mode != AgentMode::Work && st.active_work.is_none() {
+        return;
+    }
+
+    if cancelled {
+        if let Some(run) = st.active_work.as_mut() {
+            run.phase = harness_core::WorkPhase::Paused;
+            run.last_reason = Some("turn cancelled by user".to_string());
+        }
+        st.work_wake_at = None;
+        st.system_notices.push(SystemNotice::new(
+            "⏸ Work turn cancelled — loop paused. /work resume to continue, /work off to stop.",
+        ));
+        return;
+    }
+
+    // Implicit arming: the user Tabbed into Work (or /work adopted a goal)
+    // and submitted a prompt without an explicit /work <objective>. The
+    // submitted prompt (or the active goal objective) becomes the objective.
+    if st.active_work.is_none() {
+        let objective = st
+            .active_goal
+            .as_ref()
+            .map(|g| g.objective.clone())
+            .or_else(|| {
+                let q = st.current_query.trim();
+                if q.is_empty() || q.starts_with('/') {
+                    None
+                } else {
+                    Some(q.lines().next().unwrap_or(q).trim().to_string())
+                }
+            });
+        match objective.and_then(|o| harness_core::WorkRunState::new(o).ok()) {
+            Some(run) => {
+                st.system_notices.push(SystemNotice::new(format!(
+                    "▶ Work armed from submitted prompt: {}",
+                    run.objective
+                )));
+                st.active_work = Some(run);
+            }
+            None => return,
+        }
+    }
+
+    // An armed Work run owns its objective now; the goal loop stands down.
+    if st.active_goal.take().is_some() {
+        env.ui.set_goal_status(None);
+    }
+
+    let settings = env.config.work.clone();
+    let denials = env.approval_stats.consecutive_denials();
+    let verdict = {
+        let run = st.active_work.as_mut().expect("armed above");
+        match &error {
+            Some(err) => run.on_turn_error(err, &settings),
+            None => run.on_turn_reply(reply.as_deref().unwrap_or(""), denials, &settings),
+        }
+    };
+
+    match verdict {
+        harness_core::WorkVerdict::Complete { summary } => {
+            let objective = st
+                .active_work
+                .take()
+                .map(|r| r.objective)
+                .unwrap_or_default();
+            st.work_wake_at = None;
+            st.system_notices.push(SystemNotice::new(format!(
+                "✔ Work complete: {objective} — {summary}"
+            )));
+            apply_agent_mode(env, st, AgentMode::Default);
+        }
+        harness_core::WorkVerdict::Blocked { reason } => {
+            st.work_wake_at = None;
+            st.system_notices.push(SystemNotice::new(format!(
+                "⛔ Work blocked: {reason} — /work resume to retry, /work off to stop"
+            )));
+        }
+        harness_core::WorkVerdict::Failed { reason } => {
+            st.work_wake_at = None;
+            st.system_notices
+                .push(SystemNotice::new(format!("⛔ Work blocked: {reason}")));
+        }
+        harness_core::WorkVerdict::Paused { reason } => {
+            st.work_wake_at = None;
+            st.system_notices
+                .push(SystemNotice::new(format!("⏸ Work paused: {reason}")));
+        }
+        harness_core::WorkVerdict::Continue {
+            cooldown_secs,
+            iteration,
+        } => {
+            st.work_wake_at =
+                Some(std::time::Instant::now() + std::time::Duration::from_secs(cooldown_secs));
+            st.system_notices.push(SystemNotice::new(format!(
+                "▶ Work sleeping {cooldown_secs}s — iteration {iteration} next \
+                 (/work off to stop; a message wakes it early)"
+            )));
+        }
+    }
+}
+
+/// Relaunch a Sleeping (or freshly resumed) Work run whose wake time has
+/// come. Called from the idle tick; a queued user message drains first, so
+/// this only fires when the agent is free and nothing is queued.
+pub(crate) fn maybe_wake_work(env: &Env<'_>, st: &mut TuiState) -> bool {
+    if st.active_turn.is_some() || env.compacting.load(Ordering::SeqCst) || !st.queue.is_empty() {
+        return false;
+    }
+    let Some(wake_at) = st.work_wake_at else {
+        return false;
+    };
+    if wake_at > std::time::Instant::now() {
+        return false;
+    }
+    let Some(run) = st.active_work.as_mut() else {
+        st.work_wake_at = None;
+        return false;
+    };
+    if !matches!(
+        run.phase,
+        harness_core::WorkPhase::Sleeping | harness_core::WorkPhase::Armed
+    ) {
+        st.work_wake_at = None;
+        return false;
+    }
+    if !agent_is_free(&env.agent) {
+        return false;
+    }
+    run.phase = harness_core::WorkPhase::Running;
+    let prompt = run.continuation_prompt();
+    st.work_wake_at = None;
+    launch_internal_turn(
+        &prompt,
+        &env.ui,
+        &env.agent,
+        &env.in_flight_tools,
+        &mut st.current_cancel,
+        &mut st.current_query,
+        &mut st.turn_start,
+        &mut st.active_turn,
+    );
+    true
 }
 
 pub(crate) fn is_transient_queue_notice(s: &str) -> bool {

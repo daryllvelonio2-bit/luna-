@@ -699,6 +699,8 @@ fn make_bg_slot(
         current_cancel: tokio_util::sync::CancellationToken::new(),
         active_turn: None,
         active_goal: None,
+        active_work: None,
+        work_wake_at: None,
         current_query: String::new(),
         turn_start: std::time::Instant::now(),
         idle_pass: crate::commands::chat::helpers::IdleMemoryPass::new(0),

@@ -181,28 +181,51 @@ pub enum InputAction {
     InstructionAskBgModel,
 }
 
+/// The three working principles (loop behaviour only — approvals are a
+/// separate axis, see `harness_core::SessionApprovalPolicy`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AgentMode {
     #[default]
-    Build,
-    Auto,
+    Default,
+    Work,
     Plan,
 }
 
 impl AgentMode {
     pub fn label(self) -> &'static str {
         match self {
-            AgentMode::Build => "Build",
-            AgentMode::Auto => "Auto",
+            AgentMode::Default => "Default",
+            AgentMode::Work => "Work",
             AgentMode::Plan => "Plan",
         }
     }
 
+    /// Tab order: Default -> Work -> Plan -> Default.
     pub fn cycle(self) -> Self {
         match self {
-            AgentMode::Build => AgentMode::Auto,
-            AgentMode::Auto => AgentMode::Plan,
-            AgentMode::Plan => AgentMode::Build,
+            AgentMode::Default => AgentMode::Work,
+            AgentMode::Work => AgentMode::Plan,
+            AgentMode::Plan => AgentMode::Default,
+        }
+    }
+}
+
+impl From<harness_core::WorkingMode> for AgentMode {
+    fn from(mode: harness_core::WorkingMode) -> Self {
+        match mode {
+            harness_core::WorkingMode::Default => AgentMode::Default,
+            harness_core::WorkingMode::Work => AgentMode::Work,
+            harness_core::WorkingMode::Plan => AgentMode::Plan,
+        }
+    }
+}
+
+impl From<AgentMode> for harness_core::WorkingMode {
+    fn from(mode: AgentMode) -> Self {
+        match mode {
+            AgentMode::Default => harness_core::WorkingMode::Default,
+            AgentMode::Work => harness_core::WorkingMode::Work,
+            AgentMode::Plan => harness_core::WorkingMode::Plan,
         }
     }
 }
@@ -1079,6 +1102,10 @@ pub struct BackgroundSession {
     pub current_cancel: CancellationToken,
     pub active_turn: Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>>,
     pub active_goal: Option<harness_core::GoalRunState>,
+    /// Armed Work run for this parked session, if any.
+    pub active_work: Option<harness_core::WorkRunState>,
+    /// When a Sleeping Work run wakes once this session is reselected.
+    pub work_wake_at: Option<std::time::Instant>,
     pub current_query: String,
     pub turn_start: std::time::Instant,
     pub idle_pass: IdleMemoryPass,
@@ -1556,6 +1583,11 @@ pub struct TuiState {
     pub current_cancel: CancellationToken,
     pub active_turn: Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>>,
     pub active_goal: Option<harness_core::GoalRunState>,
+    /// Armed Work run: the 24/7 loop state for the displayed session.
+    pub active_work: Option<harness_core::WorkRunState>,
+    /// When a Sleeping Work run wakes and relaunches itself. Interruptible:
+    /// a queued user message or `/work off` pre-empts the timer.
+    pub work_wake_at: Option<std::time::Instant>,
     pub current_query: String,
     pub turn_start: std::time::Instant,
     pub quota_refreshed_at: std::time::Instant,

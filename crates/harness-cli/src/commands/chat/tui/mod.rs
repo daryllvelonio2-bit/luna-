@@ -50,8 +50,8 @@ use super::turn::{can_auto_resume, drain_queue, launch_internal_turn};
 use super::ui::ANIMATION_INTERVAL;
 use crate::commands::context_window::context_window;
 use actions::{
-    agent_is_free, drain_tui_notices, handle_background_turn_end, handle_turn_end, refresh_tabs,
-    run_slash_command,
+    agent_is_free, drain_tui_notices, handle_background_turn_end, handle_turn_end, maybe_wake_work,
+    refresh_tabs, run_slash_command,
 };
 use render::{draw, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
 use state::{
@@ -618,6 +618,13 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     }
                 }
 
+                // Work loop wake: a Sleeping run whose cooldown elapsed
+                // relaunches itself here (interruptible sleep — user
+                // messages drain above first, /work off clears the timer).
+                if maybe_wake_work(&env, &mut st) {
+                    needs_redraw = true;
+                }
+
                 let busy = st.active_turn.is_some()
                     || env.compacting.load(Ordering::SeqCst)
                     || !st.queue.is_empty();
@@ -862,15 +869,12 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     env.ui.set_session_name(&stored_name);
     todo::refresh_panel(&env.ui, &env.todo_scope);
 
-    let mode = if env.plan_mode.load(Ordering::SeqCst) {
-        AgentMode::Plan
-    } else if env.allow_all_session.load(Ordering::SeqCst) {
-        AgentMode::Auto
-    } else {
-        AgentMode::Build
-    };
-    env.ui.set_yolo(mode == AgentMode::Auto);
+    // Working mode and approvals are independent axes: derive each from its
+    // own state (mode flags vs approval policy), never from the other.
+    let mode = AgentMode::from(env.working_mode());
+    env.ui.set_yolo(!env.approvals_enabled());
     env.ui.set_plan_mode(mode == AgentMode::Plan);
+    env.ui.set_work_mode(mode == AgentMode::Work);
 
     let history_path = env
         .config
@@ -939,6 +943,8 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         current_cancel: CancellationToken::new(),
         active_turn: None,
         active_goal: None,
+        active_work: None,
+        work_wake_at: None,
         current_query: String::new(),
         turn_start: std::time::Instant::now(),
         quota_refreshed_at: std::time::Instant::now(),

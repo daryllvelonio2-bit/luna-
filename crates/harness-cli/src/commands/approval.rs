@@ -177,6 +177,11 @@ pub fn render_approval_box(
 }
 
 /// Approver for interactive Chat mode: routes approval requests through a channel to the UI loop.
+///
+/// Two independent gates, in order: the working-mode gate (`plan_mode` is
+/// true exactly in `WorkingMode::Plan` — mutating calls never run there,
+/// whatever `/approvals` says), then the approvals gate (session policy
+/// against config). Neither gate reads the other's state.
 pub struct ChatApprover {
     request_tx: mpsc::UnboundedSender<(
         Option<String>,
@@ -185,6 +190,9 @@ pub struct ChatApprover {
     )>,
     allow_all: Arc<AtomicBool>,
     plan_mode: Arc<AtomicBool>,
+    policy: Option<harness_core::ApprovalPolicyCell>,
+    config_mode: ApprovalMode,
+    stats: harness_core::ApprovalStats,
     activity: Arc<Notify>,
 }
 
@@ -202,7 +210,35 @@ impl ChatApprover {
             request_tx,
             allow_all,
             plan_mode,
+            policy: None,
+            config_mode: ApprovalMode::Ask,
+            stats: harness_core::ApprovalStats::default(),
             activity: Arc::new(Notify::new()),
+        }
+    }
+
+    /// Resolve approvals against the config's `tools.approval` value.
+    pub fn with_config_mode(mut self, config_mode: ApprovalMode) -> Self {
+        self.config_mode = config_mode;
+        self
+    }
+
+    /// Consult the shared session policy cell (mirrored into `allow_all`).
+    pub fn with_policy(mut self, policy: harness_core::ApprovalPolicyCell) -> Self {
+        self.policy = Some(policy);
+        self
+    }
+
+    /// Outcome counters shared with the session owner (the Work loop reads
+    /// consecutive denials at turn end).
+    pub fn stats_handle(&self) -> harness_core::ApprovalStats {
+        self.stats.clone()
+    }
+
+    fn effective_policy(&self) -> harness_core::SessionApprovalPolicy {
+        match &self.policy {
+            Some(cell) => harness_core::approval_policy_of(cell),
+            None => harness_core::SessionApprovalPolicy::Inherited,
         }
     }
 
@@ -218,13 +254,27 @@ impl Approver for ChatApprover {
     }
 
     async fn approve(&self, request: &ApprovalRequest) -> Result<ApprovalDecision, HarnessError> {
+        // Working-mode gate (Plan): not an approval decision, not counted
+        // in approval stats, unaffected by /approvals on/off.
         if self.plan_mode.load(Ordering::SeqCst) {
             return Err(HarnessError::ApprovalRejected(
-                "plan mode active: mutating tool calls are disabled (press Tab to toggle plan mode off)"
+                "plan mode (WorkingMode::Plan) active: mutating tool calls are disabled \
+                 (Tab or /plan switches the working mode; /approvals does not affect this)"
                     .to_string(),
             ));
         }
-        if self.allow_all.load(Ordering::SeqCst) {
+        let policy = self.effective_policy();
+        if policy.deny_all(self.config_mode) {
+            self.stats.record(harness_core::ApprovalOutcome::Deny);
+            return Ok(ApprovalDecision::Deny);
+        }
+        let bypass = if self.policy.is_some() {
+            policy.is_allow_all(self.config_mode)
+        } else {
+            self.allow_all.load(Ordering::SeqCst)
+        };
+        if bypass {
+            self.stats.record(harness_core::ApprovalOutcome::Run);
             return Ok(ApprovalDecision::Run);
         }
         let (decision_tx, decision_rx) = oneshot::channel();
@@ -234,11 +284,18 @@ impl Approver for ChatApprover {
             .send((session_id, request.clone(), decision_tx))
             .is_err()
         {
+            self.stats.record(harness_core::ApprovalOutcome::Deny);
             return Ok(ApprovalDecision::Deny);
         }
         match decision_rx.await {
-            Ok(decision) => Ok(decision),
-            Err(_) => Ok(ApprovalDecision::Deny),
+            Ok(decision) => {
+                self.stats.record(harness_core::outcome_of(&decision));
+                Ok(decision)
+            }
+            Err(_) => {
+                self.stats.record(harness_core::ApprovalOutcome::Deny);
+                Ok(ApprovalDecision::Deny)
+            }
         }
     }
 }
@@ -464,6 +521,38 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(decision, ApprovalDecision::Deny);
+    }
+
+    #[tokio::test]
+    async fn hard_config_deny_beats_session_allow_all() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let allow_all = Arc::new(AtomicBool::new(true));
+        let cell = harness_core::new_approval_policy_cell(
+            harness_core::SessionApprovalPolicy::AllowAllSession,
+        );
+        let approver = ChatApprover::new(tx, allow_all, Arc::new(AtomicBool::new(false)))
+            .with_config_mode(ApprovalMode::Deny)
+            .with_policy(cell);
+        let decision = approver.approve(&ApprovalRequest::default()).await.unwrap();
+        assert_eq!(decision, ApprovalDecision::Deny);
+    }
+
+    #[tokio::test]
+    async fn session_policy_off_bypasses_the_popup_and_records_stats() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let allow_all = Arc::new(AtomicBool::new(false));
+        let cell =
+            harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Inherited);
+        let approver = ChatApprover::new(tx, allow_all.clone(), Arc::new(AtomicBool::new(false)))
+            .with_config_mode(ApprovalMode::Ask)
+            .with_policy(cell.clone());
+        let stats = approver.stats_handle();
+
+        // /approvals off: policy + mirror flip together, popup never queued.
+        harness_core::set_approvals_enabled(&cell, &allow_all, ApprovalMode::Ask, false);
+        let decision = approver.approve(&ApprovalRequest::default()).await.unwrap();
+        assert_eq!(decision, ApprovalDecision::Run);
+        assert_eq!(stats.consecutive_denials(), 0);
     }
 
     #[test]

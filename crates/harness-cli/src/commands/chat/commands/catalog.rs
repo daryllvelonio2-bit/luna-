@@ -216,7 +216,19 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "/plan",
-        details: "Toggle read-only plan mode (or Tab key)",
+        details: "Toggle read-only Plan working mode (or Tab key)",
+    },
+    SlashCommand {
+        name: "/work",
+        details: "24/7 autonomous Work mode (/work <objective>, off, resume, status)",
+    },
+    SlashCommand {
+        name: "/approvals",
+        details: "Turn approval prompts on/off for this session (/approvals on|off|status)",
+    },
+    SlashCommand {
+        name: "/yolo",
+        details: "Toggle approvals off/on for this session (alias of /approvals; not a mode)",
     },
     SlashCommand {
         name: "/goal",

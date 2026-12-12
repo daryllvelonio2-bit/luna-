@@ -53,6 +53,7 @@ interface ChatViewProps {
   model: string;
   accountLabel?: string | null;
   mode: AgentMode;
+  approvalsEnabled?: boolean;
   reasoningEffort: string | null;
   contextTokens: number;
   contextWindow: number;
@@ -93,6 +94,7 @@ interface ChatViewProps {
   onSlashCommand: (raw: string, images?: string[]) => boolean;
   onInterrupt: () => void;
   onChangeMode: (mode: AgentMode) => void;
+  onSetApprovals?: (enabled: boolean) => void;
   onChangeReasoning: (effort: string | null) => void;
   pendingApproval: ApprovalRequestPayload | null;
   onResolveApproval: (
@@ -834,6 +836,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   model,
   accountLabel,
   mode,
+  approvalsEnabled,
   reasoningEffort,
   contextTokens,
   contextWindow,
@@ -873,6 +876,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onSlashCommand,
   onInterrupt,
   onChangeMode,
+  onSetApprovals,
   onChangeReasoning,
   pendingApproval,
   onResolveApproval,
@@ -1582,6 +1586,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     onSend={onSendMessage}
                     onSlashCommand={onSlashCommand}
                     onInterrupt={onInterrupt}
+                    approvalsEnabled={approvalsEnabled}
+                    onSetApprovals={onSetApprovals}
                     onChangeMode={onChangeMode}
                     onChangeReasoning={onChangeReasoning}
                     onOpenModelPicker={onOpenModelPicker}
@@ -1603,10 +1609,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <button
                     type="button"
                     className={`landing-mode-btn ${mode !== 'plan' ? 'active' : ''}`}
-                    onClick={() => onChangeMode('build')}
-                    title="Full workspace build & tool execution mode"
+                    onClick={() => onChangeMode('default')}
+                    title="One prompt, one turn, then wait (approvals are separate)"
                   >
-                    {mode === 'auto' ? 'Build · Auto' : 'Build'}
+                    {mode === 'work' ? 'Default · Work' : 'Default'}
                   </button>
                 </div>
 
@@ -1845,11 +1851,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   type="button"
                   className="btn btn-secondary"
                   onClick={() => {
-                    onChangeMode('auto');
+                    onSetApprovals?.(false);
                     onResolveApproval('run');
                     setApprovalReplies([]);
                   }}
-                  title="Switch this session to Auto mode and allow"
+                  title="Turn approvals off for this session and allow"
                 >
                   Allow session
                 </button>
@@ -2065,6 +2071,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onSend={onSendMessage}
               onSlashCommand={onSlashCommand}
               onInterrupt={onInterrupt}
+              approvalsEnabled={approvalsEnabled}
+              onSetApprovals={onSetApprovals}
               onChangeMode={onChangeMode}
               onChangeReasoning={onChangeReasoning}
               onOpenModelPicker={onOpenModelPicker}

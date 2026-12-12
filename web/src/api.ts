@@ -276,12 +276,28 @@ class ApiClient {
     );
   }
 
-  public async setSessionMode(sessionId: string, mode: AgentMode): Promise<{ mode: AgentMode }> {
-    return this.request<{ mode: AgentMode }>(
+  public async setSessionMode(
+    sessionId: string,
+    mode: AgentMode
+  ): Promise<{ mode: AgentMode; working_mode?: AgentMode; approvals_enabled?: boolean }> {
+    return this.request<{ mode: AgentMode; working_mode?: AgentMode; approvals_enabled?: boolean }>(
       `/api/sessions/${encodeURIComponent(sessionId)}/mode`,
       {
         method: 'POST',
         body: JSON.stringify({ mode }),
+      }
+    );
+  }
+
+  public async setSessionApprovals(
+    sessionId: string,
+    enabled: boolean
+  ): Promise<{ working_mode: AgentMode; approvals_enabled: boolean; policy: string }> {
+    return this.request<{ working_mode: AgentMode; approvals_enabled: boolean; policy: string }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/approvals`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ enabled }),
       }
     );
   }

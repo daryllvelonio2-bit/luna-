@@ -89,6 +89,7 @@ interface ComposerProps {
   model: string;
   accountLabel?: string | null;
   mode: AgentMode;
+  approvalsEnabled?: boolean;
   reasoningEffort: string | null;
   contextTokens: number;
   contextWindow: number;
@@ -103,6 +104,7 @@ interface ComposerProps {
   onSlashCommand: (raw: string, images?: string[]) => boolean;
   onInterrupt: () => void;
   onChangeMode: (mode: AgentMode) => void;
+  onSetApprovals?: (enabled: boolean) => void;
   onChangeReasoning: (effort: string | null) => void;
   onOpenModelPicker: (anchorRect?: DOMRect) => void;
   onOpenWorkspacePicker: () => void;
@@ -140,6 +142,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(
     model,
     accountLabel,
     mode,
+    approvalsEnabled,
     reasoningEffort,
     contextTokens,
     contextWindow,
@@ -154,6 +157,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(
     onSlashCommand,
     onInterrupt,
     onChangeMode,
+    onSetApprovals,
     onChangeReasoning,
     onOpenModelPicker,
     onOpenWorkspacePicker,
@@ -372,7 +376,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(
 
     const cycleMode = () => {
       const next: AgentMode =
-        mode === 'build' ? 'auto' : mode === 'auto' ? 'plan' : 'build';
+        mode === 'default' ? 'work' : mode === 'work' ? 'plan' : 'default';
       onChangeMode(next);
     };
 
@@ -654,10 +658,21 @@ export const Composer: React.FC<ComposerProps> = React.memo(
                     type="button"
                     className={`composer-ghost-pill mode-pill-${mode}`}
                     onClick={cycleMode}
-                    title="Click or press Shift+Tab to switch mode (Build / Auto / Plan)"
+                    title="Click or press Shift+Tab to switch working mode (Default / Work / Plan)"
                   >
                     <span className={`mode-dot mode-dot-${mode}`} />
-                    <span>{mode === 'build' ? 'Build' : mode === 'auto' ? 'Auto' : 'Chat'}</span>
+                    <span>{mode === 'default' ? 'Default' : mode === 'work' ? 'Work' : 'Plan'}</span>
+                  </button>
+                )}
+
+                {!landingMode && onSetApprovals && (
+                  <button
+                    type="button"
+                    className="composer-ghost-pill"
+                    onClick={() => onSetApprovals(!(approvalsEnabled ?? true))}
+                    title="Toggle approval prompts for this session (independent of working mode)"
+                  >
+                    <span>{approvalsEnabled === false ? 'Approvals off' : 'Approvals on'}</span>
                   </button>
                 )}
 

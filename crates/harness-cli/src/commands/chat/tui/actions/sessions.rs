@@ -87,29 +87,66 @@ pub fn sync_slash_popup(env: &Env<'_>, st: &mut TuiState) {
     }
 }
 
-/// Switch agent mode (`Build` -> `Auto` -> `Plan`) and sync harness flags + UI status.
+/// Switch the working mode (`Default` -> `Work` -> `Plan`) and sync the
+/// mode flags + UI status.
+///
+/// Approvals are a separate axis (`/approvals`): this function must never
+/// touch `allow_all_session` / the approval policy. The `yolo` badge simply
+/// reflects the current approvals state, whatever the mode.
 pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
     st.mode = mode;
-    match mode {
-        AgentMode::Build => {
-            env.allow_all_session.store(false, Ordering::SeqCst);
-            env.plan_mode.store(false, Ordering::SeqCst);
-            env.ui.set_yolo(false);
-            env.ui.set_plan_mode(false);
-        }
-        AgentMode::Auto => {
-            env.allow_all_session.store(true, Ordering::SeqCst);
-            env.plan_mode.store(false, Ordering::SeqCst);
-            env.ui.set_yolo(true);
-            env.ui.set_plan_mode(false);
-        }
-        AgentMode::Plan => {
-            env.allow_all_session.store(false, Ordering::SeqCst);
-            env.plan_mode.store(true, Ordering::SeqCst);
-            env.ui.set_yolo(false);
-            env.ui.set_plan_mode(true);
+    env.plan_mode
+        .store(mode == AgentMode::Plan, Ordering::SeqCst);
+    env.work_mode
+        .store(mode == AgentMode::Work, Ordering::SeqCst);
+    env.ui.set_plan_mode(mode == AgentMode::Plan);
+    env.ui.set_work_mode(mode == AgentMode::Work);
+    env.ui
+        .set_yolo(env.allow_all_session.load(Ordering::SeqCst));
+
+    // Leaving Work mode stops the loop; entering it never starts one on its
+    // own (that needs an objective: /work <objective>, an active /goal, or a
+    // submitted prompt — see handle_turn_end).
+    if mode != AgentMode::Work {
+        if let Some(mut run) = st.active_work.take() {
+            run.phase = harness_core::WorkPhase::Stopped;
+            st.work_wake_at = None;
+            st.system_notices.push(SystemNotice::new(format!(
+                "◼ Work stopped (mode → {}): {}",
+                mode.label(),
+                run.objective
+            )));
         }
     }
+}
+
+/// Turn approvals on/off for this session (`/approvals`, popup `[a]`,
+/// `/yolo`). Approval-only: never touches the working mode. Returns a
+/// user-facing status line, or an error when a hard config deny keeps the
+/// gate on regardless.
+pub fn set_approvals(env: &Env<'_>, enabled: bool) -> Result<String, String> {
+    use harness_core::ApprovalMode;
+    if !enabled && env.config.tools.approval == ApprovalMode::Deny {
+        return Err(
+            "approvals cannot be turned off: tools.approval=deny is a hard deny in config"
+                .to_string(),
+        );
+    }
+    env.set_approvals_enabled(enabled);
+    env.ui.set_yolo(!enabled);
+    Ok(if enabled {
+        "Approvals ON — mutating calls ask first (/approvals off to bypass for this session)"
+            .to_string()
+    } else {
+        "Approvals OFF for this session — mutating calls run without asking \
+         (/approvals on to re-enable)"
+            .to_string()
+    })
+}
+
+/// Toggle approvals for this session; see [`set_approvals`].
+pub fn toggle_approvals(env: &Env<'_>) -> Result<String, String> {
+    set_approvals(env, !env.approvals_enabled())
 }
 
 /// Park the currently displayed session into `st.background_sessions` so we can switch away
@@ -177,6 +214,8 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         current_cancel: std::mem::take(&mut st.current_cancel),
         active_turn: st.active_turn.take(),
         active_goal: st.active_goal.take(),
+        active_work: st.active_work.take(),
+        work_wake_at: st.work_wake_at.take(),
         current_query: std::mem::take(&mut st.current_query),
         turn_start: st.turn_start,
         idle_pass: std::mem::replace(&mut st.idle_pass, fresh_idle),
@@ -259,6 +298,8 @@ pub(crate) async fn restore_background_session(
     st.current_cancel = slot.current_cancel;
     st.active_turn = slot.active_turn;
     st.active_goal = slot.active_goal;
+    st.active_work = slot.active_work;
+    st.work_wake_at = slot.work_wake_at;
     st.current_query = slot.current_query;
     st.turn_start = slot.turn_start;
     st.idle_pass = slot.idle_pass;

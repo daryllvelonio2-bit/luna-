@@ -78,6 +78,12 @@ pub(super) struct ChatRuntime {
     pub(super) job_rx: mpsc::UnboundedReceiver<harness_core::tasks::JobCompletion>,
     pub(super) allow_all_session: Arc<AtomicBool>,
     pub(super) plan_mode: Arc<AtomicBool>,
+    /// True exactly while the working mode is `WorkingMode::Work`.
+    pub(super) work_mode: Arc<AtomicBool>,
+    /// The `/approvals` axis: session policy, mirrored into `allow_all_session`.
+    pub(super) approval_policy: harness_core::ApprovalPolicyCell,
+    /// Approval outcome counters shared with the approver (Work loop input).
+    pub(super) approval_stats: harness_core::ApprovalStats,
     pub(super) agent: Arc<tokio::sync::Mutex<ChatAgent>>,
     pub(super) steer_handle: Arc<Mutex<std::collections::VecDeque<String>>>,
     pub(super) interrupt_handle: Arc<harness_core::InterruptHandle>,
@@ -137,6 +143,9 @@ struct ApprovalState {
     approval_activity: Arc<tokio::sync::Notify>,
     allow_all_session: Arc<AtomicBool>,
     plan_mode: Arc<AtomicBool>,
+    work_mode: Arc<AtomicBool>,
+    approval_policy: harness_core::ApprovalPolicyCell,
+    approval_stats: harness_core::ApprovalStats,
     approver: Arc<dyn harness_core::Approver>,
 }
 
@@ -403,19 +412,37 @@ fn build_approval_state(config: &Config, is_attended: bool) -> ApprovalState {
         config.tools.approval == harness_core::ApprovalMode::Allow,
     ));
     let plan_mode = Arc::new(AtomicBool::new(false));
-
-    let (approver, approval_activity): (Arc<dyn harness_core::Approver>, Arc<tokio::sync::Notify>) =
-        if is_attended && config.tools.approval == harness_core::ApprovalMode::Ask {
-            let chat_approver = Arc::new(ChatApprover::new(
+    let work_mode = Arc::new(AtomicBool::new(false));
+    let approval_policy =
+        harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Inherited);
+    // Attended sessions always get the chat approver: it resolves the
+    // /approvals session policy against config (Allow -> run, Deny -> deny,
+    // Ask -> popup), so /approvals on/off works under every config. Headless
+    // sessions keep the fail-closed config approver.
+    let (approver, approval_activity, approval_stats): (
+        Arc<dyn harness_core::Approver>,
+        Arc<tokio::sync::Notify>,
+        harness_core::ApprovalStats,
+    ) = if is_attended {
+        let chat_approver = Arc::new(
+            ChatApprover::new(
                 approval_tx.clone(),
                 allow_all_session.clone(),
                 plan_mode.clone(),
-            ));
-            let activity = chat_approver.activity_handle();
-            (chat_approver, activity)
-        } else {
-            (build_approver(config), Arc::new(tokio::sync::Notify::new()))
-        };
+            )
+            .with_config_mode(config.tools.approval)
+            .with_policy(approval_policy.clone()),
+        );
+        let activity = chat_approver.activity_handle();
+        let stats = chat_approver.stats_handle();
+        (chat_approver, activity, stats)
+    } else {
+        (
+            build_approver(config),
+            Arc::new(tokio::sync::Notify::new()),
+            harness_core::ApprovalStats::default(),
+        )
+    };
 
     ApprovalState {
         approval_tx,
@@ -423,6 +450,9 @@ fn build_approval_state(config: &Config, is_attended: bool) -> ApprovalState {
         approval_activity,
         allow_all_session,
         plan_mode,
+        work_mode,
+        approval_policy,
+        approval_stats,
         approver,
     }
 }
@@ -750,6 +780,9 @@ pub(super) async fn prepare(
         job_rx,
         allow_all_session: approval.allow_all_session,
         plan_mode: approval.plan_mode,
+        work_mode: approval.work_mode,
+        approval_policy: approval.approval_policy,
+        approval_stats: approval.approval_stats,
         agent: handles.agent,
         steer_handle: handles.steer_handle,
         interrupt_handle: handles.interrupt_handle,

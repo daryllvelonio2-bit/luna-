@@ -22,6 +22,7 @@ pub mod tools;
 pub mod traits;
 pub mod types;
 pub mod usage;
+pub mod work;
 
 pub use agent::{
     Agent, AgentConfig, AgentEvent, AgentObserver, CompactionNotice, CompactionSetup,
@@ -29,8 +30,10 @@ pub use agent::{
     TurnToolCall,
 };
 pub use approval::{
-    unified_diff, AllowAll, ApprovalDecision, ApprovalMode, ApprovalRequest, ApprovalSettings,
-    Approver, DenyAll, FnApprover, NonInteractive, ToolPreview, DEFAULT_APPROVAL_TIMEOUT_SECS,
+    approval_policy_of, new_approval_policy_cell, outcome_of, set_approvals_enabled, unified_diff,
+    AllowAll, ApprovalDecision, ApprovalMode, ApprovalOutcome, ApprovalPolicyCell, ApprovalRequest,
+    ApprovalSettings, ApprovalStats, Approver, DenyAll, FnApprover, NonInteractive,
+    SessionApprovalPolicy, ToolPreview, DEFAULT_APPROVAL_TIMEOUT_SECS,
 };
 pub use capability::ModelCapabilities;
 pub use checkpoint::{
@@ -41,7 +44,7 @@ pub use config::{
     resolve, CheckpointSettings, Config, DisplaySettings, FeatureSettings, GoalSettings,
     HooksSettings, Layers, MemoryMode, MemorySettings, ModelSettings, OrchestratorConfig,
     OrchestratorModelSpec, PathsSettings, ProviderOverride, Resolved, SessionSettings, Source,
-    ThemeMode, ToolsSettings, WorkerProfile, WORKER_NAME_MAX_CHARS,
+    ThemeMode, ToolsSettings, WorkSettings, WorkerProfile, WORKER_NAME_MAX_CHARS,
 };
 pub use error::HarnessError;
 pub use goal::{
@@ -75,3 +78,4 @@ pub use usage::{
     GroupBy, ModelPrice, PriceTable, UsageBucket, UsageFilter, UsageLedger, UsageRecord,
     UsageTotals,
 };
+pub use work::{backoff_delay, WorkPhase, WorkRunState, WorkVerdict, WorkingMode};
