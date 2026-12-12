@@ -1155,10 +1155,12 @@ mod tests {
         }
     }
 
-    fn test_channel() -> (
+    type TestChannel = (
         tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
         tokio::sync::mpsc::Receiver<Result<StreamEvent, HarnessError>>,
-    ) {
+    );
+
+    fn test_channel() -> TestChannel {
         tokio::sync::mpsc::channel(100)
     }
 
