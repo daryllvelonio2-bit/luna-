@@ -135,6 +135,9 @@ pub struct BackgroundSession {
     pub pending_modals: VecDeque<PendingModal>,
     pub has_unread_done: bool,
     pub active_orchestrator: Option<String>,
+    /// Which orchestrator model holding this parked session, so a hand-off that lands while it
+    /// is parked continues on the right model instead of being dropped.
+    pub phase: crate::commands::chat::tui::actions::orchestrator::Phase,
 }
 
 /// A transient notice in the TUI transcript (compaction reports, queue notices, goal updates).

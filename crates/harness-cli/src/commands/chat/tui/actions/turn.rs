@@ -553,12 +553,16 @@ pub async fn handle_background_turn_end(
 
     let turn_dur = slot.turn_start.elapsed();
     let mut goal_reply: Option<String> = None;
+    // Who continues this parked session after the turn, when a preset handed control across
+    // models mid-turn (see the foreground `handle_turn_end`).
+    let mut bg_handoff: Option<harness_core::TurnHandoff> = None;
     let mut bg_work_reply: Option<String> = None;
     let mut bg_work_error: Option<String> = None;
     let mut bg_work_cancelled = false;
 
     match turn_res {
         Ok(Ok(outcome)) => {
+            bg_handoff = outcome.handoff.clone();
             env.usage
                 .record_chat(&slot.provider, &slot.model, Some(bg_session_id), &outcome)
                 .await;
@@ -716,6 +720,77 @@ pub async fn handle_background_turn_end(
         &slot.model,
     );
     slot.ui.update_status(used, ctx_max);
+
+    // Hand control to the other model of the preset and continue there immediately, exactly like
+    // the foreground path: switching the parked session's own agent to the executor/planner
+    // model. Dropping the hand-off here would strand the plan with nobody working it.
+    if let Some(target) = bg_handoff {
+        if let Some(preset) = slot.active_orchestrator.clone() {
+            if let Some(orch) = env.config.orchestrators.get(&preset).cloned() {
+                let prompt = super::orchestrator::handoff_prompt(&target);
+                let block = super::orchestrator::build_handoff_block(&preset, &orch, &target);
+                let phase: super::orchestrator::Phase = target.clone().into();
+                let (label, model) = match &target {
+                    harness_core::TurnHandoff::Executor { .. } => (
+                        "executor",
+                        orch.subagents
+                            .first()
+                            .map(|sub| sub.model.clone())
+                            .unwrap_or_else(|| orch.orchestrator.model.clone()),
+                    ),
+                    harness_core::TurnHandoff::Planner { .. } => {
+                        ("planner", orch.orchestrator.model.clone())
+                    }
+                };
+                let spec = super::orchestrator::phase_spec(&orch, phase, 0);
+                match super::orchestrator::switch_agent_phase(
+                    &slot.agent,
+                    env.config,
+                    &env.cred_manager,
+                    &env.discovery,
+                    bg_session_id,
+                    &spec,
+                    slot.reasoning_effort,
+                    block,
+                    phase,
+                )
+                .await
+                {
+                    Ok(switched) => {
+                        slot.phase = phase;
+                        slot.reasoning_effort = switched.effort;
+                        slot.provider = switched.provider;
+                        slot.model = switched.model.clone();
+                        slot.ui.set_status(
+                            &switched.model,
+                            slot.ui.current_context_used(),
+                            switched.ctx_max,
+                        );
+                        slot.system_notices.push(SystemNotice::new(format!(
+                            "↪ Hand-off: {label} takes over ({model})"
+                        )));
+                        slot.current_query.clear();
+                        launch_internal_turn(
+                            &prompt,
+                            &slot.ui,
+                            &slot.agent,
+                            &slot.in_flight_tools,
+                            &mut slot.current_cancel,
+                            &mut slot.current_query,
+                            &mut slot.turn_start,
+                            &mut slot.active_turn,
+                        );
+                    }
+                    Err(error) => {
+                        slot.ui
+                            .set_transient_error(Some(format!("Hand-off failed: {error}")));
+                    }
+                }
+                slot.prune_stale_notices();
+                return;
+            }
+        }
+    }
 
     if let Some(reply) = goal_reply {
         if let Some(ref mut goal) = slot.active_goal {

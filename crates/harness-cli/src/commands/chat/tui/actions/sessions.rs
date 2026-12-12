@@ -230,6 +230,7 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         pending_modals,
         has_unread_done: false,
         active_orchestrator: st.active_orchestrator.take(),
+        phase: st.phase,
     };
     st.background_sessions.insert(old_id, slot);
 }
@@ -321,32 +322,17 @@ pub(crate) async fn restore_background_session(
         .or_else(|| super::orchestrator::load_session_orchestrator(env.config, env.session_id));
     if let Some(ref name) = st.active_orchestrator {
         if let Some(orch) = env.config.orchestrators.get(name) {
-            let mut pool: Vec<harness_core::tools::SubagentPoolEntry> =
-                Vec::with_capacity(orch.subagents.len());
-            for sub in &orch.subagents {
-                if let Ok(client) = harness_providers::GenericProviderClient::new(
-                    sub.provider.clone(),
-                    sub.model.clone(),
-                    env.cred_manager.clone(),
-                    env.discovery.clone(),
-                    env.config.providers.get(&sub.provider),
-                ) {
-                    pool.push(harness_core::tools::SubagentPoolEntry {
-                        client: Arc::new(client.with_session_id(env.session_id.as_str())),
-                        effort: sub.thinking,
-                        provider_id: sub.provider.clone(),
-                        model: sub.model.clone(),
-                    });
-                }
-            }
-            env.delegate_tool.set_subagent_pool(pool);
+            // No subagent pool: the executor model takes over this session by provider switch
+            // (`enter_phase`), it is never spawned as a `delegate_task` child.
+            env.delegate_tool.set_subagent_pool(Vec::new());
             let prompt_block = super::orchestrator::build_orchestrator_prompt_block(name, orch);
             if let Ok(mut ag) = env.agent.try_lock() {
                 ag.set_orchestrator_prompt(Some(prompt_block));
             }
-            // Switch the main model's toolset for the active orchestrator. A session resumes as
-            // the planner: the executor's stint belongs to the turn that started it.
-            st.phase = Phase::Planner;
+            // Resume in the phase the session was parked in: a hand-off may have landed (or be
+            // about to) while it was in the background, and relabelling it planner here would
+            // run the executor's stint on the planner's prompt and tools.
+            st.phase = slot.phase;
             if let Ok(ag) = env.agent.try_lock() {
                 let registry = ag.registry().clone();
                 super::orchestrator::apply_orchestrator_tools(&registry, true).await;

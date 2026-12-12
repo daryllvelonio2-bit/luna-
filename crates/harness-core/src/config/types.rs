@@ -36,8 +36,9 @@ pub struct OrchestratorModelSpec {
     pub thinking: Option<ReasoningEffort>,
 }
 
-/// A user-configured orchestrator preset: one main orchestrator model plus a pool of subagent
-/// models, each with its own thinking/reasoning effort.
+/// A user-configured orchestrator preset: one main (planner) model plus a pool of executor
+/// models the same session switches to on `implement`, each with its own thinking/reasoning
+/// effort. Executors are never spawned as subagents.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OrchestratorConfig {

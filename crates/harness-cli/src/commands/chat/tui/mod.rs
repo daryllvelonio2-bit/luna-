@@ -1030,27 +1030,9 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
             st.active_orchestrator = Some(saved_orch.clone());
             // A resumed session always starts as the planner.
             st.phase = actions::orchestrator::Phase::Planner;
-            let mut pool: Vec<harness_core::tools::SubagentPoolEntry> =
-                Vec::with_capacity(orch.subagents.len());
-            for sub in &orch.subagents {
-                if let Ok(client) = harness_providers::GenericProviderClient::new(
-                    sub.provider.clone(),
-                    sub.model.clone(),
-                    env.cred_manager.clone(),
-                    env.discovery.clone(),
-                    env.config.providers.get(&sub.provider),
-                ) {
-                    pool.push(harness_core::tools::SubagentPoolEntry {
-                        client: std::sync::Arc::new(
-                            client.with_session_id(env.session_id.as_str()),
-                        ),
-                        effort: sub.thinking,
-                        provider_id: sub.provider.clone(),
-                        model: sub.model.clone(),
-                    });
-                }
-            }
-            env.delegate_tool.set_subagent_pool(pool);
+            // No subagent pool: the executor model takes over this session by provider switch
+            // (`enter_phase`), it is never spawned as a `delegate_task` child.
+            env.delegate_tool.set_subagent_pool(Vec::new());
             let prompt_block = actions::build_orchestrator_prompt_block(&saved_orch, orch);
             // Drop the agent guard before the tool switch; it must not be held across the call.
             let registry = {

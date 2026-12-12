@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use harness_core::config::{set_orchestrator_in_file, validate_orchestrator_name};
 use harness_core::{
-    tools::SubagentPoolEntry, DefaultToolRegistry, HarnessError, OrchestratorConfig,
-    OrchestratorModelSpec, ReasoningEffort, TurnHandoff,
+    DefaultToolRegistry, HarnessError, OrchestratorConfig, OrchestratorModelSpec, ReasoningEffort,
+    TurnHandoff,
 };
 use harness_providers::GenericProviderClient;
 
@@ -266,26 +266,11 @@ pub async fn apply_orchestrator(
     .await?;
     apply_thinking_selection(env, st, orch.orchestrator.thinking).await;
 
-    let mut pool: Vec<SubagentPoolEntry> = Vec::with_capacity(orch.subagents.len());
-    for sub in &orch.subagents {
-        let client = Arc::new(
-            GenericProviderClient::new(
-                sub.provider.clone(),
-                sub.model.clone(),
-                env.cred_manager.clone(),
-                env.discovery.clone(),
-                env.config.providers.get(&sub.provider),
-            )?
-            .with_session_id(env.session_id.as_str()),
-        );
-        pool.push(SubagentPoolEntry {
-            client,
-            effort: sub.thinking,
-            provider_id: sub.provider.clone(),
-            model: sub.model.clone(),
-        });
-    }
-    env.delegate_tool.set_subagent_pool(pool);
+    // The executor is not a spawned child: `implement` switches this session's provider to the
+    // executor model (`enter_phase`), so no pool is handed to `delegate_task`. Clearing any pool
+    // an earlier activation left behind keeps a stray `delegate_task` call on the session model
+    // instead of silently routing it to a preset model as a new child session.
+    env.delegate_tool.set_subagent_pool(Vec::new());
     let prompt_block = build_orchestrator_prompt_block(name, &orch);
     {
         let mut ag = env.agent.lock().await;
@@ -311,7 +296,11 @@ pub async fn apply_orchestrator(
     Ok(())
 }
 
-/// Build the subagents details block substituted into `ORCHESTRATOR_PROMPT`.
+/// Build the executor-model details block substituted into `ORCHESTRATOR_PROMPT`.
+///
+/// These are the models `implement` switches this session to — the first is the executor, the
+/// rest are spares the hand-off can address by pool index. None of them is ever spawned as a
+/// subagent or child session.
 pub fn build_orchestrator_prompt_block(name: &str, orch: &OrchestratorConfig) -> String {
     let mut block = format!(
         "- Active preset: '{name}'\n- Orchestrator primary model: {}/{}",
@@ -319,16 +308,16 @@ pub fn build_orchestrator_prompt_block(name: &str, orch: &OrchestratorConfig) ->
     );
     if orch.subagents.is_empty() {
         block.push_str(
-            "\n- Configured subagent pool: none (the implementer falls back to your main model).",
+            "\n- Executor model: none configured (the session stays on your main model).",
         );
     } else {
         block.push_str(&format!(
-            "\n- Configured subagent pool ({} subagent(s)):",
+            "\n- Executor models ({} configured, first is the default):",
             orch.subagents.len()
         ));
         for (idx, sub) in orch.subagents.iter().enumerate() {
             let effort = sub.thinking.map(|e| e.as_str()).unwrap_or("off");
-            let role = if idx == 0 { "implementer" } else { "spare" };
+            let role = if idx == 0 { "executor" } else { "spare" };
             block.push_str(&format!(
                 "\n  {}. {}/{} (thinking: {}) - {}",
                 idx + 1,
@@ -429,11 +418,80 @@ pub async fn apply_phase_tools(registry: &Arc<DefaultToolRegistry>, phase: Phase
     }
 }
 
-/// Point the session at one phase's model of the active preset: its provider, its thinking effort,
-/// its prompt block, and the tools that half of the work may use.
-///
-/// The pool entry is `subagents[pool_index]`; with no pool configured the phase runs on the
-/// preset's own main model, which is also what the prompt block tells the model.
+/// The model spec one phase of a preset runs on: the planner is the preset's main model, the
+/// executor is `subagents[pool_index]` (falling back to the main model when no pool is set).
+pub fn phase_spec(
+    orch: &OrchestratorConfig,
+    phase: Phase,
+    pool_index: usize,
+) -> OrchestratorModelSpec {
+    match phase {
+        Phase::Planner => orch.orchestrator.clone(),
+        Phase::Executor => orch
+            .subagents
+            .get(pool_index)
+            .cloned()
+            .unwrap_or_else(|| orch.orchestrator.clone()),
+    }
+}
+
+/// What a phase switch changed on the agent, for the caller to mirror into its own bookkeeping
+/// (status bar, current-model fields, usage attribution).
+pub struct PhaseSwitch {
+    pub provider: String,
+    pub model: String,
+    pub effort: Option<ReasoningEffort>,
+    pub ctx_max: u32,
+}
+
+/// Switch one agent to `spec` in place: new provider client, thinking effort, context window,
+/// prompt block, and the phase's toolset. This is the whole hand-off mechanism — the same agent,
+/// the same session and transcript, a different model. Nothing is spawned.
+#[allow(clippy::too_many_arguments)]
+pub async fn switch_agent_phase(
+    agent: &Arc<tokio::sync::Mutex<crate::commands::chat::ChatAgent>>,
+    config: &harness_core::Config,
+    cred_manager: &Arc<harness_providers::CredentialManager>,
+    discovery: &Arc<harness_providers::ModelDiscovery>,
+    session_id: &str,
+    spec: &OrchestratorModelSpec,
+    current_effort: Option<ReasoningEffort>,
+    block: String,
+    phase: Phase,
+) -> Result<PhaseSwitch, HarnessError> {
+    let client = Arc::new(
+        GenericProviderClient::new(
+            spec.provider.clone(),
+            spec.model.clone(),
+            cred_manager.clone(),
+            discovery.clone(),
+            config.providers.get(&spec.provider),
+        )?
+        .with_session_id(session_id),
+    );
+    let ctx_max = context_window(config, discovery.as_ref(), &spec.provider, &spec.model);
+    // A spec that names no effort inherits whatever the session was running at, so a preset
+    // only has to be explicit where it wants to differ.
+    let effort = spec.thinking.or(current_effort);
+    {
+        let mut ag = agent.lock().await;
+        ag.set_provider(client);
+        ag.set_reasoning_effort(effort);
+        ag.set_context_window(Some(ctx_max as usize));
+        ag.set_orchestrator_prompt(Some(block));
+        let registry = ag.registry().clone();
+        drop(ag);
+        apply_phase_tools(&registry, phase).await;
+    }
+    Ok(PhaseSwitch {
+        provider: spec.provider.clone(),
+        model: spec.model.clone(),
+        effort,
+        ctx_max,
+    })
+}
+
+/// Point the foreground session at one phase's model of the active preset.
 pub async fn enter_phase(
     env: &mut Env<'_>,
     st: &mut TuiState,
@@ -447,52 +505,30 @@ pub async fn enter_phase(
     let Some(orch) = env.config.orchestrators.get(&name).cloned() else {
         return Ok(());
     };
-    let spec = match phase {
-        Phase::Planner => orch.orchestrator.clone(),
-        Phase::Executor => orch
-            .subagents
-            .get(pool_index)
-            .cloned()
-            .unwrap_or_else(|| orch.orchestrator.clone()),
-    };
-    let client = Arc::new(
-        GenericProviderClient::new(
-            spec.provider.clone(),
-            spec.model.clone(),
-            env.cred_manager.clone(),
-            env.discovery.clone(),
-            env.config.providers.get(&spec.provider),
-        )?
-        .with_session_id(env.session_id.as_str()),
-    );
-    let ctx_max = context_window(
+    let spec = phase_spec(&orch, phase, pool_index);
+    let switched = switch_agent_phase(
+        &env.agent,
         env.config,
-        env.discovery.as_ref(),
-        &spec.provider,
-        &spec.model,
-    );
-    // A pool entry that names no effort inherits whatever the session was running at, so a preset
-    // only has to be explicit where it wants to differ.
-    let effort = spec.thinking.or(st.reasoning_effort);
-    {
-        let mut ag = env.agent.lock().await;
-        ag.set_provider(client.clone());
-        ag.set_reasoning_effort(effort);
-        ag.set_context_window(Some(ctx_max as usize));
-        ag.set_orchestrator_prompt(Some(block));
-        let registry = ag.registry().clone();
-        drop(ag);
-        apply_phase_tools(&registry, phase).await;
-    }
+        &env.cred_manager,
+        &env.discovery,
+        env.session_id.as_str(),
+        &spec,
+        st.reasoning_effort,
+        block,
+        phase,
+    )
+    .await?;
     st.phase = phase;
-    st.reasoning_effort = effort;
+    st.reasoning_effort = switched.effort;
     // The status bar, the ledger's row and the per-turn model badge all read these, so a phase
     // change that skipped them would bill the executor's turn to the planner's model.
-    *env.current_provider = spec.provider.clone();
-    *env.current_model = spec.model.clone();
-    env.ui
-        .set_status(&spec.model, env.ui.current_context_used(), ctx_max);
-    env.delegate_tool.set_provider(client);
+    *env.current_provider = switched.provider;
+    *env.current_model = switched.model.clone();
+    env.ui.set_status(
+        &switched.model,
+        env.ui.current_context_used(),
+        switched.ctx_max,
+    );
     Ok(())
 }
 
