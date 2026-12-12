@@ -399,7 +399,7 @@ fn is_destructive_segment(segment: &str) -> bool {
         return true;
     }
     match command {
-        "find" => tokens.iter().any(|token| *token == "-delete"),
+        "find" => tokens.contains(&"-delete"),
         "chmod" => tokens.iter().any(|token| {
             *token == "-R"
                 || *token == "--recursive"
@@ -424,7 +424,7 @@ fn is_destructive_git(args: &[&str]) -> bool {
         return false;
     };
     let rest = &args[index + 1..];
-    let has_flag = |wanted: &str| rest.iter().any(|token| *token == wanted);
+    let has_flag = |wanted: &str| rest.contains(&wanted);
     match subcommand {
         "clean" => {
             has_flag("--force")
