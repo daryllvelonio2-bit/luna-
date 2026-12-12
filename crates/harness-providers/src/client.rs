@@ -1394,8 +1394,14 @@ impl GenericProviderClient {
         }
 
         if self.provider_id.starts_with("opencode") || self.base_url.contains("opencode.ai") {
-            return crate::opencode::execute_opencode_completion(&model, messages, tools, options)
-                .await;
+            return crate::opencode::execute_opencode_completion(
+                &model,
+                messages,
+                tools,
+                options,
+                self.session_id.clone(),
+            )
+            .await;
         }
 
         let body = self.build_complete_body(&model, messages, tools, options);
@@ -1459,8 +1465,14 @@ impl GenericProviderClient {
         }
 
         if self.provider_id.starts_with("opencode") || self.base_url.contains("opencode.ai") {
-            return crate::opencode::stream_opencode_completion(&model, messages, tools, options)
-                .await;
+            return crate::opencode::stream_opencode_completion(
+                &model,
+                messages,
+                tools,
+                options,
+                self.session_id.clone(),
+            )
+            .await;
         }
 
         let body = self.build_stream_body(&model, messages, tools, options);

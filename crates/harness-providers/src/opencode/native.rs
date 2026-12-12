@@ -45,10 +45,23 @@ pub(super) fn session_permissions(is_yolo: bool) -> serde_json::Value {
     serde_json::Value::Array(rules)
 }
 
+/// How long the SSE pump may hear nothing at all from OpenCode before it gives up.
+///
+/// Mirrors the providers' default request timeout (`catalog::DEFAULT_TIMEOUT_SECS`):
+/// a healthy turn emits events continuously, and while a permission or form prompt is
+/// waiting on the user the pump does not apply this deadline at all (see
+/// `NativeStreamState::awaiting_user_input`). Without a bound, an event this build does
+/// not recognise as terminal left the web/TUI turn loading forever on an idle socket.
+const NATIVE_STREAM_INACTIVITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
 /// Everything the event loop needs to talk back to the session it is reading.
 struct NativeStreamContext {
     service_url: String,
     session_id: String,
+    /// The Luna session this completion belongs to, when the provider was bound to one.
+    /// Permission/form prompts are tagged with it so a multi-session host (the web
+    /// server) can route the prompt to the session whose turn is waiting.
+    luna_session_id: Option<String>,
     client: reqwest::Client,
     headers: HeaderMap,
 }
@@ -59,6 +72,12 @@ struct NativeStreamState {
     total_usage: Option<TokenUsage>,
     last_finish_reason: Option<String>,
     ended_successfully: bool,
+    /// A terminal error was already sent downstream; the end-of-stream salvage must
+    /// not follow it with a synthetic `Completed`.
+    terminal_error_sent: bool,
+    /// A permission/form prompt is waiting on the user; the inactivity deadline is
+    /// suspended while this is set, because silence is the user thinking, not a wedge.
+    awaiting_user_input: bool,
     saw_deltas: bool,
     tool_names: HashMap<String, String>,
     tool_inputs: HashMap<String, serde_json::Value>,
@@ -71,6 +90,8 @@ impl NativeStreamState {
             total_usage: None,
             last_finish_reason: Some("stop".to_string()),
             ended_successfully: false,
+            terminal_error_sent: false,
+            awaiting_user_input: false,
             saw_deltas: false,
             tool_names: HashMap::new(),
             tool_inputs: HashMap::new(),
@@ -79,7 +100,7 @@ impl NativeStreamState {
 }
 
 /// Whether the event loop should keep reading or stop after an event.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
     Continue,
     Stop,
@@ -299,6 +320,7 @@ pub async fn native_opencode_stream(
     messages: &[Message],
     _tools: &[ToolDefinition],
     _options: &CompletionOptions,
+    luna_session_id: Option<String>,
 ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
     let auth_headers = native_auth_headers(service);
 
@@ -337,6 +359,7 @@ pub async fn native_opencode_stream(
     let ctx = NativeStreamContext {
         service_url: service.url.trim_end_matches('/').to_string(),
         session_id,
+        luna_session_id,
         client: http_client.clone(),
         headers: clean_headers,
     };
@@ -369,7 +392,32 @@ async fn run_native_event_pump(
     // last step reported and what the gauge shows.
     let mut state = NativeStreamState::new();
 
-    while let Some(item) = event_source.next().await {
+    loop {
+        // Silence while a prompt waits on the user is expected; silence otherwise means
+        // the execution ended (or wedged) without an event this build treats as
+        // terminal. Fail the stream instead of leaving the turn loading forever.
+        let next_item = if state.awaiting_user_input {
+            event_source.next().await
+        } else {
+            match tokio::time::timeout(NATIVE_STREAM_INACTIVITY_TIMEOUT, event_source.next()).await
+            {
+                Ok(item) => item,
+                Err(_) => {
+                    state.terminal_error_sent = true;
+                    let _ = tx
+                        .send(Err(HarnessError::ProviderError {
+                            provider: "opencode".to_string(),
+                            message: format!(
+                                "OpenCode stream inactivity timeout: no event for {}s",
+                                NATIVE_STREAM_INACTIVITY_TIMEOUT.as_secs()
+                            ),
+                        }))
+                        .await;
+                    break;
+                }
+            }
+        };
+        let Some(item) = next_item else { break };
         match item {
             Ok(event) => {
                 let data_str = event.data.trim();
@@ -391,6 +439,7 @@ async fn run_native_event_pump(
             }
 
             Err(e) => {
+                state.terminal_error_sent = true;
                 let _ = tx
                     .send(Err(HarnessError::ProviderError {
                         provider: "opencode".to_string(),
@@ -402,7 +451,7 @@ async fn run_native_event_pump(
         }
     }
 
-    if !state.ended_successfully && state.saw_deltas {
+    if !state.ended_successfully && !state.terminal_error_sent && state.saw_deltas {
         let _ = tx
             .send(Ok(StreamEvent::Completed {
                 finish_reason: state.last_finish_reason,
@@ -429,6 +478,20 @@ fn event_session_id<'a>(
         .and_then(|s| s.as_str())
 }
 
+/// Whether this event leaves the turn waiting on the user (a permission or form prompt).
+/// While one is outstanding the pump must not apply its inactivity deadline.
+fn is_user_wait_event(ev_type: &str) -> bool {
+    matches!(
+        ev_type,
+        "permission.asked"
+            | "session.permission.asked"
+            | "session.next.permission.asked"
+            | "form.created"
+            | "session.form.created"
+            | "session.next.form.created"
+    )
+}
+
 /// The tool-call id an event refers to, in any of the spellings this route is known to use.
 fn event_tool_id(data: &serde_json::Value) -> Option<&str> {
     data.get("id")
@@ -453,6 +516,10 @@ async fn handle_native_event(
     state: &mut NativeStreamState,
     ctx: &NativeStreamContext,
 ) -> Flow {
+    // A permission/form event means the turn now waits on the user; the next event of
+    // any other kind means they answered (or OpenCode moved on) and the inactivity
+    // deadline applies again.
+    state.awaiting_user_input = is_user_wait_event(ev_type);
     match ev_type {
         "session.reasoning.delta" | "session.next.reasoning.delta" => {
             emit_reasoning_delta(tx, data, state).await
@@ -495,8 +562,15 @@ async fn handle_native_event(
         | "session.idle"
         | "session.next.idle" => finish_native_stream(tx, state).await,
         "session.execution.failed" | "session.next.execution.failed" => {
-            emit_execution_failed(tx, data).await
+            emit_execution_failed(tx, data, state).await
         }
+        // This build's OpenCode ends a declined-permission (or otherwise cut) execution
+        // with `execution.interrupted`, not `idle`: ignoring it left the pump reading a
+        // stream that would never produce another event for this session.
+        "session.execution.interrupted" | "session.next.execution.interrupted" => {
+            emit_execution_interrupted(tx, data, state).await
+        }
+        "session.error" | "session.next.error" => emit_execution_failed(tx, data, state).await,
         "session.status" | "session.next.status" => handle_session_status(tx, data, state).await,
         "form.created" | "session.form.created" | "session.next.form.created" => {
             handle_form_created(data, ctx);
@@ -731,7 +805,9 @@ async fn finish_native_stream(
 async fn emit_execution_failed(
     tx: &tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
     data: &serde_json::Value,
+    state: &mut NativeStreamState,
 ) -> Flow {
+    state.terminal_error_sent = true;
     let err_msg = data
         .get("error")
         .map(|e| e.to_string())
@@ -740,6 +816,32 @@ async fn emit_execution_failed(
         .send(Err(HarnessError::ProviderError {
             provider: "opencode".to_string(),
             message: format!("OpenCode execution failed: {}", err_msg),
+        }))
+        .await;
+    Flow::Stop
+}
+
+/// The reason OpenCode cut the execution short (`user` / `shutdown` / `superseded` /
+/// `inactivity`), or a plain fallback when the event carries none.
+fn execution_interrupted_message(data: &serde_json::Value) -> String {
+    let reason = data
+        .get("reason")
+        .and_then(|r| r.as_str())
+        .filter(|r| !r.is_empty())
+        .unwrap_or("interrupted");
+    format!("OpenCode execution interrupted: {}", reason)
+}
+
+async fn emit_execution_interrupted(
+    tx: &tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
+    data: &serde_json::Value,
+    state: &mut NativeStreamState,
+) -> Flow {
+    state.terminal_error_sent = true;
+    let _ = tx
+        .send(Err(HarnessError::ProviderError {
+            provider: "opencode".to_string(),
+            message: execution_interrupted_message(data),
         }))
         .await;
     Flow::Stop
@@ -773,6 +875,7 @@ fn handle_form_created(data: &serde_json::Value, ctx: &NativeStreamContext) {
     }
     let (clarify_req, field_mappings) = parse_opencode_form_to_clarify(form);
     let bridge = get_ui_bridge();
+    let luna_session_id = ctx.luna_session_id.clone();
     let client = ctx.client.clone();
     let reply_url = format!(
         "{}/api/session/{}/form/{}/reply",
@@ -789,6 +892,7 @@ fn handle_form_created(data: &serde_json::Value, ctx: &NativeStreamContext) {
             clarify_req,
             field_mappings,
             bridge,
+            luna_session_id,
             client,
             reply_url,
             cancel_url,
@@ -798,10 +902,12 @@ fn handle_form_created(data: &serde_json::Value, ctx: &NativeStreamContext) {
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn submit_form_reply(
     clarify_req: ClarifyRequest,
     field_mappings: Vec<FormFieldMapping>,
     bridge: Option<OpencodeUiBridge>,
+    luna_session_id: Option<String>,
     client: reqwest::Client,
     reply_url: String,
     cancel_url: String,
@@ -809,7 +915,11 @@ async fn submit_form_reply(
 ) {
     let maybe_resp = if let Some(bridge) = bridge {
         let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
-        if bridge.clarify_tx.send((clarify_req, resp_tx)).is_ok() {
+        if bridge
+            .clarify_tx
+            .send((luna_session_id, clarify_req, resp_tx))
+            .is_ok()
+        {
             resp_rx.await.ok()
         } else {
             None
@@ -935,6 +1045,7 @@ fn handle_permission_asked(data: &serde_json::Value, ctx: &NativeStreamContext) 
         .or_else(|| resources.first().cloned());
 
     let bridge = get_ui_bridge();
+    let luna_session_id = ctx.luna_session_id.clone();
     let client = ctx.client.clone();
     let reply_url = format!(
         "{}/api/session/{}/permission/{}/reply",
@@ -945,6 +1056,7 @@ fn handle_permission_asked(data: &serde_json::Value, ctx: &NativeStreamContext) 
     tokio::spawn(async move {
         submit_permission_decision(
             bridge,
+            luna_session_id,
             client,
             reply_url,
             post_headers,
@@ -961,6 +1073,7 @@ fn handle_permission_asked(data: &serde_json::Value, ctx: &NativeStreamContext) 
 #[allow(clippy::too_many_arguments)]
 async fn submit_permission_decision(
     bridge: Option<OpencodeUiBridge>,
+    luna_session_id: Option<String>,
     client: reqwest::Client,
     reply_url: String,
     post_headers: HeaderMap,
@@ -998,7 +1111,11 @@ async fn submit_permission_decision(
         };
 
         let (dec_tx, dec_rx) = tokio::sync::oneshot::channel();
-        if bridge.approval_tx.send((approval_req, dec_tx)).is_ok() {
+        if bridge
+            .approval_tx
+            .send((luna_session_id, approval_req, dec_tx))
+            .is_ok()
+        {
             match dec_rx.await {
                 Ok(ApprovalDecision::Run) | Ok(ApprovalDecision::RunWithArguments(_)) => {
                     if bridge.allow_all.load(Ordering::SeqCst) {
@@ -1022,4 +1139,129 @@ async fn submit_permission_decision(
         .json(&json!({ "decision": decision }))
         .send()
         .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_ctx() -> NativeStreamContext {
+        NativeStreamContext {
+            service_url: "http://127.0.0.1:1".to_string(),
+            session_id: "ses_test".to_string(),
+            luna_session_id: Some("luna_session".to_string()),
+            client: reqwest::Client::new(),
+            headers: HeaderMap::new(),
+        }
+    }
+
+    fn test_channel() -> (
+        tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
+        tokio::sync::mpsc::Receiver<Result<StreamEvent, HarnessError>>,
+    ) {
+        tokio::sync::mpsc::channel(100)
+    }
+
+    /// Regression: a declined permission ends the OpenCode execution with
+    /// `execution.interrupted`. The pump used to ignore that event and read the SSE
+    /// stream forever, leaving the Luna turn loading with no way out but a restart.
+    #[tokio::test]
+    async fn execution_interrupted_ends_the_stream_with_an_error() {
+        for ev_type in [
+            "session.execution.interrupted",
+            "session.next.execution.interrupted",
+        ] {
+            let (tx, mut rx) = test_channel();
+            let mut state = NativeStreamState::new();
+            let ctx = test_ctx();
+            let data = json!({ "sessionID": "ses_test", "reason": "user" });
+
+            let flow = handle_native_event(ev_type, &data, &tx, &mut state, &ctx).await;
+
+            assert_eq!(flow, Flow::Stop, "{ev_type} must be terminal");
+            assert!(state.terminal_error_sent);
+            match rx.recv().await {
+                Some(Err(HarnessError::ProviderError { provider, message })) => {
+                    assert_eq!(provider, "opencode");
+                    assert!(
+                        message.contains("interrupted") && message.contains("user"),
+                        "unexpected message: {message}"
+                    );
+                }
+                other => panic!("expected a provider error, got {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn session_error_ends_the_stream_with_an_error() {
+        let (tx, mut rx) = test_channel();
+        let mut state = NativeStreamState::new();
+        let ctx = test_ctx();
+        let data = json!({ "sessionID": "ses_test", "error": "boom" });
+
+        let flow = handle_native_event("session.error", &data, &tx, &mut state, &ctx).await;
+
+        assert_eq!(flow, Flow::Stop);
+        assert!(state.terminal_error_sent);
+        match rx.recv().await {
+            Some(Err(HarnessError::ProviderError { message, .. })) => {
+                assert!(message.contains("boom"), "unexpected message: {message}");
+            }
+            other => panic!("expected a provider error, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn execution_succeeded_still_completes_the_stream() {
+        let (tx, mut rx) = test_channel();
+        let mut state = NativeStreamState::new();
+        let ctx = test_ctx();
+        let data = json!({ "sessionID": "ses_test" });
+
+        let flow =
+            handle_native_event("session.execution.succeeded", &data, &tx, &mut state, &ctx).await;
+
+        assert_eq!(flow, Flow::Stop);
+        assert!(!state.terminal_error_sent);
+        match rx.recv().await {
+            Some(Ok(StreamEvent::Completed { .. })) => {}
+            other => panic!("expected Completed, got {other:?}"),
+        }
+    }
+
+    /// While a permission prompt is outstanding the pump's inactivity deadline is
+    /// suspended; the first event after it clears the flag again.
+    #[tokio::test]
+    async fn permission_prompt_marks_the_turn_as_awaiting_the_user() {
+        let (tx, _rx) = test_channel();
+        let mut state = NativeStreamState::new();
+        let ctx = test_ctx();
+        let data = json!({
+            "sessionID": "ses_test",
+            "id": "per_test",
+            "action": "shell",
+            "resources": ["ls"],
+            "metadata": {},
+        });
+
+        handle_native_event("session.permission.asked", &data, &tx, &mut state, &ctx).await;
+        assert!(state.awaiting_user_input);
+
+        let delta = json!({ "sessionID": "ses_test", "delta": "hi" });
+        handle_native_event("session.text.delta", &delta, &tx, &mut state, &ctx).await;
+        assert!(!state.awaiting_user_input);
+    }
+
+    #[test]
+    fn interrupted_message_falls_back_without_a_reason() {
+        assert_eq!(
+            execution_interrupted_message(&json!({})),
+            "OpenCode execution interrupted: interrupted"
+        );
+        assert_eq!(
+            execution_interrupted_message(&json!({ "reason": "inactivity" })),
+            "OpenCode execution interrupted: inactivity"
+        );
+    }
 }

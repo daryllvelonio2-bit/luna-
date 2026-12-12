@@ -3,13 +3,19 @@ use harness_core::{ClarifyRequest, ClarifyResponse};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock, RwLock};
 
+/// Channel payloads carry the Luna session the request belongs to (`None` when the
+/// provider was never bound to one), mirroring the `(Option<String>, …)` shape the TUI
+/// approver already uses. The web server forwards by that hint; without it a native
+/// permission prompt could not be routed to the session whose turn is waiting on it.
 #[derive(Clone)]
 pub struct OpencodeUiBridge {
     pub clarify_tx: tokio::sync::mpsc::UnboundedSender<(
+        Option<String>,
         ClarifyRequest,
         tokio::sync::oneshot::Sender<ClarifyResponse>,
     )>,
     pub approval_tx: tokio::sync::mpsc::UnboundedSender<(
+        Option<String>,
         ApprovalRequest,
         tokio::sync::oneshot::Sender<ApprovalDecision>,
     )>,

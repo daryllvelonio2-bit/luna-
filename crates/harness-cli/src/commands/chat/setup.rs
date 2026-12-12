@@ -475,8 +475,8 @@ fn install_ui_bridge(
     let (bridge_clarify_tx, mut bridge_clarify_rx) = mpsc::unbounded_channel();
     let clarify_fwd = clarify_tx.clone();
     tokio::spawn(async move {
-        while let Some((req, resp_tx)) = bridge_clarify_rx.recv().await {
-            if clarify_fwd.send((None, req, resp_tx)).is_err() {
+        while let Some((session_id, req, resp_tx)) = bridge_clarify_rx.recv().await {
+            if clarify_fwd.send((session_id, req, resp_tx)).is_err() {
                 break;
             }
         }
@@ -484,8 +484,8 @@ fn install_ui_bridge(
     let (bridge_approval_tx, mut bridge_approval_rx) = mpsc::unbounded_channel();
     let approval_fwd = approval_tx.clone();
     tokio::spawn(async move {
-        while let Some((req, resp_tx)) = bridge_approval_rx.recv().await {
-            if approval_fwd.send((None, req, resp_tx)).is_err() {
+        while let Some((session_id, req, resp_tx)) = bridge_approval_rx.recv().await {
+            if approval_fwd.send((session_id, req, resp_tx)).is_err() {
                 break;
             }
         }

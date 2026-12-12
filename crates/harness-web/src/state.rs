@@ -123,7 +123,7 @@ impl WebState {
         let (event_tx, _) = broadcast::channel(512);
         let launch_workspace_root = config.paths.workspace_root.clone();
 
-        Ok(Arc::new(Self {
+        let state = Arc::new(Self {
             config: RwLock::new(config),
             launch_workspace_root,
             store,
@@ -138,7 +138,127 @@ impl WebState {
             session_profiles: RwLock::new(BTreeMap::new()),
             event_tx,
             shutdown_token: CancellationToken::new(),
-        }))
+        });
+        state.install_opencode_ui_bridge();
+        Ok(state)
+    }
+
+    /// Bridge OpenCode-native permission/form prompts into the web approval flow.
+    ///
+    /// The native provider runs its own tool loop inside OpenCode and asks through a
+    /// process-global bridge; the TUI installs one, the web server never did, so every
+    /// native `shell`/`edit` prompt was silently rejected here (and the cut execution
+    /// then hung the turn — see `session.execution.interrupted` handling in
+    /// `harness-providers`). Forwarders route by the Luna session hint the provider
+    /// tags each prompt with, falling back to the sole running turn when unattributed.
+    /// An unroutable prompt is dropped unanswered, which the provider reads as reject /
+    /// cancel — the same fail-closed outcome as before, but now only when there is
+    /// genuinely no session waiting on it.
+    fn install_opencode_ui_bridge(self: &Arc<Self>) {
+        let (approval_tx, mut approval_rx) = tokio::sync::mpsc::unbounded_channel::<(
+            Option<String>,
+            harness_core::ApprovalRequest,
+            oneshot::Sender<ApprovalDecision>,
+        )>();
+        let (clarify_tx, mut clarify_rx) = tokio::sync::mpsc::unbounded_channel::<(
+            Option<String>,
+            harness_core::ClarifyRequest,
+            oneshot::Sender<ClarifyResponse>,
+        )>();
+
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Some((hint, req, reply_tx)) = approval_rx.recv().await {
+                let Some(state) = weak.upgrade() else {
+                    continue;
+                };
+                let Some((session_id, handle)) = state.bridge_target(&hint).await else {
+                    tracing::warn!(
+                        "opencode permission prompt dropped: no web session waiting on it"
+                    );
+                    continue;
+                };
+                // A session in allow-all mode (config or an autonomous automation)
+                // answers its own native prompts without a modal, exactly as its Luna
+                // tools are answered by the runtime approver.
+                let allow_all = handle
+                    .runtime
+                    .lock()
+                    .await
+                    .allow_all_session
+                    .load(Ordering::SeqCst);
+                if allow_all {
+                    let _ = reply_tx.send(ApprovalDecision::Run);
+                    continue;
+                }
+                let request_id = uuid::Uuid::new_v4().to_string();
+                handle
+                    .pending_approvals
+                    .lock()
+                    .await
+                    .insert(request_id.clone(), reply_tx);
+                state.emit_event(AppEvent::ApprovalRequested {
+                    request_id,
+                    session_id,
+                    request: req,
+                });
+            }
+        });
+
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Some((hint, req, reply_tx)) = clarify_rx.recv().await {
+                let Some(state) = weak.upgrade() else {
+                    continue;
+                };
+                let Some((session_id, handle)) = state.bridge_target(&hint).await else {
+                    tracing::warn!("opencode form prompt dropped: no web session waiting on it");
+                    continue;
+                };
+                let request_id = uuid::Uuid::new_v4().to_string();
+                handle
+                    .pending_clarifies
+                    .lock()
+                    .await
+                    .insert(request_id.clone(), reply_tx);
+                state.emit_event(AppEvent::ClarifyRequested {
+                    request_id,
+                    session_id,
+                    request: req,
+                });
+            }
+        });
+
+        harness_providers::opencode::set_ui_bridge(harness_providers::opencode::OpencodeUiBridge {
+            clarify_tx,
+            approval_tx,
+            // Per-session allow-all is decided by the forwarders above against each
+            // runtime's own flag; the bridge flag stays false so the provider always
+            // forwards (and creates its session with `ask` rules) instead of the
+            // process-global flag silently allowing native calls for every session.
+            allow_all: Arc::new(AtomicBool::new(false)),
+            update_context_used_fn: None,
+        });
+    }
+
+    /// The session an unattributed-or-hinted native prompt belongs to: the hinted
+    /// session when named (never a substitute), otherwise the only session with a
+    /// turn running — the one that must be waiting on the prompt.
+    async fn bridge_target(
+        &self,
+        hint: &Option<String>,
+    ) -> Option<(String, Arc<ActiveSessionHandle>)> {
+        let map = self.sessions.lock().await;
+        if let Some(session_id) = hint {
+            return map.get(session_id).map(|h| (session_id.clone(), h.clone()));
+        }
+        let mut running = map
+            .iter()
+            .filter(|(_, h)| h.turn_running.load(Ordering::SeqCst));
+        match (running.next(), running.next()) {
+            (Some((session_id, handle)), None) => Some((session_id.clone(), handle.clone())),
+            _ => None,
+        }
     }
 
     pub fn emit_event(&self, event: AppEvent) {

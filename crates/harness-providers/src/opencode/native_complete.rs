@@ -6,6 +6,7 @@ use harness_core::HarnessError;
 use super::native::native_opencode_stream;
 use super::service::{get_http_client, get_or_start_opencode_service, OpencodeServiceInfo};
 
+#[allow(clippy::too_many_arguments)]
 pub async fn native_opencode_complete(
     http_client: &reqwest::Client,
     service: &OpencodeServiceInfo,
@@ -13,9 +14,18 @@ pub async fn native_opencode_complete(
     messages: &[Message],
     tools: &[ToolDefinition],
     options: &CompletionOptions,
+    luna_session_id: Option<String>,
 ) -> Result<Message, HarnessError> {
-    let mut stream =
-        native_opencode_stream(http_client, service, model, messages, tools, options).await?;
+    let mut stream = native_opencode_stream(
+        http_client,
+        service,
+        model,
+        messages,
+        tools,
+        options,
+        luna_session_id,
+    )
+    .await?;
 
     let mut full_text = String::new();
     let mut full_reasoning = String::new();
@@ -56,6 +66,7 @@ pub async fn execute_opencode_completion(
     messages: &[Message],
     tools: &[ToolDefinition],
     options: &CompletionOptions,
+    luna_session_id: Option<String>,
 ) -> Result<Message, HarnessError> {
     let client = get_http_client();
     let service = get_or_start_opencode_service(client).await.ok_or_else(|| {
@@ -66,7 +77,16 @@ pub async fn execute_opencode_completion(
     })?;
 
     tracing::debug!(service_url = %service.url, model = %model, "executing completion via native OpenCode daemon HTTP API");
-    native_opencode_complete(client, &service, model, messages, tools, options).await
+    native_opencode_complete(
+        client,
+        &service,
+        model,
+        messages,
+        tools,
+        options,
+        luna_session_id,
+    )
+    .await
 }
 
 /// Executes a streaming completion natively via OpenCode daemon SSE API.
@@ -75,6 +95,7 @@ pub async fn stream_opencode_completion(
     messages: &[Message],
     tools: &[ToolDefinition],
     options: &CompletionOptions,
+    luna_session_id: Option<String>,
 ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
     let client = get_http_client();
     let service = get_or_start_opencode_service(client).await.ok_or_else(|| {
@@ -85,5 +106,14 @@ pub async fn stream_opencode_completion(
     })?;
 
     tracing::debug!(service_url = %service.url, model = %model, "executing stream via native OpenCode daemon SSE API");
-    native_opencode_stream(client, &service, model, messages, tools, options).await
+    native_opencode_stream(
+        client,
+        &service,
+        model,
+        messages,
+        tools,
+        options,
+        luna_session_id,
+    )
+    .await
 }
