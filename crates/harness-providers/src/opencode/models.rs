@@ -8,6 +8,9 @@ use super::service::{
 };
 
 pub const OPENCODE_FREE_MODELS: &[&str] = &[
+    "muse-ember-1.1-free",
+    "muse-spark-1.3-contributor-free",
+    "muse-spark-1.2-contributor-free",
     "deepseek-v4.1-flash-free",
     "mimo-v2.6-flash-free",
     "minimax-m3.1-flash-free",
@@ -55,11 +58,38 @@ pub fn parse_opencode_model_ref(model: &str) -> (String, String) {
     }
 }
 
+/// The `opencode` models in one `/api/model` payload, with the context window each entry
+/// publishes (`limit.context`), so discovery can record real windows instead of leaving
+/// every OpenCode model on the 1M fallback.
+fn parse_opencode_model_payload(val: &serde_json::Value) -> Option<crate::discovery::ModelListing> {
+    let arr = val.get("data")?.as_array()?;
+    let mut listing = crate::discovery::ModelListing::default();
+    for item in arr {
+        if item.get("providerID").and_then(|p| p.as_str()) != Some("opencode") {
+            continue;
+        }
+        let Some(id) = item.get("id").and_then(|i| i.as_str()) else {
+            continue;
+        };
+        if !listing.models.iter().any(|m| m == id) {
+            listing.models.push(id.to_string());
+        }
+        if let Some(window) = crate::discovery::reported_context_window(item) {
+            listing.context_windows.insert(id.to_string(), window);
+        }
+    }
+    if listing.models.is_empty() {
+        return None;
+    }
+    listing.models.sort();
+    Some(listing)
+}
+
 /// Models reported by a running OpenCode daemon.
 async fn fetch_models_from_service(
     client: &reqwest::Client,
     service: &OpencodeServiceInfo,
-) -> Option<Vec<String>> {
+) -> Option<crate::discovery::ModelListing> {
     let test_url = format!("{}/api/model", service.url.trim_end_matches('/'));
     let mut req = client.get(&test_url);
     if let Some(ref pwd) = service.password {
@@ -78,22 +108,7 @@ async fn fetch_models_from_service(
     let val = crate::client::read_json_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES)
         .await
         .ok()?;
-    let arr = val.get("data")?.as_array()?;
-    let mut list = Vec::new();
-    for item in arr {
-        if item.get("providerID").and_then(|p| p.as_str()) == Some("opencode") {
-            if let Some(id) = item.get("id").and_then(|i| i.as_str()) {
-                if !list.contains(&id.to_string()) {
-                    list.push(id.to_string());
-                }
-            }
-        }
-    }
-    if list.is_empty() {
-        return None;
-    }
-    list.sort();
-    Some(list)
+    parse_opencode_model_payload(&val)
 }
 
 /// Models parsed from `opencode models` output.
@@ -122,7 +137,7 @@ async fn fetch_models_from_cli(bin: &Path) -> Option<Vec<String>> {
 }
 
 /// Models parsed from `opencode api GET /api/model`.
-async fn fetch_models_from_cli_api(bin: &Path) -> Option<Vec<String>> {
+async fn fetch_models_from_cli_api(bin: &Path) -> Option<crate::discovery::ModelListing> {
     let output = opencode_command(bin)
         .args(["api", "GET", "/api/model"])
         .output()
@@ -132,20 +147,7 @@ async fn fetch_models_from_cli_api(bin: &Path) -> Option<Vec<String>> {
         return None;
     }
     let val = serde_json::from_slice::<serde_json::Value>(&output.stdout).ok()?;
-    let arr = val.get("data")?.as_array()?;
-    let mut list = Vec::new();
-    for item in arr {
-        if item.get("providerID").and_then(|p| p.as_str()) == Some("opencode") {
-            if let Some(id) = item.get("id").and_then(|i| i.as_str()) {
-                list.push(id.to_string());
-            }
-        }
-    }
-    if list.is_empty() {
-        return None;
-    }
-    list.sort();
-    Some(list)
+    parse_opencode_model_payload(&val)
 }
 
 /// Recently used models from `~/.local/state/opencode/model.json`, plus the known free models.
@@ -181,36 +183,53 @@ fn fetch_models_from_state_file() -> Option<Vec<String>> {
     Some(list)
 }
 
-pub async fn fetch_opencode_models() -> Result<Vec<String>, HarnessError> {
+/// The OpenCode models and the context windows the daemon publishes for them.
+pub async fn fetch_opencode_model_listing() -> Result<crate::discovery::ModelListing, HarnessError>
+{
     let client = get_http_client();
     if let Some(service) = get_or_start_opencode_service(client).await {
-        if let Some(list) = fetch_models_from_service(client, &service).await {
-            return Ok(list);
+        if let Some(listing) = fetch_models_from_service(client, &service).await {
+            return Ok(listing);
         }
     }
 
     let bin = find_opencode_binary().unwrap_or_else(|_| PathBuf::from("opencode"));
 
-    // 1. Try running `opencode models`
-    if let Some(list) = fetch_models_from_cli(&bin).await {
-        return Ok(list);
+    // 1. Try running `opencode api GET /api/model` (carries windows; the text listing does not)
+    if let Some(listing) = fetch_models_from_cli_api(&bin).await {
+        return Ok(listing);
     }
 
-    // 2. Try running `opencode api GET /api/model`
-    if let Some(list) = fetch_models_from_cli_api(&bin).await {
-        return Ok(list);
+    // 2. Try running `opencode models`
+    if let Some(list) = fetch_models_from_cli(&bin).await {
+        return Ok(crate::discovery::ModelListing {
+            models: list,
+            context_windows: Default::default(),
+        });
     }
 
     // 3. Try ~/.local/state/opencode/model.json
     if let Some(list) = fetch_models_from_state_file() {
-        return Ok(list);
+        return Ok(crate::discovery::ModelListing {
+            models: list,
+            context_windows: Default::default(),
+        });
     }
 
     // 4. Fallback to constant verified free models
-    Ok(OPENCODE_FREE_MODELS
-        .iter()
-        .map(|&s| s.to_string())
-        .collect())
+    Ok(crate::discovery::ModelListing {
+        models: OPENCODE_FREE_MODELS
+            .iter()
+            .map(|&s| s.to_string())
+            .collect(),
+        context_windows: Default::default(),
+    })
+}
+
+pub async fn fetch_opencode_models() -> Result<Vec<String>, HarnessError> {
+    fetch_opencode_model_listing()
+        .await
+        .map(|listing| listing.models)
 }
 
 /// Parse `opencode models` output for the CLI provider.
@@ -261,7 +280,31 @@ pub async fn fetch_opencode_cli_models() -> Result<Vec<String>, HarnessError> {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_opencode_cli_models_output;
+    use super::{parse_opencode_cli_models_output, parse_opencode_model_payload};
+
+    /// The daemon payload nests each window under `limit.context`; discovery records it so
+    /// OpenCode models stop falling back to the 1M default window.
+    #[test]
+    fn a_daemon_payload_keeps_the_windows_it_publishes() {
+        let payload = serde_json::json!({
+            "data": [
+                { "providerID": "opencode", "id": "muse-ember-1.1-free", "limit": { "context": 1_048_576, "output": 65_536 } },
+                { "providerID": "opencode", "id": "big-pickle", "limit": { "context": 128_000 } },
+                { "providerID": "anthropic", "id": "claude-sonnet-5", "limit": { "context": 200_000 } },
+                { "providerID": "opencode", "id": "muse-ember-1.1-free", "limit": { "context": 1_048_576 } }
+            ]
+        });
+
+        let listing = parse_opencode_model_payload(&payload).expect("a listing");
+
+        assert_eq!(listing.models, vec!["big-pickle", "muse-ember-1.1-free"]);
+        assert_eq!(
+            listing.context_windows.get("muse-ember-1.1-free"),
+            Some(&1_048_576)
+        );
+        assert_eq!(listing.context_windows.get("big-pickle"), Some(&128_000));
+        assert!(!listing.context_windows.contains_key("claude-sonnet-5"));
+    }
 
     #[test]
     fn cli_models_keep_every_provider_not_only_opencode() {

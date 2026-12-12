@@ -468,7 +468,11 @@ pub(crate) fn instantiate_session_runtime(
         reasoning_effort,
         Some(ctx_max as usize),
     );
-    if env.compact_model.is_none() {
+    // Same rule as the model picker: never default compaction onto an OpenCode agent route.
+    if env.compact_model.is_none()
+        && env.compact_provider.is_none()
+        && !harness_providers::is_opencode_agent_route(provider)
+    {
         if let Ok(comp_client) = GenericProviderClient::new(
             provider.to_string(),
             model.to_string(),

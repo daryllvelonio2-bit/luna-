@@ -1,6 +1,9 @@
 use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
-use harness_core::types::{CompletionOptions, Message, Role, StreamEvent, ToolDefinition};
+use harness_core::session::heuristic_tokens;
+use harness_core::types::{
+    CompletionOptions, Message, Role, StreamEvent, TokenUsage, ToolDefinition,
+};
 use harness_core::HarnessError;
 
 use super::native::native_opencode_stream;
@@ -30,6 +33,11 @@ pub async fn native_opencode_complete(
     let mut full_text = String::new();
     let mut full_reasoning = String::new();
     let mut token_usage = None;
+    // The `Completed` figure is OpenCode's cumulative total over its inner steps. A buffered
+    // completion's result can be persisted as a transcript row, whose usage
+    // `estimate_tokens` then reads as the session size — so the row carries Luna's estimate
+    // of the handed-in messages instead, the unit the gauge and fold bar measure in.
+    let context_estimate = heuristic_tokens(messages);
 
     while let Some(event) = stream.next().await {
         match event? {
@@ -56,7 +64,11 @@ pub async fn native_opencode_complete(
         },
         tool_calls: vec![],
         tool_result: None,
-        usage: token_usage,
+        usage: if context_estimate > 0 {
+            Some(TokenUsage::estimated(context_estimate, 0))
+        } else {
+            token_usage
+        },
     })
 }
 

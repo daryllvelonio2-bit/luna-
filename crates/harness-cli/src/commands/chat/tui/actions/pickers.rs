@@ -521,7 +521,13 @@ pub async fn apply_model_selection(
     ag.set_orchestrator_prompt(None);
     // Clear orchestrator toolset: restore default tools.
     super::orchestrator::apply_orchestrator_tools(&ag.registry().clone(), false).await;
-    if env.compact_model.is_none() {
+    // Compaction follows the pick only when nothing is configured for it and the pick is a
+    // direct-API route: defaulting it onto an OpenCode pick handed summaries to OpenCode's
+    // build agent, which ignores Luna's options and answers in agent prose (or not at all).
+    if env.compact_model.is_none()
+        && env.compact_provider.is_none()
+        && !harness_providers::is_opencode_agent_route(provider)
+    {
         if let Ok(comp_client) = GenericProviderClient::new(
             provider.to_string(),
             model.to_string(),

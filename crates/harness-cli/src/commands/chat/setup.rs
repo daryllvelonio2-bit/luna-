@@ -271,48 +271,74 @@ fn build_provider_setup(
         ),
     );
 
-    // Compaction model: priority is session-specific override -> config setting -> active model
-    let (compaction_provider_id, compaction_model) = match &session.record_compact_model {
-        Some((p, m)) => (p.clone(), m.clone()),
-        None => {
-            let p = config
-                .agent
-                .compaction_provider
-                .clone()
-                .filter(|p| !p.is_empty())
-                .unwrap_or_else(|| session.current_provider.clone());
-            let m = config
-                .agent
-                .compaction_model
-                .clone()
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| session.current_model.clone());
-            (p, m)
-        }
-    };
-    let compaction = match GenericProviderClient::new(
-        compaction_provider_id.clone(),
-        compaction_model.clone(),
-        cred_manager.clone(),
-        discovery.clone(),
-        config.providers.get(&compaction_provider_id),
-    ) {
-        Ok(client) => {
-            let compaction_provider: Arc<dyn ModelProvider> =
-                Arc::new(client.with_session_id(&session.session_id));
-            Some(harness_core::CompactionSetup {
-                provider: compaction_provider,
-                model: compaction_model,
-            })
-        }
-        // An unusable compaction provider is a warning, not a startup failure: the session still
-        // runs, and the turn that cannot compact says so.
-        Err(error) => {
-            eprintln!(
-                "warning: context compaction is unavailable ({}): {}",
-                compaction_provider_id, error
-            );
-            None
+    // Compaction model: priority is session-specific override -> config setting -> active model.
+    // A *defaulted* pair is never an OpenCode agent route: that route runs its own build agent
+    // (ignoring Luna's tools and options, so summaries come back empty or as agent prose) and
+    // reports its internal prompt size as usage. An explicitly configured or session-pinned
+    // pair is honored as chosen.
+    let (compaction_provider_id, compaction_model, compaction_explicit) =
+        match &session.record_compact_model {
+            Some((p, m)) => (p.clone(), m.clone(), true),
+            None => {
+                let p = config
+                    .agent
+                    .compaction_provider
+                    .clone()
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or_else(|| session.current_provider.clone());
+                let m = config
+                    .agent
+                    .compaction_model
+                    .clone()
+                    .filter(|m| !m.is_empty())
+                    .unwrap_or_else(|| session.current_model.clone());
+                let explicit = config
+                    .agent
+                    .compaction_provider
+                    .as_deref()
+                    .is_some_and(|s| !s.is_empty())
+                    && config
+                        .agent
+                        .compaction_model
+                        .as_deref()
+                        .is_some_and(|s| !s.is_empty());
+                (p, m, explicit)
+            }
+        };
+    let compaction = if !compaction_explicit
+        && harness_providers::is_opencode_agent_route(&compaction_provider_id)
+    {
+        eprintln!(
+            "warning: context compaction is not defaulted to the OpenCode agent route ({}); \
+             pick a direct-API compaction provider with /compact-model",
+            compaction_provider_id
+        );
+        None
+    } else {
+        match GenericProviderClient::new(
+            compaction_provider_id.clone(),
+            compaction_model.clone(),
+            cred_manager.clone(),
+            discovery.clone(),
+            config.providers.get(&compaction_provider_id),
+        ) {
+            Ok(client) => {
+                let compaction_provider: Arc<dyn ModelProvider> =
+                    Arc::new(client.with_session_id(&session.session_id));
+                Some(harness_core::CompactionSetup {
+                    provider: compaction_provider,
+                    model: compaction_model,
+                })
+            }
+            // An unusable compaction provider is a warning, not a startup failure: the session still
+            // runs, and the turn that cannot compact says so.
+            Err(error) => {
+                eprintln!(
+                    "warning: context compaction is unavailable ({}): {}",
+                    compaction_provider_id, error
+                );
+                None
+            }
         }
     };
 

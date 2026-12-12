@@ -594,6 +594,15 @@ where
     fold_in_flight: Arc<AtomicBool>,
     /// Set when compaction in the active turn produces no fold or fails, preventing repeated retries.
     fold_disabled_this_turn: Arc<AtomicBool>,
+    /// Cross-turn circuit breaker for automatic folds: the transcript estimate at which the
+    /// last automatic fold failed or found nothing to fold.
+    ///
+    /// `fold_disabled_this_turn` only covers one turn and is reset at the start of the next, so
+    /// a summariser that keeps failing (or a transcript the policy cannot shrink) re-spawned a
+    /// fold — and its animation — on every turn indefinitely. While latched, automatic folds
+    /// stay off until the transcript has roughly doubled past the failing size, a fold has
+    /// succeeded since, or the user asks for `/compact` by hand (which never reads the latch).
+    fold_failure_latch: Arc<Mutex<Option<usize>>>,
     /// Completed fold outcome delivered asynchronously from background compaction task.
     completed_fold: Arc<Mutex<Option<CompactionOutcome>>>,
 }
@@ -669,6 +678,7 @@ where
             saver_fingerprint: Arc::new(Mutex::new(None)),
             fold_in_flight: Arc::new(AtomicBool::new(false)),
             fold_disabled_this_turn: Arc::new(AtomicBool::new(false)),
+            fold_failure_latch: Arc::new(Mutex::new(None)),
             completed_fold: Arc::new(Mutex::new(None)),
         }
     }
@@ -1111,6 +1121,7 @@ where
             saver_fingerprint: Arc::new(Mutex::new(None)),
             fold_in_flight: Arc::new(AtomicBool::new(false)),
             fold_disabled_this_turn: Arc::new(AtomicBool::new(false)),
+            fold_failure_latch: Arc::new(Mutex::new(None)),
             completed_fold: Arc::new(Mutex::new(None)),
         }
     }

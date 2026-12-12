@@ -2,6 +2,7 @@ use eventsource_stream::Eventsource;
 use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use harness_core::approval::{ApprovalDecision, ApprovalRequest};
+use harness_core::session::heuristic_tokens;
 use harness_core::types::{CompletionOptions, Message, StreamEvent, TokenUsage, ToolDefinition};
 use harness_core::{ClarifyRequest, HarnessError};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
@@ -66,6 +67,16 @@ struct NativeStreamContext {
     luna_session_id: Option<String>,
     client: reqwest::Client,
     headers: HeaderMap,
+    /// Luna's own size for the messages this call was handed, in heuristic tokens.
+    ///
+    /// OpenCode prepends its own system prompt and tool definitions and runs its own inner
+    /// loop, so the per-step usage it reports is the size of *its* prompt (OpenCode overhead
+    /// plus this transcript), not Luna's. Shown on the gauge and compared against the fold
+    /// bar, it read ~20k where a direct-API provider showed the same conversation at ~13k,
+    /// and tripped auto-compact against a unit the fold boundary never planned in. The
+    /// context channel therefore carries this estimate; OpenCode's reported totals still
+    /// ride `Completed` for the ledger.
+    context_estimate: u32,
 }
 
 /// The running state of one native stream: usage, finish reason and tool-call assembly.
@@ -375,6 +386,7 @@ pub async fn native_opencode_stream(
         luna_session_id,
         client: http_client.clone(),
         headers: clean_headers,
+        context_estimate: heuristic_tokens(messages),
     };
 
     tokio::spawn(async move {
@@ -559,7 +571,7 @@ async fn handle_native_event(
             emit_tool_failed(tx, data, state).await
         }
         "session.step.ended" | "session.next.step.ended" => {
-            handle_step_ended(tx, ev_type, data, state).await;
+            handle_step_ended(tx, ev_type, data, state, ctx).await;
             Flow::Continue
         }
         "session.usage.updated" | "session.next.usage.updated" => {
@@ -778,6 +790,7 @@ async fn handle_step_ended(
     ev_type: &str,
     data: &serde_json::Value,
     state: &mut NativeStreamState,
+    ctx: &NativeStreamContext,
 ) {
     if let Some(finish) = data
         .get("finish")
@@ -789,10 +802,22 @@ async fn handle_step_ended(
     }
     if let Some(usage) = step_context_usage(ev_type, data) {
         state.last_usage = Some(usage.clone());
-        let _ = tx.send(Ok(StreamEvent::Usage(usage.clone()))).await;
+        // The gauge and the fold bar measure Luna's transcript, in the same unit the fold
+        // boundary plans in — not OpenCode's prompt, which adds its own system prompt, tool
+        // definitions and inner-loop growth on top of the same conversation. OpenCode's
+        // reported step figure stays in `last_usage` as the billing fallback behind
+        // `session_total_usage`.
+        let context_usage = if ctx.context_estimate > 0 {
+            TokenUsage::estimated(ctx.context_estimate, 0)
+        } else {
+            usage.clone()
+        };
+        let _ = tx.send(Ok(StreamEvent::Usage(context_usage.clone()))).await;
         if let Some(bridge) = get_ui_bridge() {
             if let Some(ref update_fn) = bridge.update_context_used_fn {
-                let total_context = usage.prompt_tokens.saturating_add(usage.completion_tokens);
+                let total_context = context_usage
+                    .prompt_tokens
+                    .saturating_add(context_usage.completion_tokens);
                 if total_context > 0 {
                     update_fn(total_context);
                 }
@@ -1169,6 +1194,7 @@ mod tests {
             luna_session_id: Some("luna_session".to_string()),
             client: reqwest::Client::new(),
             headers: HeaderMap::new(),
+            context_estimate: 0,
         }
     }
 
@@ -1307,6 +1333,40 @@ mod tests {
         handle_native_event("session.tool.failed", &failed, &tx, &mut state, &ctx).await;
         assert_eq!(state.active_tools, 0);
         assert!(!state.deadline_suspended());
+    }
+
+    /// The context channel carries Luna's estimate of the handed-in messages, never
+    /// OpenCode's own prompt size (its system prompt, tool definitions and inner loop ride
+    /// on top): the gauge showed ~20k for a conversation a direct provider showed at ~13k.
+    /// OpenCode's reported figure still lands in `last_usage` for billing.
+    #[tokio::test]
+    async fn a_step_report_sends_lunas_estimate_as_the_context_size() {
+        let (tx, mut rx) = test_channel();
+        let mut state = NativeStreamState::new();
+        let mut ctx = test_ctx();
+        ctx.context_estimate = 13_000;
+        let data = json!({
+            "sessionID": "ses_test",
+            "tokens": { "input": 929, "output": 2, "reasoning": 0, "cache": { "read": 19_000 } },
+        });
+
+        handle_native_event("session.step.ended", &data, &tx, &mut state, &ctx).await;
+
+        match rx.recv().await {
+            Some(Ok(StreamEvent::Usage(usage))) => {
+                assert_eq!(usage.prompt_tokens, 13_000, "Luna's transcript size");
+                assert_eq!(usage.cached_tokens, 0);
+            }
+            other => panic!("expected a usage event, got {other:?}"),
+        }
+        assert_eq!(
+            state
+                .last_usage
+                .expect("reported step usage kept")
+                .prompt_tokens,
+            19_929,
+            "OpenCode's own figure stays available for billing"
+        );
     }
 
     #[test]

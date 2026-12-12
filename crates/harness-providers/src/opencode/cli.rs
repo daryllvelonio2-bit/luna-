@@ -1,4 +1,5 @@
 use futures_util::stream::BoxStream;
+use harness_core::session::heuristic_tokens;
 use harness_core::types::{
     CompletionOptions, Message, Role, StreamEvent, TokenUsage, ToolDefinition,
 };
@@ -308,6 +309,17 @@ pub async fn execute_opencode_completion_cli(
         });
     }
 
+    // A one-shot result may be persisted as a transcript row (the buffered completion path),
+    // and `estimate_tokens` reads that row's usage as the session size. The summed step
+    // figures describe OpenCode's inner loop, not Luna's messages, so the row carries Luna's
+    // own estimate of what was handed in — the same unit the gauge and fold bar use.
+    let context_estimate = heuristic_tokens(messages);
+    let usage = if context_estimate > 0 {
+        Some(TokenUsage::estimated(context_estimate, 0))
+    } else {
+        token_usage
+    };
+
     Ok(Message {
         role: Role::Assistant,
         content: if full_text.trim().is_empty() {
@@ -322,7 +334,7 @@ pub async fn execute_opencode_completion_cli(
         },
         tool_calls: vec![],
         tool_result: None,
-        usage: token_usage,
+        usage,
     })
 }
 
@@ -339,6 +351,10 @@ struct CliStreamState {
     last_usage: Option<TokenUsage>,
     total_usage: Option<TokenUsage>,
     last_finish_reason: Option<String>,
+    /// Luna's own size for the messages this call was handed. The context channel carries
+    /// this, not OpenCode's step figures (its system prompt, tools and inner loop ride on
+    /// top of the same conversation); the reported figures stay for billing.
+    context_estimate: u32,
 }
 
 impl CliStreamState {
@@ -349,6 +365,7 @@ impl CliStreamState {
             last_usage: None,
             total_usage: None,
             last_finish_reason: Some("stop".to_string()),
+            context_estimate: 0,
         }
     }
 }
@@ -442,10 +459,17 @@ async fn emit_cli_usage(
     state: &mut CliStreamState,
 ) {
     state.last_usage = Some(usage.clone());
-    let _ = tx.send(Ok(StreamEvent::Usage(usage.clone()))).await;
+    let context_usage = if state.context_estimate > 0 {
+        TokenUsage::estimated(state.context_estimate, 0)
+    } else {
+        usage.clone()
+    };
+    let _ = tx.send(Ok(StreamEvent::Usage(context_usage.clone()))).await;
     if let Some(bridge) = get_ui_bridge() {
         if let Some(ref update_fn) = bridge.update_context_used_fn {
-            let total_context = usage.prompt_tokens.saturating_add(usage.completion_tokens);
+            let total_context = context_usage
+                .prompt_tokens
+                .saturating_add(context_usage.completion_tokens);
             if total_context > 0 {
                 update_fn(total_context);
             }
@@ -523,6 +547,7 @@ pub async fn stream_opencode_completion_cli(
     _tools: &[ToolDefinition],
     _options: &CompletionOptions,
 ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
+    let context_estimate = heuristic_tokens(messages);
     let run = start_opencode_run(model, messages).await?;
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<StreamEvent, HarnessError>>(100);
@@ -536,6 +561,7 @@ pub async fn stream_opencode_completion_cli(
             attachments: _attachments,
         } = run;
         let mut state = CliStreamState::new();
+        state.context_estimate = context_estimate;
 
         loop {
             let next = tokio::time::timeout(

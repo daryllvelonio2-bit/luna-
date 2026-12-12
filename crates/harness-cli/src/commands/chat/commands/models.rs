@@ -229,6 +229,10 @@ async fn persist_session_model(
 }
 
 /// Point compaction at the active model, unless a dedicated compaction model is configured.
+///
+/// An explicitly configured compaction pair wins over the pick, and compaction is never
+/// defaulted onto an OpenCode agent route (its build agent ignores Luna's options and
+/// answers summaries as agent prose, if at all).
 async fn set_default_compaction(
     agent: &Arc<tokio::sync::Mutex<ChatAgent>>,
     config: &Config,
@@ -238,19 +242,27 @@ async fn set_default_compaction(
     chosen_provider: &str,
     chosen_model: &str,
 ) {
+    let (comp_provider, comp_model) = match (
+        &config.agent.compaction_provider,
+        &config.agent.compaction_model,
+    ) {
+        (Some(p), Some(m)) if !p.is_empty() && !m.is_empty() => (p.clone(), m.clone()),
+        _ if harness_providers::is_opencode_agent_route(chosen_provider) => return,
+        _ => (chosen_provider.to_string(), chosen_model.to_string()),
+    };
     if let Ok(comp_client) = GenericProviderClient::new(
-        chosen_provider.to_string(),
-        chosen_model.to_string(),
+        comp_provider.clone(),
+        comp_model.clone(),
         cred_manager.clone(),
         discovery.clone(),
-        config.providers.get(chosen_provider),
+        config.providers.get(&comp_provider),
     ) {
         agent
             .lock()
             .await
             .set_compaction(Some(harness_core::CompactionSetup {
                 provider: Arc::new(comp_client.with_session_id(session_id)),
-                model: chosen_model.to_string(),
+                model: comp_model,
             }));
     }
 }
@@ -571,8 +583,8 @@ async fn apply_default_model_live(
     session_id: Option<&str>,
 ) {
     // Keep compaction on the active model while no dedicated compaction model is configured,
-    // matching `/model`.
-    if compact_model.is_none() {
+    // matching `/model` — but never default it onto an OpenCode agent route.
+    if compact_model.is_none() && !harness_providers::is_opencode_agent_route(&chosen_provider) {
         if let Ok(comp_client) = GenericProviderClient::new(
             chosen_provider.clone(),
             chosen_model.clone(),

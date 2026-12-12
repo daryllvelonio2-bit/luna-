@@ -244,6 +244,8 @@ fn opencode_descriptor() -> ProviderDescriptor {
             ("opencode/nemotron-3.5-super-vl-free", 1_000_000),
             ("mimo-v2.6-flash-free", 1_048_576),
             ("opencode/mimo-v2.6-flash-free", 1_048_576),
+            ("muse-ember-1.1-free", 1_048_576),
+            ("opencode/muse-ember-1.1-free", 1_048_576),
             ("minimax-m3.1-flash-free", 1_000_000),
             ("opencode/minimax-m3.1-flash-free", 1_000_000),
             ("muse-spark-1.3-contributor-free", 1_048_576),
@@ -281,6 +283,8 @@ fn opencode_cli_descriptor() -> ProviderDescriptor {
             ("opencode/nemotron-3.5-super-vl-free", 1_000_000),
             ("mimo-v2.6-flash-free", 1_048_576),
             ("opencode/mimo-v2.6-flash-free", 1_048_576),
+            ("muse-ember-1.1-free", 1_048_576),
+            ("opencode/muse-ember-1.1-free", 1_048_576),
             ("minimax-m3.1-flash-free", 1_000_000),
             ("opencode/minimax-m3.1-flash-free", 1_000_000),
             ("muse-spark-1.3-contributor-free", 1_048_576),
@@ -843,6 +847,20 @@ pub fn canonical_provider_key(id: &str) -> String {
         "openai-codex" | "codex-cli" | "chatgpt-codex" => "codex".to_string(),
         _ => cleaned,
     }
+}
+
+/// Whether `id` reaches a model through OpenCode's own agent loop (the native daemon or
+/// `opencode run`) rather than a direct API call.
+///
+/// The client diverts every `opencode*` provider id to those routes, so the guard is the
+/// same prefix check on the canonical key. Callers use it where *defaulting* a background
+/// job (context compaction) onto the session's provider would silently hand the job to
+/// OpenCode's build agent — a route that ignores Luna's tools and `CompletionOptions`,
+/// answers summaries with whatever its own loop produces, and reports its internal prompt
+/// size as usage. An explicit user pick of an OpenCode model for such a job is still honored
+/// by the pickers that offer it; this only stops the *defaults*.
+pub fn is_opencode_agent_route(id: &str) -> bool {
+    canonical_provider_key(id).starts_with("opencode")
 }
 
 /// Whether `id`'s route is known to cache a stable prompt prefix.

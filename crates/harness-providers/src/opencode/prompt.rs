@@ -61,10 +61,17 @@ pub fn format_opencode_prompt(messages: &[Message]) -> OpencodePrompt {
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str(&format!(
-                "[tool_call_id: {}] {}",
-                result.call_id, result.content
-            ));
+            // `Message::tool` stores the answer in `content` too, and it was just appended
+            // above: repeating it here sent every tool result to OpenCode twice. Only the
+            // call id is added when the body is already in the text.
+            if msg.content.as_deref() == Some(result.content.as_str()) {
+                text.push_str(&format!("[tool_call_id: {}]", result.call_id));
+            } else {
+                text.push_str(&format!(
+                    "[tool_call_id: {}] {}",
+                    result.call_id, result.content
+                ));
+            }
         }
         if !msg.tool_calls.is_empty() {
             for call in &msg.tool_calls {

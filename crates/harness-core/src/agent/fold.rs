@@ -20,6 +20,19 @@ use crate::types::Message;
 /// bounds the summariser calls a single model request can trigger.
 const MAX_URGENT_FOLDS_PER_REQUEST: usize = 3;
 
+/// Whether a latched fold failure still blocks an automatic fold at `estimate`.
+///
+/// The latch re-arms when the transcript has roughly doubled past the size that failed: a
+/// summariser outage is usually transient, but retrying it on every turn against a transcript
+/// that has barely moved is the endless re-trigger this breaker exists to stop.
+pub(super) fn fold_latch_blocks(failed_at: Option<usize>, estimate: usize) -> bool {
+    match failed_at {
+        None => false,
+        Some(0) => true,
+        Some(failed) => estimate < failed.saturating_mul(2),
+    }
+}
+
 impl<P, M, N, R> Agent<P, M, N, R>
 where
     P: ModelProvider + 'static,
@@ -96,6 +109,39 @@ where
         }
     }
 
+    /// Whether the cross-turn fold breaker is latched at `estimate`, re-arming it (and
+    /// clearing the latch) once the transcript has roughly doubled past the failing size.
+    fn fold_failure_latched(&self, estimate: usize) -> bool {
+        let mut latch = self
+            .fold_failure_latch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if fold_latch_blocks(*latch, estimate) {
+            return true;
+        }
+        if latch.is_some() {
+            *latch = None;
+        }
+        false
+    }
+
+    /// Latch the breaker at the transcript size whose fold just failed or found nothing.
+    fn latch_fold_failure(&self, estimate: usize) {
+        *self
+            .fold_failure_latch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(estimate);
+    }
+
+    /// Clear the breaker after a fold lands: the transcript changed, so the next crossing
+    /// is judged on its own merits.
+    fn clear_fold_failure_latch(&self) {
+        *self
+            .fold_failure_latch
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// Start an automatic fold and return at once: the turn does not wait for the summariser.
     ///
     /// The fold is a bound on the *next* request, not part of this turn's answer, so the turn runs
@@ -128,6 +174,14 @@ where
             );
             return false;
         }
+        if self.fold_failure_latched(estimate.tokens as usize) {
+            debug!(
+                "Automatic fold latched after an earlier failure at this transcript size; \
+                 not retrying until it grows materially (estimate {})",
+                estimate.tokens
+            );
+            return false;
+        }
         if self.fold_in_flight.swap(true, Ordering::SeqCst) {
             debug!("A fold is already in flight; running this turn on the transcript as it stands");
             return false;
@@ -142,13 +196,19 @@ where
         if let Some(ref observer) = self.observer {
             observer(AgentEvent::CompactionStarted { forced: false });
         }
-        self.spawn_fold_run(history, policy);
+        self.spawn_fold_run(history, policy, estimate.tokens as usize);
         true
     }
 
     /// Spawn the background fold of `history`, having already taken the in-flight latch and
-    /// announced the start.
-    fn spawn_fold_run(&self, history: &[StoredMessage], policy: FoldPolicy) {
+    /// announced the start. `failed_estimate` is the transcript size that tripped the bar:
+    /// a failed or empty fold latches the cross-turn breaker at that size.
+    fn spawn_fold_run(
+        &self,
+        history: &[StoredMessage],
+        policy: FoldPolicy,
+        failed_estimate: usize,
+    ) {
         let (Some(binding), Some(setup)) = (&self.session, &self.compaction) else {
             return;
         };
@@ -163,6 +223,7 @@ where
         let completed_fold = self.completed_fold.clone();
         let guard = FoldInFlight(self.fold_in_flight.clone());
         let fold_disabled = self.fold_disabled_this_turn.clone();
+        let fold_failure_latch = self.fold_failure_latch.clone();
 
         tokio::spawn(async move {
             let _guard = guard;
@@ -177,6 +238,7 @@ where
             .await
             {
                 Ok(Some(outcome)) => {
+                    *fold_failure_latch.lock().unwrap_or_else(|e| e.into_inner()) = None;
                     *completed_fold.lock().unwrap_or_else(|e| e.into_inner()) =
                         Some(outcome.clone());
                     if let Some(observer) = observer {
@@ -193,6 +255,8 @@ where
                 }
                 Ok(None) => {
                     fold_disabled.store(true, Ordering::SeqCst);
+                    *fold_failure_latch.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(failed_estimate);
                     debug!(
                         "Nothing to fold: the transcript holds no more turns than the policy keeps \
                          and fits the compaction budget"
@@ -208,6 +272,8 @@ where
                 // started for has already run on the full history.
                 Err(failure) => {
                     fold_disabled.store(true, Ordering::SeqCst);
+                    *fold_failure_latch.lock().unwrap_or_else(|e| e.into_inner()) =
+                        Some(failed_estimate);
                     warn!(
                         "Compaction failed, continuing on the full transcript: {}",
                         failure
@@ -215,7 +281,8 @@ where
                     if let Some(observer) = observer {
                         observer(AgentEvent::CompactionFinished {
                             folded: None,
-                            error: None,
+                            // Say why, once: the latch keeps this from becoming a line per turn.
+                            error: Some(failure.to_string()),
                         });
                     }
                 }
@@ -357,13 +424,16 @@ where
             if estimate.tokens as usize <= policy.threshold {
                 return;
             }
+            if self.fold_failure_latched(estimate.tokens as usize) {
+                return;
+            }
             if self.fold_in_flight.swap(true, Ordering::SeqCst) {
                 return;
             }
             if let Some(ref observer) = self.observer {
                 observer(AgentEvent::CompactionStarted { forced: false });
             }
-            self.spawn_fold_run(&history, policy);
+            self.spawn_fold_run(&history, policy, estimate.tokens as usize);
             return;
         }
         // The same shape the next turn sends — system prompt plus the replayed transcript — so this
@@ -424,6 +494,9 @@ where
             if before <= ceiling {
                 break;
             }
+            if self.fold_failure_latched(before) {
+                break;
+            }
             // The fold acts on the store, not on the bounded copy in hand: the whole reason to
             // fold mid-turn is that the live transcript is too large, and the replay budget may
             // already be hiding rows the store still holds.
@@ -452,6 +525,7 @@ where
             .await
             {
                 Ok(Some(outcome)) => {
+                    self.clear_fold_failure_latch();
                     if let Some(seq) = outcome.fold_seq {
                         *watermark = Some(seq);
                     }
@@ -482,6 +556,7 @@ where
                 }
                 Ok(None) => {
                     self.fold_disabled_this_turn.store(true, Ordering::SeqCst);
+                    self.latch_fold_failure(before);
                     if let Some(ref observer) = self.observer {
                         observer(AgentEvent::CompactionFinished {
                             folded: None,
@@ -494,6 +569,7 @@ where
                     // A summariser outage must not become a failed prompt: keep the turn alive on
                     // the transcript it holds and stop asking this turn for another fold.
                     self.fold_disabled_this_turn.store(true, Ordering::SeqCst);
+                    self.latch_fold_failure(before);
                     warn!(
                         "Mid-turn preflight fold failed; running on the full transcript: {}",
                         error
@@ -543,6 +619,9 @@ where
         if estimate.tokens as usize <= ceiling {
             return false;
         }
+        if self.fold_failure_latched(estimate.tokens as usize) {
+            return false;
+        }
         if self.fold_in_flight.swap(true, Ordering::SeqCst) {
             return false;
         }
@@ -556,6 +635,7 @@ where
             .await
         {
             Ok(Some((_notice, fold_seq))) => {
+                self.clear_fold_failure_latch();
                 if let Some(seq) = fold_seq {
                     *watermark = Some(seq);
                 }
@@ -564,12 +644,14 @@ where
             Ok(None) => {
                 // Nothing the fold could take; the next turn must not keep asking it to try.
                 self.fold_disabled_this_turn.store(true, Ordering::SeqCst);
+                self.latch_fold_failure(estimate.tokens as usize);
                 false
             }
             Err(error) => {
                 // A fold is a bound, not the user's answer. Report it and keep the turn alive on
                 // the transcript it holds, the same way the background path does.
                 self.fold_disabled_this_turn.store(true, Ordering::SeqCst);
+                self.latch_fold_failure(estimate.tokens as usize);
                 warn!(
                     "Preflight fold failed; running this turn on the full transcript: {}",
                     error
@@ -615,7 +697,12 @@ where
         )
         .await
         {
-            Ok(Some(outcome)) => outcome,
+            Ok(Some(outcome)) => {
+                // A landed fold answers the crossing the breaker latched on; an explicit
+                // `/compact` never reads the latch, and its success clears it.
+                self.clear_fold_failure_latch();
+                outcome
+            }
             Ok(None) => {
                 if let Some(ref observer) = self.observer {
                     observer(AgentEvent::CompactionFinished {
@@ -711,4 +798,21 @@ async fn run_fold(
         .await?;
     outcome.fold_seq = Some(seq);
     Ok(Some(outcome))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fold_latch_blocks;
+
+    /// A failed fold must not re-fire on the next turn against a barely-changed transcript:
+    /// that was the endless auto-compact loop. It re-arms only once the transcript has
+    /// roughly doubled past the failing size.
+    #[test]
+    fn a_latched_failure_blocks_until_the_transcript_doubles() {
+        assert!(!fold_latch_blocks(None, 250_000));
+        assert!(fold_latch_blocks(Some(250_000), 250_000));
+        assert!(fold_latch_blocks(Some(250_000), 400_000));
+        assert!(!fold_latch_blocks(Some(250_000), 500_000));
+        assert!(fold_latch_blocks(Some(0), 0));
+    }
 }

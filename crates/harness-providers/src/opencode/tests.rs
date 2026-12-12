@@ -144,6 +144,24 @@ fn successful_tool_results_are_labeled_as_output() {
     assert!(!prompt.text.contains("[Tool Error]"));
 }
 
+/// `Message::tool` stores the answer in `content` and `tool_result.content`; the flattened
+/// prompt must carry it once, or every tool result doubles the prompt OpenCode receives.
+#[test]
+fn tool_result_bodies_are_sent_once_not_twice() {
+    let body = "the exact tool output body 12345";
+    let message = Message::tool(ToolResult::success("call-3", body));
+
+    let prompt = format_opencode_prompt(&[message]);
+
+    assert_eq!(
+        prompt.text.matches(body).count(),
+        1,
+        "the answer appears once: {}",
+        prompt.text
+    );
+    assert!(prompt.text.contains("tool_call_id: call-3"));
+}
+
 /// A pasted screenshot is an attachment, not 300 KB of prose. The text keeps the instruction
 /// (and the marker the CLI wrote) and the data URL moves to `files`, where OpenCode turns it
 /// into an image part. Sending it in `text` is what produced a turn whose only content the

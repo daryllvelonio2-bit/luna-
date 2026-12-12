@@ -210,7 +210,13 @@ pub(crate) fn message_chars(message: &Message) -> usize {
         chars += reasoning.len().saturating_mul(2);
     }
     if let Some(result) = &message.tool_result {
-        chars += text_content_chars(&result.content);
+        // `Message::tool` stores the same answer in `content` and in `tool_result.content`, and
+        // every serializer sends it once. Counting both doubles every tool result in the
+        // estimate — the fold boundary then plans against a transcript twice the size of the
+        // one that is sent (see `render_stored`, which already renders it once).
+        if message.content.as_deref() != Some(result.content.as_str()) {
+            chars += text_content_chars(&result.content);
+        }
     }
     for call in &message.tool_calls {
         chars += call.name.len() + json_chars(&call.arguments);
@@ -1164,6 +1170,18 @@ mod tests {
             message_chars(&message) >= without_extra + 8_000,
             "4k of reasoning and 4k of signature are 2k tokens the provider would be charged for"
         );
+    }
+
+    /// `Message::tool` keeps the answer in both `content` and `tool_result.content`; the
+    /// estimator must count it once, or every tool round inflates the size the fold bar and
+    /// the fold boundary plan against.
+    #[test]
+    fn a_tool_result_stored_twice_is_counted_once() {
+        let body = "x".repeat(4_000);
+        let message = Message::tool(crate::types::ToolResult::success("call_1", &body));
+
+        assert_eq!(message_chars(&message), 4_000);
+        assert_eq!(heuristic_tokens(std::slice::from_ref(&message)), 1_000);
     }
 
     /// Eliding first and clipping second is what keeps a message's meaning: a data URL is one

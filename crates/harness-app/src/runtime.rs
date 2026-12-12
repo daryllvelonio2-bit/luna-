@@ -264,18 +264,34 @@ impl AppRuntime {
                     .unwrap_or_else(|| current_model.clone()),
             ),
         };
-        let compaction = GenericProviderClient::new(
-            comp_p.clone(),
-            comp_m.clone(),
-            cred_manager.clone(),
-            discovery.clone(),
-            config.providers.get(&comp_p),
-        )
-        .ok()
-        .map(|client| harness_core::CompactionSetup {
-            provider: Arc::new(client.with_session_id(&session_id)) as Arc<dyn ModelProvider>,
-            model: comp_m,
-        });
+        // Never *default* compaction onto an OpenCode agent route (its build agent ignores
+        // Luna's options and reports its own prompt size as usage); a pair the user pinned on
+        // the session row or configured wholesale is honored as chosen.
+        let compaction_explicit = record.compact_model.is_some()
+            || (compact_provider.is_some() && compact_model.is_some());
+        let compaction = if !compaction_explicit
+            && harness_providers::is_opencode_agent_route(&comp_p)
+        {
+            tracing::warn!(
+                provider = %comp_p,
+                "context compaction is not defaulted to the OpenCode agent route; \
+                 pick a direct-API compaction provider instead"
+            );
+            None
+        } else {
+            GenericProviderClient::new(
+                comp_p.clone(),
+                comp_m.clone(),
+                cred_manager.clone(),
+                discovery.clone(),
+                config.providers.get(&comp_p),
+            )
+            .ok()
+            .map(|client| harness_core::CompactionSetup {
+                provider: Arc::new(client.with_session_id(&session_id)) as Arc<dyn ModelProvider>,
+                model: comp_m,
+            })
+        };
 
         let memory = build_memory_engine(&config)?;
         let notes = Arc::new(FileNotesEngine::new(

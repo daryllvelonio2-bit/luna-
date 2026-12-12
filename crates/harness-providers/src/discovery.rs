@@ -43,8 +43,11 @@ pub struct ModelCacheEntry {
 /// list, so a version-1 entry would keep serving the retired `gemini-2.5-pro`-era picker for a
 /// day after the upgrade. Version 0 (written before the field existed) is refetched for the same
 /// reason: it would answer "nothing published" forever and every model would keep its guessed
-/// window until the TTL happened to expire.
-pub const CACHE_SCHEMA_VERSION: u32 = 2;
+/// window until the TTL happened to expire. Version 3 is the build that started recording the
+/// windows OpenCode's daemon publishes, so a version-2 entry (recorded `names_only`, with an
+/// empty window map for `opencode`) is refetched once instead of leaving OpenCode models on
+/// the 1M fallback for a day.
+pub const CACHE_SCHEMA_VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ModelsCache {
@@ -446,9 +449,10 @@ impl ModelDiscovery {
         }
 
         if provider_id == "opencode" {
-            return crate::opencode::fetch_opencode_models()
-                .await
-                .map(names_only);
+            // The daemon payload carries each model's context window (`limit.context`);
+            // recording it is what lets a session bound its fold bar to the real window
+            // instead of the 1M fallback.
+            return crate::opencode::fetch_opencode_model_listing().await;
         }
 
         if provider_id == "kiro" || provider_id == "kiro-cli" {
@@ -617,7 +621,7 @@ fn listing_from_catalog(body: &serde_json::Value) -> ModelListing {
 /// Mistral `max_context_length`, Gemini `inputTokenLimit`, various gateways `max_input_tokens` —
 /// and most spell nothing at all (NVIDIA, Groq, the OpenAI-compatible Gemini route), which is why
 /// the caller treats an absent value as "unknown" rather than as a number to invent.
-fn reported_context_window(item: &serde_json::Value) -> Option<u32> {
+pub(crate) fn reported_context_window(item: &serde_json::Value) -> Option<u32> {
     const KEYS: [&str; 6] = [
         "context_length",
         "max_context_length",
@@ -631,8 +635,16 @@ fn reported_context_window(item: &serde_json::Value) -> Option<u32> {
         .get("top_provider")
         .and_then(|top| KEYS.iter().find_map(|key| top.get(*key)));
     let flat = KEYS.iter().find_map(|key| item.get(*key));
+    // OpenCode's `/api/model` payload nests the limits: `limit: { context, output }`.
+    let limit = item.get("limit").and_then(|limit| {
+        limit
+            .get("context")
+            .or_else(|| limit.get("context_length"))
+            .or_else(|| limit.get("max_input_tokens"))
+            .or_else(|| limit.get("inputTokenLimit"))
+    });
 
-    [nested, flat]
+    [limit, nested, flat]
         .into_iter()
         .flatten()
         .find_map(|value| value.as_u64())
