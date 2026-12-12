@@ -459,12 +459,9 @@ function formatActivityLabel(
   const { reasoningCount, toolCount } = turn;
   if (isLive) {
     if (toolCount > 0) {
-      return `Working · ${toolCount} ${toolCount === 1 ? 'tool call' : 'tool calls'}`;
+      return `Thinking · ${toolCount} ${toolCount === 1 ? 'tool call' : 'tool calls'}`;
     }
-    if (reasoningCount > 0) {
-      return 'Thinking…';
-    }
-    return 'Working…';
+    return 'Thinking';
   }
   if (reasoningCount > 0 && toolCount > 0) {
     return `Thought and used ${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`;
@@ -474,6 +471,36 @@ function formatActivityLabel(
   }
   return 'Thought process';
 }
+
+/**
+ * In-conversation indicator shown while a turn is running but has produced no
+ * activity yet (the first seconds after sending, before any reasoning/tool event).
+ * The elapsed counter ticks in this component's own state only, so the 1s update
+ * never re-renders the transcript around it.
+ */
+const ThinkingIndicator: React.FC = React.memo(() => {
+  const [elapsedSecs, setElapsedSecs] = useState(0);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setElapsedSecs((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  return (
+    <div className="thinking-indicator" role="status" aria-live="polite">
+      <span className="thinking-orb" aria-hidden="true" />
+      <span className="thinking-word">Thinking</span>
+      <span className="thinking-dots" aria-hidden="true">
+        <span />
+        <span />
+        <span />
+      </span>
+      {elapsedSecs >= 2 && (
+        <span className="thinking-elapsed tabular-nums">{elapsedSecs}s</span>
+      )}
+    </div>
+  );
+});
 
 interface AssistantTurnRowProps {
   turn: Extract<RenderTurn, { kind: 'assistant' }>;
@@ -516,11 +543,18 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
               onClick={() => onToggleActivity(turn.key, isLive)}
             >
               {isLive ? (
-                <span className="pulse-dot" />
+                <span className="thinking-orb thinking-orb-sm" aria-hidden="true" />
               ) : (
                 <Sparkles size={13} className="thinking-icon" />
               )}
               <span>{formatActivityLabel(turn, isLive)}</span>
+              {isLive && (
+                <span className="thinking-dots thinking-dots-sm" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+              )}
               {isActivityOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             </button>
 
@@ -999,6 +1033,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const isLanding = !sessionId || (turns.length === 0 && !transcriptLoading);
   const openTodosCount = todos.filter((t) => t.status !== 'done').length;
 
+  // The live activity summary already reads "Thinking" once reasoning/tool events
+  // exist; before the first event (or while prose streams with no activity) show
+  // the standalone in-conversation indicator instead — never both.
+  const lastVisibleTurn = visibleTurns[visibleTurns.length - 1];
+  const showThinkingIndicator =
+    turnRunning &&
+    !transcriptLoading &&
+    !(
+      lastVisibleTurn?.kind === 'assistant' &&
+      (lastVisibleTurn.activities.length > 0 || lastVisibleTurn.finalContents.length > 0)
+    );
+
   return (
     <div className="chat-view">
       {!isLanding ? (
@@ -1098,13 +1144,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 Goal {goal.iteration}/{goal.max_iterations}
               </span>
             </button>
-          )}
-
-          {turnRunning && (
-            <span className="status-chip status-chip-live">
-              <span className="pulse-dot" />
-              <span>Working</span>
-            </span>
           )}
 
           {sessionId && (
@@ -1559,6 +1598,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 />
               );
             })
+          )}
+          {showThinkingIndicator && (
+            <ThinkingIndicator key={`thinking-${sessionId}-${visibleTurns.length}`} />
           )}
         </div>
       </div>

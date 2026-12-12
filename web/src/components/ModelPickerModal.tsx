@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, useDeferredValue } from 'react';
 import type {
   AccountInfo,
   ModelScope,
@@ -58,6 +58,36 @@ interface ModelPickerModalProps {
 
 type PickerStep = 'provider' | 'account' | 'model';
 
+/** Rows rendered at a time in the model list. Some providers publish 1,000+
+ * models; rendering them all as DOM buttons froze the picker. The list grows
+ * in pages as the user scrolls (or via the footer button). */
+const MODEL_PAGE_SIZE = 60;
+
+const ModelRow = React.memo(
+  ({
+    name,
+    isActive,
+    disabled,
+    onChoose,
+  }: {
+    name: string;
+    isActive: boolean;
+    disabled: boolean;
+    onChoose: (modelId: string) => void;
+  }) => (
+    <button
+      type="button"
+      className={`popover-row ${isActive ? 'active' : ''}`}
+      disabled={disabled}
+      onClick={() => onChoose(name)}
+    >
+      <span className="popover-model-name">{name}</span>
+      {isActive && <Check size={13} className="text-accent" />}
+    </button>
+  )
+);
+ModelRow.displayName = 'ModelRow';
+
 const TARGET_LABEL: Record<ModelTarget, string> = {
   session: 'Session',
   default: 'Default',
@@ -99,6 +129,10 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const [accountModels, setAccountModels] = useState<string[] | null>(null);
   const [loadingModels, setLoadingModels] = useState(false);
+  const [visibleModelCount, setVisibleModelCount] = useState(MODEL_PAGE_SIZE);
+  /** Monotonic token: only the latest background model load may publish. */
+  const loadSeqRef = useRef(0);
+  const modelListRef = useRef<HTMLDivElement>(null);
 
   const [scope, setScope] = useState<ModelScope>(initialScope);
   const [target, setTarget] = useState<ModelTarget>(initialTarget);
@@ -124,6 +158,8 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     setSelectedAccountId(null);
     setAccountModels(null);
     setLoadingModels(false);
+    setVisibleModelCount(MODEL_PAGE_SIZE);
+    loadSeqRef.current += 1;
     setTarget(initialTarget);
     setScope(
       initialTarget === 'default' || initialTarget === 'bgsaver' || initialTarget === 'approval'
@@ -163,7 +199,11 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     [providers, selectedProvider, sortedProviders]
   );
 
-  const normalizedQuery = query.trim().toLowerCase();
+  // The text field updates urgently with every keystroke; the (potentially
+  // thousand-entry) filtering follows at deferred priority so typing never
+  // waits on the list render.
+  const deferredQuery = useDeferredValue(query);
+  const normalizedQuery = deferredQuery.trim().toLowerCase();
 
   const filteredProviders = useMemo(() => {
     if (!normalizedQuery) return sortedProviders;
@@ -184,7 +224,30 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     return rawModelsForStep.filter((m) => m.toLowerCase().includes(normalizedQuery));
   }, [rawModelsForStep, normalizedQuery]);
 
-  if (!isOpen) return null;
+  const visibleModels = useMemo(
+    () => filteredModels.slice(0, visibleModelCount),
+    [filteredModels, visibleModelCount]
+  );
+  const hasMoreModels = visibleModelCount < filteredModels.length;
+
+  // Start each new list from the first page (provider/account/step or a
+  // settled search change), never mid-scroll in the previous list.
+  useEffect(() => {
+    setVisibleModelCount(MODEL_PAGE_SIZE);
+  }, [selectedProvider, selectedAccountId, step, normalizedQuery]);
+
+  const showMoreModels = useCallback(() => {
+    setVisibleModelCount((c) => c + MODEL_PAGE_SIZE);
+  }, []);
+
+  const handleModelListScroll = useCallback(() => {
+    const el = modelListRef.current;
+    if (!el) return;
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 90;
+    if (nearBottom) {
+      setVisibleModelCount((c) => c + MODEL_PAGE_SIZE);
+    }
+  }, []);
 
   const isGlobalOnlyTarget =
     target === 'default' || target === 'bgsaver' || target === 'approval';
@@ -207,20 +270,26 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     credentialId: string | null,
     force: boolean
   ) => {
+    const seq = ++loadSeqRef.current;
+    const isCurrent = () => loadSeqRef.current === seq;
     setLoadingModels(true);
     setErrorMsg(null);
     try {
       const models = await onRefreshProvider(providerId, credentialId || undefined, force);
-      setAccountModels(models);
+      if (isCurrent()) setAccountModels(models);
     } catch (e) {
-      setAccountModels(null);
-      setErrorMsg(`Could not refresh account models: ${String(e)}`);
+      if (isCurrent()) {
+        setAccountModels(null);
+        setErrorMsg(`Could not refresh account models: ${String(e)}`);
+      }
     } finally {
-      setLoadingModels(false);
+      if (isCurrent()) setLoadingModels(false);
     }
   };
 
   const handleSelectProvider = (providerId: string) => {
+    loadSeqRef.current += 1;
+    setLoadingModels(false);
     setSelectedProvider(providerId);
     setSelectedAccountId(null);
     setAccountModels(null);
@@ -231,22 +300,29 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     setStep('account');
   };
 
-  const handleSelectAccount = async (acc: AccountInfo) => {
+  // Go to the model step immediately with the already-known (cached) models,
+  // and run the priority write + per-account refresh in the background. The
+  // old flow awaited both network calls before switching steps, so a slow
+  // provider endpoint left the picker looking frozen on the account step.
+  const handleSelectAccount = (acc: AccountInfo) => {
     if (!currentProviderObj) return;
-    setSaving(true);
+    const providerId = currentProviderObj.id;
+    const scope = effectiveScope;
+    setSelectedAccountId(acc.id);
+    setAccountModels(null);
+    setQuery('');
+    setStep('model');
     setErrorMsg(null);
-    try {
-      await onSetPriorityAccount(currentProviderObj.id, acc.id, effectiveScope);
-      setSelectedAccountId(acc.id);
-      setQuery('');
-      setStep('model');
-      setTimeout(() => searchRef.current?.focus(), 20);
-      await loadModelsForAccount(currentProviderObj.id, acc.id, false);
-    } catch (e) {
-      setErrorMsg(String(e));
-    } finally {
-      setSaving(false);
-    }
+    setTimeout(() => searchRef.current?.focus(), 20);
+    void (async () => {
+      try {
+        await onSetPriorityAccount(providerId, acc.id, scope);
+      } catch (e) {
+        setErrorMsg(String(e));
+        return;
+      }
+      await loadModelsForAccount(providerId, acc.id, false);
+    })();
   };
 
   const handleSkipAccount = async () => {
@@ -258,19 +334,23 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     setTimeout(() => searchRef.current?.focus(), 20);
   };
 
-  const handleChooseModel = async (modelId: string) => {
-    if (!currentProviderObj || !modelId.trim()) return;
-    setSaving(true);
-    setErrorMsg(null);
-    try {
-      await onSelectModel(currentProviderObj.id, modelId.trim(), effectiveScope, target);
-      onClose();
-    } catch (e) {
-      setErrorMsg(String(e));
-    } finally {
-      setSaving(false);
-    }
-  };
+  const currentProviderId = currentProviderObj?.id;
+  const handleChooseModel = useCallback(
+    async (modelId: string) => {
+      if (!currentProviderId || !modelId.trim()) return;
+      setSaving(true);
+      setErrorMsg(null);
+      try {
+        await onSelectModel(currentProviderId, modelId.trim(), effectiveScope, target);
+        onClose();
+      } catch (e) {
+        setErrorMsg(String(e));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [currentProviderId, effectiveScope, target, onSelectModel, onClose]
+  );
 
   const handleSaveAccount = async () => {
     if (!currentProviderObj || !accKey.trim()) return;
@@ -316,6 +396,8 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     }
   };
 
+  if (!isOpen) return null;
+
   const popoverStyle: React.CSSProperties | undefined = anchorRect
     ? (() => {
         const width = 360;
@@ -354,6 +436,8 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
               type="button"
               className="popover-back-btn"
               onClick={() => {
+                loadSeqRef.current += 1;
+                setLoadingModels(false);
                 setQuery('');
                 setErrorMsg(null);
                 setShowCustomProvider(false);
@@ -660,7 +744,11 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
             </button>
           </div>
 
-          <div className="popover-list">
+          <div
+            className="popover-list"
+            ref={modelListRef}
+            onScroll={handleModelListScroll}
+          >
             {loadingModels && filteredModels.length === 0 ? (
               <div className="popover-empty-block text-muted">
                 Loading models for {selectedAccount?.label || currentProviderObj.display_name}…
@@ -672,22 +760,28 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                   : 'No models returned for this account.'}
               </div>
             ) : (
-              filteredModels.map((m) => {
-                const isActive =
-                  currentProviderObj.id === activeProvider && m === activeModel;
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    className={`popover-row ${isActive ? 'active' : ''}`}
-                    disabled={saving}
-                    onClick={() => handleChooseModel(m)}
-                  >
-                    <span className="popover-model-name">{m}</span>
-                    {isActive && <Check size={13} className="text-accent" />}
-                  </button>
-                );
-              })
+              visibleModels.map((m) => (
+                <ModelRow
+                  key={m}
+                  name={m}
+                  isActive={currentProviderObj.id === activeProvider && m === activeModel}
+                  disabled={saving}
+                  onChoose={handleChooseModel}
+                />
+              ))
+            )}
+
+            {hasMoreModels && (
+              <button
+                type="button"
+                className="popover-row popover-row-more"
+                onClick={showMoreModels}
+              >
+                <span>Show more models</span>
+                <span className="picker-count tabular-nums">
+                  {visibleModels.length} / {filteredModels.length}
+                </span>
+              </button>
             )}
 
             {normalizedQuery && !filteredModels.includes(query.trim()) && (
