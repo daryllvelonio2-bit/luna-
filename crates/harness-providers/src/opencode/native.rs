@@ -49,9 +49,11 @@ pub(super) fn session_permissions(is_yolo: bool) -> serde_json::Value {
 ///
 /// Mirrors the providers' default request timeout (`catalog::DEFAULT_TIMEOUT_SECS`):
 /// a healthy turn emits events continuously, and while a permission or form prompt is
-/// waiting on the user the pump does not apply this deadline at all (see
-/// `NativeStreamState::awaiting_user_input`). Without a bound, an event this build does
-/// not recognise as terminal left the web/TUI turn loading forever on an idle socket.
+/// waiting on the user — or a tool OpenCode called is still running, where silence is a
+/// long command such as a timer or a build — the pump does not apply this deadline at
+/// all (see `NativeStreamState::deadline_suspended`). Without a bound, an event this
+/// build does not recognise as terminal left the web/TUI turn loading forever on an
+/// idle socket.
 const NATIVE_STREAM_INACTIVITY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// Everything the event loop needs to talk back to the session it is reading.
@@ -78,6 +80,10 @@ struct NativeStreamState {
     /// A permission/form prompt is waiting on the user; the inactivity deadline is
     /// suspended while this is set, because silence is the user thinking, not a wedge.
     awaiting_user_input: bool,
+    /// Tool calls OpenCode started but has not yet reported success or failure for.
+    /// Silence while one runs is the command working, not a wedge, so the inactivity
+    /// deadline is suspended while this is non-zero.
+    active_tools: usize,
     saw_deltas: bool,
     tool_names: HashMap<String, String>,
     tool_inputs: HashMap<String, serde_json::Value>,
@@ -92,10 +98,17 @@ impl NativeStreamState {
             ended_successfully: false,
             terminal_error_sent: false,
             awaiting_user_input: false,
+            active_tools: 0,
             saw_deltas: false,
             tool_names: HashMap::new(),
             tool_inputs: HashMap::new(),
         }
+    }
+
+    /// Whether the pump must not apply its inactivity deadline right now: a prompt is
+    /// waiting on the user, or a tool OpenCode called is still running.
+    fn deadline_suspended(&self) -> bool {
+        self.awaiting_user_input || self.active_tools > 0
     }
 }
 
@@ -393,10 +406,11 @@ async fn run_native_event_pump(
     let mut state = NativeStreamState::new();
 
     loop {
-        // Silence while a prompt waits on the user is expected; silence otherwise means
-        // the execution ended (or wedged) without an event this build treats as
-        // terminal. Fail the stream instead of leaving the turn loading forever.
-        let next_item = if state.awaiting_user_input {
+        // Silence while a prompt waits on the user, or while a called tool is still
+        // running, is expected; silence otherwise means the execution ended (or
+        // wedged) without an event this build treats as terminal. Fail the stream
+        // instead of leaving the turn loading forever.
+        let next_item = if state.deadline_suspended() {
             event_source.next().await
         } else {
             match tokio::time::timeout(NATIVE_STREAM_INACTIVITY_TIMEOUT, event_source.next()).await
@@ -671,6 +685,7 @@ async fn emit_tool_called(
         .unwrap_or(serde_json::Value::Null);
     normalize_tool_arguments(&mut input);
     state.tool_inputs.insert(id.to_string(), input.clone());
+    state.active_tools += 1;
     state.saw_deltas = true;
     if tx
         .send(Ok(StreamEvent::ToolExecuting {
@@ -709,6 +724,7 @@ async fn emit_tool_success(
             output.push_str(out);
         }
     }
+    state.active_tools = state.active_tools.saturating_sub(1);
     state.saw_deltas = true;
     if tx
         .send(Ok(StreamEvent::ToolExecuted {
@@ -741,6 +757,7 @@ async fn emit_tool_failed(
             }
         })
         .unwrap_or_else(|| "Tool failed".to_string());
+    state.active_tools = state.active_tools.saturating_sub(1);
     state.saw_deltas = true;
     if tx
         .send(Ok(StreamEvent::ToolExecuted {
@@ -1253,6 +1270,43 @@ mod tests {
         let delta = json!({ "sessionID": "ses_test", "delta": "hi" });
         handle_native_event("session.text.delta", &delta, &tx, &mut state, &ctx).await;
         assert!(!state.awaiting_user_input);
+    }
+
+    /// A tool OpenCode called may legitimately emit nothing for over ten minutes (a
+    /// timer, a sleep, a build): while one is running the inactivity deadline is
+    /// suspended, and it applies again once every running tool reports back.
+    #[tokio::test]
+    async fn a_running_tool_suspends_the_inactivity_deadline() {
+        let (tx, _rx) = test_channel();
+        let mut state = NativeStreamState::new();
+        let ctx = test_ctx();
+        assert!(!state.deadline_suspended());
+
+        // A stray success with nothing running must not underflow the count.
+        let stray = json!({ "sessionID": "ses_test", "id": "call_stray" });
+        handle_native_event("session.tool.success", &stray, &tx, &mut state, &ctx).await;
+        assert_eq!(state.active_tools, 0);
+
+        for id in ["call_1", "call_2"] {
+            let called = json!({
+                "sessionID": "ses_test",
+                "id": id,
+                "name": "bash",
+                "input": { "command": "sleep 700" },
+            });
+            handle_native_event("session.tool.called", &called, &tx, &mut state, &ctx).await;
+        }
+        assert_eq!(state.active_tools, 2);
+        assert!(state.deadline_suspended(), "silence is the command running");
+
+        let done = json!({ "sessionID": "ses_test", "id": "call_1" });
+        handle_native_event("session.tool.success", &done, &tx, &mut state, &ctx).await;
+        assert!(state.deadline_suspended(), "one tool still running");
+
+        let failed = json!({ "sessionID": "ses_test", "id": "call_2", "error": "boom" });
+        handle_native_event("session.tool.failed", &failed, &tx, &mut state, &ctx).await;
+        assert_eq!(state.active_tools, 0);
+        assert!(!state.deadline_suspended());
     }
 
     #[test]
