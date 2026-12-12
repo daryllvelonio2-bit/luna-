@@ -372,7 +372,7 @@ async fn build_providers_snapshot(
     let mut seen_ids = std::collections::HashSet::new();
 
     for p in catalog {
-        let lower = p.id.to_lowercase();
+        let lower = harness_providers::catalog::canonical_provider_key(&p.id);
         seen_ids.insert(lower.clone());
         let configured = configured_set.contains(&lower);
         let mut models = cached_models.get(&p.id).cloned().unwrap_or_default();
@@ -394,9 +394,17 @@ async fn build_providers_snapshot(
         });
     }
 
+    // A `Custom (...)` row is only for a provider declared in `providers.<id>` with a base
+    // URL. Credential pools alone no longer invent one at any alias spelling: an unknown
+    // pool has no endpoint to resolve against (its accounts stay reachable, and deletable,
+    // through the credentials list).
     for (id, ovr) in &cfg_providers {
-        let lower = id.to_lowercase();
-        if seen_ids.insert(lower.clone()) {
+        let lower = harness_providers::catalog::canonical_provider_key(id);
+        let has_endpoint = ovr
+            .base_url
+            .as_deref()
+            .is_some_and(|u| !u.trim().is_empty());
+        if has_endpoint && seen_ids.insert(lower.clone()) {
             let models = cached_models.get(id).cloned().unwrap_or_default();
             let (rotation_strategy, accounts) = accounts_for_provider(state, id, session_id).await;
             providers.push(GuiProviderInfo {
@@ -408,24 +416,6 @@ async fn build_providers_snapshot(
                 rotation_strategy,
                 is_custom: true,
                 base_url: ovr.base_url.clone(),
-            });
-        }
-    }
-
-    for id in state.cred_manager.get_loaded_providers().await {
-        let lower = id.to_lowercase();
-        if seen_ids.insert(lower.clone()) {
-            let models = cached_models.get(&id).cloned().unwrap_or_default();
-            let (rotation_strategy, accounts) = accounts_for_provider(state, &id, session_id).await;
-            providers.push(GuiProviderInfo {
-                id: id.clone(),
-                display_name: format!("Custom ({id})"),
-                configured: !accounts.is_empty(),
-                models,
-                accounts,
-                rotation_strategy,
-                is_custom: true,
-                base_url: None,
             });
         }
     }

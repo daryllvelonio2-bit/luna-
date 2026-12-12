@@ -108,10 +108,17 @@ pub async fn build_provider_items_with_usage(
     });
 
     let catalog = harness_providers::get_provider_catalog();
+    // Alias-aware matching: a credential pool stored as `opencode-zen` configures the
+    // `opencode` catalog row, it does not configure a second, custom row beside it.
+    let loaded_canonical: Vec<String> = loaded
+        .iter()
+        .map(|l| harness_providers::catalog::canonical_provider_key(l))
+        .collect();
     let mut configured: Vec<_> = catalog
         .iter()
         .filter(|p| {
-            loaded.iter().any(|l| l.eq_ignore_ascii_case(&p.id))
+            let key = harness_providers::catalog::canonical_provider_key(&p.id);
+            loaded_canonical.contains(&key)
                 || p.id.eq_ignore_ascii_case(current_provider)
                 || (p.id == "opencode" && has_opencode_daemon)
                 || (p.id == "opencode-cli" && has_opencode_cli)
@@ -119,28 +126,28 @@ pub async fn build_provider_items_with_usage(
         .cloned()
         .collect();
 
+    // A `Custom (...)` row is only for a provider the user deliberately declared in
+    // `providers.<id>` with a base URL (e.g. a coarena-style endpoint). Credential pools
+    // alone never invent one: an unknown or alias pool has no endpoint to resolve against,
+    // and rows conjured from stale keys are exactly the clutter this picker used to show.
     let mut custom_ids = Vec::new();
     if let Some(cfgs) = config_providers {
         for (id, ov) in cfgs {
+            let key = harness_providers::catalog::canonical_provider_key(id);
             let is_custom_non_catalog = harness_providers::catalog::find_provider(id).is_none();
             let has_endpoint = ov.base_url.as_deref().is_some_and(|u| !u.trim().is_empty());
-            if id != "custom"
+            if key != "custom"
                 && is_custom_non_catalog
                 && has_endpoint
-                && !custom_ids.contains(id)
-                && !configured.iter().any(|p| p.id.eq_ignore_ascii_case(id))
+                && !custom_ids.iter().any(|existing: &String| {
+                    harness_providers::catalog::canonical_provider_key(existing) == key
+                })
+                && !configured
+                    .iter()
+                    .any(|p| harness_providers::catalog::canonical_provider_key(&p.id) == key)
             {
                 custom_ids.push(id.clone());
             }
-        }
-    }
-    for id in &loaded {
-        let clean = crate::commands::chat::connect::provider_id_of(id);
-        if clean != "custom"
-            && !custom_ids.contains(&clean.to_string())
-            && !configured.iter().any(|p| p.id.eq_ignore_ascii_case(clean))
-        {
-            custom_ids.push(clean.to_string());
         }
     }
     for id in custom_ids {
@@ -170,7 +177,7 @@ pub async fn build_provider_items_with_usage(
         if is_current {
             tags.push("active".to_string());
         }
-        if loaded.iter().any(|l| l.eq_ignore_ascii_case(&p.id)) {
+        if loaded_canonical.contains(&harness_providers::catalog::canonical_provider_key(&p.id)) {
             tags.push("configured".to_string());
         }
         if p.id.eq_ignore_ascii_case("opencode") && has_opencode_daemon {

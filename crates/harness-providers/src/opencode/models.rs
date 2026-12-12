@@ -213,6 +213,32 @@ pub async fn fetch_opencode_models() -> Result<Vec<String>, HarnessError> {
         .collect())
 }
 
+/// Parse `opencode models` output for the CLI provider.
+///
+/// Every `provider/model` line is kept, not just `opencode/*`: the CLI provider is a gateway
+/// that runs whatever OpenCode has configured, so an `anthropic/...` or `groq/...` line is a
+/// model this provider can actually run. Keeping only the `opencode/` prefix is what made a
+/// fresh import show nothing but the free deepseek flash. Bare ids belong to `opencode`.
+fn parse_opencode_cli_models_output(stdout: &str) -> Vec<String> {
+    let mut list: Vec<String> = Vec::new();
+    for line in stdout.lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let model = if line.contains('/') {
+            line.to_string()
+        } else {
+            format!("opencode/{}", line)
+        };
+        if !list.contains(&model) {
+            list.push(model);
+        }
+    }
+    list.sort();
+    list
+}
+
 /// Fetches models available via the OpenCode CLI (`opencode models`).
 pub async fn fetch_opencode_cli_models() -> Result<Vec<String>, HarnessError> {
     let bin = find_opencode_binary().unwrap_or_else(|_| PathBuf::from("opencode"));
@@ -220,15 +246,8 @@ pub async fn fetch_opencode_cli_models() -> Result<Vec<String>, HarnessError> {
     if let Ok(output) = opencode_command(&bin).args(["models"]).output().await {
         if output.status.success() {
             let stdout = String::from_utf8_lossy(&output.stdout);
-            let mut list = Vec::new();
-            for line in stdout.lines() {
-                let line = line.trim();
-                if line.starts_with("opencode/") && !list.contains(&line.to_string()) {
-                    list.push(line.to_string());
-                }
-            }
+            let list = parse_opencode_cli_models_output(&stdout);
             if !list.is_empty() {
-                list.sort();
                 return Ok(list);
             }
         }
@@ -238,4 +257,23 @@ pub async fn fetch_opencode_cli_models() -> Result<Vec<String>, HarnessError> {
         .iter()
         .map(|&s| format!("opencode/{}", s))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_opencode_cli_models_output;
+
+    #[test]
+    fn cli_models_keep_every_provider_not_only_opencode() {
+        let stdout = "anthropic/claude-sonnet-5\ngroq/qwen/qwen3.8-27b\nopencode/deepseek-v4.1-flash-free\nopencode/deepseek-v4.1-flash-free\nbig-pickle\n\n";
+        assert_eq!(
+            parse_opencode_cli_models_output(stdout),
+            vec![
+                "anthropic/claude-sonnet-5".to_string(),
+                "groq/qwen/qwen3.8-27b".to_string(),
+                "opencode/big-pickle".to_string(),
+                "opencode/deepseek-v4.1-flash-free".to_string(),
+            ]
+        );
+    }
 }

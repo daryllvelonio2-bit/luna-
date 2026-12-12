@@ -87,11 +87,22 @@ impl ModelDiscovery {
 
     pub fn get_override(&self, provider_id: &str) -> Option<ProviderOverride> {
         // Poison recovery: one panic elsewhere under this lock must not turn every later
-        // lookup into a panic cascade.
-        self.overrides
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(provider_id)
+        // lookup into a panic cascade. The map is keyed by the config's raw id, so an alias
+        // or differently-cased lookup falls back to the canonical key, then to any key that
+        // canonicalizes to it.
+        let overrides = self.overrides.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(ov) = overrides.get(provider_id) {
+            return Some(ov.clone());
+        }
+        let canonical = crate::catalog::canonical_provider_key(provider_id);
+        overrides
+            .get(&canonical)
+            .or_else(|| {
+                overrides
+                    .iter()
+                    .find(|(id, _)| crate::catalog::canonical_provider_key(id) == canonical)
+                    .map(|(_, ov)| ov)
+            })
             .cloned()
     }
 
@@ -168,9 +179,12 @@ impl ModelDiscovery {
         credential_id: Option<&str>,
         force_refresh: bool,
     ) -> Result<Vec<String>, HarnessError> {
+        // Canonical so an alias (`opencode-zen`) and its pool (`opencode`) share one cache
+        // entry instead of fragmenting into per-alias listings.
+        let provider_key = crate::catalog::canonical_provider_key(provider_id);
         let cache_key = match credential_id {
-            Some(cid) => format!("{provider_id}::{cid}"),
-            None => provider_id.to_string(),
+            Some(cid) => format!("{provider_key}::{cid}"),
+            None => provider_key,
         };
         // An empty provider id is what a session with nothing configured looks like; requesting
         // "models" from no endpoint only spends a round trip to fail.
@@ -226,7 +240,10 @@ impl ModelDiscovery {
     /// (rather than guessing) when the provider published nothing or has not been fetched yet.
     pub fn context_window(&self, provider_id: &str, model: &str) -> Option<u32> {
         let cache = self.load_cache();
-        let entry = cache.providers.get(provider_id)?;
+        let entry = cache
+            .providers
+            .get(&crate::catalog::canonical_provider_key(provider_id))
+            .or_else(|| cache.providers.get(provider_id))?;
         entry
             .context_windows
             .get(model)
@@ -269,40 +286,39 @@ impl ModelDiscovery {
     }
 
     pub async fn get_all_target_providers(&self, cred_manager: &CredentialManager) -> Vec<String> {
-        let mut providers = Vec::new();
-        for p in cred_manager.get_loaded_providers().await {
-            if !providers.contains(&p) {
-                providers.push(p);
+        // Canonical keys only: `opencode-zen` from the credential pool and `opencode` from the
+        // built-in list are one target, and pushing both would fetch (and cache) it twice.
+        let mut providers: Vec<String> = Vec::new();
+        let push_canonical = |raw: &str, providers: &mut Vec<String>| {
+            let key = crate::catalog::canonical_provider_key(raw);
+            if !key.is_empty() && !providers.contains(&key) {
+                providers.push(key);
             }
+        };
+        for p in cred_manager.get_loaded_providers().await {
+            push_canonical(&p, &mut providers);
         }
-        for p in self
+        let override_ids: Vec<String> = self
             .overrides
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .keys()
-        {
-            if !providers.contains(p) {
-                providers.push(p.clone());
-            }
+            .cloned()
+            .collect();
+        for p in &override_ids {
+            push_canonical(p, &mut providers);
         }
         for p in [
             "opencode",
             "opencode-cli",
-            "opencode-zen",
             "antigravity",
             "kiro",
-            "kiro-cli",
             "supercode",
         ] {
-            let s = p.to_string();
-            if !providers.contains(&s) {
-                providers.push(s);
-            }
+            push_canonical(p, &mut providers);
         }
         for p in crate::catalog::known_provider_ids() {
-            if !providers.contains(&p) {
-                providers.push(p);
-            }
+            push_canonical(&p, &mut providers);
         }
         providers
     }
@@ -354,18 +370,18 @@ impl ModelDiscovery {
                     }
                 }
 
-                let has_creds = cred_manager.acquire_credential(&provider).await.is_ok();
-                let is_auto = matches!(
-                    provider.as_str(),
-                    "opencode"
-                        | "opencode-cli"
-                        | "opencode-zen"
-                        | "antigravity"
-                        | "agy"
-                        | "kiro"
-                        | "kiro-cli"
-                        | "supercode"
-                );
+                // OpenCode listings are read locally (daemon/CLI/state file) and never need a
+                // credential: probing one here would fail on a machine whose import created
+                // only the `opencode` pool, and would burn a usage tick on refresh.
+                let canonical = crate::catalog::canonical_provider_key(&provider);
+                let local_listing = matches!(canonical.as_str(), "opencode" | "opencode-cli");
+                let has_creds =
+                    local_listing || cred_manager.acquire_credential(&provider).await.is_ok();
+                let is_auto = local_listing
+                    || matches!(
+                        canonical.as_str(),
+                        "antigravity" | "kiro" | "kiro-cli" | "supercode"
+                    );
 
                 if !has_creds && !is_auto {
                     return None;
@@ -386,6 +402,12 @@ impl ModelDiscovery {
         cred_manager: &CredentialManager,
         credential_id: Option<&str>,
     ) -> Result<ModelListing, HarnessError> {
+        // Every branch below keys off the canonical id: `opencode-zen`/`opencode-agent` are
+        // the `opencode` pool, `opencode-bin` is `opencode-cli`. Matching the raw id (and
+        // acquiring a credential under it first) is what made those spellings fail discovery
+        // and collapse to the single catalog default model in the picker.
+        let canonical = crate::catalog::canonical_provider_key(provider_id);
+        let provider_id = canonical.as_str();
         let ov = self.get_override(provider_id);
         let descriptor = resolve_descriptor(provider_id, ov.as_ref())?;
         // Per-provider timeout, so a hanging `/models` call cannot outlive the config value.
@@ -413,6 +435,22 @@ impl ModelDiscovery {
                 .map(names_only);
         }
 
+        // OpenCode model listings come from the local daemon, the CLI, or its state file —
+        // never from a Luna credential. They must run before `acquire()`: the import creates
+        // only the `opencode` pool, so acquiring under `opencode-cli`/`opencode-zen` errored,
+        // the picker swallowed the error, and only the deepseek default model remained.
+        if provider_id == "opencode-cli" {
+            return crate::opencode::fetch_opencode_cli_models()
+                .await
+                .map(names_only);
+        }
+
+        if provider_id == "opencode" {
+            return crate::opencode::fetch_opencode_models()
+                .await
+                .map(names_only);
+        }
+
         if provider_id == "kiro" || provider_id == "kiro-cli" {
             if let Err(error) = crate::kiro::sync_kiro_credential_if_needed(cred_manager).await {
                 warn!("could not sync the Kiro credential before discovery: {error}");
@@ -426,7 +464,7 @@ impl ModelDiscovery {
         let secret = acquire().await?;
         let api_key = secret.expose_secret();
 
-        if provider_id == "antigravity" || provider_id == "agy" {
+        if provider_id == "antigravity" {
             let (bearer, _) = crate::antigravity::extract_bearer_token(api_key);
             return crate::antigravity::fetch_antigravity_models(&http_client, &bearer)
                 .await
@@ -438,18 +476,6 @@ impl ModelDiscovery {
             // version as a query parameter, so it cannot be reached by base_url alone.
             let credentials = crate::codex::parse_codex_secret(api_key);
             return crate::codex::fetch_codex_models(&http_client, &credentials)
-                .await
-                .map(names_only);
-        }
-
-        if provider_id == "opencode-cli" || provider_id == "opencode-headless" {
-            return crate::opencode::fetch_opencode_cli_models()
-                .await
-                .map(names_only);
-        }
-
-        if provider_id == "opencode" || provider_id == "opencode-zen" {
-            return crate::opencode::fetch_opencode_models()
                 .await
                 .map(names_only);
         }

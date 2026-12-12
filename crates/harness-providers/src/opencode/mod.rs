@@ -23,7 +23,9 @@ mod tests;
 pub use binary::find_opencode_binary;
 pub use cli::{execute_opencode_completion_cli, stream_opencode_completion_cli};
 pub use credentials::{
-    detect_opencode_credentials, detect_opencode_credentials_in, DetectedOpencodeCredential,
+    detect_opencode_credentials, detect_opencode_credentials_detailed,
+    detect_opencode_credentials_detailed_in, detect_opencode_credentials_in,
+    DetectedOpencodeCredential, DetectedOpencodeCredentials,
 };
 pub use ids::{
     get_or_create_opencode_session_id, new_opencode_request_id, new_opencode_session_id,

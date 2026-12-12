@@ -27,7 +27,7 @@ use harness_core::{
 use harness_plugins::SkillLoader;
 use harness_providers::{
     build_http_client, detect_antigravity_credentials, detect_codex_credentials,
-    detect_opencode_credentials, get_provider_catalog, store_antigravity_credentials,
+    detect_opencode_credentials_detailed, get_provider_catalog, store_antigravity_credentials,
     GenericProviderClient, RotationStrategy,
 };
 
@@ -254,22 +254,25 @@ async fn list_credentials(
         .into_iter()
         .map(|p| (p.id, p.display_name))
         .collect();
+    // Canonical dedupe: an alias pool (`opencode-zen`) must not list beside `opencode`
+    // here. This is the credentials-management list, so a genuinely unknown pool still
+    // appears (once, canonically) so its accounts can be removed.
+    let seen = |ids: &Vec<(String, String)>, id: &str| {
+        let key = harness_providers::catalog::canonical_provider_key(id);
+        ids.iter().any(|(existing, _)| {
+            harness_providers::catalog::canonical_provider_key(existing) == key
+        })
+    };
     {
         let cfg = state.config.read().await;
         for id in cfg.providers.keys() {
-            if !ids
-                .iter()
-                .any(|(existing, _)| existing.eq_ignore_ascii_case(id))
-            {
+            if !seen(&ids, id) {
                 ids.push((id.clone(), format!("Custom ({id})")));
             }
         }
     }
     for id in state.cred_manager.get_loaded_providers().await {
-        if !ids
-            .iter()
-            .any(|(existing, _)| existing.eq_ignore_ascii_case(&id))
-        {
+        if !seen(&ids, &id) {
             ids.push((id.clone(), format!("Custom ({id})")));
         }
     }
@@ -437,6 +440,7 @@ async fn import_credentials(
     Json(payload): Json<ImportCredentialsReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let mut imported = Vec::new();
+    let mut skipped_oauth: Vec<String> = Vec::new();
     match payload.kind.trim().to_ascii_lowercase().as_str() {
         "antigravity" => {
             let detected = detect_antigravity_credentials()
@@ -449,9 +453,10 @@ async fn import_credentials(
             imported.push(format!("antigravity ({label} · {id})"));
         }
         "opencode" => {
-            let detected = detect_opencode_credentials()
+            let detected = detect_opencode_credentials_detailed()
                 .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-            for cred in detected {
+            skipped_oauth = detected.skipped_oauth_providers.clone();
+            for cred in detected.credentials {
                 state
                     .cred_manager
                     .add_credential(&cred.provider, &cred.label, &cred.api_key, cred.is_priority)
@@ -485,6 +490,7 @@ async fn import_credentials(
 
     Ok(Json(serde_json::json!({
         "imported": imported,
+        "skipped_oauth": skipped_oauth,
     })))
 }
 

@@ -359,13 +359,14 @@ async fn handle_auth_copy_antigravity(
 }
 
 async fn handle_auth_copy_opencode(cred_manager: &CredentialManager) -> Result<(), HarnessError> {
-    let detected = harness_providers::detect_opencode_credentials()?;
+    let detected = harness_providers::detect_opencode_credentials_detailed()?;
+    let skipped_oauth = detected.skipped_oauth_providers.clone();
     println!(
         "{} Found {} OpenCode credential(s) on system:",
         "✔".green().bold(),
-        detected.len()
+        detected.credentials.len()
     );
-    for cred in detected {
+    for cred in detected.credentials {
         // Registered as a fallback, never as the key the pool hands out first, whatever
         // the detector claimed: an OpenCode credential is the metered free-tier token,
         // and putting it in front turns every request into a rate-limit wait while the
@@ -393,6 +394,13 @@ async fn handle_auth_copy_opencode(cred_manager: &CredentialManager) -> Result<(
                     .dimmed()
             );
         }
+    }
+    if !skipped_oauth.is_empty() {
+        println!(
+            "  {} Skipped OAuth login(s) (no api key to import): {}",
+            "•".yellow(),
+            skipped_oauth.join(", ")
+        );
     }
     Ok(())
 }

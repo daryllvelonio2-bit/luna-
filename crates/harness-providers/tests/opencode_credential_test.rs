@@ -7,7 +7,10 @@
 //! priority one, the free token is only ever a fallback, and a key that belongs to another
 //! provider (Groq) never lands in the OpenCode pool.
 
-use harness_providers::{detect_opencode_credentials_in, DetectedOpencodeCredential};
+use harness_providers::{
+    detect_opencode_credentials_detailed_in, detect_opencode_credentials_in,
+    DetectedOpencodeCredential,
+};
 
 fn write_json(path: &std::path::Path, contents: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -86,6 +89,33 @@ fn the_shiina_opencode_zen_token_is_detected_as_the_priority_key() {
     let zen = find(&detected, "opencode", "main").expect("the Shiina token is found");
     assert_eq!(zen.api_key, "sk-zen");
     assert!(zen.is_priority, "a real account key is the priority one");
+}
+
+#[test]
+fn oauth_logins_are_reported_as_skipped_not_silently_dropped() {
+    let home = tempfile::tempdir().unwrap();
+    write_json(
+        &home.path().join(".local/share/opencode/auth.json"),
+        r#"{"anthropic":{"type":"oauth","refresh":"r1","access":"a1"},"openai":{"type":"api","key":"sk-openai"},"google":{"refresh_token":"r2"}}"#,
+    );
+
+    let detected = detect_opencode_credentials_detailed_in(home.path(), None).unwrap();
+
+    // OAuth entries carry no static key Luna could hand out; they must be named, not vanished.
+    assert_eq!(
+        detected.skipped_oauth_providers,
+        vec!["anthropic".to_string(), "google".to_string()]
+    );
+    assert!(
+        !detected
+            .credentials
+            .iter()
+            .any(|c| c.provider == "anthropic" || c.provider == "google"),
+        "an OAuth token must never be imported as if it were an api key"
+    );
+    let openai = find(&detected.credentials, "openai", "opencode-openai")
+        .expect("the api-key entry still imports");
+    assert_eq!(openai.api_key, "sk-openai");
 }
 
 #[test]

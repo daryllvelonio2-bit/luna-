@@ -46,11 +46,35 @@ pub(super) fn read_json_file(path: &Path) -> Option<serde_json::Value> {
 }
 
 pub fn detect_opencode_credentials() -> Result<Vec<DetectedOpencodeCredential>, HarnessError> {
+    Ok(detect_opencode_credentials_detailed()?.credentials)
+}
+
+/// [`detect_opencode_credentials`] plus the OAuth providers it skipped.
+pub fn detect_opencode_credentials_detailed() -> Result<DetectedOpencodeCredentials, HarnessError> {
     let home = harness_core::config::home_dir()
         .to_string_lossy()
         .into_owned();
     let xdg = std::env::var("XDG_DATA_HOME").ok();
-    detect_opencode_credentials_in(&PathBuf::from(home), xdg.as_deref())
+    detect_opencode_credentials_detailed_in(&PathBuf::from(home), xdg.as_deref())
+}
+
+/// Everything detection found, including what it deliberately did not import.
+#[derive(Debug, Clone, Default)]
+pub struct DetectedOpencodeCredentials {
+    pub credentials: Vec<DetectedOpencodeCredential>,
+    /// Providers whose `auth.json` entry is an OAuth login (no static `key`). Luna cannot
+    /// spend those tokens — they belong to OpenCode's own refresh flow — but silently
+    /// dropping them made a successful import look like it had imported everything.
+    pub skipped_oauth_providers: Vec<String>,
+}
+
+fn is_oauth_entry(entry: &serde_json::Value) -> bool {
+    entry.get("type").and_then(|t| t.as_str()) == Some("oauth")
+        || entry.get("key").and_then(|k| k.as_str()).is_none()
+            && (entry.get("refresh").is_some()
+                || entry.get("access").is_some()
+                || entry.get("refresh_token").is_some()
+                || entry.get("access_token").is_some())
 }
 
 /// The same detection against an explicit home directory, so the behaviour can be tested
@@ -59,7 +83,16 @@ pub fn detect_opencode_credentials_in(
     home: &Path,
     xdg_data_home: Option<&str>,
 ) -> Result<Vec<DetectedOpencodeCredential>, HarnessError> {
+    Ok(detect_opencode_credentials_detailed_in(home, xdg_data_home)?.credentials)
+}
+
+/// [`detect_opencode_credentials_in`] plus the OAuth providers it skipped.
+pub fn detect_opencode_credentials_detailed_in(
+    home: &Path,
+    xdg_data_home: Option<&str>,
+) -> Result<DetectedOpencodeCredentials, HarnessError> {
     let mut detected = Vec::new();
+    let mut skipped_oauth_providers: Vec<String> = Vec::new();
 
     // 1. OpenCode's own account key and provider keys from auth.json
     for path in opencode_auth_paths(home, xdg_data_home) {
@@ -79,6 +112,10 @@ pub fn detect_opencode_credentials_in(
                     is_priority: true,
                 });
             }
+        } else if let Some(entry) = val.get("opencode") {
+            if is_oauth_entry(entry) {
+                skipped_oauth_providers.push("opencode".to_string());
+            }
         }
         if let Some(key) = val
             .get("groq")
@@ -95,6 +132,10 @@ pub fn detect_opencode_credentials_in(
                     is_priority: true,
                 });
             }
+        } else if let Some(entry) = val.get("groq") {
+            if is_oauth_entry(entry) {
+                skipped_oauth_providers.push("groq".to_string());
+            }
         }
         if let Some(obj) = val.as_object() {
             for (prov, entry) in obj {
@@ -110,6 +151,8 @@ pub fn detect_opencode_credentials_in(
                             is_priority: true,
                         });
                     }
+                } else if is_oauth_entry(entry) {
+                    skipped_oauth_providers.push(prov.clone());
                 }
             }
         }
@@ -154,5 +197,10 @@ pub fn detect_opencode_credentials_in(
         is_priority: false,
     });
 
-    Ok(detected)
+    skipped_oauth_providers.sort();
+    skipped_oauth_providers.dedup();
+    Ok(DetectedOpencodeCredentials {
+        credentials: detected,
+        skipped_oauth_providers,
+    })
 }

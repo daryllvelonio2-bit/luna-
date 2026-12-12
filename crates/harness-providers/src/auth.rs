@@ -132,6 +132,13 @@ pub struct CredentialManager {
     disk_stamp: std::sync::Mutex<Option<(std::time::SystemTime, u64)>>,
 }
 
+/// The one store key for `provider`: lowercased, junk-suffix-repaired, and alias-folded (see
+/// [`crate::catalog::canonical_provider_key`]). Every lookup and write goes through this, so
+/// `opencode-zen`, `opencode-agent`, and a legacy `opencode) [connected]` key are one pool.
+fn canonical_key(provider: &str) -> String {
+    crate::catalog::canonical_provider_key(provider)
+}
+
 /// The indices of the credentials that have not been retired.
 fn active_credential_indices(provider_state: &ProviderAuthState) -> Vec<usize> {
     provider_state
@@ -364,15 +371,8 @@ impl CredentialManager {
                 path.display()
             ))
         })?;
-        // Every row the store hands out comes through here, so this is the single place the
-        // one-account-one-row invariant holds. A store written by an older build already has a
-        // row per token refresh, and the load path is otherwise a plain deserialize: without
-        // this, the in-memory state starts stacked and the fast path in `get_credentials`
-        // returns the stack unexamined.
-        for p in state.providers.values_mut() {
-            Self::dedupe_by_label(p);
-        }
-        // Hydrate keyring-backed secrets (blank in the file) into memory.
+        // Hydrate keyring-backed secrets (blank in the file) into memory first, under the id
+        // the row was stored with: that is the keyring service the secret was written under.
         for (provider_id, p) in state.providers.iter_mut() {
             for cred in &mut p.credentials {
                 if cred.encrypted_in_keyring == Some(true) && cred.api_key.is_empty() {
@@ -384,6 +384,14 @@ impl CredentialManager {
                 }
             }
         }
+        // Every row the store hands out comes through here, so this is the single place the
+        // one-account-one-row invariant holds. A store written by an older build already has a
+        // row per token refresh, and the load path is otherwise a plain deserialize: without
+        // this, the in-memory state starts stacked and the fast path in `get_credentials`
+        // returns the stack unexamined. Folding also merges alias pools (`opencode-zen`,
+        // `opencode-agent`, junk `opencode) [connected]`) written before ids were canonicalized
+        // on write; the next store write persists the folded keys, cleaning the file.
+        Self::fold_provider_keys(&mut state);
         Ok(state)
     }
 
@@ -492,9 +500,7 @@ impl CredentialManager {
         let _lock = self.acquire_store_lock()?;
         let mut disk = Self::load_from_disk(&self.storage_path)?;
         mutate(&mut disk);
-        for p in disk.providers.values_mut() {
-            Self::dedupe_by_label(p);
-        }
+        Self::fold_provider_keys(&mut disk);
         // Persist keyring-backed secrets as references only: blank them in the stored copy
         // (the in-memory `disk` keeps the real key). Where no keyring is available, the
         // owner-only file keeps the key as before.
@@ -541,7 +547,7 @@ impl CredentialManager {
             for cred in &mut disk_state.credentials {
                 cred.is_temporarily_disabled = disabled.contains(&cred.id);
             }
-            state.providers.insert(p_id.clone(), disk_state);
+            state.providers.insert(canonical_key(p_id), disk_state);
         }
     }
 
@@ -579,6 +585,42 @@ impl CredentialManager {
         }
         p.credentials = deduped;
         before - p.credentials.len()
+    }
+
+    /// Merge every provider pool whose stored id canonicalizes to the same key into one pool
+    /// under that key, then dedupe each pool by label.
+    ///
+    /// Stores written before ids were canonicalized on write hold separate pools per alias
+    /// (`opencode`, `opencode-zen`, `opencode-agent`, …) and per junk key; left alone they
+    /// resurface as phantom `Custom (...)` providers in every picker. Folding here — the load
+    /// path every read funnels through — repairs them once, and the next write persists the
+    /// folded store. Keys are visited in sorted order so the merge does not depend on hash-map
+    /// iteration order. A merged-in pool only replaces the strategy when the canonical pool
+    /// still carries the default.
+    fn fold_provider_keys(store: &mut LunaAuthStorage) {
+        let old = std::mem::take(&mut store.providers);
+        let mut entries: Vec<(String, ProviderAuthState)> = old.into_iter().collect();
+        entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (id, state) in entries {
+            let key = canonical_key(&id);
+            match store.providers.entry(key) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(state);
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    let target = entry.get_mut();
+                    if matches!(target.strategy, RotationStrategy::RoundRobin)
+                        && !matches!(state.strategy, RotationStrategy::RoundRobin)
+                    {
+                        target.strategy = state.strategy;
+                    }
+                    target.credentials.extend(state.credentials);
+                }
+            }
+        }
+        for p in store.providers.values_mut() {
+            Self::dedupe_by_label(p);
+        }
     }
 
     /// Persist the rotation state after an acquire: `usage_count`, `last_used` and the per-provider
@@ -636,6 +678,7 @@ impl CredentialManager {
             }
         }
 
+        Self::fold_provider_keys(&mut disk);
         for p in disk.providers.values_mut() {
             for cred in &mut p.credentials {
                 cred.is_temporarily_disabled = false;
@@ -667,7 +710,7 @@ impl CredentialManager {
         key: &str,
         is_priority: bool,
     ) -> Result<String, HarnessError> {
-        let provider_lower = provider.to_lowercase();
+        let provider_lower = canonical_key(provider);
         let mut new_id = String::new();
 
         // The change is applied to the file, not to this process's view of it: the file is what
@@ -737,7 +780,7 @@ impl CredentialManager {
         provider: &str,
         label_or_id: &str,
     ) -> Result<bool, HarnessError> {
-        let provider_lower = provider.to_lowercase();
+        let provider_lower = canonical_key(provider);
         let mut removed = false;
 
         let disk = self
@@ -761,7 +804,7 @@ impl CredentialManager {
         provider: &str,
         strategy: RotationStrategy,
     ) -> Result<(), HarnessError> {
-        let provider_lower = provider.to_lowercase();
+        let provider_lower = canonical_key(provider);
         let disk = self
             .mutate_store_on_disk(|store| {
                 store
@@ -780,7 +823,7 @@ impl CredentialManager {
         provider: &str,
         label_or_id: &str,
     ) -> Result<bool, HarnessError> {
-        let provider_lower = provider.to_lowercase();
+        let provider_lower = canonical_key(provider);
         let mut found = false;
 
         let disk = self
@@ -812,7 +855,7 @@ impl CredentialManager {
         provider: &str,
         label_or_id: &str,
     ) -> Result<bool, HarnessError> {
-        let provider_lower = provider.to_lowercase();
+        let provider_lower = canonical_key(provider);
         let mut found = false;
 
         let disk = self
@@ -894,7 +937,7 @@ impl CredentialManager {
         old_key: &str,
         new_key: &str,
     ) -> Result<bool, HarnessError> {
-        let provider_lower = provider.to_lowercase();
+        let provider_lower = canonical_key(provider);
         let mut found = false;
 
         let disk = self
@@ -953,7 +996,7 @@ impl CredentialManager {
     }
 
     pub async fn get_credentials(&self, provider: &str) -> Vec<CredentialEntry> {
-        let p_lower = provider.to_lowercase();
+        let p_lower = canonical_key(provider);
         // The file first: `luna auth list` must show what the user last arranged, not what this
         // process happened to load when it started.
         if let Err(e) = self.absorb_disk_state().await {
@@ -978,7 +1021,7 @@ impl CredentialManager {
             .providers
             .iter()
             .filter(|(_, pool)| !pool.credentials.is_empty())
-            .map(|(id, _)| id.clone())
+            .map(|(id, _)| canonical_key(id))
             .collect()
     }
 
@@ -988,7 +1031,7 @@ impl CredentialManager {
         provider: &str,
         credential_id: &str,
     ) -> Result<SecretString, HarnessError> {
-        let p_lower = provider.to_lowercase();
+        let p_lower = canonical_key(provider);
         if let Err(error) = self.absorb_disk_state().await {
             tracing::warn!("could not absorb credential disk state: {error}");
         }
@@ -1031,7 +1074,7 @@ impl CredentialManager {
         provider: &str,
         session_id: Option<&str>,
     ) -> Result<SecretString, HarnessError> {
-        let p_lower = provider.to_lowercase();
+        let p_lower = canonical_key(provider);
         let session_override = match session_id {
             Some(sid) => self.get_session_priority_credential(sid, &p_lower),
             None => None,
@@ -1120,7 +1163,7 @@ impl CredentialManager {
     /// [`acquire_credential`]: CredentialManager::acquire_credential
     pub async fn mark_credential_failed(&self, provider: &str, api_key: &str) -> bool {
         let mut state = self.state.write().await;
-        let Some(p) = state.providers.get_mut(&provider.to_lowercase()) else {
+        let Some(p) = state.providers.get_mut(&canonical_key(provider)) else {
             return false;
         };
 
@@ -1168,7 +1211,7 @@ impl CredentialManager {
         let state = self.state.read().await;
         state
             .providers
-            .get(&provider.to_lowercase())
+            .get(&canonical_key(provider))
             .map(|p| p.strategy)
             .unwrap_or_default()
     }
@@ -1179,7 +1222,7 @@ impl CredentialManager {
         let mut reset_count = 0;
 
         let targets: Vec<String> = if let Some(p) = provider {
-            vec![p.to_lowercase()]
+            vec![canonical_key(p)]
         } else {
             state.providers.keys().cloned().collect()
         };
@@ -1220,15 +1263,22 @@ impl CredentialManager {
             tracing::warn!("Failed to absorb credentials from disk: {}", e);
         }
         let state = self.state.read().await;
-        let mut list: Vec<(String, u64, bool)> = state
-            .providers
-            .iter()
-            .filter(|(_, p)| !p.credentials.is_empty())
-            .map(|(id, p)| {
-                let total_used: u64 = p.credentials.iter().map(|c| c.usage_count).sum();
-                let has_active = p.credentials.iter().any(|c| !c.is_temporarily_disabled);
-                (id.clone(), total_used, has_active)
-            })
+        // Fold defensively: a stale in-memory alias pool (loaded before a fold) must not
+        // surface as a second provider next to its canonical id.
+        let mut folded: HashMap<String, (u64, bool)> = HashMap::new();
+        for (id, p) in &state.providers {
+            if p.credentials.is_empty() {
+                continue;
+            }
+            let total_used: u64 = p.credentials.iter().map(|c| c.usage_count).sum();
+            let has_active = p.credentials.iter().any(|c| !c.is_temporarily_disabled);
+            let entry = folded.entry(canonical_key(id)).or_insert((0, false));
+            entry.0 += total_used;
+            entry.1 |= has_active;
+        }
+        let mut list: Vec<(String, u64, bool)> = folded
+            .into_iter()
+            .map(|(id, (total_used, has_active))| (id, total_used, has_active))
             .collect();
 
         // Sort active first, then most used
@@ -1412,6 +1462,75 @@ mod tests {
             .await
             .expect("persist should finish once the lock is released")
             .expect("join");
+    }
+
+    /// Legacy stores hold one pool per alias (`opencode-zen`, `opencode-agent`) and per junk
+    /// key (`opencode) [connected]`). Loading must fold them into the canonical pool, and
+    /// writes under an alias must land there too — otherwise every picker grows a phantom
+    /// `Custom (...)` provider per alias.
+    #[tokio::test]
+    async fn alias_and_junk_pools_fold_into_the_canonical_pool_on_load() {
+        let path = temp_store_path();
+        let mut legacy = LunaAuthStorage::default();
+        legacy.providers.insert(
+            "opencode".to_string(),
+            ProviderAuthState {
+                credentials: vec![cred("opencode-account", "sk-account", 1)],
+                ..Default::default()
+            },
+        );
+        legacy.providers.insert(
+            "opencode-zen".to_string(),
+            ProviderAuthState {
+                credentials: vec![cred("opencode-agent-1", "sk-zen", 2)],
+                ..Default::default()
+            },
+        );
+        legacy.providers.insert(
+            "opencode) [connected]".to_string(),
+            ProviderAuthState {
+                credentials: vec![cred("mahiru", "sk-junk", 3)],
+                ..Default::default()
+            },
+        );
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&legacy).expect("serialize"),
+        )
+        .expect("write legacy store");
+
+        let mgr = CredentialManager::new(Some(path.clone())).expect("manager");
+        let loaded = mgr.get_loaded_providers().await;
+        assert_eq!(loaded, vec!["opencode".to_string()], "{loaded:?}");
+
+        // Every alias spelling reads the same folded pool.
+        for spelling in ["opencode", "opencode-zen", "opencode-agent"] {
+            assert_eq!(
+                mgr.get_credentials(spelling).await.len(),
+                3,
+                "{spelling} must see the folded pool"
+            );
+        }
+
+        // A write under an alias lands in the canonical pool, not in a new one.
+        mgr.add_credential("opencode-local", "opencode-local-1", "sk-local", false)
+            .await
+            .expect("add under alias");
+        let labels: Vec<String> = mgr
+            .get_credentials("opencode")
+            .await
+            .iter()
+            .map(|c| c.label.clone())
+            .collect();
+        assert!(
+            labels.contains(&"opencode-local-1".to_string()),
+            "{labels:?}"
+        );
+        assert_eq!(
+            mgr.get_loaded_providers().await,
+            vec!["opencode".to_string()]
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     fn temp_store_path() -> std::path::PathBuf {

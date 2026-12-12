@@ -808,6 +808,43 @@ pub fn canonicalize_provider_id(id: &str) -> &str {
     }
 }
 
+/// Owned canonical key for a provider id as it may appear in a credential store, a config map,
+/// or a rendered menu label.
+///
+/// Unlike [`canonicalize_provider_id`] (which borrows the caller's string and only folds known
+/// aliases), this also repairs the junk keys older builds wrote into `credentials.json` —
+/// `opencode) [connected]`, `tokenharbor) [connected]` — by stripping a trailing `[connected]`
+/// marker and stray closing parens and lowercasing. It is the one key every store lookup,
+/// picker gate, and discovery cache entry should agree on, so one account cannot surface as
+/// several providers.
+pub fn canonical_provider_key(id: &str) -> String {
+    let mut cleaned = id.trim().to_lowercase();
+    loop {
+        let before = cleaned.len();
+        cleaned = cleaned
+            .trim_end()
+            .strip_suffix("[connected]")
+            .map(str::trim_end)
+            .unwrap_or(&cleaned)
+            .trim_end_matches(')')
+            .trim()
+            .to_string();
+        if cleaned.len() == before {
+            break;
+        }
+    }
+    match cleaned.as_str() {
+        "agy" => "antigravity".to_string(),
+        "opencode-native" | "opencode-zen" | "opencode-local" | "opencode-agent" => {
+            "opencode".to_string()
+        }
+        "opencode-cli" | "opencode-headless" | "opencode-bin" => "opencode-cli".to_string(),
+        "kiro-ai" => "kiro".to_string(),
+        "openai-codex" | "codex-cli" | "chatgpt-codex" => "codex".to_string(),
+        _ => cleaned,
+    }
+}
+
 /// Whether `id`'s route is known to cache a stable prompt prefix.
 ///
 /// This sits beside the descriptors instead of inside the capability resolver on purpose: a
@@ -837,10 +874,10 @@ pub fn route_caches_prompt_prefix(id: &str) -> bool {
 }
 
 pub fn find_provider(id: &str) -> Option<ProviderDescriptor> {
-    let canonical = canonicalize_provider_id(id);
+    let canonical = canonical_provider_key(id);
     get_provider_catalog()
         .into_iter()
-        .find(|p| p.id.eq_ignore_ascii_case(canonical) || p.id.eq_ignore_ascii_case(id))
+        .find(|p| canonical_provider_key(&p.id) == canonical)
 }
 
 /// Every provider id the catalog knows, for error messages.
@@ -906,7 +943,7 @@ pub fn resolve_descriptor(
 
 /// Returns the conventional default model for a given provider.
 pub fn get_default_model(provider: &str) -> &'static str {
-    match provider.to_lowercase().as_str() {
+    match canonical_provider_key(provider).as_str() {
         "supercode" => "kimi-k3",
         "nvidia" => "deepseek-ai/deepseek-v4.1-flash",
         "deepseek" => "deepseek-chat",
@@ -1088,6 +1125,35 @@ mod tests {
         // The old alias pointed a ChatGPT login at api.openai.com, which would reject it.
         assert_eq!(canonicalize_provider_id("openai-codex"), "codex");
         assert_eq!(find_provider("openai-codex").unwrap().id, "codex");
+    }
+
+    #[test]
+    fn canonical_key_folds_aliases_and_repairs_junk_store_keys() {
+        // Aliases from older import paths are the same pool as their canonical id.
+        assert_eq!(canonical_provider_key("opencode-zen"), "opencode");
+        assert_eq!(canonical_provider_key("OpenCode-Agent"), "opencode");
+        assert_eq!(canonical_provider_key("opencode-local"), "opencode");
+        assert_eq!(canonical_provider_key("opencode-bin"), "opencode-cli");
+        assert_eq!(canonical_provider_key("AGY"), "antigravity");
+        assert_eq!(canonical_provider_key("kiro-ai"), "kiro");
+        // Junk keys an older menu-label parser wrote into the credential store itself.
+        assert_eq!(canonical_provider_key("opencode) [connected]"), "opencode");
+        assert_eq!(
+            canonical_provider_key("tokenharbor) [connected]"),
+            "tokenharbor"
+        );
+        // Non-aliases are only normalized, never invented or dropped.
+        assert_eq!(canonical_provider_key("CoArena"), "coarena");
+        // The picker default follows the folded id, not the raw alias.
+        assert_eq!(
+            get_default_model("opencode-zen"),
+            "deepseek-v4.1-flash-free"
+        );
+        assert_eq!(
+            get_default_model("opencode-bin"),
+            "opencode/deepseek-v4.1-flash-free"
+        );
+        assert_eq!(find_provider("opencode-agent").unwrap().id, "opencode");
     }
 
     #[test]

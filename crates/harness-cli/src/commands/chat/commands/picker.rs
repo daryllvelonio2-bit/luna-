@@ -10,7 +10,6 @@ use colored::Colorize;
 use tokio::sync::mpsc;
 
 use super::{looks_like_path, CommandEntry};
-use crate::commands::chat::connect::provider_id_of;
 use crate::commands::chat::keys::AppKey;
 use crate::commands::chat::render::PROMPT;
 use crate::commands::chat::ui::{get_terminal_width, ChatUi};
@@ -774,29 +773,31 @@ fn available_provider_catalog(
     has_opencode_cli: bool,
 ) -> Vec<ProviderDescriptor> {
     let mut catalog = get_provider_catalog();
-    for id in loaded {
-        let clean = provider_id_of(id);
-        if clean != "custom" && !catalog.iter().any(|p| p.id.eq_ignore_ascii_case(clean)) {
+    // Credential pools never invent a `Custom (...)` row (see the TUI picker): an alias pool
+    // configures its canonical catalog row, and an unknown pool has no endpoint to resolve.
+    // The session's current provider is the one exception — it is already active, so it stays
+    // selectable once, under its canonical id.
+    if !current_provider.is_empty() {
+        let key = harness_providers::catalog::canonical_provider_key(current_provider);
+        if key != "custom"
+            && harness_providers::catalog::find_provider(current_provider).is_none()
+            && !catalog
+                .iter()
+                .any(|p| harness_providers::catalog::canonical_provider_key(&p.id) == key)
+        {
             catalog.push(harness_providers::catalog::custom_provider_descriptor(
-                clean, "",
+                &key, "",
             ));
         }
-    }
-    if !current_provider.is_empty()
-        && !catalog
-            .iter()
-            .any(|p| p.id.eq_ignore_ascii_case(current_provider))
-    {
-        catalog.push(harness_providers::catalog::custom_provider_descriptor(
-            current_provider,
-            "",
-        ));
     }
 
     let configured: Vec<_> = catalog
         .into_iter()
         .filter(|p| {
-            loaded.iter().any(|l| l.eq_ignore_ascii_case(&p.id))
+            let key = harness_providers::catalog::canonical_provider_key(&p.id);
+            loaded
+                .iter()
+                .any(|l| harness_providers::catalog::canonical_provider_key(l) == key)
                 || p.id.eq_ignore_ascii_case(current_provider)
                 || (p.id == "opencode" && has_opencode_daemon)
                 || (p.id == "opencode-cli" && has_opencode_cli)
@@ -823,7 +824,10 @@ async fn provider_items(
         if p.id.eq_ignore_ascii_case(current_provider) {
             tags.push("active".to_string());
         }
-        if loaded.iter().any(|l| l.eq_ignore_ascii_case(&p.id)) {
+        if loaded.iter().any(|l| {
+            harness_providers::catalog::canonical_provider_key(l)
+                == harness_providers::catalog::canonical_provider_key(&p.id)
+        }) {
             tags.push("configured".to_string());
         }
         if p.id.eq_ignore_ascii_case("opencode") {

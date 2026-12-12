@@ -145,11 +145,18 @@ pub(crate) async fn list_keys_text(cred_manager: &CredentialManager) -> String {
     let mut out = String::new();
     let loaded = cred_manager.get_loaded_providers().await;
     let mut catalog = get_provider_catalog();
+    // This is the credentials report, not a model picker, so a genuinely unknown pool is
+    // still listed (it is how the user sees and removes it) — but under its canonical id,
+    // and never beside a catalog row it merely aliases.
     for id in &loaded {
-        let clean = provider_id_of(id);
-        if !catalog.iter().any(|p| p.id.eq_ignore_ascii_case(clean)) {
+        let clean = harness_providers::catalog::canonical_provider_key(id);
+        if harness_providers::catalog::find_provider(&clean).is_none()
+            && !catalog
+                .iter()
+                .any(|p| harness_providers::catalog::canonical_provider_key(&p.id) == clean)
+        {
             catalog.push(harness_providers::catalog::custom_provider_descriptor(
-                clean, "",
+                &clean, "",
             ));
         }
     }
@@ -198,24 +205,23 @@ pub(crate) async fn provider_items(
     let loaded = cred_manager.get_loaded_providers().await;
     let mut catalog = get_provider_catalog();
 
+    // Only deliberately declared endpoints earn a `Custom (...)` row here, mirroring the
+    // model pickers; credential pools — canonical or not — never invent one.
     let mut custom_ids = Vec::new();
     if let Some(cfgs) = config_providers {
-        for id in cfgs.keys() {
-            if id != "custom"
+        for (id, ov) in cfgs {
+            let key = harness_providers::catalog::canonical_provider_key(id);
+            let has_endpoint = ov.base_url.as_deref().is_some_and(|u| !u.trim().is_empty());
+            if key != "custom"
+                && has_endpoint
+                && harness_providers::catalog::find_provider(id).is_none()
                 && !custom_ids.contains(id)
-                && !catalog.iter().any(|p| p.id.eq_ignore_ascii_case(id))
+                && !catalog
+                    .iter()
+                    .any(|p| harness_providers::catalog::canonical_provider_key(&p.id) == key)
             {
                 custom_ids.push(id.clone());
             }
-        }
-    }
-    for id in &loaded {
-        let clean_id = provider_id_of(id);
-        if clean_id != "custom"
-            && !custom_ids.contains(&clean_id.to_string())
-            && !catalog.iter().any(|p| p.id.eq_ignore_ascii_case(clean_id))
-        {
-            custom_ids.push(clean_id.to_string());
         }
     }
     for id in custom_ids {
@@ -227,7 +233,10 @@ pub(crate) async fn provider_items(
     catalog
         .into_iter()
         .map(|p| {
-            let connected = loaded.iter().any(|l| l.eq_ignore_ascii_case(&p.id));
+            let connected = loaded.iter().any(|l| {
+                harness_providers::catalog::canonical_provider_key(l)
+                    == harness_providers::catalog::canonical_provider_key(&p.id)
+            });
             let tag = if connected { " [connected]" } else { "" };
             (format!("{} ({}){}", p.display_name, p.id, tag), connected)
         })
@@ -732,8 +741,9 @@ pub(crate) async fn import_opencode(
     ui: &ChatUi,
     cred_manager: &Arc<CredentialManager>,
 ) -> Result<(), HarnessError> {
-    let detected = harness_providers::detect_opencode_credentials()?;
-    if detected.is_empty() {
+    let detected = harness_providers::detect_opencode_credentials_detailed()?;
+    let skipped_oauth = detected.skipped_oauth_providers.clone();
+    if detected.credentials.is_empty() {
         ui.emit_above(&format!(
             "{} No OpenCode credentials found on this machine",
             "•".dimmed()
@@ -741,7 +751,7 @@ pub(crate) async fn import_opencode(
         return Ok(());
     }
 
-    for cred in detected {
+    for cred in detected.credentials {
         let id = cred_manager
             .add_credential(&cred.provider, &cred.label, &cred.api_key, cred.is_priority)
             .await?;
@@ -762,6 +772,13 @@ pub(crate) async fn import_opencode(
                 id.dimmed()
             ));
         }
+    }
+    if !skipped_oauth.is_empty() {
+        ui.emit_above(&format!(
+            "{} Skipped OAuth login(s) in OpenCode (no api key to import; use them through OpenCode itself): {}",
+            "•".yellow(),
+            skipped_oauth.join(", ")
+        ));
     }
     Ok(())
 }
@@ -945,6 +962,12 @@ mod tests {
         mgr.add_credential("coarena", "coarena-primary", "secret-key", true)
             .await
             .unwrap();
+        // A credential pool with no declared endpoint must not invent a provider row:
+        // it has no base URL to resolve against, which is how alias pools such as
+        // `opencode-zen` used to appear as extra "Custom (...)" providers.
+        mgr.add_credential("mystery-pool", "mystery-1", "secret-key", true)
+            .await
+            .unwrap();
 
         let mut config_providers = std::collections::BTreeMap::new();
         config_providers.insert(
@@ -956,11 +979,24 @@ mod tests {
                 context_window: None,
             },
         );
+        config_providers.insert(
+            "coarena".to_string(),
+            harness_core::config::ProviderOverride {
+                base_url: Some("https://coarena.ai/api/v1".to_string()),
+                models_endpoint: None,
+                timeout_secs: None,
+                context_window: None,
+            },
+        );
 
         let items = provider_items(&mgr, Some(&config_providers)).await;
         assert!(items.iter().any(|(lbl, _)| lbl.contains("coarena")));
         assert!(items.iter().any(|(lbl, _)| lbl.contains("vllm-local")));
         assert!(items.iter().any(|(lbl, _)| lbl.contains("custom")));
+        assert!(
+            !items.iter().any(|(lbl, _)| lbl.contains("mystery-pool")),
+            "an undeclared credential pool must not appear as a provider: {items:?}"
+        );
     }
 
     #[test]
