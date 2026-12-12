@@ -460,6 +460,7 @@ pub(crate) async fn build_headless_agent(
     agent_cfg.profile_behavior = config.agent.profile_behavior.clone();
     agent_cfg.workspace_root = Some(config.paths.workspace_root.clone());
     agent_cfg.memory_mode = config.memory.mode;
+    agent_cfg.memory_cards_per_turn = config.memory.cards_per_turn;
     agent_cfg.memory_enabled = config.memory_effective_enabled();
     agent_cfg.notes_enabled = config.notes_effective_enabled();
     agent_cfg.skills_enabled = config.skills_effective_enabled();

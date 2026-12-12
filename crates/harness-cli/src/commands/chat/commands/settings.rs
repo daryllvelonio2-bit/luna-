@@ -687,6 +687,14 @@ pub(crate) fn format_settings_summary(
         harness_core::MemoryMode::Session => "Session writer (saves mid-turn)",
         harness_core::MemoryMode::Background => "Background saver (distills after reply)",
     };
+    let cards_str = {
+        let n = config.memory.cards_per_turn;
+        if n == 12 {
+            format!("{n} cards/turn (default)")
+        } else {
+            format!("{n} cards/turn")
+        }
+    };
     let voice_str = if config.voice.enabled {
         format!(
             "Enabled (provider: {}, voice: {}, send: {}, wake word: '{}', barge-in: {})",
@@ -773,7 +781,7 @@ pub(crate) fn format_settings_summary(
     };
 
     format!(
-        "  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}",
+        "  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}\n  {:<26} {}",
         "Theme:",
         theme_str,
         "Display Block Limit:",
@@ -786,6 +794,8 @@ pub(crate) fn format_settings_summary(
         compact_str,
         "Memory Saver Mode:",
         saver_str,
+        "Memory Cards/Turn:",
+        cards_str,
         "Voice Mode:",
         voice_str,
         "Approval Model:",

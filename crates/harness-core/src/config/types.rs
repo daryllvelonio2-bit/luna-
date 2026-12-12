@@ -443,6 +443,9 @@ pub struct MemorySettings {
     pub background_max_note_writes: usize,
     pub background_max_operations: usize,
     pub background_idle_secs: u64,
+    /// Maximum number of memory cards passed to the model in the per-turn
+    /// "Active Memories" block. Clamped to 1 by callers; validated to 1..=50.
+    pub cards_per_turn: usize,
     pub store: MemoryStoreSettings,
 }
 
@@ -461,6 +464,7 @@ impl Default for MemorySettings {
             background_max_note_writes: 2,
             background_max_operations: 6,
             background_idle_secs: 15,
+            cards_per_turn: 12,
             store: MemoryStoreSettings::default(),
         }
     }

@@ -309,6 +309,12 @@ impl Config {
                 )));
             }
         }
+        if !(1..=50).contains(&self.memory.cards_per_turn) {
+            return Err(HarnessError::ConfigurationError(format!(
+                "memory.cards_per_turn must be between 1 and 50, got {}",
+                self.memory.cards_per_turn
+            )));
+        }
         crate::goal::validate_max_iterations(self.goal.max_iterations)?;
         self.voice.validate()?;
         Ok(())

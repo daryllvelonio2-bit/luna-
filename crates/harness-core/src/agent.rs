@@ -154,6 +154,10 @@ pub struct AgentConfig {
     /// `None` means all memories are passed (the default).
     #[serde(default)]
     pub memory_project_filter: Option<String>,
+    /// Maximum number of memory cards passed to the model in the per-turn
+    /// "Active Memories" block. Clamped to 1 by callers; validated to 1..=50.
+    #[serde(default = "default_cards_per_turn")]
+    pub memory_cards_per_turn: usize,
     /// Whether automatic compaction is enabled when transcript crosses threshold.
     #[serde(default = "default_auto_compact_enabled")]
     pub auto_compact_enabled: bool,
@@ -196,6 +200,10 @@ pub struct AgentConfig {
 
 fn default_max_parallel_tool_calls() -> usize {
     4
+}
+
+fn default_cards_per_turn() -> usize {
+    12
 }
 
 fn default_auto_compact_percent() -> Option<usize> {
@@ -281,6 +289,7 @@ impl Default for AgentConfig {
             workspace_root: None,
             memory_mode: crate::config::MemoryMode::Session,
             memory_project_filter: None,
+            memory_cards_per_turn: 12,
             auto_compact_enabled: true,
             auto_compact_threshold: crate::config::AUTO_COMPACT_DEFAULT_THRESHOLD,
             auto_compact_percent: None,
@@ -973,6 +982,17 @@ where
         self.config.memory_project_filter = filter
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+    }
+
+    /// Set the maximum number of memory cards passed to the model per turn.
+    /// Clamped to at least 1; the caller is responsible for the 1..=50 range.
+    pub fn set_memory_cards_per_turn(&mut self, n: usize) {
+        self.config.memory_cards_per_turn = n.max(1);
+    }
+
+    /// The current memory cards-per-turn cap.
+    pub fn memory_cards_per_turn(&self) -> usize {
+        self.config.memory_cards_per_turn
     }
 
     /// The current memory project filter, if any.

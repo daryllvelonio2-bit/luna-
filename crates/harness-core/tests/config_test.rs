@@ -737,3 +737,24 @@ fn approval_model_settings_round_trip_through_config_file() {
     assert_eq!(cfg.tools.approval_model, None);
     assert_eq!(cfg.tools.approval_reasoning_effort, None);
 }
+
+#[test]
+fn memory_cards_per_turn_defaults_to_12_and_validates_1_to_50() {
+    let mut cfg = Config::default();
+    assert_eq!(cfg.memory.cards_per_turn, 12);
+    cfg.validate().unwrap();
+
+    cfg.memory.cards_per_turn = 0;
+    let error = cfg.validate().unwrap_err().to_string();
+    assert!(
+        error.contains("memory.cards_per_turn must be between 1 and 50, got 0"),
+        "{error}"
+    );
+
+    cfg.memory.cards_per_turn = 51;
+    let error = cfg.validate().unwrap_err().to_string();
+    assert!(
+        error.contains("memory.cards_per_turn must be between 1 and 50, got 51"),
+        "{error}"
+    );
+}

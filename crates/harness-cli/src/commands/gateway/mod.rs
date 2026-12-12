@@ -426,6 +426,7 @@ pub async fn run_gateway(
                         agent_cfg.profile_behavior = config_c.agent.profile_behavior.clone();
                         agent_cfg.workspace_root = Some(config_c.paths.workspace_root.clone());
                         agent_cfg.memory_mode = config_c.memory.mode;
+                        agent_cfg.memory_cards_per_turn = config_c.memory.cards_per_turn;
                         agent_cfg.memory_enabled = config_c.memory_effective_enabled();
                         agent_cfg.notes_enabled = config_c.notes_effective_enabled();
                         agent_cfg.skills_enabled = config_c.skills_effective_enabled();

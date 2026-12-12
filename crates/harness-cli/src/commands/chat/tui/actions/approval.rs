@@ -113,7 +113,7 @@ pub fn apply_approval_model_choice(
             effort_label
         ),
     );
-    open_settings_menu(env, st, 9);
+    open_settings_menu(env, st, 10);
     Ok(())
 }
 
@@ -129,7 +129,7 @@ pub fn reset_approval_model_choice(
     env.config.tools.approval_model = None;
     env.config.tools.approval_reasoning_effort = None;
     notify_setting_change(st, "✔ Approval model reset to default".to_string());
-    open_settings_menu(env, st, 9);
+    open_settings_menu(env, st, 10);
     Ok(())
 }
 
@@ -451,6 +451,7 @@ pub(crate) fn open_settings_menu(env: &Env<'_>, st: &mut TuiState, selected: usi
     } else {
         format!("off ({})", config.voice.voice_name)
     };
+    let cards_label = format!("Memory cards per turn · {}", config.memory.cards_per_turn);
     st.modal = ActiveModal::SelectModal {
         title: "CLI Settings".to_string(),
         items: vec![
@@ -463,12 +464,13 @@ pub(crate) fn open_settings_menu(env: &Env<'_>, st: &mut TuiState, selected: usi
             format!("Memory · {}", feature_status_badge(env, Feature::Memory)),
             format!("Notes · {}", feature_status_badge(env, Feature::Notes)),
             format!("Memory saver · {saver}"),
+            cards_label,
             format!("Approval model · {approval_model}"),
             format!("Image fallback model · {image_fallback_label}"),
             format!("Voice mode · {voice_label}"),
             "View current settings summary".to_string(),
         ],
-        selected: selected.min(12),
+        selected: selected.min(13),
         action: SelectAction::SettingsMain,
     };
 }

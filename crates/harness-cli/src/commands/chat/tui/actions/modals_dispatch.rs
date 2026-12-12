@@ -47,9 +47,10 @@ pub async fn run_select_action(
                 };
             }
             2..=8 => toggle_settings_main_item(env, st, choice).await,
-            9 => open_provider_picker_for(env, st, ModelTarget::Approval).await,
-            10 => open_provider_picker_for(env, st, ModelTarget::ImageFallback).await,
-            11 => open_settings_voice_menu(env, st, 0),
+            9 => open_memory_cards_submenu(env, st),
+            10 => open_provider_picker_for(env, st, ModelTarget::Approval).await,
+            11 => open_provider_picker_for(env, st, ModelTarget::ImageFallback).await,
+            12 => open_settings_voice_menu(env, st, 0),
             _ => {
                 let summary = format_settings_summary(env.config, Some(env.feature_toggles));
                 show_text_modal(st, "Current CLI Settings", &summary);
@@ -57,7 +58,7 @@ pub async fn run_select_action(
         },
         SelectAction::SettingsVoice => match choice {
             1 => open_settings_voice_list_menu(env, st),
-            7 => open_settings_menu(env, st, 11),
+            7 => open_settings_menu(env, st, 12),
             _ => {
                 let prev_provider = env.config.voice.provider.clone();
                 let arg = match choice {
@@ -193,6 +194,18 @@ pub async fn run_select_action(
             {
                 env.ui
                     .set_transient_error(Some(format!("Settings failed: {error}")));
+            }
+        }
+        SelectAction::SettingsMemoryCards => {
+            let values = [4usize, 6, 9, 12, 18, 24, 32];
+            if choice == values.len() {
+                // "← Back to CLI Settings"
+                open_settings_menu(env, st, 9);
+                return;
+            }
+            if let Some(&n) = values.get(choice) {
+                apply_memory_cards_choice(env, st, n).await;
+                open_memory_cards_menu(env, st, choice);
             }
         }
         SelectAction::DirScope { path } => {

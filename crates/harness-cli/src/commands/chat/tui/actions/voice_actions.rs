@@ -28,7 +28,7 @@ pub async fn handle_voice_slash_command(
             st.system_notices.push(SystemNotice::new(status));
         }
         Some("setup" | "config" | "settings") => {
-            open_settings_menu(env, st, 10);
+            open_settings_menu(env, st, 12);
         }
         Some("off" | "stop" | "disable") => {
             if st.voice_active {

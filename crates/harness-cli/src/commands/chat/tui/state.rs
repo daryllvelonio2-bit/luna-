@@ -64,6 +64,7 @@ pub enum SelectAction {
     SettingsTheme,
     SettingsVoice,
     SettingsVoiceList,
+    SettingsMemoryCards,
     DirScope {
         path: String,
     },

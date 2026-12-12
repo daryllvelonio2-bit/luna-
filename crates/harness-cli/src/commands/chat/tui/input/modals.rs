@@ -485,7 +485,10 @@ pub async fn handle_modal_key(
                         actions::open_settings_voice_menu(env, st, 1);
                     }
                     state::SelectAction::SettingsVoice => {
-                        actions::open_settings_menu(env, st, 10);
+                        actions::open_settings_menu(env, st, 12);
+                    }
+                    state::SelectAction::SettingsMemoryCards => {
+                        actions::open_settings_menu(env, st, 9);
                     }
                     _ => {
                         st.modal = ActiveModal::SelectModal {

@@ -165,13 +165,16 @@ pub async fn toggle_settings_main_item(env: &mut Env<'_>, st: &mut TuiState, cho
             open_settings_menu(env, st, 8);
         }
         9 => {
+            open_memory_cards_submenu(env, st);
+        }
+        10 => {
             if let Err(err) = reset_approval_model_choice(env, st) {
                 env.ui
                     .set_transient_error(Some(format!("Approval model reset failed: {err}")));
-                open_settings_menu(env, st, 9);
+                open_settings_menu(env, st, 10);
             }
         }
-        10 => {
+        12 => {
             let next = if env.config.voice.enabled {
                 "voice off"
             } else {
@@ -190,12 +193,78 @@ pub async fn toggle_settings_main_item(env: &mut Env<'_>, st: &mut TuiState, cho
                 env.ui
                     .set_transient_error(Some(format!("Voice settings failed: {error}")));
             }
-            open_settings_menu(env, st, 10);
+            open_settings_menu(env, st, 12);
         }
         _ => {
             open_settings_menu(env, st, choice);
         }
     }
+}
+
+pub(crate) fn open_memory_cards_menu(env: &Env<'_>, st: &mut TuiState, selected: usize) {
+    let current = env.config.memory.cards_per_turn;
+    let values = [4usize, 6, 9, 12, 18, 24, 32];
+    let mut items = Vec::with_capacity(values.len() + 1);
+    for v in values {
+        let base = format!("{v} cards/turn");
+        let with_default = if v == 12 {
+            format!("{base} (default)")
+        } else {
+            base
+        };
+        let marked = if v == current {
+            format!("{with_default} ✓")
+        } else {
+            with_default
+        };
+        items.push(marked);
+    }
+    items.push("← Back to CLI Settings".to_string());
+    st.modal = ActiveModal::SelectModal {
+        title: "Memory · Cards per turn".to_string(),
+        items,
+        selected: selected.min(items.len() - 1),
+        action: SelectAction::SettingsMemoryCards,
+    };
+}
+
+pub(crate) fn open_memory_cards_submenu(env: &mut Env<'_>, st: &mut TuiState) {
+    if !env.feature_toggles.enabled(Feature::Memory) {
+        env.ui
+            .set_transient_error(Some("Memory is off — turn it on first".to_string()));
+        open_settings_menu(env, st, 9);
+        return;
+    }
+    let current = env.config.memory.cards_per_turn;
+    let values = [4usize, 6, 9, 12, 18, 24, 32];
+    let selected = values
+        .iter()
+        .position(|v| *v == current)
+        .unwrap_or(3)
+        .min(values.len() - 1);
+    open_memory_cards_menu(env, st, selected);
+}
+
+pub(crate) async fn apply_memory_cards_choice(env: &mut Env<'_>, st: &mut TuiState, n: usize) {
+    let layers =
+        match harness_core::config::process_layers(crate::commands::config::catalog_defaults()) {
+            Ok(l) => l,
+            Err(err) => {
+                env.ui
+                    .set_transient_error(Some(format!("Memory cards per turn: {err}")));
+                return;
+            }
+        };
+    if let Err(err) =
+        harness_core::config::set_in_file(&layers, "memory.cards_per_turn", &n.to_string())
+    {
+        env.ui
+            .set_transient_error(Some(format!("Memory cards per turn save failed: {err}")));
+        return;
+    }
+    env.config.memory.cards_per_turn = n;
+    env.agent.lock().await.set_memory_cards_per_turn(n);
+    notify_setting_change(st, format!("Memory cards per turn set to {n} (saved)"));
 }
 
 pub(crate) async fn open_memory_project_picker(st: &mut TuiState) {

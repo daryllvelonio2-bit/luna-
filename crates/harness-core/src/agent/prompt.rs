@@ -172,7 +172,11 @@ where
         };
         let relevant_memories = self
             .memory
-            .retrieve_cards_scoped(&query, project_filter, 12)
+            .retrieve_cards_scoped(
+                &query,
+                project_filter,
+                self.config.memory_cards_per_turn.max(1),
+            )
             .await?;
         Ok(self.memory.format_as_system_prompt(&relevant_memories))
     }

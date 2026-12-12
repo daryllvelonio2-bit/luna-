@@ -521,6 +521,7 @@ fn assemble_agent(
     let mut agent_config = config.agent.clone();
     agent_config.workspace_root = Some(config.paths.workspace_root.clone());
     agent_config.memory_mode = config.memory.mode;
+    agent_config.memory_cards_per_turn = config.memory.cards_per_turn;
     agent_config.memory_enabled = config.memory_effective_enabled();
     agent_config.notes_enabled = config.notes_effective_enabled();
     agent_config.skills_enabled = config.skills_effective_enabled();
