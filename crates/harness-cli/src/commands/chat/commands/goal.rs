@@ -33,7 +33,7 @@ pub(crate) fn handle_goal_command(
 
     if plan_mode {
         ui.emit_above(&format!(
-            "{} Disable plan mode (Tab or /plan) before starting an autonomous /goal loop.",
+            "{} Disable plan mode (/plan) before starting an autonomous /goal loop.",
             "✖".red().bold()
         ));
         return SlashOutcome::Continue;

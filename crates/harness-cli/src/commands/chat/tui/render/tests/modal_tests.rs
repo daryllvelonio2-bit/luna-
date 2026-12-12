@@ -31,6 +31,8 @@ fn approval_modal_renders_four_choices_input_and_reply() {
         provider: "openai",
         model: "gpt-4o",
         reasoning_effort: None,
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -107,6 +109,8 @@ fn approval_modal_falls_back_to_content_preview_when_diff_is_none() {
         provider: "openai",
         model: "gpt-4o",
         reasoning_effort: None,
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -174,6 +178,8 @@ fn voice_detection_animates_composer_and_verify_badge() {
         provider: "antigravity",
         model: "gemini-3-flash",
         reasoning_effort: None,
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -234,6 +240,8 @@ fn clarify_modal_wraps_long_choices_without_truncation() {
         provider: "openai",
         model: "gpt-4o",
         reasoning_effort: None,
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -287,6 +295,8 @@ fn clarify_modal_scrolls_to_follow_selection_on_short_screen() {
         provider: "openai",
         model: "gpt-4o",
         reasoning_effort: None,
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -315,6 +325,8 @@ fn modals_adapt_responsively_to_small_terminal_sizes() {
         provider: "openai",
         model: "gpt-4o",
         reasoning_effort: None,
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -429,6 +441,8 @@ async fn scrolled_up_viewport_stays_pinned_while_agent_streams_at_bottom() {
         provider: "openai",
         model: "gpt-4o",
         reasoning_effort: None,
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),

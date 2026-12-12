@@ -492,6 +492,27 @@ async fn an_allow_rule_runs_a_mutating_tool_without_a_prompt() {
 }
 
 #[tokio::test]
+async fn an_allow_rule_does_not_silence_a_destructive_call() {
+    // The broad allow rule would normally skip the prompt entirely; a
+    // destructive command must still reach the human (the `auto` level's
+    // prompt for destructive calls depends on this).
+    let (outcome, prompts, runs) = run_turn_with(
+        vec![rule(RuleAction::Allow, "recorder", &[])],
+        ApprovalDecision::Deny,
+        "recorder",
+        serde_json::json!({"command": "rm -rf build"}),
+    )
+    .await;
+
+    assert_eq!(
+        prompts, 1,
+        "a destructive call must prompt despite the allow rule"
+    );
+    assert_eq!(runs, 0, "the answer was a denial");
+    assert!(outcome.tool_calls[0].is_error);
+}
+
+#[tokio::test]
 async fn an_ask_rule_prompts_even_for_a_tool_that_would_not_ask() {
     // `read_file` is not mutating, so the gate would normally stay silent.
     let registry_engine = vec![rule(RuleAction::Ask, "recorder", &[])];

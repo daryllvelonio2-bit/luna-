@@ -150,6 +150,296 @@ impl ApprovalMode {
     }
 }
 
+/// User-facing approval level for one session: `ask` / `auto` / `yolo`, plus
+/// the effective-only `deny` ceiling.
+///
+/// This is the *effective* level after resolving [`SessionApprovalPolicy`]
+/// against config `tools.approval`; it is what the footer shows and what
+/// [`Self::decides_run`] applies. `auto` is the middle stage: ordinary
+/// mutations run without a prompt, destructive ones still prompt (see
+/// [`is_destructive_call`]). `yolo` never prompts, but deny rules, a hard
+/// config `deny`, Plan mode and the sandbox still apply — levels only skip
+/// prompts, they never widen reach.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalLevel {
+    /// Prompt before every mutating call.
+    #[default]
+    Ask,
+    /// Run ordinary mutations silently; prompt only for destructive calls.
+    Auto,
+    /// Never prompt.
+    Yolo,
+    /// Never run a mutating call. Only reachable as an effective level
+    /// (hard config deny or a session deny-all policy).
+    Deny,
+}
+
+impl ApprovalLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApprovalLevel::Ask => "ask",
+            ApprovalLevel::Auto => "auto",
+            ApprovalLevel::Yolo => "yolo",
+            ApprovalLevel::Deny => "deny",
+        }
+    }
+
+    /// Footer/UI label. Lowercase by design: it sits next to the working-mode
+    /// label (`Default`) in the same footer, so it must not collide with it.
+    pub fn label(self) -> &'static str {
+        self.as_str()
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            ApprovalLevel::Ask => "prompt before every mutating call",
+            ApprovalLevel::Auto => "run ordinary mutations; prompt for destructive calls",
+            ApprovalLevel::Yolo => {
+                "never prompt (deny rules, Plan mode and the sandbox still apply)"
+            }
+            ApprovalLevel::Deny => "never run mutating calls",
+        }
+    }
+
+    /// Forward cycle order: ask -> auto -> yolo -> ask. Deny is stable:
+    /// cycling past a hard deny is handled (and refused) by the UI layer,
+    /// never silently escaped here.
+    pub fn cycle(self) -> Self {
+        match self {
+            ApprovalLevel::Ask => ApprovalLevel::Auto,
+            ApprovalLevel::Auto => ApprovalLevel::Yolo,
+            ApprovalLevel::Yolo => ApprovalLevel::Ask,
+            ApprovalLevel::Deny => ApprovalLevel::Deny,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match self {
+            ApprovalLevel::Ask => ApprovalLevel::Yolo,
+            ApprovalLevel::Auto => ApprovalLevel::Ask,
+            ApprovalLevel::Yolo => ApprovalLevel::Auto,
+            ApprovalLevel::Deny => ApprovalLevel::Deny,
+        }
+    }
+
+    /// Parse a level name, accepting the legacy on/off words and the
+    /// `default`/`guarded` aliases for `auto` so old scripts keep working.
+    pub fn parse_lossy(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ask" | "on" | "enable" | "enabled" | "true" => Ok(ApprovalLevel::Ask),
+            "auto" | "default" | "guarded" => Ok(ApprovalLevel::Auto),
+            "yolo" | "off" | "disable" | "disabled" | "false" | "allow" => Ok(ApprovalLevel::Yolo),
+            "deny" => Ok(ApprovalLevel::Deny),
+            other => Err(format!(
+                "unknown approval level: {other} (expected ask|auto|yolo)"
+            )),
+        }
+    }
+
+    /// Whether this level runs `request` without asking the human.
+    /// `Yolo` always runs (rails are enforced elsewhere); `Auto` runs only
+    /// non-destructive calls; `Ask` and `Deny` never run silently.
+    pub fn decides_run(self, request: &ApprovalRequest) -> bool {
+        match self {
+            ApprovalLevel::Yolo => true,
+            ApprovalLevel::Auto => !is_destructive_request(request),
+            ApprovalLevel::Ask | ApprovalLevel::Deny => false,
+        }
+    }
+
+    /// [`Self::decides_run`] for a bare tool call, without an
+    /// [`ApprovalRequest`] (the gate has a `ToolCall`, approvers have a request).
+    pub fn decides_run_for(self, tool: &str, arguments: &serde_json::Value) -> bool {
+        match self {
+            ApprovalLevel::Yolo => true,
+            ApprovalLevel::Auto => !is_destructive_call(tool, arguments),
+            ApprovalLevel::Ask | ApprovalLevel::Deny => false,
+        }
+    }
+}
+
+impl std::fmt::Display for ApprovalLevel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// First-token commands that destroy or overwrite data irreversibly. A broad
+/// allow rule or the `auto` level must never silently run these: they are
+/// exactly the calls a tired click approves without reading.
+const DESTRUCTIVE_FIRST_TOKENS: [&str; 8] = [
+    "rm", "rmdir", "unlink", "shred", "truncate", "dd", "sudo", "mkfs",
+];
+
+/// Tool-name segments that name a deletion. Segment (not substring) matching
+/// keeps e.g. `read_file` ordinary (no segment matches) while still catching
+/// `delete_note` / `memory_delete_record` / `plugin_remove`.
+const DESTRUCTIVE_TOOL_SEGMENTS: [&str; 2] = ["delete", "remove"];
+
+fn is_terminal_like_tool(tool: &str) -> bool {
+    let lower = tool.to_ascii_lowercase();
+    matches!(lower.as_str(), "terminal" | "shell" | "bash" | "execute")
+        || lower
+            .split(['_', '-', '.'])
+            .any(|segment| segment == "terminal" || segment == "shell")
+}
+
+/// The shell command(s) a call carries, if any. Only the dedicated command
+/// fields are read — never file contents or patches — so `write_file` with
+/// the text `rm -rf` inside it stays an ordinary mutation.
+fn command_strings(arguments: &serde_json::Value) -> Vec<String> {
+    match arguments {
+        serde_json::Value::String(text) => vec![text.clone()],
+        serde_json::Value::Object(map) => {
+            let mut out = Vec::new();
+            for key in ["command", "cmd"] {
+                match map.get(key) {
+                    Some(serde_json::Value::String(text)) => out.push(text.clone()),
+                    Some(serde_json::Value::Array(parts)) => {
+                        let joined: Vec<&str> =
+                            parts.iter().filter_map(|part| part.as_str()).collect();
+                        if !joined.is_empty() {
+                            out.push(joined.join(" "));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a mutating call is destructive/dangerous enough that `auto`
+/// must still prompt for it: a delete/remove tool, or a shell command that
+/// removes, overwrites, force-pushes, or otherwise cannot be undone.
+///
+/// Documented limit: this is string matching and is evadable (aliases,
+/// quoting, wrapper scripts). It fails safe toward prompting in `auto`;
+/// `yolo` is the explicit opt-out, bounded by deny rules and the sandbox.
+pub fn is_destructive_call(tool: &str, arguments: &serde_json::Value) -> bool {
+    let lower = tool.to_ascii_lowercase();
+    if lower
+        .split(['_', '-', '.'])
+        .any(|segment| DESTRUCTIVE_TOOL_SEGMENTS.contains(&segment))
+    {
+        return true;
+    }
+    command_strings(arguments)
+        .iter()
+        .any(|command| is_destructive_command(command))
+}
+
+fn is_destructive_request(request: &ApprovalRequest) -> bool {
+    if is_destructive_call(&request.tool, &request.arguments) {
+        return true;
+    }
+    // The preview target of a terminal-like call is the exact command that
+    // will run; approvers must judge that text, not only the argument blob.
+    request.target.as_deref().is_some_and(|target| {
+        is_terminal_like_tool(&request.tool) && is_destructive_command(target)
+    })
+}
+
+/// Whether one shell command string is destructive. Segments split on
+/// `;`, `&&`, `||`, `|` and newlines are judged independently, because
+/// `cargo test && rm -rf build` is destructive in its second half.
+pub fn is_destructive_command(command: &str) -> bool {
+    let normalized = command.replace("&&", ";").replace("||", ";");
+    normalized
+        .split([';', '|', '\n', '\r'])
+        .any(is_destructive_segment)
+}
+
+fn is_destructive_segment(segment: &str) -> bool {
+    let segment = segment.trim();
+    if segment.is_empty() {
+        return false;
+    }
+    // Output redirection overwrites a file (`>`, `>>`, `2>`). `->`, `>=`
+    // and `>&` (fd duplication) are not file overwrites.
+    let bytes = segment.as_bytes();
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte != b'>' {
+            continue;
+        }
+        let prev = index.checked_sub(1).map(|i| bytes[i]);
+        let next = bytes.get(index + 1).copied();
+        if matches!(prev, Some(b'-') | Some(b'=')) || matches!(next, Some(b'=') | Some(b'&')) {
+            continue;
+        }
+        return true;
+    }
+
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    // Skip leading `env` and `NAME=value` assignments to find the command.
+    let mut start = 0;
+    while start < tokens.len() {
+        let token = tokens[start];
+        let is_assignment = token.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if token == "env" || is_assignment {
+            start += 1;
+        } else {
+            break;
+        }
+    }
+    let Some(first) = tokens.get(start).copied() else {
+        return false;
+    };
+    fn basename(token: &str) -> &str {
+        token.rsplit('/').next().unwrap_or(token)
+    }
+    let command = basename(first.trim_matches(|c| c == '(' || c == '{'));
+
+    if DESTRUCTIVE_FIRST_TOKENS.contains(&command) || command == "tee" || command == "chown" {
+        return true;
+    }
+    match command {
+        "find" => tokens.iter().any(|token| *token == "-delete"),
+        "chmod" => tokens.iter().any(|token| {
+            *token == "-R"
+                || *token == "--recursive"
+                || (token.starts_with('-') && token.contains('R') && !token.starts_with("--"))
+        }),
+        "git" => is_destructive_git(&tokens[start + 1..]),
+        _ => false,
+    }
+}
+
+fn is_destructive_git(args: &[&str]) -> bool {
+    // Skip git's own flags (`git -C <path> push ...`) to find the subcommand.
+    let mut index = 0;
+    while index < args.len() {
+        match args[index] {
+            "-C" | "-c" => index += 2,
+            token if token.starts_with('-') => index += 1,
+            _ => break,
+        }
+    }
+    let Some(subcommand) = args.get(index).copied() else {
+        return false;
+    };
+    let rest = &args[index + 1..];
+    let has_flag = |wanted: &str| rest.iter().any(|token| *token == wanted);
+    match subcommand {
+        "clean" => {
+            has_flag("--force")
+                || rest.iter().any(|token| {
+                    token.starts_with('-') && !token.starts_with("--") && token.contains('f')
+                })
+        }
+        "reset" => has_flag("--hard"),
+        "checkout" => has_flag("--"),
+        "restore" => true,
+        "push" => has_flag("--force") || has_flag("--force-with-lease") || has_flag("-f"),
+        _ => false,
+    }
+}
+
 /// Per-session approval policy: the `/approvals` axis.
 ///
 /// This is deliberately separate from the working mode
@@ -166,42 +456,83 @@ pub enum SessionApprovalPolicy {
     Inherited,
     /// Ask the human for every mutating call, whatever config says short of deny.
     Ask,
+    /// Run ordinary mutations silently; prompt only for destructive calls.
+    Auto,
     /// Run mutating calls without asking for this session (`/approvals off`).
-    AllowAllSession,
+    /// The legacy serialized name `allow_all_session` is kept as an alias so
+    /// stored policies from before the `yolo` rename still deserialize.
+    #[serde(alias = "allow_all_session")]
+    Yolo,
     /// Refuse every mutating call for this session without asking.
     DenyAllSession,
 }
 
 impl SessionApprovalPolicy {
-    /// Whether the gate is on at all (a human is asked / denials are possible).
-    /// `Allow` in config, or an `AllowAllSession` override, turns it off.
-    pub fn approvals_enabled(self, config: ApprovalMode) -> bool {
+    /// The level this policy resolves to against `config`. A hard
+    /// `tools.approval = deny` is a ceiling no session policy escapes.
+    pub fn effective_level(self, config: ApprovalMode) -> ApprovalLevel {
+        if config == ApprovalMode::Deny {
+            return ApprovalLevel::Deny;
+        }
         match self {
-            SessionApprovalPolicy::AllowAllSession => false,
-            SessionApprovalPolicy::Ask | SessionApprovalPolicy::DenyAllSession => true,
-            SessionApprovalPolicy::Inherited => config != ApprovalMode::Allow,
+            SessionApprovalPolicy::Inherited => match config {
+                ApprovalMode::Ask => ApprovalLevel::Ask,
+                ApprovalMode::Allow => ApprovalLevel::Yolo,
+                ApprovalMode::Deny => ApprovalLevel::Deny,
+            },
+            SessionApprovalPolicy::Ask => ApprovalLevel::Ask,
+            SessionApprovalPolicy::Auto => ApprovalLevel::Auto,
+            SessionApprovalPolicy::Yolo => ApprovalLevel::Yolo,
+            SessionApprovalPolicy::DenyAllSession => ApprovalLevel::Deny,
         }
     }
 
-    /// Whether mutating calls run without asking.
+    /// The explicit session policy for an effective level.
+    pub fn from_level(level: ApprovalLevel) -> Self {
+        match level {
+            ApprovalLevel::Ask => SessionApprovalPolicy::Ask,
+            ApprovalLevel::Auto => SessionApprovalPolicy::Auto,
+            ApprovalLevel::Yolo => SessionApprovalPolicy::Yolo,
+            ApprovalLevel::Deny => SessionApprovalPolicy::DenyAllSession,
+        }
+    }
+
+    /// The next policy in the ask -> auto -> yolo cycle, against `config`.
+    /// A hard config deny leaves the policy untouched (the UI surfaces the
+    /// error); cycling never lets a session escape that ceiling.
+    pub fn cycled(self, config: ApprovalMode) -> Self {
+        match self.effective_level(config).cycle() {
+            ApprovalLevel::Deny => self,
+            level => Self::from_level(level),
+        }
+    }
+
+    /// The previous policy in the cycle, against `config`.
+    pub fn prev_cycled(self, config: ApprovalMode) -> Self {
+        match self.effective_level(config).prev() {
+            ApprovalLevel::Deny => self,
+            level => Self::from_level(level),
+        }
+    }
+
+    /// Whether the gate is on at all (a human is asked / denials are possible).
+    /// Everything except `yolo` keeps it on — including `auto`, which still
+    /// prompts for destructive calls.
+    pub fn approvals_enabled(self, config: ApprovalMode) -> bool {
+        self.effective_level(config) != ApprovalLevel::Yolo
+    }
+
+    /// Whether mutating calls run without asking. True only at `yolo`:
+    /// the legacy `allow_all_session` bool mirror must stay false in
+    /// `auto`, or destructive calls would slip past the old approvers.
     pub fn is_allow_all(self, config: ApprovalMode) -> bool {
-        if config == ApprovalMode::Deny {
-            return false;
-        }
-        match self {
-            SessionApprovalPolicy::AllowAllSession => true,
-            SessionApprovalPolicy::Ask | SessionApprovalPolicy::DenyAllSession => false,
-            SessionApprovalPolicy::Inherited => config == ApprovalMode::Allow,
-        }
+        self.effective_level(config) == ApprovalLevel::Yolo
     }
 
     /// Whether every mutating call is refused without asking. A hard
     /// `tools.approval = deny` cannot be overridden off by a session policy.
     pub fn deny_all(self, config: ApprovalMode) -> bool {
-        if config == ApprovalMode::Deny {
-            return true;
-        }
-        matches!(self, SessionApprovalPolicy::DenyAllSession)
+        self.effective_level(config) == ApprovalLevel::Deny
     }
 
     /// The policy that turns approvals on (true) or off (false) for a session.
@@ -209,7 +540,7 @@ impl SessionApprovalPolicy {
         if enabled {
             SessionApprovalPolicy::Ask
         } else {
-            SessionApprovalPolicy::AllowAllSession
+            SessionApprovalPolicy::Yolo
         }
     }
 
@@ -222,7 +553,8 @@ impl SessionApprovalPolicy {
         match self {
             SessionApprovalPolicy::Inherited => "inherited",
             SessionApprovalPolicy::Ask => "ask",
-            SessionApprovalPolicy::AllowAllSession => "allow_all_session",
+            SessionApprovalPolicy::Auto => "auto",
+            SessionApprovalPolicy::Yolo => "yolo",
             SessionApprovalPolicy::DenyAllSession => "deny_all_session",
         }
     }
@@ -239,6 +571,25 @@ pub fn approval_policy_of(cell: &ApprovalPolicyCell) -> SessionApprovalPolicy {
     *cell.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Set the session approval level in the cell and mirror it into the legacy
+/// `allow_all_session` bool the existing approvers read (true only at
+/// `yolo`). Returns the new policy. A hard config deny keeps the gate
+/// effectively on regardless.
+pub fn set_approval_level(
+    cell: &ApprovalPolicyCell,
+    allow_all: &std::sync::atomic::AtomicBool,
+    config: ApprovalMode,
+    level: ApprovalLevel,
+) -> SessionApprovalPolicy {
+    let policy = SessionApprovalPolicy::from_level(level);
+    *cell.lock().unwrap_or_else(|e| e.into_inner()) = policy;
+    allow_all.store(
+        policy.is_allow_all(config),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    policy
+}
+
 /// Set `/approvals` on/off in the cell and mirror it into the legacy
 /// `allow_all_session` bool the existing approvers read. Returns the new
 /// policy. A hard config deny keeps the gate effectively on regardless.
@@ -248,13 +599,12 @@ pub fn set_approvals_enabled(
     config: ApprovalMode,
     enabled: bool,
 ) -> SessionApprovalPolicy {
-    let policy = SessionApprovalPolicy::from_enabled(enabled);
-    *cell.lock().unwrap_or_else(|e| e.into_inner()) = policy;
-    allow_all.store(
-        policy.is_allow_all(config),
-        std::sync::atomic::Ordering::SeqCst,
-    );
-    policy
+    let level = if enabled {
+        ApprovalLevel::Ask
+    } else {
+        ApprovalLevel::Yolo
+    };
+    set_approval_level(cell, allow_all, config, level)
 }
 
 /// How one approval request resolved, for observers (the Work loop) that
@@ -382,19 +732,195 @@ mod tests {
         assert!(P::Inherited.approvals_enabled(ApprovalMode::Deny));
         assert!(P::Inherited.is_allow_all(ApprovalMode::Allow));
         assert!(P::Inherited.deny_all(ApprovalMode::Deny));
-        // Session off bypasses Ask but never a hard deny.
-        assert!(!P::AllowAllSession.approvals_enabled(ApprovalMode::Ask));
-        assert!(P::AllowAllSession.is_allow_all(ApprovalMode::Ask));
-        assert!(P::AllowAllSession.deny_all(ApprovalMode::Deny));
-        assert!(!P::AllowAllSession.is_allow_all(ApprovalMode::Deny));
+        assert_eq!(
+            P::Inherited.effective_level(ApprovalMode::Ask),
+            ApprovalLevel::Ask
+        );
+        assert_eq!(
+            P::Inherited.effective_level(ApprovalMode::Allow),
+            ApprovalLevel::Yolo
+        );
+        assert_eq!(
+            P::Inherited.effective_level(ApprovalMode::Deny),
+            ApprovalLevel::Deny
+        );
+        // Session off (yolo) bypasses Ask but never a hard deny.
+        assert!(!P::Yolo.approvals_enabled(ApprovalMode::Ask));
+        assert!(P::Yolo.is_allow_all(ApprovalMode::Ask));
+        assert!(P::Yolo.deny_all(ApprovalMode::Deny));
+        assert!(!P::Yolo.is_allow_all(ApprovalMode::Deny));
         // Session on re-enables asking even over config allow.
         assert!(P::Ask.approvals_enabled(ApprovalMode::Allow));
         assert!(!P::Ask.is_allow_all(ApprovalMode::Allow));
+        assert_eq!(
+            P::Ask.effective_level(ApprovalMode::Allow),
+            ApprovalLevel::Ask
+        );
+        // Auto prompts for destructive calls, so the gate stays on and the
+        // legacy allow-all mirror stays false.
+        assert_eq!(
+            P::Auto.effective_level(ApprovalMode::Ask),
+            ApprovalLevel::Auto
+        );
+        assert!(P::Auto.approvals_enabled(ApprovalMode::Ask));
+        assert!(!P::Auto.is_allow_all(ApprovalMode::Ask));
+        assert!(!P::Auto.is_allow_all(ApprovalMode::Allow));
+        assert!(P::DenyAllSession.deny_all(ApprovalMode::Ask));
+        // Deny dominates every session policy.
+        for policy in [P::Inherited, P::Ask, P::Auto, P::Yolo, P::DenyAllSession] {
+            assert_eq!(
+                policy.effective_level(ApprovalMode::Deny),
+                ApprovalLevel::Deny,
+                "{policy:?} under config deny"
+            );
+            assert!(policy.deny_all(ApprovalMode::Deny));
+            assert!(!policy.is_allow_all(ApprovalMode::Deny));
+        }
         // Toggle flips the effective state.
-        assert_eq!(P::Inherited.toggled(ApprovalMode::Ask), P::AllowAllSession);
-        assert_eq!(P::AllowAllSession.toggled(ApprovalMode::Ask), P::Ask);
+        assert_eq!(P::Inherited.toggled(ApprovalMode::Ask), P::Yolo);
+        assert_eq!(P::Yolo.toggled(ApprovalMode::Ask), P::Ask);
         assert_eq!(P::from_enabled(true), P::Ask);
-        assert_eq!(P::from_enabled(false), P::AllowAllSession);
+        assert_eq!(P::from_enabled(false), P::Yolo);
+        // Cycle walks the effective level; a hard deny never lets it escape.
+        assert_eq!(P::Inherited.cycled(ApprovalMode::Ask), P::Auto);
+        assert_eq!(P::Auto.cycled(ApprovalMode::Ask), P::Yolo);
+        assert_eq!(P::Yolo.cycled(ApprovalMode::Ask), P::Ask);
+        assert_eq!(P::Yolo.cycled(ApprovalMode::Deny), P::Yolo);
+        assert_eq!(P::Auto.prev_cycled(ApprovalMode::Ask), P::Ask);
+        // The legacy serialized name still parses as yolo.
+        let legacy: P = serde_yaml::from_str("allow_all_session").unwrap();
+        assert_eq!(legacy, P::Yolo);
+    }
+
+    #[test]
+    fn approval_level_cycles_and_parses_its_aliases() {
+        assert_eq!(ApprovalLevel::Ask.cycle(), ApprovalLevel::Auto);
+        assert_eq!(ApprovalLevel::Auto.cycle(), ApprovalLevel::Yolo);
+        assert_eq!(ApprovalLevel::Yolo.cycle(), ApprovalLevel::Ask);
+        assert_eq!(ApprovalLevel::Deny.cycle(), ApprovalLevel::Deny);
+        assert_eq!(ApprovalLevel::Ask.prev(), ApprovalLevel::Yolo);
+        assert_eq!(ApprovalLevel::Auto.prev(), ApprovalLevel::Ask);
+        assert_eq!(ApprovalLevel::Yolo.prev(), ApprovalLevel::Auto);
+        for (text, expected) in [
+            ("ask", ApprovalLevel::Ask),
+            ("on", ApprovalLevel::Ask),
+            ("auto", ApprovalLevel::Auto),
+            ("default", ApprovalLevel::Auto),
+            ("guarded", ApprovalLevel::Auto),
+            ("yolo", ApprovalLevel::Yolo),
+            ("off", ApprovalLevel::Yolo),
+            ("allow", ApprovalLevel::Yolo),
+            ("deny", ApprovalLevel::Deny),
+            (" Auto ", ApprovalLevel::Auto),
+        ] {
+            assert_eq!(
+                ApprovalLevel::parse_lossy(text).unwrap(),
+                expected,
+                "{text}"
+            );
+        }
+        assert!(ApprovalLevel::parse_lossy("loud").is_err());
+    }
+
+    #[test]
+    fn destructive_classifier_matches_the_documented_table() {
+        let destructive = [
+            ("terminal", serde_json::json!({"command": "rm -rf build"})),
+            ("terminal", serde_json::json!({"command": "git clean -fdx"})),
+            (
+                "terminal",
+                serde_json::json!({"command": "git push --force origin main"}),
+            ),
+            ("terminal", serde_json::json!({"command": "git push -f"})),
+            (
+                "terminal",
+                serde_json::json!({"command": "git reset --hard HEAD~1"}),
+            ),
+            (
+                "terminal",
+                serde_json::json!({"command": "git checkout -- src/lib.rs"}),
+            ),
+            ("terminal", serde_json::json!({"command": "git restore ."})),
+            (
+                "terminal",
+                serde_json::json!({"command": "sudo systemctl restart x"}),
+            ),
+            ("terminal", serde_json::json!({"command": "find . -delete"})),
+            (
+                "terminal",
+                serde_json::json!({"command": "echo hi > out.txt"}),
+            ),
+            (
+                "terminal",
+                serde_json::json!({"command": "cargo test && rm -rf build"}),
+            ),
+            ("terminal", serde_json::json!({"command": "/bin/rm x"})),
+            ("terminal", serde_json::json!({"command": "chmod -R 777 ."})),
+            ("terminal", serde_json::json!({"command": "tee out.txt"})),
+            ("delete_note", serde_json::json!({"id": "n1"})),
+            ("memory_delete_record", serde_json::json!({})),
+            ("plugin_remove", serde_json::json!({})),
+        ];
+        for (tool, arguments) in destructive {
+            assert!(
+                is_destructive_call(tool, &arguments),
+                "{tool} {arguments} must be destructive"
+            );
+        }
+        let ordinary = [
+            ("terminal", serde_json::json!({"command": "cargo test"})),
+            ("terminal", serde_json::json!({"command": "ls -la"})),
+            ("terminal", serde_json::json!({"command": "git status"})),
+            (
+                "terminal",
+                serde_json::json!({"command": "git push origin main"}),
+            ),
+            ("terminal", serde_json::json!({"command": "ls 2>&1 | head"})),
+            (
+                "write_file",
+                serde_json::json!({"path": "a.md", "content": "rm -rf > not a shell command"}),
+            ),
+            (
+                "patch",
+                serde_json::json!({"path": "a.md", "oldString": "x", "newString": "y"}),
+            ),
+            (
+                "save_note",
+                serde_json::json!({"title": "t", "content": "delete this later"}),
+            ),
+        ];
+        for (tool, arguments) in ordinary {
+            assert!(
+                !is_destructive_call(tool, &arguments),
+                "{tool} {arguments} must be ordinary"
+            );
+        }
+    }
+
+    #[test]
+    fn approval_level_decides_run_by_classification() {
+        let ordinary = ApprovalRequest {
+            tool: "terminal".to_string(),
+            arguments: serde_json::json!({"command": "cargo test"}),
+            ..Default::default()
+        };
+        let destructive = ApprovalRequest {
+            tool: "terminal".to_string(),
+            arguments: serde_json::json!({"command": "rm -rf build"}),
+            ..Default::default()
+        };
+        let destructive_by_target = ApprovalRequest {
+            tool: "terminal".to_string(),
+            target: Some("git clean -f".to_string()),
+            arguments: serde_json::json!({}),
+            ..Default::default()
+        };
+        assert!(!ApprovalLevel::Ask.decides_run(&ordinary));
+        assert!(ApprovalLevel::Auto.decides_run(&ordinary));
+        assert!(!ApprovalLevel::Auto.decides_run(&destructive));
+        assert!(!ApprovalLevel::Auto.decides_run(&destructive_by_target));
+        assert!(ApprovalLevel::Yolo.decides_run(&destructive));
+        assert!(!ApprovalLevel::Deny.decides_run(&ordinary));
     }
 
     #[test]

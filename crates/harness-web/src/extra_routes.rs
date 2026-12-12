@@ -598,6 +598,7 @@ async fn get_session_state(
         // its own state, never derive one from the other.
         let mode = rt.working_mode().as_str();
         let approvals_enabled = rt.approvals_enabled();
+        let approval_level = rt.approval_level().as_str();
         let todo_snap = read_todo_snapshot(&rt.todo_scope.path());
         let (reasoning_effort, memory_project_filter, context_tokens, context_window) = {
             if let Ok(ag) = rt.agent.try_lock() {
@@ -626,6 +627,7 @@ async fn get_session_state(
             "mode": mode,
             "working_mode": mode,
             "approvals_enabled": approvals_enabled,
+            "approval_level": approval_level,
             "reasoning_effort": reasoning_effort,
             "context_tokens": context_tokens,
             "context_window": context_window,
@@ -644,6 +646,10 @@ async fn get_session_state(
     let todo_snap = read_todo_snapshot(&todos_path);
     let mode = "default";
     let approvals_enabled = cfg.tools.approval != harness_core::ApprovalMode::Allow;
+    let approval_level = harness_core::SessionApprovalPolicy::Inherited
+        .effective_level(cfg.tools.approval)
+        .as_str()
+        .to_string();
     let (prov, modl) = match state
         .store
         .get(&session_id)
@@ -660,6 +666,7 @@ async fn get_session_state(
         "mode": mode,
         "working_mode": mode,
         "approvals_enabled": approvals_enabled,
+        "approval_level": approval_level,
         "reasoning_effort": null,
         "context_tokens": 0,
         "context_window": window,
@@ -724,16 +731,19 @@ async fn set_session_mode(
         "mode": mode,
         "working_mode": mode,
         "approvals_enabled": rt.approvals_enabled(),
+        "approval_level": rt.approval_level().as_str(),
     })))
 }
 
 #[derive(Deserialize)]
 struct ApprovalsReq {
-    /// Preferred shape: `{"enabled": true}` turns the gate on.
+    /// Preferred shape: `{"level": "auto"}` sets the approval level.
+    level: Option<String>,
+    /// Legacy shape: `{"enabled": true}` turns the gate on (ask).
     enabled: Option<bool>,
     /// Accepted alias: `{"approvals_enabled": false}`.
     approvals_enabled: Option<bool>,
-    /// Accepted alias: `{"action": "on"|"off"|"toggle"|"status"}`.
+    /// Accepted alias: `{"action": "on"|"off"|"toggle"|"status"|"ask"|"auto"|"yolo"}`.
     action: Option<String>,
 }
 
@@ -750,26 +760,41 @@ async fn set_session_approvals(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let rt = handle.runtime.lock().await;
-    let enabled = match (payload.enabled, payload.approvals_enabled) {
-        (Some(v), _) => Some(v),
-        (None, Some(v)) => Some(v),
-        (None, None) => match payload.action.as_deref().map(str::trim) {
-            Some("on" | "enable" | "enabled" | "ask") => Some(true),
-            Some("off" | "disable" | "disabled" | "allow") => Some(false),
-            Some("toggle") => Some(!rt.approvals_enabled()),
-            Some("status") | None => None,
-            Some(other) => {
-                return Err((StatusCode::BAD_REQUEST, format!("unknown action: {other}")));
-            }
-        },
-    };
-    if let Some(enabled) = enabled {
-        rt.set_approvals_enabled(enabled);
+    if let Some(level_raw) = payload.level.as_deref() {
+        let level = harness_core::ApprovalLevel::parse_lossy(level_raw)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        rt.set_approval_level(level);
+    } else {
+        let enabled = match (payload.enabled, payload.approvals_enabled) {
+            (Some(v), _) => Some(v),
+            (None, Some(v)) => Some(v),
+            (None, None) => match payload.action.as_deref().map(str::trim) {
+                Some("on" | "enable" | "enabled" | "ask") => Some(true),
+                Some("off" | "disable" | "disabled" | "allow" | "yolo") => Some(false),
+                Some("auto" | "default" | "guarded") => {
+                    rt.set_approval_level(harness_core::ApprovalLevel::Auto);
+                    None
+                }
+                Some("deny") => {
+                    rt.set_approval_level(harness_core::ApprovalLevel::Deny);
+                    None
+                }
+                Some("toggle") => Some(!rt.approvals_enabled()),
+                Some("status") | None => None,
+                Some(other) => {
+                    return Err((StatusCode::BAD_REQUEST, format!("unknown action: {other}")));
+                }
+            },
+        };
+        if let Some(enabled) = enabled {
+            rt.set_approvals_enabled(enabled);
+        }
     }
     Ok(Json(serde_json::json!({
         "working_mode": rt.working_mode().as_str(),
         "mode": rt.working_mode().as_str(),
         "approvals_enabled": rt.approvals_enabled(),
+        "approval_level": rt.approval_level().as_str(),
         "policy": harness_core::approval_policy_of(&rt.approval_policy).as_str(),
     })))
 }

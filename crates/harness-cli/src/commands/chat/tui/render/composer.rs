@@ -541,6 +541,20 @@ pub(crate) fn render_composer_card(
             )
         };
 
+        // Approval level token, color-coded so the level reads at a glance:
+        // ask stays muted, auto takes the theme's auto accent, yolo is red
+        // and bold. Theme helpers only — never raw ANSI in a view.
+        let (level_color, level_bold) = match info.approval_level {
+            harness_core::ApprovalLevel::Ask => (text_muted(), false),
+            harness_core::ApprovalLevel::Auto => (accent_auto(), false),
+            harness_core::ApprovalLevel::Yolo => (red_err(), true),
+            harness_core::ApprovalLevel::Deny => (accent_coral(), true),
+        };
+        let mut level_style = Style::default().fg(level_color).bg(bg_surface());
+        if level_bold {
+            level_style = level_style.add_modifier(Modifier::BOLD);
+        }
+
         let mut footer_spans = vec![
             Span::styled("▎", Style::default().fg(accent).bg(bg_surface())),
             Span::styled("  ", Style::default().bg(bg_surface())),
@@ -558,6 +572,8 @@ pub(crate) fn render_composer_card(
                 thinking_label,
                 Style::default().fg(thinking_color).bg(bg_surface()),
             ),
+            Span::styled(" · ", Style::default().fg(text_muted()).bg(bg_surface())),
+            Span::styled(info.approval_level.label(), level_style),
         ];
         if st.voice_active {
             footer_spans.push(Span::styled(

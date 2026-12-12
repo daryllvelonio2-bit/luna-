@@ -117,6 +117,46 @@ impl<'a> Env<'a> {
             self.config.tools.approval,
             enabled,
         );
+        self.ui
+            .set_yolo(self.approval_level() == harness_core::ApprovalLevel::Yolo);
+    }
+
+    /// The effective approval level (`ask`/`auto`/`yolo`/`deny`) for this session.
+    pub(in crate::commands::chat) fn approval_level(&self) -> harness_core::ApprovalLevel {
+        harness_core::approval_policy_of(&self.approval_policy)
+            .effective_level(self.config.tools.approval)
+    }
+
+    /// Set the approval level for this session only (never persisted, so
+    /// `yolo` cannot silently survive a restart) and sync the yolo badge.
+    pub(in crate::commands::chat) fn set_approval_level(&self, level: harness_core::ApprovalLevel) {
+        harness_core::set_approval_level(
+            &self.approval_policy,
+            &self.allow_all_session,
+            self.config.tools.approval,
+            level,
+        );
+        self.ui
+            .set_yolo(self.approval_level() == harness_core::ApprovalLevel::Yolo);
+    }
+
+    /// Cycle ask -> auto -> yolo -> ask; returns the new effective level.
+    pub(in crate::commands::chat) fn cycle_approval_level(&self) -> harness_core::ApprovalLevel {
+        let policy = harness_core::approval_policy_of(&self.approval_policy);
+        let next = policy.cycled(self.config.tools.approval);
+        if next != policy {
+            *self
+                .approval_policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = next;
+            self.allow_all_session.store(
+                next.is_allow_all(self.config.tools.approval),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        }
+        let level = self.approval_level();
+        self.ui.set_yolo(level == harness_core::ApprovalLevel::Yolo);
+        level
     }
 
     pub(in crate::commands::chat) fn new(rt: &'a mut ChatRuntime) -> Self {

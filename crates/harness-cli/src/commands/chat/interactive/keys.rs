@@ -69,18 +69,16 @@ async fn dispatch_key(
             Ok(Flow::Continue)
         }
         AppKey::Tab => {
-            // Tab: toggle plan mode
-            toggle_plan_mode(env);
+            // Tab: cycle the approval level (ask -> auto -> yolo). Plan mode
+            // remains available via /plan.
+            cycle_approval_level(env);
             Ok(Flow::Continue)
         }
-        AppKey::BackTab
-            if !env
-                .allow_all_session
-                .load(std::sync::atomic::Ordering::SeqCst) =>
-        {
-            // Shift+Tab: yolo — mutating tools run without asking for the rest of
-            // the chat. Pressing it again while yolo is on does nothing: the same
-            // key must not silently flip a safety gate back off.
+        AppKey::BackTab if env.approval_level() != harness_core::ApprovalLevel::Yolo => {
+            // Shift+Tab: jump straight to yolo — mutating tools run without
+            // asking for the rest of the chat. Pressing it again while yolo
+            // is on does nothing: the same key must not silently flip a
+            // safety gate back off.
             enable_yolo(env);
             Ok(Flow::Continue)
         }
@@ -202,29 +200,45 @@ fn paste_clipboard(env: &mut Env<'_>, st: &mut ReplState) {
     }
 }
 
-fn toggle_plan_mode(env: &mut Env<'_>) {
-    let current = env.plan_mode.load(std::sync::atomic::Ordering::SeqCst);
-    let next = !current;
-    env.plan_mode
-        .store(next, std::sync::atomic::Ordering::SeqCst);
-    env.ui.set_plan_mode(next);
+fn cycle_approval_level(env: &mut Env<'_>) {
+    if env.config.tools.approval == harness_core::ApprovalMode::Deny {
+        env.ui.emit_above(&format!(
+            "{} Approval level cannot be changed: tools.approval=deny is a hard deny in config",
+            "✖".red().bold()
+        ));
+        return;
+    }
+    let level = env.cycle_approval_level();
+    let colored = match level {
+        harness_core::ApprovalLevel::Ask => level.to_string().dimmed().to_string(),
+        harness_core::ApprovalLevel::Auto => level.to_string().cyan().bold().to_string(),
+        harness_core::ApprovalLevel::Yolo => level.to_string().red().bold().to_string(),
+        harness_core::ApprovalLevel::Deny => level.to_string().red().bold().to_string(),
+    };
     env.ui.emit_above(&format!(
-        "{} Plan mode {}",
+        "{} Approval level: {} — {} (Tab cycles ask -> auto -> yolo; session only)",
         "•".cyan(),
-        if next {
-            "ON (read-only planning, mutating tools gated)"
-                .cyan()
-                .bold()
-        } else {
-            "OFF".dimmed()
-        }
+        colored,
+        level.description()
     ));
 }
 
 fn enable_yolo(env: &mut Env<'_>) {
-    // Approvals-only: /yolo never changes the working mode.
-    env.set_approvals_enabled(false);
-    env.ui.set_yolo(true);
+    // Approvals-only: yolo never changes the working mode.
+    if env.config.tools.approval == harness_core::ApprovalMode::Deny {
+        env.ui.emit_above(&format!(
+            "{} Approval level cannot be yolo: tools.approval=deny is a hard deny in config",
+            "✖".red().bold()
+        ));
+        return;
+    }
+    env.set_approval_level(harness_core::ApprovalLevel::Yolo);
+    env.ui.emit_above(&format!(
+        "{} Approval level: {} — {}",
+        "•".cyan(),
+        "yolo".red().bold(),
+        harness_core::ApprovalLevel::Yolo.description()
+    ));
 }
 
 async fn handle_slash(

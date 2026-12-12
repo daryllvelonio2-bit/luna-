@@ -11,8 +11,8 @@ use colored::Colorize;
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use harness_core::{
-    AllowAll, ApprovalDecision, ApprovalMode, ApprovalRequest, ApprovalSettings, Approver, Config,
-    DenyAll, HarnessError, NonInteractive,
+    AllowAll, ApprovalDecision, ApprovalLevel, ApprovalMode, ApprovalRequest, ApprovalSettings,
+    Approver, Config, DenyAll, HarnessError, NonInteractive,
 };
 
 /// The three answers the approval popup offers, in focus order.
@@ -242,6 +242,22 @@ impl ChatApprover {
         }
     }
 
+    /// The effective level: the session policy against config when a policy
+    /// cell is wired, else the legacy allow-all bool (true = yolo).
+    fn effective_level(&self, policy: harness_core::SessionApprovalPolicy) -> ApprovalLevel {
+        if self.policy.is_some() {
+            return policy.effective_level(self.config_mode);
+        }
+        if self.allow_all.load(Ordering::SeqCst) {
+            return ApprovalLevel::Yolo;
+        }
+        match self.config_mode {
+            ApprovalMode::Allow => ApprovalLevel::Yolo,
+            ApprovalMode::Deny => ApprovalLevel::Deny,
+            ApprovalMode::Ask => ApprovalLevel::Ask,
+        }
+    }
+
     pub fn activity_handle(&self) -> Arc<Notify> {
         self.activity.clone()
     }
@@ -259,7 +275,7 @@ impl Approver for ChatApprover {
         if self.plan_mode.load(Ordering::SeqCst) {
             return Err(HarnessError::ApprovalRejected(
                 "plan mode (WorkingMode::Plan) active: mutating tool calls are disabled \
-                 (Tab or /plan switches the working mode; /approvals does not affect this)"
+                 (Shift+Tab or /plan switches the working mode; /approvals does not affect this)"
                     .to_string(),
             ));
         }
@@ -268,12 +284,9 @@ impl Approver for ChatApprover {
             self.stats.record(harness_core::ApprovalOutcome::Deny);
             return Ok(ApprovalDecision::Deny);
         }
-        let bypass = if self.policy.is_some() {
-            policy.is_allow_all(self.config_mode)
-        } else {
-            self.allow_all.load(Ordering::SeqCst)
-        };
-        if bypass {
+        // Level decides without asking: yolo always, auto only for ordinary
+        // calls. Ask (and auto+destructive) fall through to the prompt.
+        if self.effective_level(policy).decides_run(request) {
             self.stats.record(harness_core::ApprovalOutcome::Run);
             return Ok(ApprovalDecision::Run);
         }
@@ -527,9 +540,8 @@ mod tests {
     async fn hard_config_deny_beats_session_allow_all() {
         let (tx, _rx) = mpsc::unbounded_channel();
         let allow_all = Arc::new(AtomicBool::new(true));
-        let cell = harness_core::new_approval_policy_cell(
-            harness_core::SessionApprovalPolicy::AllowAllSession,
-        );
+        let cell =
+            harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Yolo);
         let approver = ChatApprover::new(tx, allow_all, Arc::new(AtomicBool::new(false)))
             .with_config_mode(ApprovalMode::Deny)
             .with_policy(cell);
@@ -553,6 +565,71 @@ mod tests {
         let decision = approver.approve(&ApprovalRequest::default()).await.unwrap();
         assert_eq!(decision, ApprovalDecision::Run);
         assert_eq!(stats.consecutive_denials(), 0);
+    }
+
+    #[tokio::test]
+    async fn auto_level_runs_ordinary_calls_without_the_popup() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let allow_all = Arc::new(AtomicBool::new(false));
+        let cell =
+            harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Auto);
+        let approver = ChatApprover::new(tx, allow_all.clone(), Arc::new(AtomicBool::new(false)))
+            .with_config_mode(ApprovalMode::Ask)
+            .with_policy(cell.clone());
+        let stats = approver.stats_handle();
+
+        // The legacy bool mirror must stay false in auto.
+        harness_core::set_approval_level(&cell, &allow_all, ApprovalMode::Ask, ApprovalLevel::Auto);
+        assert!(!allow_all.load(Ordering::SeqCst));
+
+        let ordinary = ApprovalRequest {
+            tool: "write_file".to_string(),
+            arguments: serde_json::json!({"path": "a.md", "content": "hi"}),
+            ..Default::default()
+        };
+        let decision = approver.approve(&ordinary).await.unwrap();
+        assert_eq!(decision, ApprovalDecision::Run);
+        assert!(rx.try_recv().is_err(), "auto must not queue a popup");
+        assert_eq!(stats.consecutive_denials(), 0);
+    }
+
+    #[tokio::test]
+    async fn auto_level_prompts_for_destructive_calls() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let allow_all = Arc::new(AtomicBool::new(false));
+        let cell =
+            harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Auto);
+        let approver = ChatApprover::new(tx, allow_all, Arc::new(AtomicBool::new(false)))
+            .with_config_mode(ApprovalMode::Ask)
+            .with_policy(cell);
+        let destructive = ApprovalRequest {
+            tool: "terminal".to_string(),
+            arguments: serde_json::json!({"command": "rm -rf build"}),
+            ..Default::default()
+        };
+        let task = tokio::spawn(async move { approver.approve(&destructive).await });
+        let (_sid, _req, resp_tx) = rx.recv().await.expect("destructive call must prompt");
+        let _ = resp_tx.send(ApprovalDecision::Deny);
+        assert_eq!(task.await.unwrap().unwrap(), ApprovalDecision::Deny);
+    }
+
+    #[tokio::test]
+    async fn yolo_level_still_respects_plan_mode() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let cell =
+            harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Yolo);
+        let approver = ChatApprover::new(
+            tx,
+            Arc::new(AtomicBool::new(true)),
+            Arc::new(AtomicBool::new(true)),
+        )
+        .with_config_mode(ApprovalMode::Ask)
+        .with_policy(cell);
+        let err = approver
+            .approve(&ApprovalRequest::default())
+            .await
+            .expect_err("plan mode must reject even at yolo");
+        assert!(matches!(err, HarnessError::ApprovalRejected(_)));
     }
 
     #[test]

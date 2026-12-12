@@ -51,6 +51,7 @@ pub async fn run_select_action(
             10 => open_provider_picker_for(env, st, ModelTarget::Approval).await,
             11 => open_provider_picker_for(env, st, ModelTarget::ImageFallback).await,
             12 => open_settings_voice_menu(env, st, 0),
+            13 => toggle_settings_main_item(env, st, 13).await,
             _ => {
                 let summary = format_settings_summary(env.config, Some(env.feature_toggles));
                 show_text_modal(st, "Current CLI Settings", &summary);

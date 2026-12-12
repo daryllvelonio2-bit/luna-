@@ -141,6 +141,41 @@ impl AppRuntime {
         );
     }
 
+    /// The effective approval level (`ask`/`auto`/`yolo`/`deny`) for this session.
+    pub fn approval_level(&self) -> harness_core::ApprovalLevel {
+        harness_core::approval_policy_of(&self.approval_policy)
+            .effective_level(self.config.tools.approval)
+    }
+
+    /// Set the approval level for this session only (never persisted, so
+    /// `yolo` cannot silently survive a restart).
+    pub fn set_approval_level(&self, level: harness_core::ApprovalLevel) {
+        harness_core::set_approval_level(
+            &self.approval_policy,
+            &self.allow_all_session,
+            self.config.tools.approval,
+            level,
+        );
+    }
+
+    /// Cycle ask -> auto -> yolo -> ask and return the new effective level.
+    /// A hard config deny leaves the level at `deny`.
+    pub fn cycle_approval_level(&self) -> harness_core::ApprovalLevel {
+        let policy = harness_core::approval_policy_of(&self.approval_policy);
+        let next = policy.cycled(self.config.tools.approval);
+        if next != policy {
+            *self
+                .approval_policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = next;
+            self.allow_all_session.store(
+                next.is_allow_all(self.config.tools.approval),
+                std::sync::atomic::Ordering::SeqCst,
+            );
+        }
+        self.approval_level()
+    }
+
     /// Assemble a complete headless session runtime.
     pub async fn prepare(
         mut config: Config,

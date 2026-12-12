@@ -24,8 +24,8 @@ use crate::commands::chat::tui::state::{
     TranscriptClickTarget, TranscriptHitBox, TuiState, TurnMeta,
 };
 use crate::commands::chat::tui::theme::{
-    accent_coral, bg_approval, bg_approval_selected, bg_canvas, bg_code, bg_elevated, bg_selected,
-    bg_selection, bg_surface, border_subtle, cyan_link, friendly_model_name,
+    accent_auto, accent_coral, bg_approval, bg_approval_selected, bg_canvas, bg_code, bg_elevated,
+    bg_selected, bg_selection, bg_surface, border_subtle, cyan_link, friendly_model_name,
     friendly_provider_name, green_ok, humanize_tokens, logo_gray, mode_accent, note_accent,
     red_err, scanner_color, text_dim, text_muted, text_primary, yellow_warn, LUNA_LOGO_LEFT,
     LUNA_LOGO_RIGHT,
@@ -61,6 +61,10 @@ pub struct FooterInfo<'a> {
     pub provider: &'a str,
     pub model: &'a str,
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Effective approval level for this session, read fresh from the Env
+    /// every frame (never cached in `TuiState`, so Tab/`/approvals` changes
+    /// show on the next frame).
+    pub approval_level: harness_core::ApprovalLevel,
     pub session_id: &'a str,
     pub in_flight_tools: &'a [crate::commands::chat::render::TurnProcessItem],
     pub features: LandingFeaturesStatus,

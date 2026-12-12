@@ -252,6 +252,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 provider: env.current_provider,
                 model: env.current_model,
                 reasoning_effort,
+                approval_level: env.approval_level(),
                 session_id: env.session_id,
                 in_flight_tools: &tools_snapshot,
                 features,
@@ -879,7 +880,8 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     // Working mode and approvals are independent axes: derive each from its
     // own state (mode flags vs approval policy), never from the other.
     let mode = AgentMode::from(env.working_mode());
-    env.ui.set_yolo(!env.approvals_enabled());
+    env.ui
+        .set_yolo(env.approval_level() == harness_core::ApprovalLevel::Yolo);
     env.ui.set_plan_mode(mode == AgentMode::Plan);
     env.ui.set_work_mode(mode == AgentMode::Work);
 

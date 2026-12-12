@@ -877,7 +877,7 @@ fn typing_keeps_the_landing_shower_running() {
     assert!(!super::key_keeps_landing(&AppKey::Char('/'), true));
     assert!(super::key_keeps_landing(&AppKey::Char('/'), false));
 
-    // Enter starts a turn, Tab changes plan mode, and the control keys take over the screen.
+    // Enter starts a turn, Tab cycles the approval level, and the control keys take over the screen.
     for key in [
         AppKey::Enter,
         AppKey::Tab,

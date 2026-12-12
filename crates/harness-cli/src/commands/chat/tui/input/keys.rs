@@ -9,10 +9,10 @@ use ratatui::Terminal;
 
 use super::super::super::interactive::state::{Env, Flow};
 use super::super::actions::{
-    apply_agent_mode, create_new_session, interrupt_turn, run_slash_command,
+    apply_agent_mode, create_new_session, cycle_approvals, interrupt_turn, run_slash_command,
     set_all_process_expanded, submit_composer, sync_slash_popup,
 };
-use super::super::state::{ActiveModal, TuiState};
+use super::super::state::{ActiveModal, SystemNotice, TuiState};
 use super::modals::{close_modal_with_cancel, handle_modal_key};
 use super::mouse::clear_selection;
 
@@ -213,6 +213,18 @@ pub async fn handle_key(
             }
             _ => {}
         }
+    }
+
+    // Plain Tab cycles the approval level (ask -> auto -> yolo). Modals own
+    // Tab above, and the slash popup owns it while completing a command, so
+    // this arm only fires in the free composer. Shift+Tab (BackTab, above)
+    // still cycles the working mode.
+    if key.code == KeyCode::Tab {
+        match cycle_approvals(env) {
+            Ok(msg) => st.system_notices.push(SystemNotice::new(msg)),
+            Err(e) => env.ui.set_transient_error(Some(e)),
+        }
+        return Ok(Flow::Continue);
     }
 
     // Escape clears a text selection first, then interrupts or clears the transient error.

@@ -855,6 +855,8 @@ fn orchestrator_editor_renders_main_subagents_and_effort_slider() {
         provider: "openai",
         model: "gpt-4o",
         reasoning_effort: None,
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -922,6 +924,8 @@ fn orchestrator_editor_shows_how_often_each_row_has_run() {
         provider: "openai",
         model: "gpt-4o",
         reasoning_effort: None,
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -1106,6 +1110,8 @@ fn composer_card_footer_renders_orchestrator_badge_when_active() {
         provider: "nvidia",
         model: "nemotron-3-ultra-550b-a55b",
         reasoning_effort: Some(harness_core::ReasoningEffort::Xhigh),
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         in_flight_tools: &in_flight,
         features: Default::default(),
     };
@@ -1133,6 +1139,55 @@ fn composer_card_footer_renders_orchestrator_badge_when_active() {
         !footer.contains("Nvidia"),
         "footer should not show bare provider when orchestrator is active, got:\n{footer}"
     );
+}
+
+#[test]
+fn composer_card_footer_renders_the_approval_level_token() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    for level in [
+        harness_core::ApprovalLevel::Ask,
+        harness_core::ApprovalLevel::Auto,
+        harness_core::ApprovalLevel::Yolo,
+    ] {
+        let mut st = test_dummy_tui_state();
+        let backend = TestBackend::new(100, 6);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 6,
+        };
+        let in_flight = Vec::new();
+        let info = FooterInfo {
+            session_id: "s123",
+            provider: "openai",
+            model: "gpt-4o",
+            reasoning_effort: Some(harness_core::ReasoningEffort::High),
+            approval_level: level,
+            in_flight_tools: &in_flight,
+            features: Default::default(),
+        };
+        let snap = TuiLiveSnapshot::default();
+        let input = crate::commands::chat::tui::render::composer::wrap_composer_lines("", 0, 90);
+        terminal
+            .draw(|frame| {
+                crate::commands::chat::tui::render::composer::render_composer_card(
+                    frame, area, &mut st, &info, &snap, &input, false,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let footer: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, area.height - 1)].symbol())
+            .collect();
+        assert!(
+            footer.contains(&format!("· {}", level.label())),
+            "footer should show approval level {level}, got:\n{footer}"
+        );
+    }
 }
 
 #[test]

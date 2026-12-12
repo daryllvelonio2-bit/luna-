@@ -8,9 +8,9 @@ use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use harness_core::{
-    approval_policy_of, outcome_of, AllowAll, ApprovalDecision, ApprovalMode, ApprovalPolicyCell,
-    ApprovalRequest, ApprovalSettings, ApprovalStats, Approver, Config, DenyAll, HarnessError,
-    NonInteractive, SessionApprovalPolicy,
+    approval_policy_of, outcome_of, AllowAll, ApprovalDecision, ApprovalLevel, ApprovalMode,
+    ApprovalPolicyCell, ApprovalRequest, ApprovalSettings, ApprovalStats, Approver, Config,
+    DenyAll, HarnessError, NonInteractive, SessionApprovalPolicy,
 };
 
 /// Approver for interactive sessions (TUI or GUI): routes approval requests through a channel.
@@ -78,6 +78,22 @@ impl ChannelApprover {
         }
     }
 
+    /// The effective level: the session policy against config when a policy
+    /// cell is wired, else the legacy allow-all bool (true = yolo).
+    fn effective_level(&self, policy: SessionApprovalPolicy) -> ApprovalLevel {
+        if self.policy.is_some() {
+            return policy.effective_level(self.config_mode);
+        }
+        if self.allow_all.load(Ordering::SeqCst) {
+            return ApprovalLevel::Yolo;
+        }
+        match self.config_mode {
+            ApprovalMode::Allow => ApprovalLevel::Yolo,
+            ApprovalMode::Deny => ApprovalLevel::Deny,
+            ApprovalMode::Ask => ApprovalLevel::Ask,
+        }
+    }
+
     pub fn activity_handle(&self) -> Arc<Notify> {
         self.activity.clone()
     }
@@ -95,7 +111,7 @@ impl Approver for ChannelApprover {
         if self.plan_mode.load(Ordering::SeqCst) {
             return Err(HarnessError::ApprovalRejected(
                 "plan mode (WorkingMode::Plan) active: mutating tool calls are disabled \
-                 (Tab or /plan switches the working mode; /approvals does not affect this)"
+                 (Shift+Tab or /plan switches the working mode; /approvals does not affect this)"
                     .to_string(),
             ));
         }
@@ -106,12 +122,9 @@ impl Approver for ChannelApprover {
             self.stats.record(harness_core::ApprovalOutcome::Deny);
             return Ok(ApprovalDecision::Deny);
         }
-        let bypass = if self.policy.is_some() {
-            policy.is_allow_all(self.config_mode)
-        } else {
-            self.allow_all.load(Ordering::SeqCst)
-        };
-        if bypass {
+        // Level decides without asking: yolo always, auto only for ordinary
+        // calls. Ask (and auto+destructive) fall through to the prompt.
+        if self.effective_level(policy).decides_run(request) {
             self.stats.record(harness_core::ApprovalOutcome::Run);
             return Ok(ApprovalDecision::Run);
         }

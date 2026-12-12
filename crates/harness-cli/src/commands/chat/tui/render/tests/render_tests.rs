@@ -949,6 +949,8 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         provider: "openai",
         model: "gpt-4",
         reasoning_effort: None,
+
+        approval_level: harness_core::ApprovalLevel::Ask,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),

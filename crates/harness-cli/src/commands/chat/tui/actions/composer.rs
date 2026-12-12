@@ -635,9 +635,9 @@ pub async fn run_slash_command(
             return Ok(Flow::Continue);
         }
         "/yolo" => {
-            // Deprecated alias for the approvals toggle only — /yolo never
-            // changes the working mode (use Tab or /work for that).
-            match toggle_approvals(env) {
+            // Idempotent alias: set the yolo approval level — /yolo never
+            // changes the working mode (use Shift+Tab or /work for that).
+            match set_approval_level(env, harness_core::ApprovalLevel::Yolo) {
                 Ok(msg) => st.system_notices.push(SystemNotice::new(msg)),
                 Err(e) => env.ui.set_transient_error(Some(e)),
             }
@@ -647,21 +647,27 @@ pub async fn run_slash_command(
             let trimmed = arg.map(str::trim).unwrap_or("");
             let lower = trimmed.to_ascii_lowercase();
             let result = match lower.as_str() {
-                "" => toggle_approvals(env),
-                "on" | "enable" | "enabled" | "true" | "ask" => set_approvals(env, true),
-                "off" | "disable" | "disabled" | "false" | "allow" => set_approvals(env, false),
+                "" => cycle_approvals(env),
                 "status" => {
                     let policy = harness_core::approval_policy_of(&env.approval_policy);
+                    let level = env.approval_level();
                     Ok(format!(
-                        "Approvals: {} (session policy {}, config tools.approval={} \
-                         — /approvals on|off|status; independent of working mode {})",
-                        if env.approvals_enabled() { "ON" } else { "OFF" },
+                        "Approvals: {} — {} (session policy {}, config tools.approval={} \
+                         — /approvals ask|auto|yolo|on|off|status; independent of working mode {})",
+                        level.as_str(),
+                        level.description(),
                         policy.as_str(),
                         env.config.tools.approval.as_str(),
                         st.mode.label(),
                     ))
                 }
-                other => Err(format!("Usage: /approvals [on|off|status] (got '{other}')")),
+                _ => match harness_core::ApprovalLevel::parse_lossy(&lower) {
+                    // `deny` as a typed level is a session deny-all policy.
+                    Ok(level) => set_approval_level(env, level),
+                    Err(_) => Err(format!(
+                        "Usage: /approvals [ask|auto|yolo|on|off|status] (got '{lower}')"
+                    )),
+                },
             };
             match result {
                 Ok(msg) => st.system_notices.push(SystemNotice::new(msg)),
@@ -685,12 +691,12 @@ pub async fn run_slash_command(
                         run.phase.as_str(),
                         run.iteration,
                         run.objective,
-                        if env.approvals_enabled() { "ON" } else { "OFF" },
+                        env.approval_level(),
                     ),
                     None => format!(
                         "Work: no active run (mode {}, approvals {}) — /work <objective> to start",
                         st.mode.label(),
-                        if env.approvals_enabled() { "ON" } else { "OFF" },
+                        env.approval_level(),
                     ),
                 };
                 st.system_notices.push(SystemNotice::new(msg));
@@ -758,7 +764,7 @@ pub async fn run_slash_command(
             // armed above must survive entering Work mode.
             st.system_notices.push(SystemNotice::new(format!(
                 "▶ Work armed: {objective} (approvals {}; /work off to stop)",
-                if env.approvals_enabled() { "ON" } else { "OFF" },
+                env.approval_level(),
             )));
             if st.active_turn.is_none() && agent_is_free(&env.agent) {
                 let display = format!("/work {objective}");

@@ -51,6 +51,38 @@ author means by writing both.
 A call matched by no rule behaves exactly as it did before rules existed, so adding an empty
 `permissions:` list changes nothing.
 
+## Approval levels (`ask` / `auto` / `yolo`)
+
+Waiting on a prompt for every ordinary edit is the friction the levels remove — in stages, without
+removing the guardrails. The effective level is the session's level (`Tab` cycles it in the TUI and
+in classic chat; `/approvals <level>` sets it; bare `/approvals` cycles; `/yolo` sets `yolo`;
+`on`/`off` remain as aliases for `ask`/`yolo`, and `default`/`guarded` for `auto`), resolved against
+config: `tools.approval=ask` starts at `ask`, `allow` starts at `yolo`, and `deny` is a hard ceiling
+no level escapes. Levels are session-only and never persisted — `yolo` cannot silently survive a
+restart. The footer shows the level after the thinking label, colour-coded: `ask` muted, `auto`
+accent, `yolo` red and bold.
+
+| Call kind | `ask` | `auto` | `yolo` |
+|---|---|---|---|
+| Read-only | run | run | run |
+| Ordinary mutation (`write_file`, `patch`, `cargo test`…) | prompt | run | run |
+| Destructive/dangerous (below) | prompt | prompt | run |
+| Matched by a `deny` permission rule | deny | deny | deny |
+| Plan working mode | reject | reject | reject |
+| Config `tools.approval=deny` | deny | deny | deny |
+
+`auto` prompts for destructive calls — a delete/remove tool (`delete_note`, `*_delete*`,
+`*_remove*`), or a shell command whose segment starts with `rm`, `rmdir`, `unlink`, `shred`,
+`truncate`, `dd`, `sudo`, `mkfs` or `tee`, or runs `find … -delete`, `git clean -f`,
+`git reset --hard`, `git checkout --`, `git restore`, `git push --force`/`-f`, `chmod -R`, `chown`,
+or redirects output with `>`/`>>`. String matching is evadable (aliases, quoting, wrappers), so it
+fails safe toward prompting in `auto`; `yolo` is the explicit opt-out.
+
+Levels only skip prompts. They never widen reach: deny rules, config `deny`, Plan mode, the
+filesystem sandbox (`paths.workspace_root`) and `tools.network` all still apply at `yolo`, and a
+broad `allow` rule no longer silences a destructive call — it reaches the human, who decides by
+level.
+
 ## The other knob: the filesystem sandbox
 
 Rules decide whether a human is asked. `paths.workspace_root` decides what a call can *reach*, and

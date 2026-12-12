@@ -89,6 +89,14 @@ where
                 return GateVerdict::Denied(reason);
             }
             RuleVerdict::Allow => {
+                // A broad allow rule must not bypass the `auto` level's
+                // destructive-call prompt: `rm` under `allow terminal` still
+                // reaches the human, who decides by level (auto prompts,
+                // yolo runs). Deny rules above still win outright.
+                if crate::approval::is_destructive_call(&call.name, &call.arguments) {
+                    debug!(tool = %call.name, "allowed by rule but destructive: needs human");
+                    return GateVerdict::NeedsHuman;
+                }
                 debug!(tool = %call.name, "allowed by permission rule");
                 return GateVerdict::Run;
             }

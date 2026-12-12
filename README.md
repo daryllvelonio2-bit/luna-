@@ -31,7 +31,7 @@ luna usage --since 7d                                     # what it actually cos
 | An edit lands wrong | `/rewind 3` restores the files from before turn 3 — every write is snapshotted first |
 | Your API key gets rejected mid-request | The dead key is retired and the request fails over to your next key *inside the same call* — no ten-minute `Retry-After` séance |
 | You ask "what did that cost?" | `luna usage` shows tokens and spend per model — and a model with no known price is shown as **unpriced**, never guessed |
-| A tool wants to touch your files | Nothing mutates without passing the approval gate, your permission rules, and the workspace boundary — `deny > ask > allow`, always |
+| A tool wants to touch your files | Nothing mutates without passing the approval gate (`ask`/`auto`/`yolo` levels, Tab to cycle), your permission rules, and the workspace boundary — `deny > ask > allow`, always |
 
 ---
 

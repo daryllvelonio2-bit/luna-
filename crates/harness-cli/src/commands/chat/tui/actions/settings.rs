@@ -196,6 +196,27 @@ pub async fn toggle_settings_main_item(env: &mut Env<'_>, st: &mut TuiState, cho
             }
             open_settings_menu(env, st, 12);
         }
+        13 => {
+            // Approval level is session-only (never persisted): Enter cycles
+            // ask -> auto -> yolo. A hard config deny refuses the change.
+            if env.config.tools.approval == harness_core::ApprovalMode::Deny {
+                env.ui.set_transient_error(Some(
+                    "Approval level cannot be changed: tools.approval=deny is a hard deny in config"
+                        .to_string(),
+                ));
+            } else {
+                let level = env.cycle_approval_level();
+                notify_setting_change(
+                    st,
+                    format!(
+                        "Approvals {} — {} (this session only)",
+                        level.as_str(),
+                        level.description()
+                    ),
+                );
+            }
+            open_settings_menu(env, st, 13);
+        }
         _ => {
             open_settings_menu(env, st, choice);
         }

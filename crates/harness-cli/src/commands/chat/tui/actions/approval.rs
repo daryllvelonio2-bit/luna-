@@ -452,6 +452,14 @@ pub(crate) fn open_settings_menu(env: &Env<'_>, st: &mut TuiState, selected: usi
         format!("off ({})", config.voice.voice_name)
     };
     let cards_label = format!("Memory cards per turn · {}", config.memory.cards_per_turn);
+    // Appended at index 13 so indices 0-12 (and the approval-model
+    // return-to-10) never shift; the summary moves to 14.
+    let approval_level = env.approval_level();
+    let approvals_label = format!(
+        "Approvals · {} — {}",
+        approval_level.as_str(),
+        approval_level.description()
+    );
     st.modal = ActiveModal::SelectModal {
         title: "CLI Settings".to_string(),
         items: vec![
@@ -468,9 +476,10 @@ pub(crate) fn open_settings_menu(env: &Env<'_>, st: &mut TuiState, selected: usi
             format!("Approval model · {approval_model}"),
             format!("Image fallback model · {image_fallback_label}"),
             format!("Voice mode · {voice_label}"),
+            approvals_label,
             "View current settings summary".to_string(),
         ],
-        selected: selected.min(13),
+        selected: selected.min(14),
         action: SelectAction::SettingsMain,
     };
 }
