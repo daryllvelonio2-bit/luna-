@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::header::{HeaderMap, SET_COOKIE};
+use axum::http::header::{HeaderMap, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_TYPE, SET_COOKIE};
 use axum::http::{StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -19,7 +19,9 @@ use tokio_util::sync::CancellationToken;
 use harness_app::events::AppEvent;
 use harness_app::memory_writer::build_saver_for;
 use harness_app::session::create_session as create_store_session;
-use harness_core::session::clean_user_display_text;
+use harness_core::session::{
+    clean_user_display_text, decode_image_data_url, list_session_artifacts, ArtifactRecord,
+};
 use harness_core::{
     ApprovalDecision, ClarifyAnswer, ClarifyResponse, CompactionSetup, MemoryEngine, Message,
     ModelProvider, NotesEngine, Role, SessionRecord, SessionStore,
@@ -115,6 +117,15 @@ pub fn create_router(state: Arc<WebState>) -> Router {
         .route("/api/sessions/{session_id}/rename", post(rename_session))
         .route("/api/sessions/{session_id}/fork", post(fork_session))
         .route("/api/sessions/{session_id}", delete(delete_session))
+        .route("/api/sessions/{session_id}/artifacts", get(list_artifacts))
+        .route(
+            "/api/sessions/{session_id}/artifacts/{artifact_id}/content",
+            get(artifact_content),
+        )
+        .route(
+            "/api/sessions/{session_id}/artifacts/{artifact_id}",
+            delete(delete_artifact),
+        )
         .route(
             "/api/sessions/{session_id}/approval",
             post(resolve_approval),
@@ -699,6 +710,106 @@ async fn get_session_transcript(
         })
         .collect();
     Ok(Json(messages))
+}
+
+/// Every screenshot/image artifact recorded for a session, oldest first.
+///
+/// The first call for a session backfills the registry from its stored transcript
+/// (pre-registry screenshots included); after that it is a plain indexed read.
+/// Records carry metadata only — pixels stay behind the content route, so listing a
+/// session with dozens of screenshots costs kilobytes, not megabytes.
+async fn list_artifacts(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+) -> Result<Json<Vec<ArtifactRecord>>, (StatusCode, String)> {
+    let artifacts = list_session_artifacts(&*state.store, &session_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(artifacts))
+}
+
+/// One artifact's bytes: decoded inline pixels, or the file on disk.
+///
+/// Served same-origin under the session cookie (the auth middleware covers it), with
+/// immutable caching — an artifact id is content-derived, so its bytes never change.
+async fn artifact_content(
+    State(state): State<Arc<WebState>>,
+    Path((session_id, artifact_id)): Path<(String, String)>,
+) -> Result<Response, (StatusCode, String)> {
+    let record = state
+        .store
+        .get_artifact(&session_id, &artifact_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "artifact not found".to_string()))?;
+
+    let (mime, bytes) = match &record.data_url {
+        Some(data_url) => decode_image_data_url(data_url).ok_or_else(|| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "artifact bytes no longer decode".to_string(),
+            )
+        })?,
+        None => {
+            let path = record.path.clone().ok_or_else(|| {
+                (
+                    StatusCode::NOT_FOUND,
+                    "artifact has no inline bytes and no file path".to_string(),
+                )
+            })?;
+            // Screenshots are a few MB; refuse to buffer anything absurd whole.
+            const MAX_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
+            let len = tokio::fs::metadata(&path)
+                .await
+                .map(|meta| meta.len())
+                .map_err(|e| (StatusCode::NOT_FOUND, format!("artifact file is gone: {e}")))?;
+            if len > MAX_ARTIFACT_BYTES {
+                return Err((
+                    StatusCode::PAYLOAD_TOO_LARGE,
+                    "artifact file too large".into(),
+                ));
+            }
+            let bytes = tokio::fs::read(&path)
+                .await
+                .map_err(|e| (StatusCode::NOT_FOUND, format!("artifact file is gone: {e}")))?;
+            (record.mime.clone(), bytes)
+        }
+    };
+
+    let safe_name = record.label.replace('"', "");
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        CONTENT_TYPE,
+        mime.parse()
+            .unwrap_or_else(|_| "image/png".parse().unwrap()),
+    );
+    headers.insert(
+        CACHE_CONTROL,
+        "private, max-age=31536000, immutable".parse().unwrap(),
+    );
+    headers.insert(
+        CONTENT_DISPOSITION,
+        format!("inline; filename=\"{safe_name}\"").parse().unwrap(),
+    );
+    Ok((headers, axum::body::Body::from(bytes)).into_response())
+}
+
+/// Remove one artifact record. The backing file (if any) is left on disk: deleting a
+/// registry entry must never delete the user's screenshot out from under them.
+async fn delete_artifact(
+    State(state): State<Arc<WebState>>,
+    Path((session_id, artifact_id)): Path<(String, String)>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let removed = state
+        .store
+        .delete_artifact(&session_id, &artifact_id)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if removed {
+        Ok(StatusCode::OK)
+    } else {
+        Err((StatusCode::NOT_FOUND, "artifact not found".into()))
+    }
 }
 
 fn message_to_dto(m: Message) -> TranscriptMessageDto {

@@ -3,6 +3,7 @@ import { api } from './api';
 import type {
   AgentMode,
   ApprovalRequestPayload,
+  ArtifactInfo,
   AutoCompactSettings,
   ClarifyRequestPayload,
   DisplaySettings,
@@ -95,6 +96,9 @@ export const App: React.FC = () => {
   const [contextWindow, setContextWindow] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
   const [todos, setTodos] = useState<TodoItem[]>([]);
+  // Screenshots/images recorded for the active session (metadata only). Loaded on
+  // session switch, appended live on `artifact_recorded`, synced by the drawer tab.
+  const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
   const [goal, setGoal] = useState<GoalStatus | null>(null);
   const [memoryProjectFilter, setMemoryProjectFilter] = useState<string | null>(null);
 
@@ -262,6 +266,25 @@ export const App: React.FC = () => {
     },
     [refreshSessionState]
   );
+
+  const loadArtifacts = useCallback(async (sid: string) => {
+    try {
+      const list = await api.listArtifacts(sid);
+      if (activeSessionIdRef.current === sid) {
+        setArtifacts(list);
+      }
+    } catch {
+      // Artifacts are a view over the transcript; a failed load must not break chat.
+    }
+  }, []);
+
+  // Refetch the session's artifact list whenever the active session changes.
+  useEffect(() => {
+    setArtifacts([]);
+    if (activeSessionId) {
+      loadArtifacts(activeSessionId);
+    }
+  }, [activeSessionId, loadArtifacts]);
 
   useEffect(() => {
     api
@@ -563,6 +586,17 @@ export const App: React.FC = () => {
           }
           break;
 
+        case 'artifact_recorded':
+          if (event.session_id === currSid) {
+            const incoming = event.artifact;
+            if (incoming && typeof incoming === 'object' && 'id' in incoming) {
+              setArtifacts((prev) =>
+                prev.some((a) => a.id === incoming.id) ? prev : [...prev, incoming]
+              );
+            }
+          }
+          break;
+
         case 'turn_finished':
           clearPendingSudosForSession(event.session_id);
           if (event.session_id === currSid) {
@@ -571,6 +605,7 @@ export const App: React.FC = () => {
             setPendingApproval(null);
             setPendingClarify(null);
             loadTranscript(event.session_id);
+            loadArtifacts(event.session_id);
           }
           api.listSessions(150).then(setSessions).catch(() => {});
           api.listSchedules().then(setSchedules).catch(() => {});
@@ -611,6 +646,7 @@ export const App: React.FC = () => {
   }, [
     flushBufferedDeltas,
     loadTranscript,
+    loadArtifacts,
     scheduleDeltaFlush,
     refreshSessionState,
     pushNotice,
@@ -1599,6 +1635,7 @@ export const App: React.FC = () => {
             contextWindow={contextWindow}
             queuedCount={queuedCount}
             todos={todos}
+            artifacts={artifacts}
             goal={goal}
             workers={workers}
             skills={skills}
@@ -1718,6 +1755,8 @@ export const App: React.FC = () => {
         sessionId={activeSessionId}
         todos={todos}
         onTodosChange={setTodos}
+        artifacts={artifacts}
+        onArtifactsChange={setArtifacts}
         goal={goal}
         onGoalChange={setGoal}
         workers={workers}

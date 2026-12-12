@@ -32,6 +32,24 @@ export interface TranscriptMessageDto {
   is_summary?: boolean;
 }
 
+/** One screenshot/image recorded for a session (metadata only; bytes come from the
+ * artifact content route). Artifacts are never sent in the prompt automatically —
+ * the model fetches one on demand with `view_artifact`. */
+export interface ArtifactInfo {
+  id: string;
+  session_id: string;
+  kind: 'screenshot' | 'image' | string;
+  source: string;
+  label: string;
+  path?: string | null;
+  mime: string;
+  width?: number | null;
+  height?: number | null;
+  size_bytes: number;
+  tool_call_id?: string | null;
+  created_at: string;
+}
+
 export interface AccountInfo {
   id: string;
   label: string;
@@ -619,7 +637,8 @@ export type AppEvent =
       session_id: string;
       request: ClarifyRequestPayload;
     }
-  | { kind: 'sudo_requested'; request_id: string; session_id: string; command: string };
+  | { kind: 'sudo_requested'; request_id: string; session_id: string; command: string }
+  | { kind: 'artifact_recorded'; session_id: string; artifact: ArtifactInfo };
 
 export interface PluginBuilderSpec {
   name: string;

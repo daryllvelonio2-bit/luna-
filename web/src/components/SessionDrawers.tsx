@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
 import type {
+  ArtifactInfo,
   GoalStatus,
   HeartbeatPayload,
   JobSummary,
@@ -24,9 +25,13 @@ import {
   Activity,
   Cpu,
   Plus,
+  Download,
+  ExternalLink,
+  Copy,
+  Image as ImageIcon,
 } from 'lucide-react';
 
-export type ActiveDrawerTab = 'todos' | 'checkpoints' | 'tasks' | 'usage' | null;
+export type ActiveDrawerTab = 'todos' | 'checkpoints' | 'tasks' | 'usage' | 'artifacts' | null;
 
 interface SessionDrawersProps {
   activeTab: ActiveDrawerTab;
@@ -34,6 +39,8 @@ interface SessionDrawersProps {
   sessionId: string | null;
   todos: TodoItem[];
   onTodosChange: (items: TodoItem[]) => void;
+  artifacts: ArtifactInfo[];
+  onArtifactsChange: (items: ArtifactInfo[]) => void;
   goal: GoalStatus | null;
   onGoalChange: (goal: GoalStatus | null) => void;
   workers: Record<string, WorkerProfile>;
@@ -49,6 +56,8 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   sessionId,
   todos,
   onTodosChange,
+  artifacts,
+  onArtifactsChange,
   goal,
   onGoalChange,
   workers,
@@ -73,6 +82,8 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
 
   const [usage, setUsage] = useState<UsagePayload | null>(null);
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null);
+  const [loadingArtifacts, setLoadingArtifacts] = useState(false);
+  const [copiedArtifactId, setCopiedArtifactId] = useState<string | null>(null);
 
   const refreshCheckpoints = useCallback(async () => {
     if (!sessionId) return;
@@ -133,11 +144,19 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
       if (!workerName && firstWorker) setWorkerName(firstWorker);
     } else if (activeTab === 'usage') {
       refreshUsageAndHeartbeat();
+    } else if (activeTab === 'artifacts') {
+      setLoadingArtifacts(true);
+      api
+        .listArtifacts(sessionId)
+        .then(onArtifactsChange)
+        .catch((e) => onError(String(e)))
+        .finally(() => setLoadingArtifacts(false));
     }
   }, [
     activeTab,
     sessionId,
     onTodosChange,
+    onArtifactsChange,
     refreshCheckpoints,
     refreshTasks,
     refreshUsageAndHeartbeat,
@@ -264,11 +283,46 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
     return 'unknown';
   };
 
+  const handleDeleteArtifact = async (artifact: ArtifactInfo) => {
+    if (!sessionId) return;
+    try {
+      await api.deleteArtifact(sessionId, artifact.id);
+      onArtifactsChange(artifacts.filter((a) => a.id !== artifact.id));
+      onNotify(`Removed artifact "${artifact.label}" (the file itself stays on disk).`);
+    } catch (err) {
+      onError(String(err));
+    }
+  };
+
+  const handleCopyArtifactPath = async (artifact: ArtifactInfo) => {
+    const text = artifact.path || artifact.id;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedArtifactId(artifact.id);
+      window.setTimeout(() => setCopiedArtifactId(null), 1500);
+    } catch {
+      onError('Could not copy to the clipboard.');
+    }
+  };
+
+  const formatArtifactSize = (bytes: number): string => {
+    if (!bytes) return '—';
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const formatArtifactDate = (iso: string): string => {
+    const date = new Date(iso);
+    return Number.isNaN(date.getTime()) ? '' : date.toLocaleString();
+  };
+
   const titles: Record<Exclude<ActiveDrawerTab, null>, string> = {
     todos: 'Session Checklist',
     checkpoints: 'File Changes & Rewind',
     tasks: 'Goal Loop, Subagents & Jobs',
     usage: 'Usage, Cost & System Health',
+    artifacts: 'Screenshots & Images',
   };
 
   const ctxPct =
@@ -696,6 +750,126 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                     </div>
                   </div>
                 </>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'artifacts' && (
+            <div className="drawer-section">
+              <div className="drawer-subhead">
+                <ImageIcon size={13} />
+                <span>
+                  Screenshots &amp; Images{' '}
+                  <span className="tabular-nums">({artifacts.length})</span>
+                </span>
+              </div>
+              <div className="empty-inline-hint">
+                Everything this session captured or received. Shown here and inside the
+                tool call that made it — never attached to a prompt automatically; the
+                model fetches one on demand with <code>view_artifact</code>.
+              </div>
+              {loadingArtifacts && artifacts.length === 0 ? (
+                <div className="empty-inline-flat">Loading artifacts…</div>
+              ) : artifacts.length === 0 ? (
+                <div className="empty-inline-flat">
+                  No screenshots or images recorded in this session yet.
+                </div>
+              ) : (
+                <div className="artifact-grid">
+                  {artifacts.map((artifact) => {
+                    const contentUrl = sessionId
+                      ? api.artifactContentUrl(sessionId, artifact.id)
+                      : '';
+                    const dims =
+                      artifact.width && artifact.height
+                        ? `${artifact.width}×${artifact.height}`
+                        : null;
+                    return (
+                      <div key={artifact.id} className="artifact-card">
+                        <a
+                          className="artifact-thumb-link"
+                          href={contentUrl}
+                          target="_blank"
+                          rel="noreferrer"
+                          title="Open full size"
+                        >
+                          <img
+                            className="artifact-thumb"
+                            src={contentUrl}
+                            alt={artifact.label}
+                            loading="lazy"
+                          />
+                        </a>
+                        <div className="artifact-meta">
+                          <div className="artifact-label" title={artifact.label}>
+                            {artifact.label}
+                          </div>
+                          <div className="artifact-detail tabular-nums">
+                            <span className="artifact-kind">
+                              {artifact.kind === 'screenshot' ? 'Screenshot' : 'Image'}
+                            </span>
+                            {dims && <span> · {dims}</span>}
+                            <span> · {formatArtifactSize(artifact.size_bytes)}</span>
+                          </div>
+                          <div className="artifact-detail">
+                            {artifact.source}
+                            {artifact.created_at && (
+                              <span> · {formatArtifactDate(artifact.created_at)}</span>
+                            )}
+                          </div>
+                          {artifact.path && (
+                            <div className="artifact-path mono-text" title={artifact.path}>
+                              {artifact.path}
+                            </div>
+                          )}
+                          <div className="artifact-actions">
+                            <a
+                              className="btn btn-secondary btn-xs"
+                              href={contentUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                            >
+                              <ExternalLink size={12} />
+                              <span>Open</span>
+                            </a>
+                            <a
+                              className="btn btn-secondary btn-xs"
+                              href={contentUrl}
+                              download={artifact.label}
+                            >
+                              <Download size={12} />
+                              <span>Download</span>
+                            </a>
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={() => handleCopyArtifactPath(artifact)}
+                              title={
+                                artifact.path
+                                  ? 'Copy file path'
+                                  : 'Copy artifact id (inline image, no file)'
+                              }
+                            >
+                              <Copy size={12} />
+                              <span>
+                                {copiedArtifactId === artifact.id ? 'Copied' : 'Copy path'}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-xs"
+                              onClick={() => handleDeleteArtifact(artifact)}
+                              title="Remove this record (the file itself stays on disk)"
+                            >
+                              <Trash2 size={12} />
+                              <span>Remove</span>
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}

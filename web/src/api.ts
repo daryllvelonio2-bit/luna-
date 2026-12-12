@@ -25,6 +25,7 @@ import type {
   SessionStatePayload,
   SubagentTaskRecord,
   TodoItem,
+  ArtifactInfo,
   TranscriptMessageDto,
   TurnDiffItem,
   UsagePayload,
@@ -201,6 +202,24 @@ class ApiClient {
   public async getTranscript(sessionId: string, limit = 150): Promise<TranscriptMessageDto[]> {
     return this.request<TranscriptMessageDto[]>(
       `/api/sessions/${encodeURIComponent(sessionId)}/transcript?limit=${limit}`
+    );
+  }
+
+  public async listArtifacts(sessionId: string): Promise<ArtifactInfo[]> {
+    return this.request<ArtifactInfo[]>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/artifacts`
+    );
+  }
+
+  /** URL of one artifact's bytes, for `<img src>` / download links (cookie-authenticated). */
+  public artifactContentUrl(sessionId: string, artifactId: string): string {
+    return `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}/content`;
+  }
+
+  public async deleteArtifact(sessionId: string, artifactId: string): Promise<void> {
+    await this.request<void>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}`,
+      { method: 'DELETE' }
     );
   }
 

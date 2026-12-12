@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import type {
   AgentMode,
   ApprovalRequestPayload,
+  ArtifactInfo,
   ClarifyRequestPayload,
   GoalStatus,
   PluginSummary,
@@ -37,6 +38,7 @@ import {
   Laptop,
   Pin,
   ArrowUpCircle,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { MarkdownContent, copyToClipboard } from './MarkdownContent';
 import { Composer } from './Composer';
@@ -56,6 +58,7 @@ interface ChatViewProps {
   contextWindow: number;
   queuedCount: number;
   todos: TodoItem[];
+  artifacts?: ArtifactInfo[];
   goal: GoalStatus | null;
   workers: Record<string, WorkerProfile>;
   skills: SkillSummary[];
@@ -505,6 +508,10 @@ const ThinkingIndicator: React.FC = React.memo(() => {
 interface AssistantTurnRowProps {
   turn: Extract<RenderTurn, { kind: 'assistant' }>;
   workspaceRoot?: string;
+  /** Artifacts keyed by the tool call that produced them, for drawer thumbnails. */
+  artifactsByToolCallId?: Record<string, ArtifactInfo[]>;
+  /** Builds the content-route URL for one artifact id (empty when no session). */
+  artifactContentUrl?: (artifactId: string) => string;
   isLive: boolean;
   isActivityOpen: boolean;
   expandedReasoning: Record<string, boolean>;
@@ -520,6 +527,8 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
   ({
     turn,
     workspaceRoot,
+    artifactsByToolCallId,
+    artifactContentUrl,
     isLive,
     isActivityOpen,
     expandedReasoning,
@@ -701,6 +710,43 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                               ))}
                             </div>
                           )}
+                          {artifactContentUrl &&
+                            (artifactsByToolCallId?.[tc.id] ?? []).length > 0 && (
+                              <div className="tool-artifacts">
+                                {(artifactsByToolCallId?.[tc.id] ?? []).map((artifact) => {
+                                  const url = artifactContentUrl(artifact.id);
+                                  const dims =
+                                    artifact.width && artifact.height
+                                      ? ` · ${artifact.width}×${artifact.height}`
+                                      : '';
+                                  return (
+                                    <div key={artifact.id}>
+                                      <a
+                                        className="tool-artifact-link"
+                                        href={url}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        title={`${artifact.label} — open full size`}
+                                      >
+                                        <img
+                                          className="tool-artifact-thumb"
+                                          src={url}
+                                          alt={artifact.label}
+                                          loading="lazy"
+                                        />
+                                      </a>
+                                      <div
+                                        className="tool-artifact-caption"
+                                        title={artifact.path ?? artifact.label}
+                                      >
+                                        {artifact.label}
+                                        {dims}
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            )}
                         </div>
                       )}
                     </div>
@@ -793,6 +839,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   contextWindow,
   queuedCount,
   todos,
+  artifacts = [],
   goal,
   workers,
   skills,
@@ -1033,6 +1080,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const isLanding = !sessionId || (turns.length === 0 && !transcriptLoading);
   const openTodosCount = todos.filter((t) => t.status !== 'done').length;
 
+  // Artifacts grouped by producing tool call, for thumbnails inside those drawers.
+  const artifactsByToolCallId = useMemo(() => {
+    const byCall: Record<string, ArtifactInfo[]> = {};
+    for (const artifact of artifacts) {
+      if (artifact.tool_call_id) {
+        (byCall[artifact.tool_call_id] ??= []).push(artifact);
+      }
+    }
+    return byCall;
+  }, [artifacts]);
+
+  const artifactContentUrl = useCallback(
+    (artifactId: string) =>
+      sessionId
+        ? `/api/sessions/${encodeURIComponent(sessionId)}/artifacts/${encodeURIComponent(artifactId)}/content`
+        : '',
+    [sessionId]
+  );
+
   // The live activity summary already reads "Thinking" once reasoning/tool events
   // exist; before the first event (or while prose streams with no activity) show
   // the standalone in-conversation indicator instead — never both.
@@ -1179,6 +1245,18 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 title="File changes & rewind (/diff, /rewind)"
               >
                 <GitBranch size={14} />
+              </button>
+
+              <button
+                type="button"
+                className="header-action-btn"
+                onClick={() => onOpenDrawer('artifacts')}
+                title="Screenshots & images recorded in this session"
+              >
+                <ImageIcon size={14} />
+                {artifacts.length > 0 && (
+                  <span className="header-badge-num tabular-nums">{artifacts.length}</span>
+                )}
               </button>
 
               <button
@@ -1586,6 +1664,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   key={turn.key}
                   turn={turn}
                   workspaceRoot={workspaceRoot}
+                  artifactsByToolCallId={artifactsByToolCallId}
+                  artifactContentUrl={artifactContentUrl}
                   isLive={isLive}
                   isActivityOpen={isActivityOpen}
                   expandedReasoning={expandedReasoning}
