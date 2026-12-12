@@ -4,7 +4,9 @@ use futures_util::stream::{BoxStream, StreamExt};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-use crate::types::TokenUsage;
+use crate::types::{
+    CompletionOptions, MemoryRecord, Message, Note, StreamEvent, TokenUsage, ToolDefinition,
+};
 use crate::usage::UsageFilter;
 
 /// Two batches that start in the same second must not share a child ID: a shared ID would
