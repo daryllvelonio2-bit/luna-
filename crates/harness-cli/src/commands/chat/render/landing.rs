@@ -410,14 +410,12 @@ pub(crate) fn overlay_glyphs(row: &str, cells: &[(usize, &str)]) -> String {
         if let Some((_, glyph)) = cells.get(next).filter(|(col, _)| *col == visible) {
             // A block is part of the moon's body, so keep its cell filled and let the star read
             // as a cut-out. Anything else sits on the terminal background already. Reverse video
-            // comes from the console crate rather than a raw ANSI mode switch.
+            // resolves through the theme's SGR constants (dialoguer's Style is TTY-gated and
+            // would silently drop the fill when stdout is not a terminal).
             if is_moon_block(ch) {
-                out.push_str(
-                    &dialoguer::console::Style::new()
-                        .reverse()
-                        .apply_to(glyph)
-                        .to_string(),
-                );
+                out.push_str(super::super::tui::theme::ANSI_REVERSE_VIDEO_ON);
+                out.push_str(glyph);
+                out.push_str(super::super::tui::theme::ANSI_REVERSE_VIDEO_OFF);
             } else {
                 out.push_str(glyph);
             }

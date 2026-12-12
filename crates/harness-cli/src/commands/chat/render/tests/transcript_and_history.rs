@@ -488,9 +488,10 @@ fn patch_diff_included_in_history_parsing() {
     let tool = &turn.tool_items[0];
     assert_eq!(tool.diff_lines.len(), 2);
     assert!(tool.diff_lines[0].contains("-"));
-    assert!(tool.diff_lines[0].contains("200;0;0"));
+    // Themed (Dark) diff backgrounds, as in patch-diff test above.
+    assert!(tool.diff_lines[0].contains("96;28;36"));
     assert!(tool.diff_lines[1].contains("+"));
-    assert!(tool.diff_lines[1].contains("0;160;0"));
+    assert!(tool.diff_lines[1].contains("16;84;38"));
 }
 
 #[test]

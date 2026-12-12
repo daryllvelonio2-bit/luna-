@@ -306,6 +306,13 @@ pub fn diff_add_bg() -> Color {
 pub fn diff_del_bg() -> Color {
     palette().diff_del_bg
 }
+/// SGR reverse-video escapes for the legacy string renderers (landing banner), which build
+/// plain `String`s rather than ratatui spans. Centralized here so raw escape literals never
+/// appear in views; emitted unconditionally (unlike TTY-gated styling helpers).
+pub const ANSI_REVERSE_VIDEO_ON: &str = "\x1b[7m";
+/// [`ANSI_REVERSE_VIDEO_ON`] counterpart.
+pub const ANSI_REVERSE_VIDEO_OFF: &str = "\x1b[27m";
+
 #[inline]
 pub fn scanner_color(dist: usize) -> Color {
     let p = palette();
