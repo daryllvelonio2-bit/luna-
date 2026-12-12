@@ -1,7 +1,7 @@
 //! Configuration setting structs, enums, and defaults for Luna.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -552,6 +552,18 @@ impl Default for PathsSettings {
             todos_dir: luna.join("todos"),
             extra_roots: Vec::new(),
         }
+    }
+}
+
+impl PathsSettings {
+    /// Directory for transient runtime state files (web server state, session orchestrators,
+    /// clipboard screenshots): the folder that holds `sessions_db`. Falls back to the home
+    /// directory when `sessions_db` is a bare relative file name with no parent.
+    pub fn runtime_dir(&self) -> PathBuf {
+        self.sessions_db
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(home_dir)
     }
 }
 

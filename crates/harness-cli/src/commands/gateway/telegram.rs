@@ -19,10 +19,13 @@ pub struct TelegramAdapter {
 
 impl TelegramAdapter {
     pub fn new(token: String, allowed_users: Vec<String>) -> Self {
+        /// HTTP timeout for Telegram Bot API calls: comfortably above the long-poll wait the
+        /// API itself uses, so an idle poll never times out client-side.
+        const API_TIMEOUT_SECS: u64 = 45;
         Self {
             token,
             client: Client::builder()
-                .timeout(std::time::Duration::from_secs(45))
+                .timeout(std::time::Duration::from_secs(API_TIMEOUT_SECS))
                 .build()
                 .unwrap_or_default(),
             offset: 0,

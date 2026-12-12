@@ -79,7 +79,10 @@ impl ChatUi {
     /// Show a delegated child above the composer.
     pub fn start_delegate_task(&self, id: &str, goal: &str) {
         let changed = {
-            let mut tasks = self.delegate_tasks.lock().unwrap();
+            let mut tasks = self
+                .delegate_tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
                 let changed = task.goal != goal || task.activity != "starting";
                 task.goal = goal.to_string();
@@ -102,7 +105,10 @@ impl ChatUi {
     pub fn update_delegate_task(&self, id: &str, activity: &str) {
         let mut changed = false;
         {
-            let mut tasks = self.delegate_tasks.lock().unwrap();
+            let mut tasks = self
+                .delegate_tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
                 if task.activity != activity {
                     task.activity = activity.to_string();
@@ -117,7 +123,10 @@ impl ChatUi {
     /// Remove a delegated child after it finishes.
     pub fn finish_delegate_task(&self, id: &str) {
         let changed = {
-            let mut tasks = self.delegate_tasks.lock().unwrap();
+            let mut tasks = self
+                .delegate_tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
             let before = tasks.len();
             tasks.retain(|task| task.id != id);
             before != tasks.len()
@@ -130,7 +139,10 @@ impl ChatUi {
     /// Only one is shown in the CLI above the composer; full details for all running subagents
     /// are inspected in the background viewer.
     pub fn delegate_task_rows(&self, width: usize) -> Vec<String> {
-        let tasks = self.delegate_tasks.lock().unwrap();
+        let tasks = self
+            .delegate_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if let Some(task) = tasks.last() {
             vec![format_delegate_task_row(task, tasks.len() - 1, width)]
         } else {

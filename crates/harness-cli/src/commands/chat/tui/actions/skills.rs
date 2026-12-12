@@ -77,7 +77,9 @@ pub async fn apply_skill_pin(env: &mut Env<'_>, st: &mut TuiState, index: usize)
         }
         let path = harness_core::config::config_file_path();
         if let Ok(yaml) = serde_yaml::to_string(env.config) {
-            let _ = std::fs::write(path, yaml);
+            if let Err(error) = std::fs::write(path, yaml) {
+                tracing::warn!("could not persist skill pin changes: {error}");
+            }
         }
     }
 

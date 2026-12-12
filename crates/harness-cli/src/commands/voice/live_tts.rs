@@ -19,6 +19,14 @@ use super::tts::parse_pcm_rate_from_mime;
 
 /// Close idle Live WebSocket connections after 3 minutes of inactivity.
 pub const LIVE_WS_IDLE_TIMEOUT: Duration = Duration::from_secs(180);
+/// Budget for the initial WebSocket dial: the warm session exists to keep first-audio fast, so a
+/// cold connect that takes longer than a few seconds has already lost the latency race.
+const LIVE_WS_CONNECT_TIMEOUT: Duration = Duration::from_secs(6);
+/// Budget for the `setupComplete` handshake after the dial — same conversational-latency ceiling.
+const LIVE_WS_SETUP_TIMEOUT: Duration = Duration::from_secs(6);
+/// Server-frame idle ceiling while streaming: silence past this means the socket died without a
+/// close frame, so the session is torn down instead of blocking a barge-in forever.
+const LIVE_WS_FRAME_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Primary Live TTS model used across all turns to prevent acoustic drift or voice model swapping.
 pub const LIVE_TTS_MODEL: &str = "gemini-3.8-live";
@@ -143,7 +151,7 @@ async fn connect_and_setup(
         "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key={api_key}"
     );
 
-    let (mut ws, _) = tokio::time::timeout(Duration::from_secs(6), connect_async(&url))
+    let (mut ws, _) = tokio::time::timeout(LIVE_WS_CONNECT_TIMEOUT, connect_async(&url))
         .await
         .map_err(|_| format!("Gemini Live WS ({model}) connect timed out"))?
         .map_err(|e| format!("Gemini Live WS ({model}) connect failed: {e}"))?;
@@ -154,7 +162,7 @@ async fn connect_and_setup(
         .map_err(|e| format!("Gemini Live WS ({model}) setup send failed: {e}"))?;
 
     // Wait for `setupComplete` acknowledgement
-    let ack = tokio::time::timeout(Duration::from_secs(6), ws.next())
+    let ack = tokio::time::timeout(LIVE_WS_SETUP_TIMEOUT, ws.next())
         .await
         .map_err(|_| format!("Gemini Live WS ({model}) setup timed out"))?;
 
@@ -309,7 +317,7 @@ pub async fn stream_gemini_live_ws_tts(
                     }
                     return Ok(());
                 }
-                msg = tokio::time::timeout(Duration::from_secs(10), sess.ws.next()) => msg,
+                msg = tokio::time::timeout(LIVE_WS_FRAME_TIMEOUT, sess.ws.next()) => msg,
             };
 
             let frame = match next_msg {

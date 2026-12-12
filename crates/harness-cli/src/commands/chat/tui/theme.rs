@@ -38,6 +38,10 @@ pub struct ThemePalette {
     pub code_key: Color,
     pub note_accent: Color,
     pub scanner_trail: [Color; 3],
+    /// Background tint behind diff addition lines (paired with `text_primary`).
+    pub diff_add_bg: Color,
+    /// Background tint behind diff deletion lines (paired with `text_primary`).
+    pub diff_del_bg: Color,
 }
 
 pub const DARK_PALETTE: ThemePalette = ThemePalette {
@@ -74,6 +78,8 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
         Color::Rgb(118, 48, 32),
         Color::Rgb(60, 26, 18),
     ],
+    diff_add_bg: Color::Rgb(16, 84, 38),
+    diff_del_bg: Color::Rgb(96, 28, 36),
 };
 
 pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
@@ -110,6 +116,8 @@ pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
         Color::Rgb(218, 152, 130),
         Color::Rgb(228, 192, 180),
     ],
+    diff_add_bg: Color::Rgb(196, 236, 206),
+    diff_del_bg: Color::Rgb(247, 206, 212),
 };
 
 /// Dark accents and no painted background: every full-area surface is [`Color::Reset`], so the
@@ -150,6 +158,8 @@ pub const TRANSPARENT_PALETTE: ThemePalette = ThemePalette {
         Color::Rgb(118, 48, 32),
         Color::Rgb(60, 26, 18),
     ],
+    diff_add_bg: Color::Rgb(16, 84, 38),
+    diff_del_bg: Color::Rgb(96, 28, 36),
 };
 
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
@@ -287,6 +297,14 @@ pub fn code_key() -> Color {
 #[inline]
 pub fn note_accent() -> Color {
     palette().note_accent
+}
+#[inline]
+pub fn diff_add_bg() -> Color {
+    palette().diff_add_bg
+}
+#[inline]
+pub fn diff_del_bg() -> Color {
+    palette().diff_del_bg
 }
 #[inline]
 pub fn scanner_color(dist: usize) -> Color {

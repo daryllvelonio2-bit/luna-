@@ -301,7 +301,7 @@ pub async fn apply_orchestrator(
     }
     st.active_orchestrator = Some(name.to_string());
     st.phase = Phase::Planner;
-    save_session_orchestrator(env.session_id, Some(name));
+    save_session_orchestrator(env.config, env.session_id, Some(name));
     st.system_notices.push(SystemNotice::new(format!(
         "Active orchestrator: {name} ({}/{} · {} subagents)",
         orch.orchestrator.provider,
@@ -343,9 +343,13 @@ pub fn build_orchestrator_prompt_block(name: &str, orch: &OrchestratorConfig) ->
 }
 
 /// Load the active orchestrator name persisted for a session across restarts.
-pub fn load_session_orchestrator(session_id: &str) -> Option<String> {
-    let path = harness_core::config::home_dir()
-        .join(".luna")
+pub fn load_session_orchestrator(
+    config: &harness_core::Config,
+    session_id: &str,
+) -> Option<String> {
+    let path = config
+        .paths
+        .runtime_dir()
         .join("session_orchestrators.json");
     let content = std::fs::read_to_string(path).ok()?;
     let map: std::collections::HashMap<String, String> = serde_json::from_str(&content).ok()?;
@@ -353,9 +357,14 @@ pub fn load_session_orchestrator(session_id: &str) -> Option<String> {
 }
 
 /// Persist or clear the active orchestrator name for a session.
-pub fn save_session_orchestrator(session_id: &str, orch: Option<&str>) {
-    let path = harness_core::config::home_dir()
-        .join(".luna")
+pub fn save_session_orchestrator(
+    config: &harness_core::Config,
+    session_id: &str,
+    orch: Option<&str>,
+) {
+    let path = config
+        .paths
+        .runtime_dir()
         .join("session_orchestrators.json");
     let mut map: std::collections::HashMap<String, String> = std::fs::read_to_string(&path)
         .ok()
@@ -367,7 +376,9 @@ pub fn save_session_orchestrator(session_id: &str, orch: Option<&str>) {
         map.remove(session_id);
     }
     if let Ok(json) = serde_json::to_string_pretty(&map) {
-        let _ = std::fs::write(path, json);
+        if let Err(error) = std::fs::write(path, json) {
+            tracing::warn!("could not persist session orchestrator state: {error}");
+        }
     }
 }
 

@@ -396,15 +396,15 @@ pub(crate) fn apply_voice_setting(
     };
 
     config.voice.enabled = enabled;
-    let _ = harness_core::config::set_in_file(
+    harness_core::config::set_in_file(
         &layers,
         "voice.enabled",
         if enabled { "true" } else { "false" },
-    );
+    )?;
 
     if let Some(p) = provider {
         config.voice.provider = p.to_string();
-        let _ = harness_core::config::set_in_file(&layers, "voice.provider", p);
+        harness_core::config::set_in_file(&layers, "voice.provider", p)?;
     }
 
     let desc = if enabled {
@@ -432,7 +432,7 @@ pub(crate) fn apply_voice_sub_setting(
     match sub.to_ascii_lowercase().as_str() {
         "wake" | "wakeword" | "wake-word" => {
             config.voice.wake_word = val.to_string();
-            let _ = harness_core::config::set_in_file(&layers, "voice.wake_word", val);
+            harness_core::config::set_in_file(&layers, "voice.wake_word", val)?;
             ui.emit_above(&format!(
                 "{} Voice wake word set to: '{}' (saved to config)",
                 "✔".green().bold(),
@@ -442,11 +442,11 @@ pub(crate) fn apply_voice_sub_setting(
         "barge" | "barge-in" | "bargein" => {
             let enabled = parse_bool(val)?;
             config.voice.enable_barge_in = enabled;
-            let _ = harness_core::config::set_in_file(
+            harness_core::config::set_in_file(
                 &layers,
                 "voice.enable_barge_in",
                 if enabled { "true" } else { "false" },
-            );
+            )?;
             ui.emit_above(&format!(
                 "{} Voice barge-in interrupt set to: {} (saved to config)",
                 "✔".green().bold(),
@@ -469,7 +469,7 @@ pub(crate) fn apply_voice_sub_setting(
             }
             let canonical = crate::commands::voice::live_tts::normalize_gemini_voice(trimmed);
             config.voice.voice_name = canonical.to_string();
-            let _ = harness_core::config::set_in_file(&layers, "voice.voice_name", canonical);
+            harness_core::config::set_in_file(&layers, "voice.voice_name", canonical)?;
             crate::commands::voice::live_tts::drop_live_tts_session();
             ui.emit_above(&format!(
                 "{} Voice set to: '{}' (saved to config)",
@@ -484,11 +484,11 @@ pub(crate) fn apply_voice_sub_setting(
                 _ => parse_bool(val)?,
             };
             config.voice.auto_send = enabled;
-            let _ = harness_core::config::set_in_file(
+            harness_core::config::set_in_file(
                 &layers,
                 "voice.auto_send",
                 if enabled { "true" } else { "false" },
-            );
+            )?;
             ui.emit_above(&format!(
                 "{} Voice send mode set to: {} (saved to config)",
                 "✔".green().bold(),
@@ -504,7 +504,7 @@ pub(crate) fn apply_voice_sub_setting(
                 HarnessError::ConfigurationError(format!("invalid threshold ms: '{val}'"))
             })?;
             config.voice.silence_threshold_ms = threshold;
-            let _ = harness_core::config::set_in_file(&layers, "voice.silence_threshold_ms", val);
+            harness_core::config::set_in_file(&layers, "voice.silence_threshold_ms", val)?;
             ui.emit_above(&format!(
                 "{} Voice silence threshold set to: {}ms (saved to config)",
                 "✔".green().bold(),
@@ -535,12 +535,11 @@ fn apply_block_limit(
     let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
     let desc = match limit {
         None => {
-            let _ = harness_core::config::unset_in_file(&layers, "display.block_limit");
+            harness_core::config::unset_in_file(&layers, "display.block_limit")?;
             "Uncapped (display everything)".to_string()
         }
         Some(n) => {
-            let _ =
-                harness_core::config::set_in_file(&layers, "display.block_limit", &n.to_string());
+            harness_core::config::set_in_file(&layers, "display.block_limit", &n.to_string())?;
             format!("{n} lines")
         }
     };
@@ -568,11 +567,11 @@ fn apply_auto_collapse(
     }
 
     let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
-    let _ = harness_core::config::set_in_file(
+    harness_core::config::set_in_file(
         &layers,
         "display.auto_collapse",
         if enabled { "true" } else { "false" },
-    );
+    )?;
 
     let desc = if enabled {
         "Enabled (collapse when finished)"
@@ -601,11 +600,11 @@ fn apply_auto_hide_thinking(
     }
 
     let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
-    let _ = harness_core::config::set_in_file(
+    harness_core::config::set_in_file(
         &layers,
         "display.auto_hide_thinking",
         if enabled { "true" } else { "false" },
-    );
+    )?;
 
     let desc = if enabled {
         "Enabled (hide thinking while a tool runs)"
@@ -635,7 +634,7 @@ fn apply_theme(
     }
 
     let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
-    let _ = harness_core::config::set_in_file(&layers, "display.theme", theme.label());
+    harness_core::config::set_in_file(&layers, "display.theme", theme.label())?;
 
     let desc = theme.description();
 

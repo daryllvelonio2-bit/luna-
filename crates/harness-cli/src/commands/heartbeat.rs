@@ -32,8 +32,9 @@ pub fn get_process_rss() -> Option<String> {
     {
         let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
         let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
-        let page_size = 4096;
-        let mb = (pages * page_size) as f64 / (1024.0 * 1024.0);
+        /// Linux page size on every supported architecture here (x86_64, aarch64) is 4 KiB.
+        const PAGE_SIZE_BYTES: u64 = 4096;
+        let mb = (pages * PAGE_SIZE_BYTES) as f64 / (1024.0 * 1024.0);
         Some(format!("{:.1} MB", mb))
     }
     #[cfg(not(target_os = "linux"))]

@@ -409,11 +409,15 @@ pub(crate) fn overlay_glyphs(row: &str, cells: &[(usize, &str)]) -> String {
         let width = dialoguer::console::measure_text_width(&ch.to_string()).max(1);
         if let Some((_, glyph)) = cells.get(next).filter(|(col, _)| *col == visible) {
             // A block is part of the moon's body, so keep its cell filled and let the star read
-            // as a cut-out. Anything else sits on the terminal background already.
+            // as a cut-out. Anything else sits on the terminal background already. Reverse video
+            // comes from the console crate rather than a raw ANSI mode switch.
             if is_moon_block(ch) {
-                out.push_str("\x1b[7m");
-                out.push_str(glyph);
-                out.push_str("\x1b[27m");
+                out.push_str(
+                    &dialoguer::console::Style::new()
+                        .reverse()
+                        .apply_to(glyph)
+                        .to_string(),
+                );
             } else {
                 out.push_str(glyph);
             }

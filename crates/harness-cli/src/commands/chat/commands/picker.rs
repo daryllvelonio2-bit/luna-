@@ -13,6 +13,8 @@ use super::{looks_like_path, CommandEntry};
 use crate::commands::chat::keys::AppKey;
 use crate::commands::chat::render::PROMPT;
 use crate::commands::chat::ui::{get_terminal_width, ChatUi};
+use crate::commands::clipboard_image::screenshot_dir;
+use harness_core::Config;
 use harness_core::HarnessError;
 use harness_providers::{
     get_default_model, get_provider_catalog, CredentialManager, ModelDiscovery, ProviderDescriptor,
@@ -306,11 +308,15 @@ fn slash_backspace(ui: &ChatUi, entries: &[CommandEntry]) -> Option<String> {
 }
 
 /// Mirror the composer's Ctrl+V. `Some` is the buffer to redraw with after a paste.
-fn slash_paste(ui: &ChatUi, pending_images: &Arc<Mutex<Vec<String>>>) -> Option<String> {
+fn slash_paste(
+    config: &Config,
+    ui: &ChatUi,
+    pending_images: &Arc<Mutex<Vec<String>>>,
+) -> Option<String> {
     // The marker is the visible attachment, and Esc removes it along with the pending image.
     // Nothing is printed into the transcript, so there is no stale "attached" line left behind
     // after cancelling.
-    match crate::commands::clipboard_image::read_clipboard_image() {
+    match crate::commands::clipboard_image::read_clipboard_image(&screenshot_dir(config)) {
         Ok(Some(img)) => {
             let data_url = img.data_url();
             let marker = format!("[image: {}x{}]", img.width, img.height);
@@ -369,6 +375,7 @@ fn slash_append(ui: &ChatUi, entries: &[CommandEntry], c: char) -> (String, bool
 }
 
 pub(crate) async fn select_slash_command(
+    config: &Config,
     key_rx: &mut mpsc::UnboundedReceiver<AppKey>,
     ui: &ChatUi,
     entries: &[CommandEntry],
@@ -434,7 +441,8 @@ pub(crate) async fn select_slash_command(
                 slash_draw(ui, entries, selected, &new_buf, &new_buf);
             }
             AppKey::Ctrl('v') => {
-                let buf = slash_paste(ui, pending_images).unwrap_or_else(|| filter_str.clone());
+                let buf =
+                    slash_paste(config, ui, pending_images).unwrap_or_else(|| filter_str.clone());
                 slash_draw(ui, entries, selected, &buf, &buf);
             }
             AppKey::Char(c) if c != '\n' && c != '\r' && !c.is_control() => {

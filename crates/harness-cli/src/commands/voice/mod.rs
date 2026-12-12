@@ -47,14 +47,24 @@ pub use tts::build_gemini_tts_payload;
 
 /// Shared HTTP client with HTTP/2 adaptive window, TCP_NODELAY, and connection pooling for ultra-low-latency voice STT/TTS.
 pub(crate) fn voice_http_client() -> &'static reqwest::Client {
+    /// Full-request ceiling: a voice STT/TTS round trip that takes longer than this has already
+    /// blown the conversational budget, so the call is abandoned rather than queued behind it.
+    const HTTP_TIMEOUT_SECS: u64 = 25;
+    /// New-connection budget, kept well under the request ceiling so a slow host fails fast.
+    const CONNECT_TIMEOUT_SECS: u64 = 6;
+    /// Idle pooled connections live for three minutes: long enough to reuse sockets across a
+    /// turn's several clips, short enough to release idle sockets to the proxy.
+    const POOL_IDLE_TIMEOUT_SECS: u64 = 180;
+    /// Keepalive at half the typical NAT/proxy idle window, so pooled sockets survive between turns.
+    const TCP_KEEPALIVE_SECS: u64 = 30;
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
         reqwest::Client::builder()
             .user_agent(concat!("luna/", env!("CARGO_PKG_VERSION")))
-            .timeout(std::time::Duration::from_secs(25))
-            .connect_timeout(std::time::Duration::from_secs(6))
-            .pool_idle_timeout(std::time::Duration::from_secs(180))
-            .tcp_keepalive(std::time::Duration::from_secs(30))
+            .timeout(std::time::Duration::from_secs(HTTP_TIMEOUT_SECS))
+            .connect_timeout(std::time::Duration::from_secs(CONNECT_TIMEOUT_SECS))
+            .pool_idle_timeout(std::time::Duration::from_secs(POOL_IDLE_TIMEOUT_SECS))
+            .tcp_keepalive(std::time::Duration::from_secs(TCP_KEEPALIVE_SECS))
             .tcp_nodelay(true)
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())

@@ -1,7 +1,13 @@
 use arboard::ImageData;
 use base64::Engine;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
+
+/// Directory where pasted screenshots are persisted, resolved from the active configuration
+/// (the runtime state folder that holds `sessions_db`).
+pub fn screenshot_dir(config: &harness_core::Config) -> PathBuf {
+    config.paths.runtime_dir().join("screenshots")
+}
 
 /// A screenshot pulled from the clipboard, ready to attach to a prompt.
 pub struct ClipboardImage {
@@ -29,6 +35,11 @@ impl ClipboardImage {
 /// the TUI event loop: a wedged `wl-copy`/`xclip` (a dying clipboard owner is common on
 /// Wayland) would otherwise freeze input, the spinner, and Ctrl-C handling forever.
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(2);
+/// Poll while waiting out [`COMMAND_TIMEOUT`]: responsive kill, negligible CPU.
+const CHILD_POLL_MS: u64 = 10;
+/// Retry cadence for the arboard clipboard handle: the underlying daemon (or its socket) is
+/// momentarily unavailable right after a copy; a handful of 15 ms retries covers that race.
+const CLIPBOARD_RETRY_MS: u64 = 15;
 
 /// Wait for `child`, killing it at `timeout`. Returns true only on a successful exit.
 fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> bool {
@@ -42,7 +53,7 @@ fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> bool
                     let _ = child.wait();
                     return false;
                 }
-                std::thread::sleep(Duration::from_millis(10));
+                std::thread::sleep(Duration::from_millis(CHILD_POLL_MS));
             }
             Err(_) => return false,
         }
@@ -81,12 +92,12 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
                 Ok(()) => return Ok(()),
                 Err(e) => {
                     last_err = Some(format!("clipboard write failed: {e}"));
-                    std::thread::sleep(Duration::from_millis(15));
+                    std::thread::sleep(Duration::from_millis(CLIPBOARD_RETRY_MS));
                 }
             },
             Err(e) => {
                 last_err = Some(format!("clipboard unavailable: {e}"));
-                std::thread::sleep(Duration::from_millis(15));
+                std::thread::sleep(Duration::from_millis(CLIPBOARD_RETRY_MS));
             }
         }
     }
@@ -189,7 +200,7 @@ pub fn read_clipboard_text() -> Option<String> {
                 }
             }
         }
-        std::thread::sleep(Duration::from_millis(15));
+        std::thread::sleep(Duration::from_millis(CLIPBOARD_RETRY_MS));
     }
 
     #[cfg(target_os = "windows")]
@@ -255,10 +266,10 @@ pub fn read_primary_text() -> Option<String> {
 /// right after a copy even though the image is there. So this retries the
 /// arboard read, then falls back to pasting the PNG directly via
 /// `wl-paste` (Wayland) and `xclip` (X11).
-pub fn read_clipboard_image() -> Result<Option<ClipboardImage>, String> {
+pub fn read_clipboard_image(screenshots_dir: &Path) -> Result<Option<ClipboardImage>, String> {
     // If fallback command (e.g. wl-paste --type image/png) has an image right now, take it immediately.
     if let Some(png) = fallback_image_bytes() {
-        return clipboard_image_from_png(png).map(Some);
+        return clipboard_image_from_png(screenshots_dir, png).map(Some);
     }
 
     const ATTEMPTS: usize = 3;
@@ -266,7 +277,7 @@ pub fn read_clipboard_image() -> Result<Option<ClipboardImage>, String> {
 
     let mut hard_err: Option<String> = None;
     for attempt in 0..ATTEMPTS {
-        match try_arboard() {
+        match try_arboard(screenshots_dir) {
             Ok(Some(img)) => return Ok(Some(img)),
             // Clipboard reachable, just no image in it (holds text or empty).
             Ok(None) => return Ok(None),
@@ -278,7 +289,7 @@ pub fn read_clipboard_image() -> Result<Option<ClipboardImage>, String> {
     }
 
     if let Some(png) = fallback_image_bytes() {
-        return clipboard_image_from_png(png).map(Some);
+        return clipboard_image_from_png(screenshots_dir, png).map(Some);
     }
 
     match hard_err {
@@ -287,7 +298,7 @@ pub fn read_clipboard_image() -> Result<Option<ClipboardImage>, String> {
     }
 }
 
-fn try_arboard() -> Result<Option<ClipboardImage>, String> {
+fn try_arboard(screenshots_dir: &Path) -> Result<Option<ClipboardImage>, String> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))?;
 
@@ -307,7 +318,7 @@ fn try_arboard() -> Result<Option<ClipboardImage>, String> {
     let png_bytes = encode_png_rgba(&img.bytes, width, height)
         .map_err(|e| format!("png encode failed: {e}"))?;
 
-    let saved_path = save_image_file(&png_bytes)?;
+    let saved_path = save_image_file(screenshots_dir, &png_bytes)?;
 
     Ok(Some(ClipboardImage {
         png_bytes,
@@ -378,9 +389,12 @@ if ($img -ne $null) {
         .ok()
 }
 
-fn clipboard_image_from_png(png: Vec<u8>) -> Result<ClipboardImage, String> {
+fn clipboard_image_from_png(
+    screenshots_dir: &Path,
+    png: Vec<u8>,
+) -> Result<ClipboardImage, String> {
     let (width, height) = png_dimensions(&png).ok_or("clipboard image is not a valid PNG")?;
-    let saved_path = save_image_file(&png)?;
+    let saved_path = save_image_file(screenshots_dir, &png)?;
     Ok(ClipboardImage {
         png_bytes: png,
         saved_path,
@@ -427,16 +441,11 @@ fn command_bytes(program: &str, args: &[&str]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn save_image_file(png: &[u8]) -> Result<PathBuf, String> {
-    let home = harness_core::config::home_dir();
-    let dir = if home != std::path::Path::new(".") {
-        home.join(".luna").join("screenshots")
-    } else {
-        std::env::temp_dir().join("luna-screenshots")
-    };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create screenshot dir: {e}"))?;
+fn save_image_file(screenshots_dir: &Path, png: &[u8]) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(screenshots_dir)
+        .map_err(|e| format!("cannot create screenshot dir: {e}"))?;
     let ts = chrono::Utc::now().format("%Y%m%d_%H%M%S%3f");
-    let path = dir.join(format!("paste_{ts}.png"));
+    let path = screenshots_dir.join(format!("paste_{ts}.png"));
     std::fs::write(&path, png).map_err(|e| format!("cannot write screenshot: {e}"))?;
     Ok(path)
 }

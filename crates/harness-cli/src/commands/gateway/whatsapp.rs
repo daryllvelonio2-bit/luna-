@@ -74,12 +74,15 @@ impl WhatsAppAdapter {
             run_webhook_server(port, vt, secret, tx_clone, allowed).await;
         });
 
+        /// HTTP timeout for the WhatsApp Cloud API, sized for their send-endpoint latency p95.
+        const API_TIMEOUT_SECS: u64 = 30;
+
         Ok(Self {
             token,
             phone_number_id,
             verify_token,
             client: Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
+                .timeout(std::time::Duration::from_secs(API_TIMEOUT_SECS))
                 .build()
                 .unwrap_or_default(),
             inbound_rx: rx,
@@ -231,7 +234,9 @@ async fn run_webhook_server(
 /// ends, which is also the only thing the signature is computed over.
 async fn read_request(socket: &mut tokio::net::TcpStream) -> std::io::Result<Request> {
     let mut buffer = Vec::new();
-    let mut chunk = [0u8; 4096];
+    /// Socket read chunk: one typical TCP segment, so a small request lands in a single read.
+    const READ_CHUNK: usize = 4096;
+    let mut chunk = [0u8; READ_CHUNK];
 
     let head_end = loop {
         if let Some(index) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {

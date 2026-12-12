@@ -29,6 +29,8 @@ const ESC_PEEK_TIMEOUT: Duration = Duration::from_millis(30);
 /// How long a blocking read waits before re-checking [`input_paused`]. Short enough that a
 /// pause takes effect before a keystroke is lost, long enough to stay idle at rest.
 const READ_SLICE: Duration = Duration::from_millis(50);
+/// Backoff when a pause owns stdin: bounded spin without perceptible resume lag.
+pub(crate) const PAUSED_BACKOFF_MS: u64 = 10;
 
 /// Non-zero while another part of the process owns stdin (`$EDITOR` opened by the profile
 /// wizard, or `dialoguer` when the chat is not attended).
@@ -55,13 +57,15 @@ impl Drop for InputPauseGuard {
 }
 
 /// Wait for the key reader to leave stdin, then keep it out until the guard drops.
-///
 /// An in-flight read returns within [`READ_SLICE`], so this wait is bounded even while the
 /// terminal is silent.
 pub fn pause_input() -> InputPauseGuard {
+    /// Pause-wait poll: the shortest sleep that still lets a paused reader resume without
+    /// busy-spinning between keystrokes.
+    const PAUSE_POLL_MS: u64 = 2;
     INPUT_PAUSED.fetch_add(1, Ordering::SeqCst);
     while ACTIVE_READERS.load(Ordering::SeqCst) > 0 {
-        std::thread::sleep(Duration::from_millis(2));
+        std::thread::sleep(Duration::from_millis(PAUSE_POLL_MS));
     }
     InputPauseGuard
 }
@@ -174,7 +178,10 @@ pub fn read_key() -> io::Result<AppKey> {
     let _active = match ActiveReader::acquire() {
         Some(active) => active,
         None => {
-            std::thread::sleep(Duration::from_millis(10));
+            // A pause owns stdin; report it the way an interrupted syscall is reported so the
+            // caller can wait without inventing a key. The backoff keeps a paused session from
+            // spinning this reader at 100% CPU.
+            std::thread::sleep(Duration::from_millis(PAUSED_BACKOFF_MS));
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
     };
@@ -236,8 +243,9 @@ fn read_key_fd(fd: RawFd) -> io::Result<AppKey> {
         Some(active) => active,
         None => {
             // A pause owns stdin; report it the way an interrupted syscall is reported so the
-            // caller can wait without inventing a key.
-            std::thread::sleep(Duration::from_millis(10));
+            // caller can wait without inventing a key. The backoff keeps a paused session from
+            // spinning this reader at 100% CPU.
+            std::thread::sleep(Duration::from_millis(PAUSED_BACKOFF_MS));
             return Err(io::Error::from(io::ErrorKind::Interrupted));
         }
     };

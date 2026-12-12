@@ -236,7 +236,11 @@ impl ChatUi {
                 .unwrap_or_else(|e| e.into_inner())
                 .rows
                 .is_empty()
-            && self.delegate_tasks.lock().unwrap().is_empty()
+            && self
+                .delegate_tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
         {
             return;
         }

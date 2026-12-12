@@ -223,7 +223,11 @@ pub async fn unpin_skill(
         if let Some(sid) = &payload.session_id {
             let mut session_pinned = state.store.get_pinned_skills(sid).await.unwrap_or_default();
             session_pinned.retain(|p| !harness_plugins::names_match(p, clean));
-            let _ = state.store.set_pinned_skills(sid, &session_pinned).await;
+            state
+                .store
+                .set_pinned_skills(sid, &session_pinned)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         }
     }
 
@@ -522,8 +526,18 @@ pub async fn apply_update(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755));
+            // A non-executable staged binary would brick the install: surface it.
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o755)).map_err(
+                |e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Failed to mark the new binary executable: {e}"),
+                    )
+                },
+            )?;
         }
+        // The backup rename and cleanup are deliberately best-effort: `old` may not exist on
+        // first install, and any hard failure resurfaces through the staging rename below.
         let _ = std::fs::remove_file(&old);
         let _ = std::fs::rename(&exe, &old);
         std::fs::rename(&staging, &exe).map_err(|e| {
@@ -532,6 +546,7 @@ pub async fn apply_update(
                 format!("Failed to replace binary: {e}"),
             )
         })?;
+        // Final cleanup: leaving the backup in place is harmless (next run removes it).
         let _ = std::fs::remove_file(&old);
         Ok(())
     })

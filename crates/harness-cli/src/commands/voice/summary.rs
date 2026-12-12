@@ -11,6 +11,10 @@ use harness_providers::{CredentialManager, GenericProviderClient, ModelDiscovery
 use super::playback::VoiceSpeechQueue;
 use super::VoiceEvent;
 
+/// One voice summary has to fit inside a conversational gap: past five seconds the user has
+/// stopped waiting, so the summary is abandoned for the fallback text.
+const SUMMARY_TIMEOUT_SECS: u64 = 5;
+
 /// Extract ready-to-speak sentences or initial clauses from a growing streamed reply buffer.
 pub fn extract_ready_speech_chunks(
     pending: &str,
@@ -377,7 +381,7 @@ pub async fn generate_fast_voice_text(
             ..Default::default()
         };
         match tokio::time::timeout(
-            std::time::Duration::from_secs(5),
+            std::time::Duration::from_secs(SUMMARY_TIMEOUT_SECS),
             client.complete(&messages, &[], &options),
         )
         .await

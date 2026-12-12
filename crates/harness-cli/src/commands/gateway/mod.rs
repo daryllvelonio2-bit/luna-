@@ -318,7 +318,10 @@ pub async fn run_gateway(
     println!("Model:     {} / {}", provider_id.cyan(), model_id.cyan());
     println!("Listening for messages... Press Ctrl+C to stop.\n");
 
-    let mut interval = tokio::time::interval(std::time::Duration::from_millis(500));
+    /// Base cadence for adapter polling: fast enough for a snappy chat reply, slow enough to
+    /// stay far under the platform rate limits (per-platform backoff widens it on failure).
+    const POLL_INTERVAL_MS: u64 = 500;
+    let mut interval = tokio::time::interval(std::time::Duration::from_millis(POLL_INTERVAL_MS));
 
     // A poll that keeps failing is retried on a widening delay. Without it an adapter that is being
     // rate limited is asked again every 500 ms — which is how it stays rate limited — and a token
@@ -379,18 +382,30 @@ pub async fn run_gateway(
 
                         // Build agent for this turn
                         let registry = Arc::new(DefaultToolRegistry::new());
-                        if !config_c.memory.mode.is_background() {
-                            let _ = registry.register(Arc::new(SaveMemoryTool::new(memory_c.clone()))).await;
-                            let _ = registry.register(Arc::new(UpdateMemoryTool::new(memory_c.clone()))).await;
-                            let _ = registry.register(Arc::new(ForgetMemoryTool::new(memory_c.clone()))).await;
-                            let _ = registry.register(Arc::new(SaveNoteTool::new(notes_c.clone()))).await;
-                            let _ = registry.register(Arc::new(UpdateNoteTool::new(notes_c.clone()))).await;
-                            let _ = registry.register(Arc::new(DeleteNoteTool::new(notes_c.clone()))).await;
+                        // A failed registration silently removes a tool from the gateway turn's
+                        // toolset, so every failure gets a log line.
+                        macro_rules! register_logged {
+                            ($name:expr, $tool:expr) => {
+                                if let Err(error) = registry.register($tool).await {
+                                    tracing::warn!(
+                                        "gateway: tool registration failed for {}: {error}",
+                                        $name
+                                    );
+                                }
+                            };
                         }
-                        let _ = registry.register(Arc::new(SearchNotesTool::new(notes_c.clone()))).await;
-                        let _ = registry.register(Arc::new(ListNotesTool::new(notes_c.clone()))).await;
-                        let _ = registry.register(Arc::new(ReadNoteTool::new(notes_c.clone()))).await;
-                        let _ = registry.register(Arc::new(MemorySearchTool::new(memory_c.clone()).with_notes(notes_c.clone()))).await;
+                        if !config_c.memory.mode.is_background() {
+                            register_logged!("save_memory", Arc::new(SaveMemoryTool::new(memory_c.clone())));
+                            register_logged!("update_memory", Arc::new(UpdateMemoryTool::new(memory_c.clone())));
+                            register_logged!("forget_memory", Arc::new(ForgetMemoryTool::new(memory_c.clone())));
+                            register_logged!("save_note", Arc::new(SaveNoteTool::new(notes_c.clone())));
+                            register_logged!("update_note", Arc::new(UpdateNoteTool::new(notes_c.clone())));
+                            register_logged!("delete_note", Arc::new(DeleteNoteTool::new(notes_c.clone())));
+                        }
+                        register_logged!("search_notes", Arc::new(SearchNotesTool::new(notes_c.clone())));
+                        register_logged!("list_notes", Arc::new(ListNotesTool::new(notes_c.clone())));
+                        register_logged!("read_note", Arc::new(ReadNoteTool::new(notes_c.clone())));
+                        register_logged!("memory_search", Arc::new(MemorySearchTool::new(memory_c.clone()).with_notes(notes_c.clone())));
 
                         let reg_dyn: Arc<dyn ToolRegistry> = registry.clone();
                         let bg_queue = Arc::new(

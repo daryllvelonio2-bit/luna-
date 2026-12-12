@@ -34,11 +34,13 @@ impl DiscordAdapter {
         cursor: Option<PathBuf>,
     ) -> Self {
         let last_message_id = cursor.as_deref().and_then(read_cursor);
+        /// HTTP timeout for Discord API calls, sized for their message-posting latency p95.
+        const API_TIMEOUT_SECS: u64 = 30;
         Self {
             token,
             channel_id,
             client: Client::builder()
-                .timeout(std::time::Duration::from_secs(30))
+                .timeout(std::time::Duration::from_secs(API_TIMEOUT_SECS))
                 .build()
                 .unwrap_or_default(),
             // Seeded from the cursor: a restart resumes where the last run stopped instead of

@@ -54,14 +54,20 @@ fn bracketed_host(host: &str) -> String {
 fn write_ready_file(path: Option<&PathBuf>, payload: &serde_json::Value) {
     if let Some(p) = path {
         if let Some(parent) = p.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            if let Err(error) = std::fs::create_dir_all(parent) {
+                tracing::warn!("could not create the web runtime dir: {error}");
+            }
         }
         // The ready payload carries the launch URL and its one-time token: owner-only.
         let tmp = p.with_extension("tmp");
         if harness_core::fsutil::write_private(&tmp, payload.to_string().as_bytes()).is_ok() {
-            let _ = harness_core::fsutil::replace_file(&tmp, p);
-        } else {
-            let _ = harness_core::fsutil::write_private(p, payload.to_string().as_bytes());
+            if let Err(error) = harness_core::fsutil::replace_file(&tmp, p) {
+                tracing::warn!("could not publish the web ready file: {error}");
+            }
+        } else if let Err(error) =
+            harness_core::fsutil::write_private(p, payload.to_string().as_bytes())
+        {
+            tracing::warn!("could not write the web ready file: {error}");
         }
     }
 }

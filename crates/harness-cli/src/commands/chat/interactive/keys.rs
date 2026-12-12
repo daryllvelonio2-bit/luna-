@@ -169,7 +169,8 @@ async fn handle_task_viewer(env: &mut Env<'_>, st: &mut ReplState, key_rx: &mut 
 }
 
 fn paste_clipboard(env: &mut Env<'_>, st: &mut ReplState) {
-    match crate::commands::clipboard_image::read_clipboard_image() {
+    let screenshots_dir = crate::commands::clipboard_image::screenshot_dir(env.config);
+    match crate::commands::clipboard_image::read_clipboard_image(&screenshots_dir) {
         Ok(Some(img)) => {
             let data_url = img.data_url();
             let marker = format!("[image: {}x{}]", img.width, img.height);
@@ -240,6 +241,7 @@ async fn handle_slash(
         .push('/');
     env.ui.redraw_input_line();
     if let Some(cmd) = select_slash_command(
+        env.config,
         key_rx,
         &env.ui,
         &command_entries(

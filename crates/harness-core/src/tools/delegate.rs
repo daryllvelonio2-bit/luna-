@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use futures_util::stream::{BoxStream, StreamExt};
 use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -23,18 +22,17 @@ use crate::error::HarnessError;
 use crate::registry::DefaultToolRegistry;
 use crate::session::{SessionStore, SqliteSessionStore};
 use crate::traits::{MemoryEngine, ModelProvider, NotesEngine, Tool, ToolRegistry};
-use crate::types::{
-    CompletionOptions, MemoryRecord, Message, Note, ReasoningEffort, StreamEvent, ToolDefinition,
-    ToolResult,
-};
+use crate::types::{ReasoningEffort, ToolResult, NO_TEXT_RESPONSE};
 use crate::usage::{UsageLedger, SOURCE_DELEGATE};
 
 mod delegate_helpers;
+mod dyn_engines;
 pub use delegate_helpers::ImplementTool;
 use delegate_helpers::{
     build_child_agent, log_subagent_outcome, log_subagent_start, record_subagent_usage,
     subagent_observer, subagent_prompt,
 };
+use dyn_engines::{DynMemory, DynNotes, DynProvider};
 
 /// A subagent fails only after this long without any model or tool activity.
 ///
@@ -134,7 +132,6 @@ pub enum SubagentTaskEvent {
 }
 
 pub type SubagentTaskEventNotifier = Arc<dyn Fn(SubagentTaskEvent) + Send + Sync>;
-type SubagentActivityNotifier = Arc<dyn Fn(SubagentActivity) + Send + Sync>;
 
 #[derive(Clone)]
 struct SubagentLogger {
@@ -208,161 +205,6 @@ impl SubagentLogger {
                 self.path.display()
             );
         }
-    }
-}
-
-#[derive(Clone)]
-struct DynProvider {
-    inner: Arc<dyn ModelProvider>,
-    activity: Option<SubagentActivityNotifier>,
-    tracker: Option<SubagentActivityTracker>,
-    logger: Option<SubagentLogger>,
-}
-
-#[async_trait]
-impl ModelProvider for DynProvider {
-    fn provider_id(&self) -> &str {
-        self.inner.provider_id()
-    }
-    async fn fetch_models(&self) -> Result<Vec<String>, HarnessError> {
-        self.inner.fetch_models().await
-    }
-    async fn complete(
-        &self,
-        messages: &[Message],
-        tools: &[ToolDefinition],
-        options: &CompletionOptions,
-    ) -> Result<Message, HarnessError> {
-        if let Some(ref activity) = self.activity {
-            activity(SubagentActivity::ModelStreaming);
-        }
-        let res = self.inner.complete(messages, tools, options).await;
-        if let Ok(ref msg) = res {
-            if let Some(ref text) = msg.content {
-                if let Some(ref l) = self.logger {
-                    l.append_line(text);
-                }
-            }
-        }
-        res
-    }
-    async fn stream(
-        &self,
-        messages: &[Message],
-        tools: &[ToolDefinition],
-        options: &CompletionOptions,
-    ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
-        if let Some(ref activity) = self.activity {
-            activity(SubagentActivity::ModelStreaming);
-        }
-        let stream = self.inner.stream(messages, tools, options).await?;
-        let tracker = self.tracker.clone();
-        let logger = self.logger.clone();
-        Ok(stream
-            .map(move |event| {
-                if let Ok(event) = &event {
-                    if let Some(ref t) = tracker {
-                        t.touch();
-                    }
-                    if let StreamEvent::ContentDelta(delta) = event {
-                        if let Some(ref l) = logger {
-                            l.append(delta);
-                        }
-                    }
-                }
-                event
-            })
-            .boxed())
-    }
-    async fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, HarnessError> {
-        self.inner.embed(texts).await
-    }
-}
-
-#[derive(Clone)]
-struct DynMemory(Arc<dyn MemoryEngine>);
-
-#[async_trait]
-impl MemoryEngine for DynMemory {
-    async fn retrieve(&self, query: &str, limit: usize) -> Result<Vec<MemoryRecord>, HarnessError> {
-        self.0.retrieve(query, limit).await
-    }
-    async fn retrieve_cards(
-        &self,
-        query: &str,
-        limit: usize,
-    ) -> Result<Vec<MemoryRecord>, HarnessError> {
-        self.0.retrieve_cards(query, limit).await
-    }
-    async fn retrieve_cards_scoped(
-        &self,
-        query: &str,
-        project_filter: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<MemoryRecord>, HarnessError> {
-        self.0
-            .retrieve_cards_scoped(query, project_filter, limit)
-            .await
-    }
-    async fn list_projects(&self) -> Result<Vec<String>, HarnessError> {
-        self.0.list_projects().await
-    }
-    async fn save(&self, record: &MemoryRecord) -> Result<(), HarnessError> {
-        self.0.save(record).await
-    }
-    async fn update(&self, id: &str, updated: &MemoryRecord) -> Result<(), HarnessError> {
-        self.0.update(id, updated).await
-    }
-    async fn forget(&self, id: &str) -> Result<(), HarnessError> {
-        self.0.forget(id).await
-    }
-    async fn add_note_pointer(&self, note_id: &str, pointer: &str) -> Result<(), HarnessError> {
-        self.0.add_note_pointer(note_id, pointer).await
-    }
-    async fn remove_note_pointer(&self, note_id: &str) -> Result<(), HarnessError> {
-        self.0.remove_note_pointer(note_id).await
-    }
-    async fn get_record(&self, id: &str) -> Result<Option<MemoryRecord>, HarnessError> {
-        self.0.get_record(id).await
-    }
-    fn format_as_system_prompt(&self, memories: &[MemoryRecord]) -> String {
-        self.0.format_as_system_prompt(memories)
-    }
-}
-
-#[derive(Clone)]
-struct DynNotes(Arc<dyn NotesEngine>);
-
-#[async_trait]
-impl NotesEngine for DynNotes {
-    async fn save_note(
-        &self,
-        title: &str,
-        content: &str,
-        tags: &[String],
-    ) -> Result<Note, HarnessError> {
-        self.0.save_note(title, content, tags).await
-    }
-    async fn search_notes(&self, query: &str, limit: usize) -> Result<Vec<Note>, HarnessError> {
-        self.0.search_notes(query, limit).await
-    }
-    async fn list_notes(&self, limit: usize, offset: usize) -> Result<Vec<Note>, HarnessError> {
-        self.0.list_notes(limit, offset).await
-    }
-    async fn read_note(&self, id: &str) -> Result<Note, HarnessError> {
-        self.0.read_note(id).await
-    }
-    async fn update_note(
-        &self,
-        id: &str,
-        title: Option<&str>,
-        content: Option<&str>,
-        tags: Option<&[String]>,
-    ) -> Result<Note, HarnessError> {
-        self.0.update_note(id, title, content, tags).await
-    }
-    async fn delete_note(&self, id: &str) -> Result<bool, HarnessError> {
-        self.0.delete_note(id).await
     }
 }
 
@@ -504,8 +346,10 @@ fn current_event_notifier(
 /// How much of a finished child's report travels with its steer notice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum FinishNotice {
-    /// A delegated subagent: the parent agent already has the report in the task record, so the
-    /// notice is one line and names the `poll` call that fetches the body.
+    /// A delegated subagent: the notice carries the child's reply inline (already clipped to
+    /// [`SUBAGENT_REPLY_CHARS`] when the record was stored), so the parent agent actually
+    /// receives the output instead of a pointer it may never follow. `poll` and the job log
+    /// remain the way to the unclipped text.
     Summary,
     /// A worker: the user reads this notice themselves, so it carries the report body.
     Full,
@@ -513,10 +357,10 @@ enum FinishNotice {
 
 /// Notice dropped into the parent conversation when a subagent finishes.
 ///
-/// A delegated child's full reply is deliberately not inlined: it is already on the completion
-/// card and in the task record, and pasting it into the parent turn doubles the transcript and
-/// burns context. The parent can fetch it explicitly with
-/// `delegate_task(action: "poll", task_id: "...")`.
+/// The reply travels with the notice: a summary-only notice ("completed, poll if you need
+/// it") left parents that never polled with nothing at all, and the spawn result promises
+/// that results are notified automatically. The body is bounded — a stored reply is already
+/// clipped, with the full text in the child's job log.
 fn subagent_steer_notice(
     id: &str,
     goal: &str,
@@ -542,11 +386,11 @@ fn subagent_steer_notice(
             truncate_chars(goal, SUBAGENT_NOTICE_GOAL_CHARS),
             truncate_chars(error, SUBAGENT_NOTICE_ERROR_CHARS)
         ),
-        SubagentStatus::Completed { .. } => format!(
-            "[SUBAGENT NOTIFICATION] Subagent [{}] (Goal: {}) completed. Use delegate_task(action: \"poll\", task_id: \"{}\") if you need its output.",
+        SubagentStatus::Completed { reply, .. } => format!(
+            "[SUBAGENT NOTIFICATION]\nSubagent [{}] (Goal: {}) completed.\nOutput:\n{}\n[/SUBAGENT NOTIFICATION]",
             id,
             truncate_chars(goal, SUBAGENT_NOTICE_GOAL_CHARS),
-            id
+            reply.trim()
         ),
         _ => format!(
             "[SUBAGENT NOTIFICATION] Subagent [{}] (Goal: {}) finished.",
@@ -1201,6 +1045,22 @@ async fn run_single_subagent(
         record_subagent_usage(&config, &provider_id, &model, &child_session_id, turn).await;
     }
     let outcome = run.map(|turn| turn.reply);
+    // A reasoning-only finish is not a result: the turn loop substitutes NO_TEXT_RESPONSE
+    // (or an empty string after tool calls) for the missing final text so the main UI has
+    // something to render, but a delegated child that never wrote its answer has nothing
+    // to hand back. Report it as the failure it is and point at the log, which holds the
+    // reasoning and every tool result the child did produce.
+    let outcome = outcome.and_then(|reply| {
+        let trimmed = reply.trim();
+        if trimmed.is_empty() || trimmed == NO_TEXT_RESPONSE {
+            Err(format!(
+                "subagent finished with no final text (reasoning only); full log: {}",
+                logger.path.display()
+            ))
+        } else {
+            Ok(reply)
+        }
+    });
 
     log_subagent_outcome(&logger, &outcome);
 

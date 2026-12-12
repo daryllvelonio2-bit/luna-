@@ -11,6 +11,7 @@ pub mod extra_routes;
 pub mod knowledge_routes;
 pub mod plugin_routes;
 pub mod routes;
+pub mod schedule_routes;
 pub mod server;
 pub mod state;
 

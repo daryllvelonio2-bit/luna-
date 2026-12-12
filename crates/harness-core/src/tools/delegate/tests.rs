@@ -113,6 +113,52 @@ impl ModelProvider for EchoProvider {
     }
 }
 
+/// A child model that reasons and then stops without writing an answer or calling a tool —
+/// the shape sub_20261212_175254258_112765_1 returned (4,421 reasoning tokens, no text).
+struct SilentProvider;
+
+#[async_trait]
+impl ModelProvider for SilentProvider {
+    fn provider_id(&self) -> &str {
+        "silent"
+    }
+
+    async fn fetch_models(&self) -> Result<Vec<String>, HarnessError> {
+        Ok(Vec::new())
+    }
+
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<Message, HarnessError> {
+        Ok(Message::assistant(crate::types::NO_TEXT_RESPONSE))
+    }
+
+    async fn stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
+        let events: Vec<Result<StreamEvent, HarnessError>> = vec![
+            Ok(StreamEvent::ReasoningDelta(
+                "let me plan the greps first...".to_string(),
+            )),
+            Ok(StreamEvent::Completed {
+                finish_reason: Some("stop".to_string()),
+                usage: None,
+            }),
+        ];
+        Ok(futures_util::stream::iter(events).boxed())
+    }
+
+    async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, HarnessError> {
+        Ok(Vec::new())
+    }
+}
+
 struct EmptyMemory;
 
 #[async_trait]
@@ -647,10 +693,11 @@ fn a_short_subagent_reply_is_not_rewritten() {
     assert_eq!(clip_subagent_reply(reply, log), reply);
 }
 
-/// A finished child reports itself in one line: the parent gets the id and a way to fetch the
-/// report, not a second copy of the report.
+/// A finished child puts its output in the parent's steer notice. A summary-only notice
+/// ("completed, poll if you need it") left a parent that never polled with nothing — the
+/// notice is all the parent agent ever sees unless it chooses to fetch more.
 #[test]
-fn a_completed_subagent_notice_does_not_inline_the_reply() {
+fn a_completed_subagent_notice_inlines_the_reply() {
     let status = SubagentStatus::Completed {
         reply: "a very long investigation report".to_string(),
         finished_at: Utc::now(),
@@ -658,17 +705,13 @@ fn a_completed_subagent_notice_does_not_inline_the_reply() {
 
     let notice = subagent_steer_notice("sub_1", "explore the repo", &status, FinishNotice::Summary);
 
-    assert!(!notice.contains('\n'), "the notice stays on one line");
     assert!(notice.contains("sub_1"));
     assert!(notice.contains("completed"));
     assert!(
-        notice.contains("delegate_task(action: \"poll\", task_id: \"sub_1\")"),
-        "the parent is told how to fetch the output: {notice}"
+        notice.contains("a very long investigation report"),
+        "the reply reaches the parent agent: {notice}"
     );
-    assert!(
-        !notice.contains("investigation report"),
-        "the reply is not pasted into the parent turn: {notice}"
-    );
+    assert!(notice.ends_with("[/SUBAGENT NOTIFICATION]"));
 }
 
 /// A failure keeps the reason, but clipped, so a stack trace cannot flood the transcript.
@@ -701,7 +744,7 @@ fn a_long_goal_is_clipped_in_the_notice() {
 
     let notice = subagent_steer_notice("sub_3", &goal, &status, FinishNotice::Summary);
 
-    assert!(!notice.contains('\n'));
+    assert!(notice.contains("done"), "the reply still travels: {notice}");
     assert!(notice.chars().count() < 400, "notice stays short");
 }
 
@@ -851,6 +894,56 @@ async fn waiting_with_no_tasks_returns_at_once() {
     assert!(
         elapsed < Duration::from_secs(5),
         "an empty wait returns; it took {elapsed:?}"
+    );
+}
+
+/// A child that finishes reasoning with no final text must not be reported as completed with
+/// the placeholder as its output — the parent would read "(Completed reasoning...)" as the
+/// child's whole answer and have nothing to act on.
+#[tokio::test]
+async fn a_reasoning_only_child_is_failed_not_completed_with_the_placeholder() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let mut config = Config::default();
+    config.paths.workspace_root = tmp.path().to_path_buf();
+    config.paths.todos_dir = tmp.path().join("todos");
+    config.paths.jobs_dir = tmp.path().join("jobs");
+
+    let delegate = DelegateTaskTool::new(
+        Arc::new(SilentProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        config,
+    );
+
+    let cancel = CancellationToken::new();
+    let result = delegate
+        .execute(
+            "call_silent",
+            &json!({
+                "action": "spawn",
+                "background": false,
+                "tasks": [{ "goal": "audit the crates" }]
+            }),
+            &cancel,
+        )
+        .await
+        .expect("blocking spawn succeeds");
+
+    assert!(
+        result.content.contains("**Status:** Failed"),
+        "a reasoning-only child is a failure: {}",
+        result.content
+    );
+    assert!(
+        result.content.contains("no final text"),
+        "the failure says what happened: {}",
+        result.content
+    );
+    assert!(
+        !result.content.contains(crate::types::NO_TEXT_RESPONSE),
+        "the placeholder is never handed back as output: {}",
+        result.content
     );
 }
 

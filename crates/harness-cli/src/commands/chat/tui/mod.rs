@@ -23,6 +23,13 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+/// Minimum gap between worker-turn syncs while a background turn streams: keeps redraw latency
+/// snappy without re-querying the store on every keystroke.
+const WORKER_SYNC_INTERVAL_MS: u64 = 250;
+/// Minimum gap between subagent-panel refreshes: the inspector is informational, so a half-second
+/// cadence stays smooth without hammering the store.
+const SUBAGENT_REFRESH_INTERVAL_MS: u64 = 500;
+
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
     EventStream,
@@ -316,7 +323,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 actions::pump_voice_streaming_tts(&env, &mut st);
                 drain_tui_notices(&env, &mut st);
                 if last_worker_sync
-                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(WORKER_SYNC_INTERVAL_MS))
                 {
                     last_worker_sync = Some(std::time::Instant::now());
                     actions::sync_worker_turns(&env, &mut st).await;
@@ -461,14 +468,14 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
                 st.prune_stale_notices();
                 if last_worker_sync
-                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(WORKER_SYNC_INTERVAL_MS))
                 {
                     last_worker_sync = Some(std::time::Instant::now());
                     actions::sync_worker_turns(&env, &mut st).await;
                 }
                 let now = std::time::Instant::now();
                 if last_subagent_refresh
-                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(500))
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(SUBAGENT_REFRESH_INTERVAL_MS))
                 {
                     last_subagent_refresh = Some(now);
                     actions::refresh_subagents_if_open(&env, &mut st).await;
@@ -515,14 +522,14 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
                 st.prune_stale_notices();
                 if last_worker_sync
-                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(WORKER_SYNC_INTERVAL_MS))
                 {
                     last_worker_sync = Some(std::time::Instant::now());
                     actions::sync_worker_turns(&env, &mut st).await;
                 }
                 let now = std::time::Instant::now();
                 if last_subagent_refresh
-                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(500))
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(SUBAGENT_REFRESH_INTERVAL_MS))
                 {
                     last_subagent_refresh = Some(now);
                     actions::refresh_subagents_if_open(&env, &mut st).await;
@@ -1016,7 +1023,9 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         diff_cache_deleted: 0,
         diff_cache_valid: false,
     };
-    if let Some(saved_orch) = actions::load_session_orchestrator(env.session_id.as_str()) {
+    if let Some(saved_orch) =
+        actions::load_session_orchestrator(env.config, env.session_id.as_str())
+    {
         if let Some(orch) = env.config.orchestrators.get(&saved_orch) {
             st.active_orchestrator = Some(saved_orch.clone());
             // A resumed session always starts as the planner.

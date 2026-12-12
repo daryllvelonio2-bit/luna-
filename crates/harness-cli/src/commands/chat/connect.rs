@@ -292,11 +292,13 @@ async fn add_key(
         let layers =
             harness_core::config::process_layers(crate::commands::config::catalog_defaults());
         if let Ok(ref layers) = layers {
-            let _ = harness_core::config::set_in_file(
+            if let Err(error) = harness_core::config::set_in_file(
                 layers,
                 &format!("providers.{name}.base_url"),
                 &endpoint,
-            );
+            ) {
+                tracing::warn!("could not persist the base URL for '{name}': {error}");
+            }
         }
         (name.clone(), format!("{name}-primary"))
     } else {

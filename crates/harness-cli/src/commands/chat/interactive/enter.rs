@@ -93,6 +93,7 @@ async fn open_help_menu(
     let skills: &[harness_plugins::Skill] =
         env.skills_arc.as_deref().map(Vec::as_slice).unwrap_or(&[]);
     if let Some(cmd) = select_slash_command(
+        &*env.config,
         key_rx,
         &env.ui,
         &command_entries(

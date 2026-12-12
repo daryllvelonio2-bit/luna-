@@ -59,7 +59,10 @@ pub fn handle_paste(env: &Env<'_>, st: &mut TuiState, text: &str) {
     match &mut st.modal {
         ActiveModal::None => {
             if cleaned.is_empty() {
-                if let Ok(Some(img)) = crate::commands::clipboard_image::read_clipboard_image() {
+                let screenshots_dir = crate::commands::clipboard_image::screenshot_dir(env.config);
+                if let Ok(Some(img)) =
+                    crate::commands::clipboard_image::read_clipboard_image(&screenshots_dir)
+                {
                     st.composer
                         .attach_image(img.width, img.height, img.data_url());
                     sync_slash_popup(env, st);

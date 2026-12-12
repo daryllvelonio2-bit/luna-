@@ -1381,7 +1381,9 @@ fn read_cache(path: &Path) -> Option<CacheEntry> {
 
 fn write_cache(path: &Path, entry: &CacheEntry) {
     if let Ok(raw) = serde_json::to_string(entry) {
-        let _ = std::fs::write(path, raw);
+        if let Err(error) = std::fs::write(path, raw) {
+            tracing::warn!("could not update the update-check cache: {error}");
+        }
     }
 }
 

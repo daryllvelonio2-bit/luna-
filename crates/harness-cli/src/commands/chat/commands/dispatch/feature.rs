@@ -269,17 +269,22 @@ impl<'a> SlashContext<'a> {
                     {
                         session_pinned.push(skill.clone());
                     }
-                    let _ = self
+                    if let Err(error) = self
                         .store
                         .set_pinned_skills(self.session_id, &session_pinned)
-                        .await;
+                        .await
+                    {
+                        warn_persist_failure(self.ui, "the session pin", error);
+                    }
                 }
             }
 
             if is_global {
                 let path = harness_core::config::config_file_path();
                 if let Ok(yaml) = serde_yaml::to_string(self.config) {
-                    let _ = std::fs::write(path, yaml);
+                    if let Err(error) = std::fs::write(path, yaml) {
+                        warn_persist_failure(self.ui, "the global pin", error);
+                    }
                 }
             }
 
@@ -315,7 +320,9 @@ impl<'a> SlashContext<'a> {
                 self.config.agent.pinned_skills.push(skill_name.to_string());
                 let path = harness_core::config::config_file_path();
                 if let Ok(yaml) = serde_yaml::to_string(self.config) {
-                    let _ = std::fs::write(path, yaml);
+                    if let Err(error) = std::fs::write(path, yaml) {
+                        warn_persist_failure(self.ui, "the global pin", error);
+                    }
                 }
             }
             self.refresh_agent_pinned_skills().await;
@@ -336,10 +343,13 @@ impl<'a> SlashContext<'a> {
             {
                 session_pinned.push(skill_name.to_string());
             }
-            let _ = self
+            if let Err(error) = self
                 .store
                 .set_pinned_skills(self.session_id, &session_pinned)
-                .await;
+                .await
+            {
+                warn_persist_failure(self.ui, "the session pin", error);
+            }
             self.refresh_agent_pinned_skills().await;
             self.ui.emit_above(&format!(
                 "{} Pinned '{}' to this session.",
@@ -362,7 +372,9 @@ impl<'a> SlashContext<'a> {
                 .retain(|s| !harness_plugins::names_match(s, skill_name));
             let path = harness_core::config::config_file_path();
             if let Ok(yaml) = serde_yaml::to_string(self.config) {
-                let _ = std::fs::write(path, yaml);
+                if let Err(error) = std::fs::write(path, yaml) {
+                    warn_persist_failure(self.ui, "the global unpin", error);
+                }
             }
         }
         if unpin_session {
@@ -372,10 +384,13 @@ impl<'a> SlashContext<'a> {
                 .await
                 .unwrap_or_default();
             session_pinned.retain(|s| !harness_plugins::names_match(s, skill_name));
-            let _ = self
+            if let Err(error) = self
                 .store
                 .set_pinned_skills(self.session_id, &session_pinned)
-                .await;
+                .await
+            {
+                warn_persist_failure(self.ui, "the session unpin", error);
+            }
         }
         self.refresh_agent_pinned_skills().await;
         self.ui.emit_above(&format!(
@@ -406,4 +421,14 @@ impl<'a> SlashContext<'a> {
         ag.set_pinned_skills(combined);
         ag.set_pinned_skill_instructions(resolved);
     }
+}
+
+/// Surface a pin-state persistence failure instead of silently dropping it: the pin is active
+/// for this session, but the user should know it will not survive a restart.
+fn warn_persist_failure(ui: &ChatUi, what: &str, error: impl std::fmt::Display) {
+    ui.emit_above(&format!(
+        "{} Pin state changed for this session, but persisting {what} failed: {}",
+        "⚠".yellow().bold(),
+        error
+    ));
 }

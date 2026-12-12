@@ -1401,11 +1401,14 @@ async fn handle_daemon_wait(
             );
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(JOB_POLL_MS)).await;
     }
     Ok(())
 }
 
+/// Base poll cadence while waiting on a background job's progress: responsive enough to feel
+/// live, sparse enough to keep the DB and log reads negligible.
+const JOB_POLL_MS: u64 = 500;
 async fn handle_mcp(store: &MemoryStore, http: bool, port: u16) -> Result<(), HarnessError> {
     if http {
         println!("starting MCP HTTP server on 127.0.0.1:{port}...");

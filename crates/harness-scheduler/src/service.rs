@@ -135,7 +135,9 @@ impl SchedulerService {
                 Ok(true) => {}
                 Ok(false) => {
                     if let Ok(next_open) = next_active_window_start(win, now) {
-                        let _ = self.store.set_next_run_at(&task.id, Some(next_open));
+                        if let Err(error) = self.store.set_next_run_at(&task.id, Some(next_open)) {
+                            tracing::warn!(task_id = %task.id, "could not defer task past its active window: {error}");
+                        }
                     }
                     return false;
                 }
@@ -149,9 +151,12 @@ impl SchedulerService {
                         win,
                         err
                     );
-                    let _ = self
-                        .store
-                        .update(&task.id, None, None, None, None, Some(true));
+                    if let Err(error) =
+                        self.store
+                            .update(&task.id, None, None, None, None, Some(true))
+                    {
+                        tracing::warn!(task_id = %task.id, "could not pause the invalid task: {error}");
+                    }
                     return false;
                 }
             }
@@ -167,11 +172,15 @@ impl SchedulerService {
                 // (which would re-run this shell trigger on every 5s tick forever).
                 match compute_effective_next_run(&task.rule, task.active_window.as_deref(), now) {
                     Ok(next) => {
-                        let _ = self.store.set_next_run_at(&task.id, next);
+                        if let Err(error) = self.store.set_next_run_at(&task.id, next) {
+                            tracing::warn!(task_id = %task.id, "could not advance next_run_at: {error}");
+                        }
                     }
                     Err(_) => {
                         let retry = now + chrono::Duration::seconds(60);
-                        let _ = self.store.set_next_run_at(&task.id, Some(retry));
+                        if let Err(error) = self.store.set_next_run_at(&task.id, Some(retry)) {
+                            tracing::warn!(task_id = %task.id, "could not back off next_run_at: {error}");
+                        }
                     }
                 }
                 return false;
@@ -325,7 +334,11 @@ impl SchedulerService {
                             let h = Arc::clone(&handler);
                             tokio::spawn(async move {
                                 let id = task.id.clone();
-                                let _ = svc.run_task_cancellable(task, task_cancel, &h).await;
+                                if let Err(error) =
+                                    svc.run_task_cancellable(task, task_cancel, &h).await
+                                {
+                                    tracing::warn!(task_id = %id, "scheduled task run failed: {error}");
+                                }
                                 svc.clear_in_flight(&id);
                             });
                         }

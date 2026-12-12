@@ -39,8 +39,12 @@ pub(crate) async fn handle_fork_command(
             let old_list = todo_scope.path();
             *session_id = new_id.clone();
             todo_scope.set_session(session_id.as_str());
-            let _ = std::fs::create_dir_all(config.paths.todos_dir.as_path());
-            let _ = std::fs::copy(&old_list, todo_scope.path());
+            if let Err(error) = std::fs::create_dir_all(config.paths.todos_dir.as_path()) {
+                tracing::warn!("could not create todos dir for fork: {error}");
+            }
+            if let Err(error) = std::fs::copy(&old_list, todo_scope.path()) {
+                tracing::warn!("could not carry the todo list into the fork: {error}");
+            }
             ui.set_session_name(&format!("fork:{}", &new_id[..new_id.len().min(8)]));
             todo::refresh_panel(ui, todo_scope);
             ui.emit_above(&format!(
@@ -919,8 +923,12 @@ pub(crate) async fn handle_summarize_and_new_command(
     // comes with it.
     let old_list = todo_scope.path();
     todo_scope.set_session(&new_id);
-    let _ = std::fs::create_dir_all(config.paths.todos_dir.as_path());
-    let _ = std::fs::copy(&old_list, todo_scope.path());
+    if let Err(error) = std::fs::create_dir_all(config.paths.todos_dir.as_path()) {
+        tracing::warn!("could not create todos dir for summarized session: {error}");
+    }
+    if let Err(error) = std::fs::copy(&old_list, todo_scope.path()) {
+        tracing::warn!("could not carry the todo list into the new session: {error}");
+    }
     todo::refresh_panel(ui, todo_scope);
 
     if ui.is_attended {

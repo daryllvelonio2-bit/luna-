@@ -124,7 +124,10 @@ async fn run_viewer_loop(
     tasks: &mut Vec<JobSummary>,
     state: &mut ViewerState,
 ) {
-    let mut refresh_interval = tokio::time::interval(Duration::from_millis(500));
+    /// Refresh cadence: the job table re-renders twice a second, which reads as live without
+    /// redrawing on every store tick.
+    const VIEWER_REFRESH_MS: u64 = 500;
+    let mut refresh_interval = tokio::time::interval(Duration::from_millis(VIEWER_REFRESH_MS));
 
     loop {
         tokio::select! {

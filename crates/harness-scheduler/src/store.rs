@@ -58,8 +58,14 @@ impl ScheduleStore {
             }
             None => Connection::open_in_memory().map_err(|e| e.to_string())?,
         };
-        let _ = conn.pragma_update(None, "journal_mode", "WAL");
-        let _ = conn.pragma_update(None, "busy_timeout", 5000);
+        // Pragmas are best-effort: `journal_mode=WAL` is rejected by in-memory databases, and
+        // busy_timeout only tunes contention. A failure degrades durability, never correctness.
+        if let Err(error) = conn.pragma_update(None, "journal_mode", "WAL") {
+            tracing::warn!("scheduler store: journal_mode=WAL unavailable: {error}");
+        }
+        if let Err(error) = conn.pragma_update(None, "busy_timeout", 5000) {
+            tracing::warn!("scheduler store: busy_timeout unavailable: {error}");
+        }
         conn.execute(
             "CREATE TABLE IF NOT EXISTS schedules (
                 id TEXT PRIMARY KEY,

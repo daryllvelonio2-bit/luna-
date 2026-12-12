@@ -23,6 +23,10 @@ use colored::Colorize;
 use harness_core::{Config, HarnessError};
 use harness_plugins::{Skill, SkillLoader};
 
+/// Archive download ceiling: a skill bundle is small, but a cold CDN behind a slow proxy can
+/// still take a minute; past two minutes the fetch is refused as unreachable.
+const ARCHIVE_FETCH_TIMEOUT_SECS: u64 = 120;
+
 /// Sent to GitHub, which refuses requests without one.
 const USER_AGENT: &str = concat!(
     "LunaHarness/",
@@ -484,7 +488,7 @@ async fn fetch_archive(source: &str) -> Result<(SkillSource, Vec<u8>), HarnessEr
     let parsed = parse_source(source)?;
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(ARCHIVE_FETCH_TIMEOUT_SECS))
         .build()
         .map_err(|e| refuse(&format!("could not build an HTTP client: {e}")))?;
 

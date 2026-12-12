@@ -409,30 +409,32 @@ fn patch_diff_formatting_colors_additions_and_deletions() {
     assert_eq!(diff.len(), 4);
     // Equal line
     assert!(diff[0].contains("fn hello()"));
-    // Deleted line should have '-' and pure red background (200;0;0) with white text (255;255;255)
+    // Deleted line should have '-' and the themed deletion background with themed text.
+    // The default (Dark) palette resolves to Rgb(96, 28, 36) bg / Rgb(246, 247, 250) text.
     assert!(diff[1].contains("-"));
     assert!(diff[1].contains("println!(\"old\")"));
     assert!(
-        diff[1].contains("200;0;0"),
-        "expected pure red background in deletion: {:?}",
+        diff[1].contains("96;28;36"),
+        "expected themed red background in deletion: {:?}",
         diff[1]
     );
     assert!(
-        diff[1].contains("255;255;255"),
-        "expected white text in deletion: {:?}",
+        diff[1].contains("246;247;250"),
+        "expected themed text color in deletion: {:?}",
         diff[1]
     );
-    // Added line should have '+' and pure green background (0;160;0) with white text (255;255;255)
+    // Added line should have '+' and the themed addition background.
+    // The default (Dark) palette resolves to Rgb(16, 84, 38) bg.
     assert!(diff[2].contains("+"));
     assert!(diff[2].contains("println!(\"new\")"));
     assert!(
-        diff[2].contains("0;160;0"),
-        "expected pure green background in addition: {:?}",
+        diff[2].contains("16;84;38"),
+        "expected themed green background in addition: {:?}",
         diff[2]
     );
     assert!(
-        diff[2].contains("255;255;255"),
-        "expected white text in addition: {:?}",
+        diff[2].contains("246;247;250"),
+        "expected themed text color in addition: {:?}",
         diff[2]
     );
     // Equal line

@@ -326,10 +326,15 @@ pub(super) async fn cancel_running_turn(
     current_cancel.cancel();
     // Let the cancelled turn unwind before dropping it. A provider that runs its tools inside one
     // model call (OpenCode) only has those rows in memory until the turn returns, so aborting
-    // immediately would lose the very steps the user is about to ask it to continue.
-    if tokio::time::timeout(std::time::Duration::from_millis(1500), &mut handle)
-        .await
-        .is_err()
+    // immediately would lose the very steps the user is about to ask it to continue. The window
+    // is long enough for a graceful unwind, short enough that Ctrl+C feels immediate.
+    const CANCEL_UNWIND_MS: u64 = 1500;
+    if tokio::time::timeout(
+        std::time::Duration::from_millis(CANCEL_UNWIND_MS),
+        &mut handle,
+    )
+    .await
+    .is_err()
     {
         handle.abort();
     }

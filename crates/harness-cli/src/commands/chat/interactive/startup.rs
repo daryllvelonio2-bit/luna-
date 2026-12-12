@@ -217,7 +217,7 @@ fn install_key_readers(key_tx: mpsc::UnboundedSender<AppKey>) {
                 // thread. A pause (another prompt owns stdin) also reports Interrupted, so
                 // back off briefly instead of spinning while it holds the terminal.
                 if keys::input_paused() {
-                    std::thread::sleep(std::time::Duration::from_millis(10));
+                    std::thread::sleep(std::time::Duration::from_millis(keys::PAUSED_BACKOFF_MS));
                 }
                 continue;
             }
@@ -225,7 +225,7 @@ fn install_key_readers(key_tx: mpsc::UnboundedSender<AppKey>) {
                 if key_tx.is_closed() {
                     break;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                std::thread::sleep(std::time::Duration::from_millis(keys::PAUSED_BACKOFF_MS));
             }
         }
     });

@@ -35,6 +35,36 @@ pub fn extract_patch_diff(arguments: &serde_json::Value) -> Vec<String> {
     Vec::new()
 }
 
+/// SGR truecolor escape sequences (protocol constants; the color *values* always resolve through
+/// the active [`super::super::tui::theme`] palette).
+const SGR_BG_TRUECOLOR: &str = "\x1b[48;2;";
+const SGR_FG_TRUECOLOR: &str = "\x1b[38;2;";
+const SGR_BOLD: &str = "\x1b[1m";
+const SGR_RESET: &str = "\x1b[0m";
+
+/// Render a theme `Color` as a truecolor SGR sequence (`rgb;r;g;b`); non-Rgb theme colors fall
+/// back to plain reset so the terminal default shows through.
+fn sgr_color(color: ratatui::style::Color) -> String {
+    match color {
+        ratatui::style::Color::Rgb(r, g, b) => format!("{r};{g};{b}"),
+        _ => String::from("39"),
+    }
+}
+
+/// One styled diff row: themed background + bold themed foreground.
+fn diff_row(
+    marker: &str,
+    line: &str,
+    bg: ratatui::style::Color,
+    fg: ratatui::style::Color,
+) -> String {
+    format!(
+        "{SGR_BG_TRUECOLOR}{}{SGR_FG_TRUECOLOR}{}{SGR_BOLD}  {marker} {line}{SGR_RESET}",
+        sgr_color(bg),
+        sgr_color(fg)
+    )
+}
+
 /// Formats a unified diff string with red deletions and green additions.
 pub fn format_unified_diff(diff_str: &str) -> Vec<String> {
     let mut lines = Vec::new();
@@ -43,14 +73,18 @@ pub fn format_unified_diff(diff_str: &str) -> Vec<String> {
         if val.starts_with("+++") || val.starts_with("---") {
             lines.push(format!("\x1b[2m    {}\x1b[0m", val));
         } else if val.starts_with('+') {
-            lines.push(format!(
-                "\x1b[48;2;0;160;0m\x1b[38;2;255;255;255;1m  + {}\x1b[0m",
-                val.strip_prefix('+').unwrap_or(val)
+            lines.push(diff_row(
+                "+",
+                val.strip_prefix('+').unwrap_or(val),
+                super::super::tui::theme::diff_add_bg(),
+                super::super::tui::theme::text_primary(),
             ));
         } else if val.starts_with('-') {
-            lines.push(format!(
-                "\x1b[48;2;200;0;0m\x1b[38;2;255;255;255;1m  - {}\x1b[0m",
-                val.strip_prefix('-').unwrap_or(val)
+            lines.push(diff_row(
+                "-",
+                val.strip_prefix('-').unwrap_or(val),
+                super::super::tui::theme::diff_del_bg(),
+                super::super::tui::theme::text_primary(),
             ));
         } else if val.starts_with("@@") {
             lines.push(format!("\x1b[2m  {}\x1b[0m", val));
@@ -185,17 +219,19 @@ pub fn format_patch_diff(old_string: &str, new_string: &str) -> Vec<String> {
         let val = change.value().trim_end_matches(&['\r', '\n'][..]);
         match change.tag() {
             similar::ChangeTag::Delete => {
-                // Pure red background with bold white text
-                lines.push(format!(
-                    "\x1b[48;2;200;0;0m\x1b[38;2;255;255;255;1m  - {}\x1b[0m",
-                    val
+                lines.push(diff_row(
+                    "-",
+                    val,
+                    super::super::tui::theme::diff_del_bg(),
+                    super::super::tui::theme::text_primary(),
                 ));
             }
             similar::ChangeTag::Insert => {
-                // Pure green background with bold white text
-                lines.push(format!(
-                    "\x1b[48;2;0;160;0m\x1b[38;2;255;255;255;1m  + {}\x1b[0m",
-                    val
+                lines.push(diff_row(
+                    "+",
+                    val,
+                    super::super::tui::theme::diff_add_bg(),
+                    super::super::tui::theme::text_primary(),
                 ));
             }
             similar::ChangeTag::Equal => {

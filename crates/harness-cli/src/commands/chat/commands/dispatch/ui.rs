@@ -33,7 +33,12 @@ impl<'a> SlashContext<'a> {
 
     pub(super) async fn cmd_clear(&mut self) -> Result<SlashOutcome, HarnessError> {
         self.turns.clear();
-        let _ = std::fs::remove_file(self.todo_scope.path());
+        // A missing file is the normal first-run case; anything else is worth a line in the log.
+        if let Err(error) = std::fs::remove_file(self.todo_scope.path()) {
+            if error.kind() != std::io::ErrorKind::NotFound {
+                tracing::warn!("could not remove the todo list file: {error}");
+            }
+        }
         self.ui.set_todo_panel(None);
         if !self.ui.is_tui_mode() {
             crate::commands::clear_screen();

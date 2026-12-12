@@ -604,7 +604,9 @@ pub async fn run_select_action(
                     env.config.agent.pinned_skills.push(skill.clone());
                     let path = harness_core::config::config_file_path();
                     if let Ok(yaml) = serde_yaml::to_string(env.config) {
-                        let _ = std::fs::write(path, yaml);
+                        if let Err(error) = std::fs::write(path, yaml) {
+                            tracing::warn!("could not persist global skill pin: {error}");
+                        }
                     }
                 }
                 env.ui

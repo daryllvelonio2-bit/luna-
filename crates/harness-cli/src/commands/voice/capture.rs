@@ -13,6 +13,19 @@ use harness_providers::{CredentialManager, ModelDiscovery};
 
 use super::VoiceEvent;
 
+/// Capture-thread shutdown poll: the cancellation flag is checked while the CPAL stream thread
+/// idles; a tenth of a second keeps shutdown responsive without burning the core.
+const CANCEL_POLL_MS: u64 = 100;
+/// Cool-down after our own TTS playback stops, so the mic does not re-capture the tail of Luna's
+/// own voice as user speech.
+const TTS_ECHO_COOLDOWN_MS: u64 = 300;
+/// Minimum gap between user-level meter updates sent to the UI: above human flicker fusion,
+/// below any perceptible lag in the level indicator.
+const LEVEL_REPORT_MS: u64 = 80;
+/// Repeated STT failures are only re-reported to the user every 15 seconds, so a stream of
+/// errors cannot flood the transcript.
+const STT_ERROR_REPORT_SECS: u64 = 15;
+
 /// Locate host audio recording CLI following `audio.selectTool` in agy architecture.
 ///
 /// Order of evaluation:
@@ -291,7 +304,7 @@ pub async fn run_background_voice_listener(
         )));
 
         while !cancel_thread.is_cancelled() {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(CANCEL_POLL_MS));
         }
 
         drop(stream);
@@ -351,7 +364,7 @@ pub async fn run_background_voice_listener(
                     }
                 } else if was_playing_tts {
                     was_playing_tts = false;
-                    tts_cooldown_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(300));
+                    tts_cooldown_until = Some(std::time::Instant::now() + std::time::Duration::from_millis(TTS_ECHO_COOLDOWN_MS));
                     is_speaking = false;
                     speech_buffer.clear();
                     pre_roll.clear();
@@ -403,7 +416,7 @@ pub async fn run_background_voice_listener(
                         }
                         pre_roll_len = 0;
                     } else if last_level_sent_at
-                        .map(|t| t.elapsed() >= std::time::Duration::from_millis(80))
+                        .map(|t| t.elapsed() >= std::time::Duration::from_millis(LEVEL_REPORT_MS))
                         .unwrap_or(true)
                     {
                         last_level_sent_at = Some(std::time::Instant::now());
@@ -414,7 +427,7 @@ pub async fn run_background_voice_listener(
                 } else if is_speaking {
                     speech_buffer.extend_from_slice(&samples);
                     if last_level_sent_at
-                        .map(|t| t.elapsed() >= std::time::Duration::from_millis(80))
+                        .map(|t| t.elapsed() >= std::time::Duration::from_millis(LEVEL_REPORT_MS))
                         .unwrap_or(true)
                     {
                         last_level_sent_at = Some(std::time::Instant::now());
@@ -441,7 +454,7 @@ pub async fn run_background_voice_listener(
                                     Err(e) => {
                                         tracing::warn!("Voice STT transcription error: {e}");
                                         let should_notify = last_stt_error_at
-                                            .map(|t| t.elapsed() > std::time::Duration::from_secs(15))
+                                            .map(|t| t.elapsed() > std::time::Duration::from_secs(STT_ERROR_REPORT_SECS))
                                             .unwrap_or(true);
                                         if should_notify {
                                             last_stt_error_at = Some(std::time::Instant::now());

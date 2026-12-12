@@ -15,6 +15,17 @@ use harness_core::{Config, HarnessError};
 use harness_web::{open_browser_detached, run_web_server, WebServerOptions};
 use serde::{Deserialize, Serialize};
 
+/// Grace window for a SIGTERM'd web server to exit on its own before SIGKILL: long enough for a
+/// clean tokio shutdown, short enough that `luna web --restart` feels instant.
+const TERMINATE_GRACE_SECS: u64 = 3;
+/// Liveness poll while waiting out the terminate grace window.
+const TERMINATE_POLL_MS: u64 = 50;
+/// Startup budget for a freshly spawned background `luna web` to write its ready file: the
+/// server binds, migrates, and prints on first paint, which is the slow path.
+const READY_TIMEOUT_SECS: u64 = 15;
+/// Ready-file poll cadence during startup: well under human notice, negligible disk load.
+const READY_POLL_MS: u64 = 25;
+
 #[derive(Args, Debug, Clone)]
 pub struct WebCommand {
     /// Host to bind to (e.g. 127.0.0.1; wildcards like 0.0.0.0 are refused for security)
@@ -93,7 +104,7 @@ fn runtime_dir(config: &Config) -> PathBuf {
         .sessions_db
         .parent()
         .map(Path::to_path_buf)
-        .unwrap_or_else(|| harness_core::config::home_dir().join(".luna"))
+        .unwrap_or_else(harness_core::config::home_dir)
 }
 
 fn state_file_path(config: &Config) -> PathBuf {
@@ -208,12 +219,12 @@ fn stop_pid(pid: u32) -> bool {
         unsafe {
             libc::kill(pid as libc::pid_t, libc::SIGTERM);
         }
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(TERMINATE_GRACE_SECS);
         while Instant::now() < deadline {
             if !is_pid_alive(pid) {
                 return true;
             }
-            std::thread::sleep(Duration::from_millis(50));
+            std::thread::sleep(Duration::from_millis(TERMINATE_POLL_MS));
         }
         unsafe {
             libc::kill(pid as libc::pid_t, libc::SIGKILL);
@@ -367,7 +378,7 @@ fn spawn_detached_web(cmd: &WebCommand, config: &Config) -> Result<(), HarnessEr
         .spawn()
         .map_err(|e| HarnessError::Io(format!("failed to start background luna web: {}", e)))?;
 
-    let deadline = Instant::now() + Duration::from_secs(15);
+    let deadline = Instant::now() + Duration::from_secs(READY_TIMEOUT_SECS);
     loop {
         if let Ok(raw) = std::fs::read_to_string(&ready_path) {
             if let Ok(ready) = serde_json::from_str::<ReadyPayload>(&raw) {
@@ -435,7 +446,7 @@ fn spawn_detached_web(cmd: &WebCommand, config: &Config) -> Result<(), HarnessEr
                 log_path.display()
             )));
         }
-        std::thread::sleep(Duration::from_millis(25));
+        std::thread::sleep(Duration::from_millis(READY_POLL_MS));
     }
 }
 

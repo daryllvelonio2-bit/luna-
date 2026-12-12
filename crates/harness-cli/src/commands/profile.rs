@@ -327,7 +327,7 @@ pub fn static_contract_preview() -> String {
 /// The `profile path` body, as text the caller prints or hands to the chat UI.
 pub(crate) fn path_text(name: &str, config: &Config) -> Result<String, HarnessError> {
     if name == DEFAULT_PROFILE {
-        Ok(home_dir().join(".luna").display().to_string())
+        Ok(config.paths.runtime_dir().display().to_string())
     } else {
         let dir = profiles::profile_dir(&config.paths.profiles_dir, name);
         if !dir.join(profiles::PROFILE_FILE).is_file() {
@@ -910,7 +910,9 @@ fn copy_credentials(source: &Path, dest: &Path) -> Result<(), HarnessError> {
 #[cfg(unix)]
 fn set_private(path: &Path) {
     use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    if let Err(error) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        tracing::warn!("could not restrict credentials file permissions to 0600: {error}");
+    }
 }
 
 #[cfg(not(unix))]

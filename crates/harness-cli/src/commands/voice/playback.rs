@@ -10,6 +10,13 @@ use harness_providers::CredentialManager;
 
 use super::VoiceEvent;
 
+/// Playback "still playing" grace window: a chunk boundary is silent for a few frames while the
+/// sink drains, so the play state is held for a quarter second past the last sample.
+const PLAY_GRACE_MS: u64 = 250;
+/// Poll cadence for the playback command channel: fast enough that a barge-in stops audio within
+/// a few frames, slow enough not to spin the core.
+const COMMAND_POLL_MS: u64 = 25;
+
 /// Search for an executable binary in the system PATH.
 pub fn find_in_path(cmd: &str) -> Option<std::path::PathBuf> {
     let path_var = std::env::var_os("PATH")?;
@@ -153,7 +160,8 @@ impl NativePlayerProcess {
     }
 
     pub fn is_playing(&self) -> bool {
-        std::time::Instant::now() < self.play_until + std::time::Duration::from_millis(250)
+        std::time::Instant::now()
+            < self.play_until + std::time::Duration::from_millis(PLAY_GRACE_MS)
     }
 
     pub fn write_samples(&mut self, samples: &[i16]) -> std::io::Result<()> {
@@ -296,7 +304,7 @@ impl VoiceSpeechQueue {
                 };
 
             loop {
-                match audio_rx.recv_timeout(std::time::Duration::from_millis(25)) {
+                match audio_rx.recv_timeout(std::time::Duration::from_millis(COMMAND_POLL_MS)) {
                     Ok(cmd) => {
                         let mut cmds = vec![cmd];
                         while let Ok(more) = audio_rx.try_recv() {

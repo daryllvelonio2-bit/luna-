@@ -1666,7 +1666,12 @@ async fn create_profile(
     std::fs::write(dir.join(PROFILE_FILE), md)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if creds_src.exists() {
-        let _ = std::fs::copy(&creds_src, &paths.credentials);
+        std::fs::copy(&creds_src, &paths.credentials).map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("could not copy credentials into the profile: {e}"),
+            )
+        })?;
     }
     Ok(StatusCode::OK)
 }
