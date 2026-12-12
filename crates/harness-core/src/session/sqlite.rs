@@ -10,8 +10,8 @@ use std::sync::Mutex;
 use tracing::debug;
 
 use super::{
-    clean_user_display_text, default_sessions_db, ReplayOutcome, SessionRecord, SessionStore,
-    StoredMessage,
+    artifact_dedupe_key, clean_user_display_text, default_sessions_db, ArtifactRecord,
+    ReplayOutcome, SessionRecord, SessionStore, StoredMessage,
 };
 use crate::error::HarnessError;
 use crate::types::{Message, Role, TokenUsage, ToolCall, ToolResult};
@@ -70,6 +70,33 @@ CREATE TABLE IF NOT EXISTS messages (
     compacted_at     TEXT,
     created_at       TEXT NOT NULL,
     UNIQUE (session_id, seq)
+);
+
+CREATE TABLE IF NOT EXISTS artifacts (
+    id           TEXT PRIMARY KEY,
+    session_id   TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    dedupe_key   TEXT NOT NULL,
+    kind         TEXT NOT NULL,
+    source       TEXT NOT NULL,
+    label        TEXT NOT NULL DEFAULT '',
+    path         TEXT,
+    mime         TEXT NOT NULL DEFAULT 'image/png',
+    width        INTEGER,
+    height       INTEGER,
+    size_bytes   INTEGER NOT NULL DEFAULT 0,
+    tool_call_id TEXT,
+    data_url     TEXT,
+    created_at   TEXT NOT NULL,
+    UNIQUE (session_id, dedupe_key)
+);
+
+CREATE INDEX IF NOT EXISTS artifacts_session_created ON artifacts (session_id, created_at);
+
+-- One row per session whose pre-registry transcript has been backfilled, so deleting
+-- every artifact of a legacy session does not resurrect them from its transcript.
+CREATE TABLE IF NOT EXISTS artifact_meta (
+    session_id     TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    backfilled_at  TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS messages_session_seq ON messages (session_id, seq);
@@ -653,6 +680,27 @@ fn build_record(
         credential_priorities: parsed_priorities,
         pinned_skills: parsed_pinned_skills,
     }
+}
+
+const ARTIFACT_COLUMNS: &str = "id, session_id, kind, source, label, path, mime, width, height, \
+     size_bytes, tool_call_id, created_at, data_url";
+
+fn artifact_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ArtifactRecord> {
+    Ok(ArtifactRecord {
+        id: row.get(0)?,
+        session_id: row.get(1)?,
+        kind: row.get(2)?,
+        source: row.get(3)?,
+        label: row.get(4)?,
+        path: row.get(5)?,
+        mime: row.get(6)?,
+        width: row.get::<_, Option<i64>>(7)?.map(|w| w as u32),
+        height: row.get::<_, Option<i64>>(8)?.map(|h| h as u32),
+        size_bytes: row.get::<_, i64>(9)?.max(0) as u64,
+        tool_call_id: row.get(10)?,
+        created_at: parse_time(&row.get::<_, String>(11)?),
+        data_url: row.get(12)?,
+    })
 }
 
 #[async_trait]
@@ -1309,6 +1357,144 @@ impl SessionStore for SqliteSessionStore {
         .await
     }
 
+    async fn record_artifact(
+        &self,
+        artifact: &ArtifactRecord,
+    ) -> Result<ArtifactRecord, HarnessError> {
+        let artifact = artifact.clone();
+        self.with_conn(move |conn| {
+            let dedupe_key = artifact_dedupe_key(&artifact);
+            // Deliberately no `artifact_meta` write here: the marker means "the transcript
+            // has been scanned for pre-registry artifacts", and a session that was recorded
+            // live right after the upgrade still holds older screenshots the scan must not
+            // skip. The scan dedupes against these rows, so scanning after live records is
+            // harmless; once it has run, the marker makes deletions stick.
+            conn.execute(
+                "INSERT OR IGNORE INTO artifacts
+                 (id, session_id, dedupe_key, kind, source, label, path, mime, width, height,
+                  size_bytes, tool_call_id, data_url, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                params![
+                    artifact.id,
+                    artifact.session_id,
+                    dedupe_key,
+                    artifact.kind,
+                    artifact.source,
+                    artifact.label,
+                    artifact.path,
+                    artifact.mime,
+                    artifact.width.map(|w| w as i64),
+                    artifact.height.map(|h| h as i64),
+                    artifact.size_bytes as i64,
+                    artifact.tool_call_id,
+                    artifact.data_url,
+                    artifact.created_at.to_rfc3339(),
+                ],
+            )
+            .map_err(|error| session_error("failed to record the artifact", error))?;
+            conn.query_row(
+                &format!(
+                    "SELECT {ARTIFACT_COLUMNS} FROM artifacts
+                     WHERE session_id = ?1 AND dedupe_key = ?2"
+                ),
+                params![artifact.session_id, dedupe_key],
+                artifact_from_row,
+            )
+            .map_err(|error| session_error("failed to read the recorded artifact", error))
+        })
+        .await
+    }
+
+    async fn list_artifacts(&self, session_id: &str) -> Result<Vec<ArtifactRecord>, HarnessError> {
+        let session_id = session_id.to_string();
+        self.with_conn(move |conn| {
+            let mut stmt = conn
+                .prepare(&format!(
+                    "SELECT {ARTIFACT_COLUMNS} FROM artifacts
+                     WHERE session_id = ?1 ORDER BY created_at ASC, rowid ASC"
+                ))
+                .map_err(|error| session_error("failed to list artifacts", error))?;
+            let rows = stmt
+                .query_map(params![session_id], artifact_from_row)
+                .map_err(|error| session_error("failed to list artifacts", error))?;
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(|error| session_error("failed to list artifacts", error))
+        })
+        .await
+    }
+
+    async fn get_artifact(
+        &self,
+        session_id: &str,
+        artifact_id: &str,
+    ) -> Result<Option<ArtifactRecord>, HarnessError> {
+        let session_id = session_id.to_string();
+        let artifact_id = artifact_id.to_string();
+        self.with_conn(move |conn| {
+            conn.query_row(
+                &format!(
+                    "SELECT {ARTIFACT_COLUMNS} FROM artifacts
+                     WHERE session_id = ?1 AND id = ?2"
+                ),
+                params![session_id, artifact_id],
+                artifact_from_row,
+            )
+            .optional()
+            .map_err(|error| session_error("failed to read the artifact", error))
+        })
+        .await
+    }
+
+    async fn delete_artifact(
+        &self,
+        session_id: &str,
+        artifact_id: &str,
+    ) -> Result<bool, HarnessError> {
+        let session_id = session_id.to_string();
+        let artifact_id = artifact_id.to_string();
+        self.with_conn(move |conn| {
+            let removed = conn
+                .execute(
+                    "DELETE FROM artifacts WHERE session_id = ?1 AND id = ?2",
+                    params![session_id, artifact_id],
+                )
+                .map_err(|error| session_error("failed to delete the artifact", error))?;
+            Ok(removed > 0)
+        })
+        .await
+    }
+
+    async fn artifacts_backfilled(&self, session_id: &str) -> Result<bool, HarnessError> {
+        let session_id = session_id.to_string();
+        self.with_conn(move |conn| {
+            let seen: Option<String> = conn
+                .query_row(
+                    "SELECT backfilled_at FROM artifact_meta WHERE session_id = ?1",
+                    params![session_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| session_error("failed to read the artifact marker", error))?;
+            // The marker is written only by the backfill scan itself (see `record_artifact`
+            // for why live records must not write it).
+            Ok(seen.is_some())
+        })
+        .await
+    }
+
+    async fn mark_artifacts_backfilled(&self, session_id: &str) -> Result<(), HarnessError> {
+        let session_id = session_id.to_string();
+        self.with_conn(move |conn| {
+            conn.execute(
+                "INSERT OR IGNORE INTO artifact_meta (session_id, backfilled_at) VALUES (?1, ?2)",
+                params![session_id, now()],
+            )
+            .map_err(|error| session_error("failed to mark artifacts backfilled", error))?;
+            Ok(())
+        })
+        .await
+    }
+
     async fn fork_session(
         &self,
         source_id: &str,
@@ -1370,6 +1556,29 @@ impl SessionStore for SqliteSessionStore {
                 )
                 .map_err(|e| session_error("failed to copy messages for forked session", e))?;
 
+            // Artifacts ride along with the messages (fresh ids: the PK is global, and the
+            // dedupe key is per session, so the same picture in two sessions is two rows).
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO artifacts
+                     (id, session_id, dedupe_key, kind, source, label, path, mime, width, height,
+                      size_bytes, tool_call_id, data_url, created_at)
+                     SELECT id || '_' || substr(hex(randomblob(8)), 1, 8), ?1, dedupe_key, kind,
+                            source, label, path, mime, width, height, size_bytes, tool_call_id,
+                            data_url, created_at
+                     FROM artifacts WHERE session_id = ?2",
+                    params![new_id, source_id],
+                )
+                .map_err(|e| session_error("failed to copy artifacts for forked session", e))?;
+
+            transaction
+                .execute(
+                    "INSERT OR IGNORE INTO artifact_meta (session_id, backfilled_at)
+                     SELECT ?1, backfilled_at FROM artifact_meta WHERE session_id = ?2",
+                    params![new_id, source_id],
+                )
+                .map_err(|e| session_error("failed to copy artifact marker for forked session", e))?;
+
             transaction
                 .commit()
                 .map_err(|e| session_error("failed to commit the fork", e))?;
@@ -1377,5 +1586,96 @@ impl SessionStore for SqliteSessionStore {
             Ok(new_id)
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod artifact_tests {
+    use super::*;
+    use crate::session::extract_user_artifacts;
+
+    #[tokio::test]
+    async fn artifacts_dedupe_list_and_delete() {
+        let store = SqliteSessionStore::in_memory().expect("store");
+        store.ensure_session("s1").await.expect("session");
+
+        // 150-char payload clears the prose floor for data URLs.
+        let payload = "A".repeat(200);
+        let url = format!("data:image/png;base64,{payload}");
+        let records = extract_user_artifacts("s1", &url);
+        assert_eq!(records.len(), 1);
+
+        let first = store.record_artifact(&records[0]).await.expect("record");
+        let again = store
+            .record_artifact(&records[0])
+            .await
+            .expect("record again");
+        assert_eq!(first.id, again.id, "re-recording is idempotent");
+
+        let listed = store.list_artifacts("s1").await.expect("list");
+        assert_eq!(listed.len(), 1, "one row, not two");
+        assert_eq!(listed[0].data_url.as_deref(), Some(url.as_str()));
+        assert!(
+            !store.artifacts_backfilled("s1").await.expect("seen"),
+            "a live record does not mark the transcript scanned: pre-registry \
+             artifacts in the same session must still be backfilled once"
+        );
+        store
+            .mark_artifacts_backfilled("s1")
+            .await
+            .expect("mark backfilled");
+        assert!(store.artifacts_backfilled("s1").await.expect("seen"));
+
+        let fetched = store
+            .get_artifact("s1", &first.id)
+            .await
+            .expect("get")
+            .expect("present");
+        assert_eq!(fetched.id, first.id);
+
+        assert!(store
+            .delete_artifact("s1", &first.id)
+            .await
+            .expect("delete"));
+        assert!(store.list_artifacts("s1").await.expect("list").is_empty());
+        assert!(
+            !store
+                .delete_artifact("s1", &first.id)
+                .await
+                .expect("delete again"),
+            "a second delete reports nothing removed"
+        );
+    }
+
+    #[tokio::test]
+    async fn fork_copies_artifacts_under_fresh_ids() {
+        let store = SqliteSessionStore::in_memory().expect("store");
+        store.ensure_session("src").await.expect("session");
+        let payload = "B".repeat(200);
+        let url = format!("data:image/png;base64,{payload}");
+        let record = extract_user_artifacts("src", &url)[0].clone();
+        let stored = store.record_artifact(&record).await.expect("record");
+
+        let forked = store.fork_session("src", None).await.expect("fork");
+        let copied = store.list_artifacts(&forked).await.expect("list fork");
+        assert_eq!(copied.len(), 1);
+        assert_ne!(
+            copied[0].id, stored.id,
+            "the fork gets its own artifact ids"
+        );
+        assert_eq!(copied[0].label, stored.label);
+    }
+
+    #[tokio::test]
+    async fn deleting_a_session_cascades_to_its_artifacts() {
+        let store = SqliteSessionStore::in_memory().expect("store");
+        store.ensure_session("gone").await.expect("session");
+        let payload = "C".repeat(200);
+        let record =
+            extract_user_artifacts("gone", &format!("data:image/png;base64,{payload}"))[0].clone();
+        store.record_artifact(&record).await.expect("record");
+
+        assert!(store.delete_session("gone").await.expect("delete"));
+        assert!(store.list_artifacts("gone").await.expect("list").is_empty());
     }
 }

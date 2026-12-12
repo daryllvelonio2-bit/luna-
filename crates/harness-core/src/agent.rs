@@ -491,6 +491,13 @@ pub enum AgentEvent {
         detail: Option<String>,
         status: SaveStatus,
     },
+    /// A screenshot or image was recorded for the session (a tool produced it, or the
+    /// user attached it). Carries the stored record so a UI can surface it live — in the
+    /// producing tool's drawer and in the session's artifact list — instead of only
+    /// discovering it from a later re-read of the store.
+    ArtifactRecorded {
+        artifact: crate::session::ArtifactRecord,
+    },
     /// A background memory distillation pass has begun.
     MemoryPassStarted { model: String },
     /// A background memory distillation pass has completed.

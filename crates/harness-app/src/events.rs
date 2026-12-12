@@ -141,6 +141,12 @@ pub enum AppEvent {
         session_id: String,
         command: String,
     },
+    /// A screenshot or image was recorded for the session. `artifact` is the stored
+    /// record's metadata (no inline bytes — clients fetch those from the content route).
+    ArtifactRecorded {
+        session_id: String,
+        artifact: serde_json::Value,
+    },
 }
 
 pub type AppEventSender = broadcast::Sender<AppEvent>;
@@ -235,6 +241,12 @@ pub fn from_agent_event(session_id: &str, event: AgentEvent) -> AppEvent {
             messages: folded.as_ref().map(|f| f.messages),
             summary: folded.and_then(|f| f.summary),
             error,
+        },
+        AgentEvent::ArtifactRecorded { artifact } => AppEvent::ArtifactRecorded {
+            session_id: sid,
+            // Metadata only: `data_url` is `#[serde(skip)]`, so inline bytes stay in the
+            // store and are served by the content route on demand.
+            artifact: serde_json::to_value(&artifact).unwrap_or(serde_json::Value::Null),
         },
     }
 }

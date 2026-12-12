@@ -133,6 +133,9 @@ impl ObserverState {
             harness_core::AgentEvent::MemoryPassFinished { .. } => {
                 self.ui.finish_memory_distillation();
             }
+            // The TUI surfaces images through the tool rows that produced them; the
+            // registry itself is for the web UI's artifact list.
+            harness_core::AgentEvent::ArtifactRecorded { .. } => {}
         }
     }
 

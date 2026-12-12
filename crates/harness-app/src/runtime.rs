@@ -283,6 +283,12 @@ impl AppRuntime {
         )
         .await?;
 
+        // On-demand artifact access: the model fetches a recorded screenshot/image only
+        // when it asks (`list_artifacts` / `view_artifact`); nothing is injected into
+        // the prompt per turn.
+        harness_core::tools::register_artifact_tools(&reg_dyn, store.clone(), session_id.clone())
+            .await?;
+
         // MCP servers are not spawned at startup: opening the app must not block on a server
         // whose host is not running. They register lazily when MCP is enabled for the session.
 

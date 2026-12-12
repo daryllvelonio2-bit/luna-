@@ -650,6 +650,7 @@ where
         // resumed session replays a transcript missing the latest chat.
         let user_message = Message::user(user_input);
         self.append(&user_message, false).await?;
+        self.record_user_artifacts(user_input).await;
 
         let fold_policy = self.fold_policy();
         // The newest fold this turn starts from. A fold that lands while the turn runs rewrites the
@@ -1472,6 +1473,9 @@ where
             return Ok(());
         }
         self.append(user_message, false).await?;
+        if let Some(content) = user_message.content.as_deref() {
+            self.record_user_artifacts(content).await;
+        }
         *user_appended = true;
         let present = messages.last().is_some_and(|message| {
             message.role == Role::User && message.content == user_message.content
@@ -1521,6 +1525,23 @@ where
             let message = Message::tool(result);
             self.append(&message, false).await?;
             messages.push(message);
+        }
+        // Provider-executed calls never pass through `finish_call`, so their image files
+        // (a screenshot the provider captured on its side) are recorded here instead.
+        if let Some(binding) = &self.session {
+            let mut artifacts = Vec::new();
+            for (index, tool) in tools.iter().enumerate() {
+                let call_id = format!("call_oc_{base}_{index}");
+                artifacts.extend(crate::session::extract_tool_artifacts(
+                    &binding.session_id,
+                    &tool.name,
+                    &call_id,
+                    &tool.arguments,
+                    &tool.output,
+                    &[],
+                ));
+            }
+            self.record_artifacts(artifacts).await;
         }
         Ok(())
     }

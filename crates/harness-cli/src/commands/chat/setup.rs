@@ -1074,6 +1074,12 @@ async fn register_task_and_core_tools(
     )
     .await?;
 
+    // On-demand artifact access (`list_artifacts` / `view_artifact`): recorded
+    // screenshots and images are fetched by the model when it asks, never injected
+    // into the prompt per turn.
+    harness_core::tools::register_artifact_tools(&reg_dyn, store.clone(), todo_scope.session())
+        .await?;
+
     // MCP servers are not spawned here: opening Luna must not block on a server whose host is
     // not running (Blender, for one). They register lazily, when MCP is turned on for the session
     // (`/mcp` -> `/mcp on`, or the `/mcp` list) via `ensure_mcp_servers_registered`.

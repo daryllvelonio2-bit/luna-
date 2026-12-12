@@ -401,6 +401,24 @@ where
         self.bridge_note_pointer(tool_call, &mut execution_result)
             .await;
 
+        // The artifact registry sees the pixels and any image file the answer names
+        // (`desktop_screenshot`) before the pixels move into their user attachment.
+        // `view_artifact` is exempt: it only fetches a record that already exists, and
+        // recording its result again would mint a duplicate under a generated label.
+        if tool_call.name != "view_artifact" {
+            if let Some(binding) = &self.session {
+                let artifacts = crate::session::extract_tool_artifacts(
+                    &binding.session_id,
+                    &tool_call.name,
+                    &tool_call.id,
+                    effective_arguments,
+                    &execution_result.content,
+                    &execution_result.images,
+                );
+                self.record_artifacts(artifacts).await;
+            }
+        }
+
         // Pixels are moved out before the tool row is stored: the base64 belongs in one user
         // attachment, not duplicated in the tool result row and replayed as text forever.
         state.pending_images.append(&mut execution_result.images);

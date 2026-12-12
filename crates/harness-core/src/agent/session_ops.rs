@@ -433,6 +433,42 @@ where
         Ok((replay.history, Some(notice)))
     }
 
+    /// Record image artifacts for the bound session and announce each stored record.
+    ///
+    /// Best-effort by design: the artifact registry is a view over the transcript, and a
+    /// failed write here must never fail the turn that produced the picture (the pixels
+    /// themselves still land in the transcript through the ordinary appends).
+    pub(super) async fn record_artifacts(&self, artifacts: Vec<crate::session::ArtifactRecord>) {
+        let Some(binding) = &self.session else {
+            return;
+        };
+        for artifact in artifacts {
+            match binding.store.record_artifact(&artifact).await {
+                Ok(stored) => {
+                    if let Some(observer) = &self.observer {
+                        observer(super::AgentEvent::ArtifactRecorded { artifact: stored });
+                    }
+                }
+                Err(error) => {
+                    warn!(
+                        "failed to record image artifact '{}': {}",
+                        artifact.label, error
+                    );
+                }
+            }
+        }
+    }
+
+    /// Record the images a user attached to this prompt (pasted screenshots, web
+    /// attachments): inline pixels and/or the files they were saved to.
+    pub(super) async fn record_user_artifacts(&self, content: &str) {
+        let Some(binding) = &self.session else {
+            return;
+        };
+        let artifacts = crate::session::extract_user_artifacts(&binding.session_id, content);
+        self.record_artifacts(artifacts).await;
+    }
+
     /// Append to the session store, if this run is bound to one. A failed write is an error: the
     /// session is the record of what was sent, and a turn that cannot be recorded must not be
     /// reported as a normal turn.

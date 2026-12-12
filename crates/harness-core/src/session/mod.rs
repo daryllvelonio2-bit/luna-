@@ -17,6 +17,7 @@
 //! those turns out of every later replay with nothing standing in for them, which is
 //! indistinguishable — to the model — from the conversation never having happened.
 
+pub mod artifacts;
 pub mod compaction;
 pub mod context;
 pub mod transcript;
@@ -30,6 +31,11 @@ use serde::{Deserialize, Serialize};
 use crate::error::HarnessError;
 use crate::types::Message;
 
+pub use artifacts::{
+    artifact_dedupe_key, decode_image_data_url, extract_tool_artifacts,
+    extract_transcript_artifacts, extract_user_artifacts, image_dimensions, is_image_path,
+    list_session_artifacts, mime_for_image_path, ArtifactRecord,
+};
 pub use compaction::{
     compact, compact_all, compact_percent, compact_tokens, estimate_tokens, fold_boundary,
     fold_boundary_percent, fold_boundary_tokens, heuristic_tokens, summarize_session,
@@ -215,6 +221,53 @@ pub trait SessionStore: Send + Sync {
     /// Prune empty sessions that have zero messages, optionally sparing an active session.
     /// Returns the number of empty session rows removed.
     async fn prune_empty_sessions(&self, except_id: Option<&str>) -> Result<usize, HarnessError>;
+
+    /// Record one image artifact (screenshot or image) for a session, deduplicated on
+    /// its content, and return the stored record — the pre-existing one when the same
+    /// artifact was already recorded. The default keeps stores that never record
+    /// artifacts (test doubles) working; the sqlite store is the real registry.
+    async fn record_artifact(
+        &self,
+        artifact: &ArtifactRecord,
+    ) -> Result<ArtifactRecord, HarnessError> {
+        Ok(artifact.clone())
+    }
+
+    /// Every artifact recorded for a session, oldest first.
+    async fn list_artifacts(&self, _session_id: &str) -> Result<Vec<ArtifactRecord>, HarnessError> {
+        Ok(Vec::new())
+    }
+
+    /// One artifact by id within its session.
+    async fn get_artifact(
+        &self,
+        _session_id: &str,
+        _artifact_id: &str,
+    ) -> Result<Option<ArtifactRecord>, HarnessError> {
+        Ok(None)
+    }
+
+    /// Remove one artifact record. Backing files are the caller's concern: deleting a
+    /// record never deletes a user's photo out from under them.
+    async fn delete_artifact(
+        &self,
+        _session_id: &str,
+        _artifact_id: &str,
+    ) -> Result<bool, HarnessError> {
+        Ok(false)
+    }
+
+    /// Whether this session's pre-registry transcript has already been backfilled into
+    /// the registry — so a session whose artifacts were all deleted is not resurrected
+    /// from its transcript on the next list.
+    async fn artifacts_backfilled(&self, _session_id: &str) -> Result<bool, HarnessError> {
+        Ok(true)
+    }
+
+    /// Mark a session's transcript as backfilled (see [`Self::artifacts_backfilled`]).
+    async fn mark_artifacts_backfilled(&self, _session_id: &str) -> Result<(), HarnessError> {
+        Ok(())
+    }
 
     /// Fork an existing session into a new session copy, cloning all message history and metadata.
     async fn fork_session(

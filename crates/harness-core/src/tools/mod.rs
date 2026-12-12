@@ -1,3 +1,4 @@
+pub mod artifacts;
 pub mod delegate;
 pub mod fs;
 pub mod handoff;
@@ -10,6 +11,7 @@ pub mod sleep;
 pub mod todo;
 pub mod web;
 
+pub use artifacts::{register_artifact_tools, ListArtifactsTool, ViewArtifactTool};
 pub use delegate::{DelegateTaskTool, ImplementTool, SubagentPoolEntry};
 pub use fs::{
     char_safe_cut, clip_middle, ListFilesTool, PatchTool, ReadCache, ReadFileTool, SearchFilesTool,
