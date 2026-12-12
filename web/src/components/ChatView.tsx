@@ -118,12 +118,13 @@ interface PairedToolStep {
   arguments: unknown;
   output?: string;
   hasOutput: boolean;
+  isError?: boolean;
 }
 
 type ActivityEntry =
   | { kind: 'reasoning'; key: string; text: string }
   | { kind: 'tool'; step: PairedToolStep }
-  | { kind: 'orphan'; key: string; output: string }
+  | { kind: 'orphan'; key: string; output: string; isError?: boolean }
   | { kind: 'note'; key: string; text: string };
 
 type RenderTurn =
@@ -137,19 +138,194 @@ type RenderTurn =
       key: string;
     };
 
-function summarizeToolArgs(name: string, args: unknown): string {
-  if (!args || typeof args !== 'object') return '';
-  const obj = args as Record<string, unknown>;
-  if (typeof obj.command === 'string') return obj.command;
-  if (typeof obj.path === 'string') return obj.path;
-  if (typeof obj.pattern === 'string') return obj.pattern;
-  if (typeof obj.query === 'string') return obj.query;
-  if (typeof obj.url === 'string') return obj.url;
-  if (typeof obj.goal === 'string') return obj.goal;
-  if (name === 'list_files' && typeof obj.depth === 'number') return `depth ${obj.depth}`;
-  const firstStr = Object.values(obj).find((v) => typeof v === 'string');
-  return typeof firstStr === 'string' ? firstStr : '';
+/** Path spellings the various providers use for the same target. */
+const PATH_KEYS = ['path', 'filePath', 'filepath', 'file'] as const;
+
+/** Make a path short enough to read at a glance: workspace-relative, then `~/…`, keeping the tail. */
+function shortenPath(value: string, workspaceRoot?: string): string {
+  let out = value;
+  if (workspaceRoot && out.startsWith(workspaceRoot)) {
+    out = out.slice(workspaceRoot.length).replace(/^\//, '') || '.';
+  } else if (out.startsWith('/home/janelle/')) {
+    out = `~/${out.slice('/home/janelle/'.length)}`;
+  }
+  if (out.length > 64) {
+    out = `${out.slice(0, 24)}…${out.slice(-36)}`;
+  }
+  return out;
 }
+
+function truncateEnd(value: string, max: number): string {
+  const flat = value.replace(/\s+/g, ' ').trim();
+  return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+interface PrimaryTarget {
+  key: string;
+  value: string;
+  raw: unknown;
+}
+
+/** The one argument that says what this call acted on — the only thing the row shows. */
+function primaryTarget(name: string, args: unknown, workspaceRoot?: string): PrimaryTarget | null {
+  if (!args || typeof args !== 'object') return null;
+  const obj = args as Record<string, unknown>;
+  if (typeof obj.command === 'string' && obj.command.trim()) {
+    return { key: 'command', value: truncateEnd(obj.command, 120), raw: obj.command };
+  }
+  for (const key of PATH_KEYS) {
+    if (typeof obj[key] === 'string' && obj[key]) {
+      return { key, value: shortenPath(obj[key], workspaceRoot), raw: obj[key] };
+    }
+  }
+  for (const key of ['pattern', 'query', 'url', 'goal'] as const) {
+    if (typeof obj[key] === 'string' && obj[key]) {
+      return { key, value: truncateEnd(obj[key], 120), raw: obj[key] };
+    }
+  }
+  if (name === 'list_files' && typeof obj.depth === 'number') {
+    return { key: 'depth', value: `depth ${obj.depth}`, raw: obj.depth };
+  }
+  const firstKey = Object.keys(obj).find((k) => typeof obj[k] === 'string' && obj[k] !== '');
+  return firstKey
+    ? { key: firstKey, value: truncateEnd(obj[firstKey] as string, 120), raw: obj[firstKey] }
+    : null;
+}
+
+/**
+ * Parameters worth showing in the drawer: everything except the primary target the row
+ * already shows (and its path aliases repeating it). A long/multi-line shell command is
+ * kept whole, since the row only shows its first line.
+ */
+function extraParams(
+  primary: PrimaryTarget | null,
+  args: unknown,
+  workspaceRoot?: string
+): Array<{ key: string; value: string; raw: string }> {
+  if (!args || typeof args !== 'object') return [];
+  const obj = args as Record<string, unknown>;
+  const rows: Array<{ key: string; value: string; raw: string }> = [];
+  for (const [key, value] of Object.entries(obj)) {
+    if (value === undefined || value === null || value === '' || value === false) continue;
+    if (Array.isArray(value) && value.length === 0) continue;
+    const isPathAlias = (PATH_KEYS as readonly string[]).includes(key);
+    if (isPathAlias && primary && value === primary.raw) continue;
+    if (!isPathAlias && primary?.key === key) {
+      const rawText = typeof value === 'string' ? value : '';
+      const longCommand = key === 'command' && (rawText.includes('\n') || rawText.length > 120);
+      if (!longCommand) continue;
+    }
+    let display: string;
+    if (typeof value === 'string') {
+      display =
+        isPathAlias || key === 'workdir' || key === 'cwd'
+          ? shortenPath(value, workspaceRoot)
+          : truncateEnd(value, 120);
+    } else if (Array.isArray(value)) {
+      const parts = value.map((v) => truncateEnd(String(v), 40));
+      display = parts.slice(0, 3).join(', ') + (parts.length > 3 ? `, +${parts.length - 3} more` : '');
+    } else if (typeof value === 'object') {
+      display = truncateEnd(JSON.stringify(value), 120);
+    } else {
+      display = String(value);
+    }
+    rows.push({ key, value: display, raw: typeof value === 'string' ? value : display });
+  }
+  return rows;
+}
+
+/** First non-empty line of an output — the actionable part of an error. */
+function firstOutputLine(output?: string): string {
+  if (!output) return '';
+  const line = output.split('\n').find((l) => l.trim().length > 0);
+  return line ? truncateEnd(line, 120) : '';
+}
+
+interface OutputPreview {
+  summary?: string;
+  lines: string[];
+  total: number;
+}
+
+/**
+ * Reduce a tool result to what is worth reading: drop the harness header line that merely
+ * repeats the target (`Read file …, lines 1-92`), keep a count for listings, and cap the
+ * preview. Errors keep only their first lines — that is where the reason lives.
+ */
+function previewOutput(output: string, isError?: boolean): OutputPreview {
+  const all = output.split('\n');
+  let body = all;
+  let summary: string | undefined;
+  const first = all[0] ?? '';
+  const dirMatch = first.match(/^Read directory .*entries \d+-\d+/);
+  if (dirMatch) {
+    body = all.slice(1);
+    summary = `${body.filter((l) => l.trim()).length} entries`;
+  } else if (/^Read file .*lines \d+-\d+/.test(first) || /^Read directory /.test(first)) {
+    body = all.slice(1);
+  }
+  if (isError) {
+    const meaningful = body.filter((l) => l.trim().length > 0).slice(0, 3);
+    return { lines: meaningful, total: meaningful.length };
+  }
+  return { summary, lines: body.slice(0, 10), total: body.length };
+}
+
+/**
+ * Result preview with a bounded "show all" (first 200 lines) and a copy action.
+ * The full text is one click away via Copy — it is not dumped into the transcript.
+ */
+const ToolResultPreview: React.FC<{ output: string; isError?: boolean }> = ({
+  output,
+  isError,
+}) => {
+  const [showAll, setShowAll] = useState(false);
+  const [copied, setCopied] = useState(false);
+  if (!output.trim()) {
+    return <div className="tool-result-empty">No output</div>;
+  }
+  const preview = previewOutput(output, isError);
+  const shownLines = showAll
+    ? output.split('\n').slice(0, 200)
+    : preview.lines.map((l) => (l.length > 240 ? `${l.slice(0, 240)}…` : l));
+  const totalLines = output.split('\n').length;
+  const hiddenCount = totalLines - shownLines.length;
+  return (
+    <div className={`tool-result ${isError ? 'tool-result-error' : ''}`}>
+      {preview.summary && <div className="tool-result-summary">{preview.summary}</div>}
+      <pre className="tool-result-pre">{shownLines.join('\n')}</pre>
+      <div className="tool-result-actions">
+        {!isError && hiddenCount > 0 && (
+          <button
+            type="button"
+            className="turn-action-btn"
+            onClick={() => setShowAll((v) => !v)}
+          >
+            {showAll ? 'Show less' : `Show all ${totalLines} lines`}
+          </button>
+        )}
+        <button
+          type="button"
+          className="turn-action-btn"
+          onClick={() => {
+            copyToClipboard(output)
+              .then(() => {
+                setCopied(true);
+                setTimeout(() => setCopied(false), 1800);
+              })
+              .catch(() => {});
+          }}
+        >
+          {copied ? <Check size={12} /> : <Copy size={12} />}
+          <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+        {showAll && hiddenCount > 0 && (
+          <span className="tool-result-note">+{hiddenCount} more — use Copy for the full text</span>
+        )}
+      </div>
+    </div>
+  );
+};
 
 function getToolIcon(name: string) {
   const lower = name.toLowerCase();
@@ -163,16 +339,6 @@ function getToolIcon(name: string) {
     return <Search size={13} />;
   }
   return <Wrench size={13} />;
-}
-
-function formatToolArgs(args: unknown): string {
-  if (args === undefined || args === null) return '';
-  if (typeof args === 'string') return args;
-  try {
-    return JSON.stringify(args, null, 2);
-  } catch {
-    return String(args);
-  }
 }
 
 function buildRenderTurns(messages: TranscriptMessageDto[]): RenderTurn[] {
@@ -203,6 +369,7 @@ function buildRenderTurns(messages: TranscriptMessageDto[]): RenderTurn[] {
         const step = toolStepById.get(m.tool_call_id)!;
         step.output = output;
         step.hasOutput = true;
+        step.isError = Boolean(m.is_error);
       } else {
         if (!currentAssistant) {
           currentAssistant = {
@@ -218,6 +385,7 @@ function buildRenderTurns(messages: TranscriptMessageDto[]): RenderTurn[] {
           kind: 'orphan',
           key: `orphan-${idx}`,
           output,
+          isError: Boolean(m.is_error),
         });
         currentAssistant.toolCount += 1;
       }
@@ -309,6 +477,7 @@ function formatActivityLabel(
 
 interface AssistantTurnRowProps {
   turn: Extract<RenderTurn, { kind: 'assistant' }>;
+  workspaceRoot?: string;
   isLive: boolean;
   isActivityOpen: boolean;
   expandedReasoning: Record<string, boolean>;
@@ -323,6 +492,7 @@ interface AssistantTurnRowProps {
 const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
   ({
     turn,
+    workspaceRoot,
     isLive,
     isActivityOpen,
     expandedReasoning,
@@ -392,12 +562,13 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                   if (entry.kind === 'orphan') {
                     const oKey = `${turn.key}-${entry.key}`;
                     const open = Boolean(expandedTools[oKey]);
-                    const preview = entry.output.split('\n')[0]?.slice(0, 72) || 'Tool output';
+                    const preview = firstOutputLine(entry.output) || 'Tool output';
                     return (
                       <div key={oKey} className="tool-step">
                         <button
                           type="button"
                           className="tool-step-row"
+                          aria-expanded={open}
                           onClick={() => onToggleTool(oKey)}
                         >
                           <span className="tool-step-left">
@@ -405,15 +576,23 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                               <Terminal size={13} />
                             </span>
                             <span className="tool-step-name">output</span>
-                            <span className="tool-step-summary">{preview}</span>
+                            <span className="tool-step-summary" title={preview}>
+                              {preview}
+                            </span>
                           </span>
                           <span className="tool-step-right">
-                            {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                            {entry.isError && (
+                              <span className="tool-status tool-status-error">Error</span>
+                            )}
+                            <ChevronDown
+                              size={13}
+                              className={`tool-chevron ${open ? 'open' : ''}`}
+                            />
                           </span>
                         </button>
                         {open && (
                           <div className="tool-step-drawer">
-                            <pre className="tool-drawer-pre">{entry.output}</pre>
+                            <ToolResultPreview output={entry.output} isError={entry.isError} />
                           </div>
                         )}
                       </div>
@@ -422,21 +601,32 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
 
                   const tc = entry.step;
                   const open = Boolean(expandedTools[tc.id]);
-                  const summary = summarizeToolArgs(tc.name, tc.arguments);
+                  const primary = primaryTarget(tc.name, tc.arguments, workspaceRoot);
+                  const summary = primary?.value ?? '';
+                  const params = extraParams(primary, tc.arguments, workspaceRoot);
                   const isActiveRunning = !tc.hasOutput && isLive;
+                  const errorLine = tc.isError ? firstOutputLine(tc.output) : '';
 
                   return (
                     <div key={tc.id} className="tool-step">
                       <button
                         type="button"
                         className="tool-step-row"
+                        aria-expanded={open}
                         onClick={() => onToggleTool(tc.id)}
                       >
                         <span className="tool-step-left">
                           <span className="tool-step-icon">{getToolIcon(tc.name)}</span>
                           <span className="tool-step-name">{tc.name}</span>
                           {summary && (
-                            <span className="tool-step-summary" title={summary}>
+                            <span
+                              className="tool-step-summary"
+                              title={
+                                typeof primary?.raw === 'string'
+                                  ? primary.raw
+                                  : summary
+                              }
+                            >
                               {summary}
                             </span>
                           )}
@@ -444,27 +634,37 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                         <span className="tool-step-right">
                           {isActiveRunning ? (
                             <span className="tool-status tool-status-running">Running</span>
-                          ) : tc.hasOutput ? (
-                            <span className="tool-status">Done</span>
+                          ) : tc.isError ? (
+                            <span className="tool-status tool-status-error" title={errorLine}>
+                              Error
+                            </span>
                           ) : null}
-                          {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                          <ChevronDown
+                            size={13}
+                            className={`tool-chevron ${open ? 'open' : ''}`}
+                          />
                         </span>
                       </button>
 
                       {open && (
                         <div className="tool-step-drawer">
-                          {tc.arguments !== undefined && (
-                            <div className="tool-drawer-section">
-                              <div className="tool-drawer-label">Input</div>
-                              <pre className="tool-drawer-pre">{formatToolArgs(tc.arguments)}</pre>
-                            </div>
+                          {tc.hasOutput ? (
+                            <ToolResultPreview output={tc.output ?? ''} isError={tc.isError} />
+                          ) : (
+                            !isActiveRunning && (
+                              <div className="tool-result-empty">No output recorded</div>
+                            )
                           )}
-                          {tc.hasOutput && (
-                            <div className="tool-drawer-section">
-                              <div className="tool-drawer-label">Output</div>
-                              <pre className="tool-drawer-pre">
-                                {tc.output || '(empty output)'}
-                              </pre>
+                          {params.length > 0 && (
+                            <div className="tool-params">
+                              {params.map((param) => (
+                                <div key={param.key} className="tool-param">
+                                  <span className="tool-param-label">{param.key}</span>
+                                  <span className="tool-param-value" title={param.raw}>
+                                    {param.value}
+                                  </span>
+                                </div>
+                              ))}
                             </div>
                           )}
                         </div>
@@ -715,8 +915,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
     setExpandedReasoning((prev) => ({ ...prev, [key]: !prev[key] }));
   }, []);
 
+  // One open drawer at a time: expanding a call closes the last one, so a wall of
+  // expanded outputs can never bury the rest of the turn.
   const toggleTool = useCallback((id: string) => {
-    setExpandedTools((prev) => ({ ...prev, [id]: !prev[id] }));
+    setExpandedTools((prev) => (prev[id] ? {} : { [id]: true }));
   }, []);
 
   const handleCopyAssistantTurn = useCallback(
@@ -1344,6 +1546,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 <AssistantTurnRow
                   key={turn.key}
                   turn={turn}
+                  workspaceRoot={workspaceRoot}
                   isLive={isLive}
                   isActivityOpen={isActivityOpen}
                   expandedReasoning={expandedReasoning}

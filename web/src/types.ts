@@ -28,6 +28,7 @@ export interface TranscriptMessageDto {
   reasoning?: string | null;
   tool_calls: ToolCallItem[];
   tool_call_id?: string | null;
+  is_error?: boolean;
   is_summary?: boolean;
 }
 

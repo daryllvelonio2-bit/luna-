@@ -1101,40 +1101,107 @@ select {
   color: var(--accent);
 }
 
+.tool-status-error {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.tool-chevron {
+  transition: transform 120ms ease;
+}
+
+.tool-chevron.open {
+  transform: rotate(180deg);
+}
+
+.tool-step-row:focus-visible {
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
+}
+
 .tool-step-drawer {
-  margin: 4px 0 6px 22px;
-  padding: 10px 12px;
+  margin: 2px 0 6px 22px;
+  padding: 8px 10px;
   border-radius: 10px;
   background-color: var(--bg-code);
   border: 1px solid var(--border-subtle);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
-.tool-drawer-section {
+.tool-result {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 6px;
+  min-width: 0;
 }
 
-.tool-drawer-label {
-  font-size: 11px;
+.tool-result-error {
+  border-left: 2px solid var(--danger);
+  padding-left: 8px;
+}
+
+.tool-result-summary {
+  font-size: 12px;
   font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-muted);
+  color: var(--text-primary);
 }
 
-.tool-drawer-pre {
+.tool-result-pre {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
   color: var(--text-secondary);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 240px;
-  overflow-y: auto;
+  margin: 0;
+}
+
+.tool-result-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tool-result-note {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.tool-result-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.tool-params {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 8px;
+}
+
+.tool-param {
+  display: flex;
+  gap: 10px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.tool-param-label {
+  flex: 0 0 96px;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+}
+
+.tool-param-value {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .turn-actions {

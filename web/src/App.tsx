@@ -406,6 +406,7 @@ export const App: React.FC = () => {
                 role: 'tool',
                 content: event.output,
                 tool_call_id: callId,
+                is_error: event.is_error,
                 tool_calls: [],
               },
             ]);
