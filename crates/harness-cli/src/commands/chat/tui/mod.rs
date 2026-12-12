@@ -181,6 +181,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     // The subagent inspector refresh replays a full transcript and re-reads the wing log;
     // at the 80ms animation tick that starved key input. 500ms is plenty for a live tail.
     let mut last_subagent_refresh: Option<std::time::Instant> = None;
+    // `sync_worker_turns` clones every subagent record; at the 80ms animation tick that
+    // is pure waste while a delegate runs (its elapsed text changes once a second).
+    let mut last_worker_sync: Option<std::time::Instant> = None;
     let mut snap = {
         let w = terminal.size().map(|s| s.width as usize).unwrap_or(100);
         env.ui.tui_snapshot(w)
@@ -312,7 +315,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 needs_redraw = true;
                 actions::pump_voice_streaming_tts(&env, &mut st);
                 drain_tui_notices(&env, &mut st);
-                actions::sync_worker_turns(&env, &mut st).await;
+                if last_worker_sync
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+                {
+                    last_worker_sync = Some(std::time::Instant::now());
+                    actions::sync_worker_turns(&env, &mut st).await;
+                }
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
                 }
@@ -452,7 +460,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     env.approval_activity.notify_one();
                 }
                 st.prune_stale_notices();
-                actions::sync_worker_turns(&env, &mut st).await;
+                if last_worker_sync
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+                {
+                    last_worker_sync = Some(std::time::Instant::now());
+                    actions::sync_worker_turns(&env, &mut st).await;
+                }
                 let now = std::time::Instant::now();
                 if last_subagent_refresh
                     .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(500))
@@ -501,7 +514,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     env.approval_activity.notify_one();
                 }
                 st.prune_stale_notices();
-                actions::sync_worker_turns(&env, &mut st).await;
+                if last_worker_sync
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(250))
+                {
+                    last_worker_sync = Some(std::time::Instant::now());
+                    actions::sync_worker_turns(&env, &mut st).await;
+                }
                 let now = std::time::Instant::now();
                 if last_subagent_refresh
                     .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(500))
@@ -986,6 +1004,11 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         diff_anim_target_added: 0,
         diff_anim_target_deleted: 0,
         diff_anim_start: None,
+        active_item_cache: Vec::new(),
+        diff_cache_fingerprint: 0,
+        diff_cache_added: 0,
+        diff_cache_deleted: 0,
+        diff_cache_valid: false,
     };
     if let Some(saved_orch) = actions::load_session_orchestrator(env.session_id.as_str()) {
         if let Some(orch) = env.config.orchestrators.get(&saved_orch) {

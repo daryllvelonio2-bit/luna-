@@ -206,24 +206,6 @@ pub fn format_patch_diff(old_string: &str, new_string: &str) -> Vec<String> {
     lines
 }
 
-/// Strip ANSI CSI escape sequences so line prefixes can be cleanly inspected.
-pub fn strip_ansi_codes(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
-    let mut in_esc = false;
-    for c in s.chars() {
-        if c == '\x1b' {
-            in_esc = true;
-        } else if in_esc {
-            if c.is_ascii_alphabetic() {
-                in_esc = false;
-            }
-        } else {
-            out.push(c);
-        }
-    }
-    out
-}
-
 /// Count additions and deletions from formatted or unified diff lines.
 ///
 /// Matches formatted diff markers (`"  + "` / `"  - "`) and raw unified diff markers at column 0
@@ -233,11 +215,32 @@ pub fn count_diff_lines(diff_lines: &[String]) -> (usize, usize) {
     let mut added = 0;
     let mut deleted = 0;
     for line in diff_lines {
-        let clean = strip_ansi_codes(line);
-        if clean.starts_with("  + ") || (clean.starts_with('+') && !clean.starts_with("+++")) {
+        // Only the first four visible characters decide the marker, so collect those
+        // (skipping ANSI sequences) instead of building a stripped copy of every line.
+        let mut prefix = [0u8; 4];
+        let mut prefix_len = 0;
+        let mut in_esc = false;
+        for c in line.chars() {
+            if c == '\x1b' {
+                in_esc = true;
+            } else if in_esc {
+                if c.is_ascii_alphabetic() {
+                    in_esc = false;
+                }
+            } else {
+                if prefix_len < prefix.len() && c.is_ascii() {
+                    prefix[prefix_len] = c as u8;
+                }
+                prefix_len += 1;
+                if prefix_len >= 4 {
+                    break;
+                }
+            }
+        }
+        let starts = |pat: &[u8]| prefix_len >= pat.len() && &prefix[..pat.len()] == pat;
+        if starts(b"  + ") || (starts(b"+") && !starts(b"+++")) {
             added += 1;
-        } else if clean.starts_with("  - ") || (clean.starts_with('-') && !clean.starts_with("---"))
-        {
+        } else if starts(b"  - ") || (starts(b"-") && !starts(b"---")) {
             deleted += 1;
         }
     }

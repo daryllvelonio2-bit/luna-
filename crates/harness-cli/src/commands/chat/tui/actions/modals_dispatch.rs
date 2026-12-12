@@ -173,6 +173,7 @@ pub async fn run_select_action(
                 st.settled_cache.clear();
                 st.live_content_cache = Default::default();
                 st.live_reasoning_cache = Default::default();
+                st.active_item_cache.clear();
                 open_settings_menu(env, st, 0);
             }
         }

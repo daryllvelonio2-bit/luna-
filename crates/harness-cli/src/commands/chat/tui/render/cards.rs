@@ -336,6 +336,7 @@ pub(crate) fn ensure_settled_transcript(
         st.settled_cache.collapsed_turns = st.collapsed_turns.clone();
         st.settled_cache.lines.clear();
         st.settled_cache.hit_targets.clear();
+        st.settled_cache.turn_starts.clear();
         st.settled_cache.turns_len = 0;
         0
     };
@@ -344,6 +345,9 @@ pub(crate) fn ensure_settled_transcript(
     let fallback_model = info.model.to_string();
 
     for idx in start_idx..st.turns.len() {
+        st.settled_cache
+            .turn_starts
+            .push(st.settled_cache.lines.len());
         let turn = &st.turns[idx];
         let meta = st.turn_meta.get(idx).cloned();
         render_single_settled_turn(
@@ -413,6 +417,7 @@ pub(crate) fn build_active_and_notice_lines(
             &mut active_hit_targets,
             &mut st.live_content_cache,
             &mut st.live_reasoning_cache,
+            &mut st.active_item_cache,
             snap,
             info.in_flight_tools,
             st.process_expanded,
@@ -665,12 +670,106 @@ pub(crate) fn render_completed_turn_process(
     }
 }
 
+/// Source bytes worth rendering when only `limit` lines will be shown: enough that the
+/// bounded slice still renders at least `limit` lines, but bounded so a long stream does
+/// not re-parse an ever-growing buffer on every token.
+fn bounded_render_budget(limit: usize) -> usize {
+    limit.saturating_mul(2048).max(16_384)
+}
+
+/// The last `budget` bytes of `s`, starting at a line boundary when one is in reach.
+fn tail_text(s: &str, budget: usize) -> &str {
+    if s.len() <= budget {
+        return s;
+    }
+    let mut start = s.len() - budget;
+    while !s.is_char_boundary(start) {
+        start += 1;
+    }
+    match s[start..].find('\n') {
+        Some(i) => &s[start + i + 1..],
+        None => &s[start..],
+    }
+}
+
+/// The first `budget` bytes of `s`, ending at a line boundary when one is in reach.
+fn head_text(s: &str, budget: usize) -> &str {
+    if s.len() <= budget {
+        return s;
+    }
+    let mut end = budget;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    match s[..end].rfind('\n') {
+        Some(i) => &s[..=i],
+        None => &s[..end],
+    }
+}
+
+fn fnv_mix(h: &mut u64, v: u64) {
+    *h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    *h = h.wrapping_mul(0x100_0000_01b3);
+}
+
+fn fnv_str(h: &mut u64, s: &str) {
+    for b in s.as_bytes() {
+        *h ^= *b as u64;
+        *h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    fnv_mix(h, 0xff);
+}
+
+/// Everything a completed in-flight item's rendering depends on. Completed items are
+/// immutable once their verdict lands, so this fingerprint is stable across the frames
+/// of a long turn while the running tail keeps changing below them.
+#[allow(clippy::too_many_arguments)]
+fn active_item_fingerprint(
+    item: &crate::commands::chat::render::TurnProcessItem,
+    open_thinking: bool,
+    open_tool: bool,
+    auto_hide_thinking: bool,
+    block_limit: Option<usize>,
+    width: usize,
+    card_inner_w: usize,
+    theme_hash: u64,
+) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    fnv_str(&mut h, &item.tool_name);
+    fnv_str(&mut h, &item.output);
+    fnv_str(&mut h, &item.call_formatted);
+    fnv_str(&mut h, &item.result_formatted);
+    fnv_mix(&mut h, item.is_error as u64);
+    fnv_mix(
+        &mut h,
+        item.duration_secs
+            .map(|s| s.to_bits() as u64)
+            .unwrap_or(u64::MAX),
+    );
+    fnv_mix(&mut h, item.output_dropped as u64);
+    for diff in &item.diff_lines {
+        fnv_str(&mut h, diff);
+    }
+    if let Some(args) = &item.arguments {
+        fnv_str(&mut h, &serde_json::to_string(args).unwrap_or_default());
+    }
+    fnv_mix(&mut h, open_thinking as u64);
+    fnv_mix(&mut h, open_tool as u64);
+    fnv_mix(&mut h, auto_hide_thinking as u64);
+    fnv_mix(&mut h, block_limit.map(|l| l as u64).unwrap_or(u64::MAX));
+    fnv_mix(&mut h, width as u64);
+    fnv_mix(&mut h, card_inner_w as u64);
+    fnv_mix(&mut h, theme_hash);
+    h
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_active_turn_process(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
     live_content_cache: &mut crate::commands::chat::tui::state::LiveContentCache,
     live_reasoning_cache: &mut crate::commands::chat::tui::state::LiveReasoningCache,
+    active_item_cache: &mut Vec<crate::commands::chat::tui::state::ActiveTurnItemCache>,
     snap: &TuiLiveSnapshot,
     in_flight_tools: &[crate::commands::chat::render::TurnProcessItem],
     process_expanded: bool,
@@ -697,82 +796,133 @@ pub(crate) fn render_active_turn_process(
         });
     let auto_hide_thinking = auto_hide_thinking && tool_active;
 
-    // Chronological settled thinking blocks, prose, and tool cards executed so far in this turn
+    // Chronological settled thinking blocks, prose, and tool cards executed so far in this turn.
+    // A completed step never changes again, so each is rendered once into the per-item cache
+    // and replayed on later frames; without this a long turn re-parsed and re-wrapped every
+    // earlier step on every 80ms animation frame, and input lagged worse the longer it ran.
+    let theme_hash = {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        fnv_str(
+            &mut h,
+            &format!("{:?}", crate::commands::chat::tui::theme::active_theme()),
+        );
+        h
+    };
     for (step_idx, item) in in_flight_tools.iter().enumerate() {
-        if item.is_thinking() {
-            let trimmed = item.output.trim();
-            if !trimmed.is_empty() {
-                let open = process_expanded
-                    || (!auto_hide_thinking && !collapsed_live_thinking.contains(&step_idx));
-                push_settled_thinking_block(
-                    out,
-                    hit_targets,
-                    trimmed,
-                    item.duration_secs,
-                    open,
-                    block_limit,
-                    TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
-                    card_inner_w,
-                );
-            }
-            continue;
-        }
-        if item.is_assistant_text() {
-            let trimmed = item.output.trim();
-            if !trimmed.is_empty() {
-                let (rendered, code_blocks) = render_markdown_with_code(trimmed, card_inner_w);
-                let md_base = out.len();
-                for mline in rendered {
-                    let mut spans = vec![Span::styled("  ", Style::default().bg(bg_canvas()))];
-                    spans.extend(mline.spans);
-                    out.push(Line::from(spans));
+        let open_thinking = process_expanded
+            || (!auto_hide_thinking && !collapsed_live_thinking.contains(&step_idx));
+        let open_tool = process_expanded || expanded_live_tools.contains(&step_idx);
+        let cacheable = item.is_thinking()
+            || item.is_assistant_text()
+            || item.is_user_message()
+            || !item.result_formatted.is_empty();
+        if cacheable {
+            let fingerprint = active_item_fingerprint(
+                item,
+                open_thinking,
+                open_tool,
+                auto_hide_thinking,
+                block_limit,
+                width,
+                card_inner_w,
+                theme_hash,
+            );
+            if let Some(entry) = active_item_cache
+                .get(step_idx)
+                .filter(|e| e.fingerprint == Some(fingerprint))
+            {
+                let base = out.len();
+                out.extend(entry.lines.iter().cloned());
+                for (rel, target) in &entry.hit_targets {
+                    hit_targets.push((base + rel, target.clone()));
                 }
-                for block in code_blocks {
-                    hit_targets.push((
-                        md_base + block.first_line,
-                        TranscriptClickTarget::CopyCodeBlock(block.code),
-                    ));
+                continue;
+            }
+            let mut tmp_out: Vec<Line<'static>> = Vec::new();
+            let mut tmp_hits: Vec<(usize, TranscriptClickTarget)> = Vec::new();
+            if item.is_thinking() {
+                let trimmed = item.output.trim();
+                if !trimmed.is_empty() {
+                    push_settled_thinking_block(
+                        &mut tmp_out,
+                        &mut tmp_hits,
+                        trimmed,
+                        item.duration_secs,
+                        open_thinking,
+                        block_limit,
+                        TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
+                        card_inner_w,
+                    );
                 }
-                out.push(Line::default());
-            }
-            continue;
-        }
-        if item.is_user_message() {
-            let trimmed = item.output.trim();
-            if !trimmed.is_empty() {
-                push_user_card(out, trimmed, width, card_inner_w);
-                out.push(Line::default());
-            }
-            continue;
-        }
-        if item.result_formatted.is_empty() {
-            if snap.activity_call.is_none() {
-                push_running_tool_card(
-                    out,
-                    &item.tool_name,
-                    item.arguments.as_ref(),
-                    Some(&item.call_formatted),
-                    None,
-                    0.0,
-                    0,
-                    &[],
-                    spinner_tick,
+            } else if item.is_assistant_text() {
+                let trimmed = item.output.trim();
+                if !trimmed.is_empty() {
+                    let (rendered, code_blocks) = render_markdown_with_code(trimmed, card_inner_w);
+                    for mline in rendered {
+                        let mut spans = vec![Span::styled("  ", Style::default().bg(bg_canvas()))];
+                        spans.extend(mline.spans);
+                        tmp_out.push(Line::from(spans));
+                    }
+                    for block in code_blocks {
+                        tmp_hits.push((
+                            block.first_line,
+                            TranscriptClickTarget::CopyCodeBlock(block.code),
+                        ));
+                    }
+                    tmp_out.push(Line::default());
+                }
+            } else if item.is_user_message() {
+                let trimmed = item.output.trim();
+                if !trimmed.is_empty() {
+                    push_user_card(&mut tmp_out, trimmed, width, card_inner_w);
+                    tmp_out.push(Line::default());
+                }
+            } else {
+                push_completed_tool_card(
+                    &mut tmp_out,
+                    &mut tmp_hits,
+                    item,
+                    open_tool,
+                    TranscriptClickTarget::ToggleLiveToolStep(step_idx),
                     width,
                     card_inner_w,
                 );
             }
+            let base = out.len();
+            for (rel, target) in &tmp_hits {
+                hit_targets.push((base + rel, target.clone()));
+            }
+            out.extend(tmp_out.iter().cloned());
+            while active_item_cache.len() < step_idx {
+                active_item_cache.push(Default::default());
+            }
+            let entry = crate::commands::chat::tui::state::ActiveTurnItemCache {
+                fingerprint: Some(fingerprint),
+                lines: tmp_out,
+                hit_targets: tmp_hits,
+            };
+            if active_item_cache.len() == step_idx {
+                active_item_cache.push(entry);
+            } else {
+                active_item_cache[step_idx] = entry;
+            }
             continue;
         }
-        let open = process_expanded || expanded_live_tools.contains(&step_idx);
-        push_completed_tool_card(
-            out,
-            hit_targets,
-            item,
-            open,
-            TranscriptClickTarget::ToggleLiveToolStep(step_idx),
-            width,
-            card_inner_w,
-        );
+        if item.result_formatted.is_empty() && snap.activity_call.is_none() {
+            push_running_tool_card(
+                out,
+                &item.tool_name,
+                item.arguments.as_ref(),
+                Some(&item.call_formatted),
+                None,
+                0.0,
+                0,
+                &[],
+                spinner_tick,
+                width,
+                card_inner_w,
+            );
+        }
     }
 
     if let Some(ref call) = snap.activity_call {
@@ -835,12 +985,21 @@ pub(crate) fn render_active_turn_process(
                     Style::default().fg(border_subtle()).bg(bg_canvas()),
                 )));
                 let reasoning_inner_w = card_inner_w.saturating_sub(2);
-                if live_reasoning_cache.reasoning != trimmed
+                // The tail view only ever shows the last `block_limit` lines, so render a
+                // bounded tail of the stream instead of re-parsing the whole reasoning on
+                // every token (which made long thoughts quadratically slower).
+                let render_src: &str =
+                    if view_mode == LiveThinkingView::Expanded || block_limit.is_none() {
+                        trimmed
+                    } else {
+                        tail_text(trimmed, bounded_render_budget(block_limit.unwrap_or(50)))
+                    };
+                if live_reasoning_cache.reasoning != render_src
                     || live_reasoning_cache.card_inner_w != reasoning_inner_w
                 {
-                    live_reasoning_cache.reasoning = trimmed.to_string();
+                    live_reasoning_cache.reasoning = render_src.to_string();
                     live_reasoning_cache.card_inner_w = reasoning_inner_w;
-                    live_reasoning_cache.lines = render_markdown(trimmed, reasoning_inner_w);
+                    live_reasoning_cache.lines = render_markdown(render_src, reasoning_inner_w);
                 }
                 let skip = if view_mode == LiveThinkingView::Expanded {
                     0
@@ -956,7 +1115,16 @@ pub(crate) fn push_settled_thinking_block(
             Style::default().fg(border_subtle()).bg(bg_canvas()),
         )));
         hit_targets.push((spacer_idx, click_target.clone()));
-        let rendered = render_markdown(trimmed, card_inner_w.saturating_sub(2));
+        // Only the first `block_limit` lines are shown, so a huge thought only needs its
+        // head rendered; the hidden count then becomes a plain "(more lines)".
+        let (render_src, truncated) = match block_limit {
+            Some(limit) => {
+                let src = head_text(trimmed, bounded_render_budget(limit));
+                (src, src.len() < trimmed.len())
+            }
+            None => (trimmed, false),
+        };
+        let rendered = render_markdown(render_src, card_inner_w.saturating_sub(2));
         let total = rendered.len();
         let show = match block_limit {
             Some(limit) => total.min(limit),
@@ -978,14 +1146,16 @@ pub(crate) fn push_settled_thinking_block(
             hit_targets.push((row_idx, click_target.clone()));
         }
         let hidden = total.saturating_sub(show);
-        if hidden > 0 {
+        if hidden > 0 || truncated {
             let row_idx = out.len();
+            let note = if truncated {
+                "… (more lines)".to_string()
+            } else {
+                format!("… ({hidden} more lines)")
+            };
             out.push(Line::from(vec![
                 Span::styled("  │ ", Style::default().fg(border_subtle()).bg(bg_canvas())),
-                Span::styled(
-                    format!("… ({hidden} more lines)"),
-                    Style::default().fg(text_dim()).bg(bg_canvas()),
-                ),
+                Span::styled(note, Style::default().fg(text_dim()).bg(bg_canvas())),
             ]));
             hit_targets.push((row_idx, click_target.clone()));
         }
@@ -1388,7 +1558,11 @@ pub(crate) fn push_completed_tool_card(
             );
         }
     } else if !item.output.trim().is_empty() {
+        // A closed card shows 10 lines; count the rest without allocating a String per
+        // line of a potentially huge output. An open card collects everything, as before.
+        let collect_limit = if open { usize::MAX } else { 10 };
         let mut raw_lines: Vec<String> = Vec::new();
+        let mut total_lines = 0usize;
         let mut prev_empty = false;
         for line in item.output.trim().lines() {
             let trimmed = line.trim_end();
@@ -1396,10 +1570,13 @@ pub(crate) fn push_completed_tool_card(
             if is_empty && prev_empty {
                 continue;
             }
-            raw_lines.push(trimmed.to_string());
+            total_lines += 1;
+            if raw_lines.len() < collect_limit {
+                raw_lines.push(trimmed.to_string());
+            }
             prev_empty = is_empty;
         }
-        if !raw_lines.is_empty() {
+        if total_lines > 0 {
             push_card_blank_row(
                 out,
                 Some(hit_targets),
@@ -1407,8 +1584,8 @@ pub(crate) fn push_completed_tool_card(
                 border_color,
                 width,
             );
-            let max_lines = if open { raw_lines.len() } else { 10 };
-            let body_color = if item.is_error && raw_lines.len() <= 6 {
+            let max_lines = if open { total_lines } else { 10 };
+            let body_color = if item.is_error && total_lines <= 6 {
                 red_err()
             } else {
                 text_muted()
@@ -1429,7 +1606,7 @@ pub(crate) fn push_completed_tool_card(
                     );
                 }
             }
-            let more = (raw_lines.len().saturating_sub(max_lines)) + item.output_dropped;
+            let more = (total_lines.saturating_sub(max_lines)) + item.output_dropped;
             if more > 0 {
                 push_card_row(
                     out,

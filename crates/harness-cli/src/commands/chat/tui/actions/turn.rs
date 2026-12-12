@@ -45,8 +45,9 @@ pub async fn sync_worker_turns(env: &Env<'_>, st: &mut TuiState) -> bool {
         .collect();
     let now = chrono::Utc::now();
     let mut changed = false;
+    let mut first_changed_turn: Option<usize> = None;
 
-    for turn in &mut st.turns {
+    for (turn_idx, turn) in st.turns.iter_mut().enumerate() {
         for item in &mut turn.tool_items {
             if item.tool_name != "delegate_task" {
                 continue;
@@ -86,6 +87,9 @@ pub async fn sync_worker_turns(env: &Env<'_>, st: &mut TuiState) -> bool {
                         item.result_formatted = next_result;
                         turn.duration = std::time::Duration::from_secs(secs);
                         changed = true;
+                        if first_changed_turn.is_none() {
+                            first_changed_turn = Some(turn_idx);
+                        }
                     }
                 }
                 harness_core::tools::delegate::SubagentStatus::Completed { reply, finished_at } => {
@@ -103,6 +107,9 @@ pub async fn sync_worker_turns(env: &Env<'_>, st: &mut TuiState) -> bool {
                         args.insert("finalized".to_string(), serde_json::Value::Bool(true));
                     }
                     changed = true;
+                    if first_changed_turn.is_none() {
+                        first_changed_turn = Some(turn_idx);
+                    }
                 }
                 harness_core::tools::delegate::SubagentStatus::Failed { error, finished_at } => {
                     env.ui.finish_delegate_task(&task_id);
@@ -115,13 +122,19 @@ pub async fn sync_worker_turns(env: &Env<'_>, st: &mut TuiState) -> bool {
                         args.insert("finalized".to_string(), serde_json::Value::Bool(true));
                     }
                     changed = true;
+                    if first_changed_turn.is_none() {
+                        first_changed_turn = Some(turn_idx);
+                    }
                 }
             }
         }
     }
 
-    if changed {
-        st.settled_cache.clear();
+    if let Some(first_changed) = first_changed_turn {
+        // A running subagent rewrites its elapsed-seconds text about once a second;
+        // clearing the whole settled cache forced a full transcript rebuild at that
+        // rate. Invalidating from the touched turn onward keeps earlier turns cached.
+        st.settled_cache.invalidate_from_turn(first_changed);
     }
     changed
 }
@@ -400,6 +413,7 @@ pub async fn handle_turn_end(
         st.current_query.clear();
         st.live_content_cache = Default::default();
         st.live_reasoning_cache = Default::default();
+        st.active_item_cache.clear();
         let preset = st.active_orchestrator.clone().unwrap_or_default();
         let orch = env
             .config
@@ -450,6 +464,7 @@ pub async fn handle_turn_end(
     st.current_query.clear();
     st.live_content_cache = Default::default();
     st.live_reasoning_cache = Default::default();
+    st.active_item_cache.clear();
 
     if st.active_turn.is_none() && !env.compacting.load(Ordering::SeqCst) {
         drain_queue(

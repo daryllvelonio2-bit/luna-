@@ -91,12 +91,14 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
 
     let mut content_cache = crate::commands::chat::tui::state::LiveContentCache::default();
     let mut reasoning_cache = crate::commands::chat::tui::state::LiveReasoningCache::default();
+    let mut active_cache = Vec::new();
 
     render_active_turn_process(
         &mut out,
         &mut hits,
         &mut content_cache,
         &mut reasoning_cache,
+        &mut active_cache,
         &snap,
         &in_flight,
         false,
@@ -158,6 +160,35 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
     assert!(hits
         .iter()
         .any(|(_, t)| matches!(t, TranscriptClickTarget::ToggleLiveThinking)));
+
+    // A second frame over the same completed steps replays the per-item cache and must
+    // produce byte-identical lines and hit targets.
+    assert!(!active_cache.is_empty(), "completed steps should be cached");
+    let mut out2 = Vec::new();
+    let mut hits2 = Vec::new();
+    render_active_turn_process(
+        &mut out2,
+        &mut hits2,
+        &mut content_cache,
+        &mut reasoning_cache,
+        &mut active_cache,
+        &snap,
+        &in_flight,
+        false,
+        false,
+        None,
+        &collapsed_steps,
+        &expanded_tools,
+        LiveThinkingView::Tail,
+        0,
+        4.2,
+        84,
+        80,
+        false,
+    );
+    let rendered2: Vec<String> = out2.iter().map(line_text).collect();
+    assert_eq!(rendered2.join("\n"), joined);
+    assert_eq!(hits2.len(), hits.len());
 }
 
 #[test]
@@ -183,11 +214,13 @@ fn active_tool_collapses_previous_thinking_only_when_auto_hide_is_on() {
         let mut hits = Vec::new();
         let mut content_cache = crate::commands::chat::tui::state::LiveContentCache::default();
         let mut reasoning_cache = crate::commands::chat::tui::state::LiveReasoningCache::default();
+        let mut active_cache = Vec::new();
         render_active_turn_process(
             &mut out,
             &mut hits,
             &mut content_cache,
             &mut reasoning_cache,
+            &mut active_cache,
             &snap,
             &in_flight,
             false,
@@ -684,6 +717,7 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
     };
     let mut c_cache = crate::commands::chat::tui::state::LiveContentCache::default();
     let mut r_cache = crate::commands::chat::tui::state::LiveReasoningCache::default();
+    let mut active_cache = Vec::new();
     let empty_live: HashSet<usize> = HashSet::new();
     out.clear();
     render_active_turn_process(
@@ -691,6 +725,7 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
         &mut hits,
         &mut c_cache,
         &mut r_cache,
+        &mut active_cache,
         &snap,
         &[],
         false,
@@ -715,6 +750,7 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
         &mut hits,
         &mut c_cache,
         &mut r_cache,
+        &mut active_cache,
         &snap,
         &[],
         false,
@@ -899,6 +935,11 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         diff_anim_target_added: 0,
         diff_anim_target_deleted: 0,
         diff_anim_start: None,
+        active_item_cache: Vec::new(),
+        diff_cache_fingerprint: 0,
+        diff_cache_added: 0,
+        diff_cache_deleted: 0,
+        diff_cache_valid: false,
     };
 
     let in_flight = Vec::new();
@@ -939,6 +980,29 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
     ensure_settled_transcript(&mut st, &info, 84, 80);
     assert_eq!(st.settled_cache.turns_len, 2);
     assert!(st.settled_cache.lines.len() > initial_lines_len);
+
+    // Invalidating from the second turn (the subagent elapsed-text path) keeps the first
+    // turn's cached lines untouched and re-renders only from there.
+    let first_turn_lines: Vec<String> = st.settled_cache.lines[..initial_lines_len]
+        .iter()
+        .map(line_text)
+        .collect();
+    st.turns[1].reply = "reply two updated".to_string();
+    st.settled_cache.invalidate_from_turn(1);
+    assert_eq!(st.settled_cache.turns_len, 1);
+    assert_eq!(st.settled_cache.lines.len(), initial_lines_len);
+    ensure_settled_transcript(&mut st, &info, 84, 80);
+    assert_eq!(st.settled_cache.turns_len, 2);
+    let kept: Vec<String> = st.settled_cache.lines[..initial_lines_len]
+        .iter()
+        .map(line_text)
+        .collect();
+    assert_eq!(kept, first_turn_lines);
+    let all: Vec<String> = st.settled_cache.lines.iter().map(line_text).collect();
+    assert!(
+        all.iter().any(|l| l.contains("reply two updated")),
+        "updated turn must be re-rendered: {all:?}"
+    );
 }
 
 fn pty_pane(title: &str, lines: &[&str]) -> TuiPtyPane {

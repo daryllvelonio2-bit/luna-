@@ -23,6 +23,7 @@ pub async fn toggle_settings_main_item(env: &mut Env<'_>, st: &mut TuiState, cho
                 st.settled_cache.clear();
                 st.live_content_cache = Default::default();
                 st.live_reasoning_cache = Default::default();
+                st.active_item_cache.clear();
             }
             open_settings_menu(env, st, 0);
         }
@@ -220,10 +221,11 @@ pub(crate) fn open_memory_cards_menu(env: &Env<'_>, st: &mut TuiState, selected:
         items.push(marked);
     }
     items.push("← Back to CLI Settings".to_string());
+    let selected = selected.min(items.len() - 1);
     st.modal = ActiveModal::SelectModal {
         title: "Memory · Cards per turn".to_string(),
         items,
-        selected: selected.min(items.len() - 1),
+        selected,
         action: SelectAction::SettingsMemoryCards,
     };
 }

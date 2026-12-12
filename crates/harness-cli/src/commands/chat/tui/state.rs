@@ -924,6 +924,10 @@ pub struct SettledTranscriptCache {
     pub collapsed_turns: HashSet<usize>,
     pub lines: Vec<Line<'static>>,
     pub hit_targets: Vec<(usize, TranscriptClickTarget)>,
+    /// Line index where each cached turn's rendering starts, one per turn in `turns_len`
+    /// order. Lets a single turn's update (a subagent's elapsed-seconds text) invalidate
+    /// only that turn onward instead of rebuilding the whole transcript.
+    pub turn_starts: Vec<usize>,
 }
 
 impl SettledTranscriptCache {
@@ -934,7 +938,35 @@ impl SettledTranscriptCache {
         self.turns_len = 0;
         self.lines.clear();
         self.hit_targets.clear();
+        self.turn_starts.clear();
     }
+
+    /// Drop the cached rendering of turn `turn_idx` and every turn after it, keeping the
+    /// earlier turns' lines. The next `ensure_settled_transcript` re-renders from there.
+    /// Falls back to a full `clear` when the cache does not line up with the turn count
+    /// (not built yet, or built for a different session shape).
+    pub fn invalidate_from_turn(&mut self, turn_idx: usize) {
+        if turn_idx >= self.turns_len || self.turn_starts.len() != self.turns_len {
+            self.clear();
+            return;
+        }
+        let start = self.turn_starts[turn_idx];
+        self.lines.truncate(start);
+        self.hit_targets.retain(|(line_idx, _)| *line_idx < start);
+        self.turn_starts.truncate(turn_idx);
+        self.turns_len = turn_idx;
+    }
+}
+
+/// One rendered in-flight turn item (thinking block, assistant text, completed tool card),
+/// keyed by a content fingerprint so an unchanged item is replayed instead of re-parsed,
+/// re-wrapped, and re-cleaned on every animation frame of a long-running turn.
+#[derive(Debug, Default, Clone)]
+pub struct ActiveTurnItemCache {
+    pub fingerprint: Option<u64>,
+    pub lines: Vec<Line<'static>>,
+    /// Hit targets relative to this item's first line.
+    pub hit_targets: Vec<(usize, TranscriptClickTarget)>,
 }
 
 /// Cached rendered markdown lines for active streaming reply text.
@@ -1588,6 +1620,14 @@ pub struct TuiState {
     pub settled_cache: SettledTranscriptCache,
     pub live_content_cache: LiveContentCache,
     pub live_reasoning_cache: LiveReasoningCache,
+    /// Per-item render cache for the active turn's completed steps, indexed by step.
+    pub active_item_cache: Vec<ActiveTurnItemCache>,
+    /// Memoized raw diff totals for `update_diff_counter`, keyed by a structural
+    /// fingerprint of the turns/in-flight items they were summed from.
+    pub diff_cache_fingerprint: u64,
+    pub diff_cache_added: usize,
+    pub diff_cache_deleted: usize,
+    pub diff_cache_valid: bool,
     /// Unlocked clone-only agent template used to instantiate independent per-session agents
     /// without waiting on a running turn's `env.agent` lock.
     pub template_agent: Arc<ChatAgent>,
@@ -1646,6 +1686,7 @@ impl TuiState {
     pub fn reset_diff_counter(&mut self) {
         self.compacted_added = 0;
         self.compacted_deleted = 0;
+        self.diff_cache_valid = false;
         let (added, deleted) = self.total_code_changes(None);
         self.session_max_added = added;
         self.session_max_deleted = deleted;
@@ -1660,11 +1701,63 @@ impl TuiState {
     ///
     /// The session watermark ensures additions and deletions never reset or drop back
     /// down during turn transitions, in-flight handoffs, or transcript compactions.
+    /// Structural fingerprint of everything `total_code_changes` reads: turn/item counts,
+    /// per-item diff-line counts and error flags, and the compacted totals. Item contents
+    /// that feed a count (diff lines, patch/write arguments) are fixed when the item is
+    /// created; the one later mutation, an error verdict, is in the fingerprint.
+    fn diff_fingerprint(
+        &self,
+        in_flight: Option<&[crate::commands::chat::render::TurnProcessItem]>,
+    ) -> u64 {
+        fn mix(h: &mut u64, v: u64) {
+            *h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            *h = h.wrapping_mul(0x100_0000_01b3);
+        }
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        mix(&mut h, self.turns.len() as u64);
+        mix(&mut h, self.compacted_added as u64);
+        mix(&mut h, self.compacted_deleted as u64);
+        for turn in &self.turns {
+            mix(&mut h, turn.tool_items.len() as u64);
+            for item in &turn.tool_items {
+                mix(&mut h, item.diff_lines.len() as u64);
+                mix(&mut h, item.is_error as u64);
+                mix(&mut h, item.arguments.is_some() as u64);
+            }
+        }
+        match in_flight {
+            Some(items) => {
+                mix(&mut h, items.len() as u64);
+                for item in items {
+                    mix(&mut h, item.diff_lines.len() as u64);
+                    mix(&mut h, item.is_error as u64);
+                    mix(&mut h, item.arguments.is_some() as u64);
+                    mix(&mut h, item.tool_name.len() as u64);
+                }
+            }
+            None => mix(&mut h, u64::MAX),
+        }
+        h
+    }
+
     pub fn update_diff_counter(
         &mut self,
         in_flight: Option<&[crate::commands::chat::render::TurnProcessItem]>,
     ) {
-        let (raw_added, raw_deleted) = self.total_code_changes(in_flight);
+        // Re-summing every turn's diff lines (ANSI-stripping each) on every animation frame
+        // is linear in the whole session; the totals only move when the structure does.
+        let fingerprint = self.diff_fingerprint(in_flight);
+        let (raw_added, raw_deleted) =
+            if self.diff_cache_valid && self.diff_cache_fingerprint == fingerprint {
+                (self.diff_cache_added, self.diff_cache_deleted)
+            } else {
+                let totals = self.total_code_changes(in_flight);
+                self.diff_cache_fingerprint = fingerprint;
+                self.diff_cache_added = totals.0;
+                self.diff_cache_deleted = totals.1;
+                self.diff_cache_valid = true;
+                totals
+            };
         let added = raw_added.max(self.session_max_added);
         let deleted = raw_deleted.max(self.session_max_deleted);
         self.session_max_added = added;

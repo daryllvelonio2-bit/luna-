@@ -921,16 +921,23 @@ pub(crate) fn render_conversation(
     st.transcript_start = start;
 
     st.transcript_hit_boxes.clear();
-    for (line_idx, target) in &st.settled_cache.hit_targets {
-        if *line_idx >= start && *line_idx < end {
-            let screen_y = transcript_rect.y + (*line_idx - start) as u16;
-            st.transcript_hit_boxes.push(TranscriptHitBox {
-                y: screen_y,
-                x_start: transcript_rect.x,
-                x_end: transcript_rect.x + transcript_rect.width,
-                target: target.clone(),
-            });
+    // Hit targets are appended in line order, so the visible window is a slice, not a
+    // scan of the whole transcript's targets on every frame.
+    let hit_from = st
+        .settled_cache
+        .hit_targets
+        .partition_point(|(line_idx, _)| *line_idx < start);
+    for (line_idx, target) in &st.settled_cache.hit_targets[hit_from..] {
+        if *line_idx >= end {
+            break;
         }
+        let screen_y = transcript_rect.y + (*line_idx - start) as u16;
+        st.transcript_hit_boxes.push(TranscriptHitBox {
+            y: screen_y,
+            x_start: transcript_rect.x,
+            x_end: transcript_rect.x + transcript_rect.width,
+            target: target.clone(),
+        });
     }
     let active_base = settled_len + notice_len;
     for (rel_idx, target) in active_hit_targets {

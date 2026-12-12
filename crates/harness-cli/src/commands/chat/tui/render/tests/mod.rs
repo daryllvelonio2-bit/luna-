@@ -140,6 +140,11 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         diff_anim_target_added: 0,
         diff_anim_target_deleted: 0,
         diff_anim_start: None,
+        active_item_cache: Vec::new(),
+        diff_cache_fingerprint: 0,
+        diff_cache_added: 0,
+        diff_cache_deleted: 0,
+        diff_cache_valid: false,
     }
 }
 

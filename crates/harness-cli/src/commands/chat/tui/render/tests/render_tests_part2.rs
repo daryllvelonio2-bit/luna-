@@ -123,11 +123,13 @@ fn a_childs_activity_never_reaches_the_transcript() {
     let mut hits = Vec::new();
     let mut content_cache = crate::commands::chat::tui::state::LiveContentCache::default();
     let mut reasoning_cache = crate::commands::chat::tui::state::LiveReasoningCache::default();
+    let mut active_cache = Vec::new();
     render_active_turn_process(
         &mut out,
         &mut hits,
         &mut content_cache,
         &mut reasoning_cache,
+        &mut active_cache,
         &snap,
         &[],
         false,

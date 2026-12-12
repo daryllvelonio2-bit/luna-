@@ -239,6 +239,7 @@ pub(crate) async fn restore_background_session(
     st.settled_cache = slot.settled_cache;
     st.live_content_cache = crate::commands::chat::tui::state::LiveContentCache::default();
     st.live_reasoning_cache = crate::commands::chat::tui::state::LiveReasoningCache::default();
+    st.active_item_cache.clear();
     st.system_notices = slot.system_notices;
     st.prune_stale_notices();
     st.expanded_thinking = slot.expanded_thinking;
@@ -567,6 +568,7 @@ pub async fn switch_to_session(
     st.settled_cache.clear();
     st.live_content_cache = Default::default();
     st.live_reasoning_cache = Default::default();
+    st.active_item_cache.clear();
     st.system_notices.clear();
     st.expanded_thinking.clear();
     st.expanded_tools.clear();
