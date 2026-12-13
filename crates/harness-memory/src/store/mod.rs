@@ -373,8 +373,8 @@ pub struct SearchResult {
     pub excerpt: String,
 }
 
-const LAZY_BODY_THRESHOLD: usize = 16 * 1024;
-const RECORDS_CACHE_VERSION: &str = "1";
+const LAZY_BODY_THRESHOLD: usize = 1024;
+const RECORDS_CACHE_VERSION: &str = "2";
 
 struct Indexed {
     path: PathBuf,
@@ -391,8 +391,9 @@ impl Indexed {
         vector: Vec<f32>,
         clean_search_text: String,
     ) -> Self {
-        let lazy_body =
-            record.body.len() > LAZY_BODY_THRESHOLD || record.raw_content.len() > LAZY_BODY_THRESHOLD;
+        let lazy_body = record.category == MemoryCategory::Transcript
+            || record.body.len() > LAZY_BODY_THRESHOLD
+            || record.raw_content.len() > LAZY_BODY_THRESHOLD;
         if lazy_body {
             record.body = String::new();
             record.raw_content = String::new();

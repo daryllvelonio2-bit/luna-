@@ -1386,9 +1386,10 @@ async fn set_default_model(
 
         let path = harness_core::config::config_file_path();
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = tokio::fs::create_dir_all(parent).await;
         }
-        std::fs::write(&path, yaml)
+        tokio::fs::write(&path, yaml)
+            .await
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
 

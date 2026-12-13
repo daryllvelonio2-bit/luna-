@@ -610,12 +610,6 @@ export const App: React.FC = () => {
             loadArtifacts(event.session_id);
           }
           api.listSessions(150).then(setSessions).catch(() => {});
-          api.listSchedules().then(setSchedules).catch(() => {});
-          api.listPlugins().then(setPlugins).catch(() => {});
-          api
-            .bootstrap(event.session_id)
-            .then((boot) => setSidebarAgents(boot.sidebar_agents || []))
-            .catch(() => {});
           break;
 
         case 'turn_failed':
@@ -682,12 +676,11 @@ export const App: React.FC = () => {
       setTranscriptLoading(true);
       setTurnRunning(false);
       loadTranscript(sid);
-      refreshProviders();
       if (window.innerWidth <= 768) {
         setSidebarOpen(false);
       }
     },
-    [loadTranscript, refreshProviders]
+    [loadTranscript]
   );
 
   const handleNewSession = useCallback(
@@ -1249,13 +1242,7 @@ export const App: React.FC = () => {
 
   const handleSelectModel = useCallback(
     async (provider: string, model: string, scope: ModelScope, target: ModelTarget) => {
-      await api.setDefaultModel(
-        provider,
-        model,
-        activeSessionIdRef.current,
-        scope,
-        target
-      );
+      const sid = activeSessionIdRef.current;
       if (target === 'compact') {
         setCompactProvider(provider);
         setCompactModel(model);
@@ -1268,13 +1255,21 @@ export const App: React.FC = () => {
       } else {
         setDefaultProvider(provider);
         setDefaultModel(model);
-      }
-      const updated = await api.listSessions(150);
-      setSessions(updated);
-      if (activeSessionIdRef.current) {
-        refreshSessionState(activeSessionIdRef.current);
+        if (sid) {
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.record.id === sid
+                ? { ...s, record: { ...s.record, model: [provider, model] } }
+                : s
+            )
+          );
+        }
       }
       pushNotice(`Model set: ${provider} / ${model}`);
+      await api.setDefaultModel(provider, model, sid, scope, target);
+      if (sid) {
+        void refreshSessionState(sid);
+      }
     },
     [refreshSessionState, pushNotice]
   );

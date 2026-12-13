@@ -611,8 +611,7 @@ select {
   justify-content: space-between;
   gap: 16px;
   border-bottom: 1px solid var(--border-subtle);
-  background-color: transparent;
-  backdrop-filter: blur(10px);
+  background-color: var(--bg-primary, #0f1117);
 }
 
 .landing-floating-bar {
@@ -863,7 +862,6 @@ select {
   font-size: 13.5px;
   text-align: left;
   cursor: pointer;
-  backdrop-filter: blur(10px);
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
@@ -1652,7 +1650,6 @@ select {
   max-width: var(--reading-width);
   margin: 0 auto;
   background-color: var(--composer-surface);
-  backdrop-filter: blur(18px);
   border: 1px solid var(--border-strong);
   border-radius: 22px;
   padding: 14px 16px 11px;
@@ -2125,8 +2122,7 @@ select {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background-color: rgba(0, 0, 0, 0.62);
-  backdrop-filter: blur(3px);
+  background-color: rgba(0, 0, 0, 0.68);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -6045,8 +6041,7 @@ select {
   right: 14px;
   font-size: 11px;
   color: var(--text-muted);
-  background: rgba(14, 16, 22, 0.65);
-  backdrop-filter: blur(8px);
+  background: rgba(14, 16, 22, 0.86);
   padding: 4px 10px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.07);
@@ -6067,8 +6062,7 @@ select {
   padding: 0 10px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(16, 18, 25, 0.78);
-  backdrop-filter: blur(10px);
+  background: rgba(16, 18, 25, 0.9);
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 500;
@@ -6103,8 +6097,7 @@ select {
   padding: 5px 11px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(14, 16, 22, 0.76);
-  backdrop-filter: blur(10px);
+  background: rgba(14, 16, 22, 0.9);
   z-index: 10;
 }
 
@@ -6139,8 +6132,7 @@ select {
   padding: 3px;
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(16, 18, 25, 0.78);
-  backdrop-filter: blur(10px);
+  background: rgba(16, 18, 25, 0.9);
   z-index: 10;
 }
 
@@ -6177,8 +6169,7 @@ select {
 .know-inspector-pane {
   border-radius: 16px;
   border: 1px solid var(--border-subtle);
-  background-color: rgba(20, 22, 29, 0.82);
-  backdrop-filter: blur(12px);
+  background-color: rgba(20, 22, 29, 0.94);
   padding: 16px;
   display: flex;
   flex-direction: column;

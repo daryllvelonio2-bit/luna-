@@ -978,14 +978,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     const el = messagesAreaRef.current;
     if (!el) return;
-    if (turnRunning) {
-      const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-      if (distanceFromBottom < 260) {
+    const raf = requestAnimationFrame(() => {
+      if (turnRunning) {
+        const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+        if (distanceFromBottom < 260) {
+          el.scrollTop = el.scrollHeight;
+        }
+      } else if (messages.length > 0) {
         el.scrollTop = el.scrollHeight;
       }
-    } else if (messages.length > 0) {
-      el.scrollTop = el.scrollHeight;
-    }
+    });
+    return () => cancelAnimationFrame(raf);
   }, [messages, turnRunning, sessionId]);
 
   const toggleActivity = useCallback((turnKey: string, isLive: boolean) => {

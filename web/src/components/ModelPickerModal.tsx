@@ -152,10 +152,16 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    setStep('provider');
+    const initialProvId = activeProvider || providers[0]?.id || '';
+    const initialProv = providers.find((p) => p.id === initialProvId);
+    const hasQuickModels = Boolean(
+      initialProv && (initialProv.configured || initialProv.models.length > 0)
+    );
+    setStep(hasQuickModels ? 'model' : 'provider');
     setQuery('');
-    setSelectedProvider(activeProvider || providers[0]?.id || '');
-    setSelectedAccountId(null);
+    setSelectedProvider(initialProvId);
+    const activeAcc = initialProv ? activeAccountForProvider(initialProv.accounts) : undefined;
+    setSelectedAccountId(activeAcc?.id || (initialProv?.accounts.length === 1 ? initialProv.accounts[0].id : null));
     setAccountModels(null);
     setLoadingModels(false);
     setVisibleModelCount(MODEL_PAGE_SIZE);
@@ -291,13 +297,21 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     loadSeqRef.current += 1;
     setLoadingModels(false);
     setSelectedProvider(providerId);
-    setSelectedAccountId(null);
+    const prov = providers.find((p) => p.id === providerId);
+    const accs = prov?.accounts || [];
     setAccountModels(null);
     setShowAddAccount(false);
     setShowCustomProvider(false);
     setErrorMsg(null);
     setQuery('');
-    setStep('account');
+    if (accs.length <= 1) {
+      setSelectedAccountId(accs.length === 1 ? accs[0].id : null);
+      setStep('model');
+    } else {
+      setSelectedAccountId(null);
+      setStep('account');
+    }
+    setTimeout(() => searchRef.current?.focus(), 20);
   };
 
   // Go to the model step immediately with the already-known (cached) models,
@@ -336,18 +350,13 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
 
   const currentProviderId = currentProviderObj?.id;
   const handleChooseModel = useCallback(
-    async (modelId: string) => {
+    (modelId: string) => {
       if (!currentProviderId || !modelId.trim()) return;
-      setSaving(true);
-      setErrorMsg(null);
-      try {
-        await onSelectModel(currentProviderId, modelId.trim(), effectiveScope, target);
-        onClose();
-      } catch (e) {
-        setErrorMsg(String(e));
-      } finally {
-        setSaving(false);
-      }
+      const chosen = modelId.trim();
+      onClose();
+      void onSelectModel(currentProviderId, chosen, effectiveScope, target).catch((e) => {
+        console.error('Failed to set model:', e);
+      });
     },
     [currentProviderId, effectiveScope, target, onSelectModel, onClose]
   );
@@ -441,7 +450,13 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
                 setQuery('');
                 setErrorMsg(null);
                 setShowCustomProvider(false);
-                setStep(step === 'model' ? 'account' : 'provider');
+                setStep(
+                  step === 'model'
+                    ? (currentProviderObj?.accounts.length ?? 0) > 1
+                      ? 'account'
+                      : 'provider'
+                    : 'provider'
+                );
               }}
               title="Back"
             >
