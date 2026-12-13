@@ -37,6 +37,7 @@ sha2 = { workspace = true }
 url = { workspace = true }
 open = "5.3"
 reqwest = { workspace = true }
+tokio-tungstenite = { workspace = true }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]

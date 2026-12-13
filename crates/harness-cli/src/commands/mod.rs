@@ -14,6 +14,7 @@ pub mod heartbeat;
 pub mod hooks;
 pub mod mcp;
 pub mod memory;
+pub mod mobile_connector;
 pub mod models;
 pub mod notes;
 pub mod profile;
