@@ -1550,7 +1550,7 @@ impl MemoryStore {
             // Short numeric objects ("23", "5432") are real values, not generic filler:
             // the <3-char generic-entity rejection must not drop an age or a port.
             let object_is_short_numeric =
-                object.chars().len() < 3 && object.chars().all(|c| c.is_ascii_digit());
+                object.chars().count() < 3 && object.chars().all(|c| c.is_ascii_digit());
             if links::is_generic_entity(subject)
                 || (links::is_generic_entity(object) && !object_is_short_numeric)
             {
