@@ -43,6 +43,7 @@ PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 PRAGMA synchronous = NORMAL;
+PRAGMA cache_size = -4096;
 
 CREATE TABLE IF NOT EXISTS sessions (
     id                    TEXT PRIMARY KEY,
@@ -171,6 +172,13 @@ impl SqliteSessionStore {
             HarnessError::SessionError(format!("sessions schema initialization failed: {}", error))
         })?;
         Self::migrate(conn)
+    }
+
+    /// Release SQLite's in-memory page cache and lookaside buffers back to the allocator.
+    pub fn shrink_memory(&self) {
+        if let Ok(conn) = self.conn.lock() {
+            let _ = conn.execute_batch("PRAGMA shrink_memory;");
+        }
     }
 
     /// Databases written before `/name` existed lack the `name` column, and databases written

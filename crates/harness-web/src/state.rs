@@ -68,6 +68,7 @@ pub struct WebState {
     pub sessions: Mutex<HashMap<String, Arc<ActiveSessionHandle>>>,
     pub session_agents: RwLock<BTreeMap<String, String>>,
     pub session_profiles: RwLock<BTreeMap<String, String>>,
+    pub memory_store: Mutex<Option<(Arc<harness_memory::MemoryStore>, std::time::Instant)>>,
     pub event_tx: broadcast::Sender<AppEvent>,
     pub shutdown_token: CancellationToken,
 }
@@ -136,6 +137,7 @@ impl WebState {
             sessions: Mutex::new(HashMap::new()),
             session_agents: RwLock::new(BTreeMap::new()),
             session_profiles: RwLock::new(BTreeMap::new()),
+            memory_store: Mutex::new(None),
             event_tx,
             shutdown_token: CancellationToken::new(),
         });
@@ -274,6 +276,46 @@ impl WebState {
                 .turn_running
                 .load(std::sync::atomic::Ordering::SeqCst)
         });
+    }
+
+    /// Return a shared `MemoryStore` instance for web routes, opening it once on demand
+    /// instead of reloading the index per concurrent HTTP request.
+    pub async fn memory_store(&self) -> Result<Arc<harness_memory::MemoryStore>, HarnessError> {
+        let mut guard = self.memory_store.lock().await;
+        if let Some((store, last_used)) = guard.as_mut() {
+            *last_used = std::time::Instant::now();
+            return Ok(store.clone());
+        }
+        let cfg = self.config.read().await.clone();
+        let store = Arc::new(harness_memory::MemoryStore::open(
+            harness_memory::store_config(&cfg),
+        )?);
+        *guard = Some((store.clone(), std::time::Instant::now()));
+        Ok(store)
+    }
+
+    /// Evict idle session runtimes, unload an idle shared `MemoryStore`, shrink SQLite's
+    /// page cache, and return freed glibc heap pages to the OS.
+    pub async fn sweep_idle_resources(&self) {
+        self.invalidate_idle_sessions().await;
+
+        let evicted_store = {
+            let mut guard = self.memory_store.lock().await;
+            match guard.as_ref() {
+                Some((_, last_used))
+                    if last_used.elapsed() >= std::time::Duration::from_secs(60) =>
+                {
+                    guard.take().map(|(store, _)| store)
+                }
+                _ => None,
+            }
+        };
+        if let Some(store) = evicted_store {
+            store.unload_cache();
+        }
+
+        self.store.shrink_memory();
+        harness_memory::trim_process_heap();
     }
 
     /// Re-sync plugin-declared schedules and drop idle cached sessions so newly created,

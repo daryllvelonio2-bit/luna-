@@ -21,7 +21,7 @@ use base64::Engine as _;
 use serde::Deserialize;
 
 use harness_memory::store::{MemoryStore, Record, SearchFilter};
-use harness_memory::{render_shared_brain_rules, run_instructions, store_config};
+use harness_memory::{render_shared_brain_rules, run_instructions};
 
 use crate::state::WebState;
 
@@ -64,9 +64,8 @@ fn err500<E: std::fmt::Display>(e: E) -> (StatusCode, String) {
     (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
 }
 
-async fn open_store(state: &WebState) -> ApiResult<MemoryStore> {
-    let cfg = state.config.read().await.clone();
-    MemoryStore::open(store_config(&cfg)).map_err(err500)
+async fn open_store(state: &WebState) -> ApiResult<Arc<MemoryStore>> {
+    state.memory_store().await.map_err(err500)
 }
 
 fn parse_time(text: &str) -> ApiResult<chrono::DateTime<chrono::Utc>> {

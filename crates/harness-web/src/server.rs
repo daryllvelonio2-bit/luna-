@@ -187,19 +187,18 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         state.shutdown_token.clone(),
     );
 
-    // Periodic idle-session eviction: handles (full runtime + forwarder tasks each) were
-    // only dropped on plugin sync or explicit delete, so a long-lived server accumulated
-    // one per session ever touched. Idle handles are dropped here; the next message for
-    // that session reopens it from the store.
+    // Periodic idle-resource sweep: drops idle session runtimes, unloads the shared
+    // MemoryStore cache after 60s of inactivity, shrinks SQLite's page cache, and trims
+    // freed glibc heap pages back to the OS.
     {
         let eviction_state = state.clone();
         let shutdown = state.shutdown_token.clone();
         tokio::spawn(async move {
-            let mut tick = tokio::time::interval(std::time::Duration::from_secs(60));
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
             loop {
                 tokio::select! {
                     _ = shutdown.cancelled() => break,
-                    _ = tick.tick() => eviction_state.invalidate_idle_sessions().await,
+                    _ = tick.tick() => eviction_state.sweep_idle_resources().await,
                 }
             }
         });

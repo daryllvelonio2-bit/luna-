@@ -461,10 +461,29 @@ struct Cache {
     docs: Vec<Indexed>,
 }
 
+/// Release freed glibc heap pages back to the OS on Linux.
+pub fn trim_process_heap() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    unsafe {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        malloc_trim(0);
+    }
+}
+
+fn now_epoch_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 /// The store handle. Cheap to clone? No: shared behind an `Arc` by the engine.
 pub struct MemoryStore {
     pub config: StoreConfig,
     cache: RwLock<Cache>,
+    last_accessed: std::sync::atomic::AtomicU64,
 }
 
 impl MemoryStore {
@@ -472,6 +491,7 @@ impl MemoryStore {
         let store = Self {
             config,
             cache: RwLock::new(Cache::default()),
+            last_accessed: std::sync::atomic::AtomicU64::new(0),
         };
         store.ensure_layout()?;
         // One-time upgrade path: if the legacy SQLite database exists and the
@@ -957,7 +977,40 @@ impl MemoryStore {
         Ok(docs)
     }
 
+    fn touch_accessed(&self) {
+        self.last_accessed
+            .store(now_epoch_secs(), std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Drop the in-memory record/embedding cache and trim freed heap pages.
+    /// The next query transparently reloads from `records_cache.db`.
+    pub fn unload_cache(&self) -> bool {
+        let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
+        if !cache.loaded {
+            return false;
+        }
+        *cache = Cache::default();
+        drop(cache);
+        trim_process_heap();
+        true
+    }
+
+    /// Unload the in-memory cache if it has been idle for at least `max_idle`.
+    pub fn evict_if_idle(&self, max_idle: std::time::Duration) -> bool {
+        let last = self
+            .last_accessed
+            .load(std::sync::atomic::Ordering::Relaxed);
+        if last == 0 {
+            return false;
+        }
+        if now_epoch_secs().saturating_sub(last) < max_idle.as_secs() {
+            return false;
+        }
+        self.unload_cache()
+    }
+
     fn ensure_loaded(&self) -> Result<(), HarnessError> {
+        self.touch_accessed();
         {
             let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
             if cache.loaded {
@@ -968,6 +1021,7 @@ impl MemoryStore {
         let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
         cache.docs = docs;
         cache.loaded = true;
+        self.touch_accessed();
         Ok(())
     }
 

@@ -607,7 +607,12 @@ fn main() -> Result<(), HarnessError> {
     std::thread::Builder::new()
         .stack_size(16 * 1024 * 1024)
         .spawn(|| {
+            let workers = std::thread::available_parallelism()
+                .map(|n| n.get().min(4))
+                .unwrap_or(2);
             tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(workers)
+                .max_blocking_threads(8)
                 .enable_all()
                 .build()?
                 .block_on(async {

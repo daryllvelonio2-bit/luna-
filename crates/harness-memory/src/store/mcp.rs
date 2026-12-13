@@ -1395,36 +1395,54 @@ pub fn handle_mcp_jsonrpc(store: &MemoryStore, req: &Value) -> Value {
 }
 
 pub fn run_stdio_server(store: &MemoryStore) -> Result<(), HarnessError> {
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let mut ticks = 0u32;
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                ticks += 1;
+                if ticks >= 30 {
+                    ticks = 0;
+                    if store.evict_if_idle(std::time::Duration::from_secs(90)) {
+                        tracing::debug!("memory mcp: evicted idle store cache");
+                    }
+                }
+            }
+        });
 
-    for line in stdin.lock().lines() {
-        let line = match line {
-            Ok(l) => l,
-            Err(_) => break,
-        };
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
+        let stdin = std::io::stdin();
+        let mut stdout = std::io::stdout();
+
+        for line in stdin.lock().lines() {
+            let line = match line {
+                Ok(l) => l,
+                Err(_) => break,
+            };
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let req: Value = match serde_json::from_str(trimmed) {
+                Ok(v) => v,
+                Err(_) => continue,
+            };
+
+            let resp = handle_mcp_jsonrpc(store, &req);
+            if resp != json!({}) {
+                let mut out_bytes = serde_json::to_vec(&resp)
+                    .map_err(|e| HarnessError::SerializationError(e.to_string()))?;
+                out_bytes.push(b'\n');
+                stdout
+                    .write_all(&out_bytes)
+                    .map_err(|e| HarnessError::Io(e.to_string()))?;
+                stdout
+                    .flush()
+                    .map_err(|e| HarnessError::Io(e.to_string()))?;
+            }
         }
-
-        let req: Value = match serde_json::from_str(trimmed) {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
-
-        let resp = handle_mcp_jsonrpc(store, &req);
-        if resp != json!({}) {
-            let mut out_bytes = serde_json::to_vec(&resp)
-                .map_err(|e| HarnessError::SerializationError(e.to_string()))?;
-            out_bytes.push(b'\n');
-            stdout
-                .write_all(&out_bytes)
-                .map_err(|e| HarnessError::Io(e.to_string()))?;
-            stdout
-                .flush()
-                .map_err(|e| HarnessError::Io(e.to_string()))?;
-        }
-    }
-    Ok(())
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    })
 }
