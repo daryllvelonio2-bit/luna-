@@ -1,13 +1,20 @@
 //! The `/pair` slash command: mint a one-time pairing code from the local
-//! `luna-mobile-connector` and render it as a terminal QR code.
+//! mobile connector and render it as a terminal QR code.
 //!
-//! The connector is the standalone LAN bridge in the separate `luna-mobile`
-//! project; it stays the only holder of device tokens. Luna just asks it for a
-//! code over loopback (operator access), encodes `{base, code}` in the QR, and
-//! the phone app scans it, redeems the code once, and saves the resulting
-//! device token — so pairing happens once, not on every launch.
+//! The connector is the LAN bridge in the separate `luna-mobile` project; it
+//! stays the only holder of device tokens. The same connector is also built
+//! into this binary as `luna mobile-connector serve`, so when nothing is
+//! listening yet `/pair` starts it automatically (detached, like `luna web`)
+//! instead of failing — typing `/pair` in a normal chat just works, with no
+//! manually started web server or connector. An already-running connector
+//! (built-in or standalone, same wire protocol and device store) is reused.
+//! Luna asks it for a code over loopback (operator access), encodes
+//! `{base, code}` in the QR, and the phone app scans it, redeems the code
+//! once, and saves the resulting device token — so pairing happens once,
+//! not on every launch.
 
-use std::time::Duration;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use colored::Colorize;
 use serde::Deserialize;
@@ -23,12 +30,111 @@ const CONNECTOR_URL_ENV: &str = "LUNA_CONNECTOR_URL";
 const OPERATOR_TOKEN_ENV: &str = "CONNECTOR_OPERATOR_TOKEN";
 /// How long to wait for the connector to answer a mint request.
 const MINT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Budget for an auto-started connector to bind its port. The built-in
+/// connector may first spawn a detached `luna web` upstream, which is the
+/// slow path, mirroring `luna web`'s own startup budget plus slack.
+const CONNECTOR_START_TIMEOUT: Duration = Duration::from_secs(30);
+/// Ready-file poll cadence while an auto-started connector comes up.
+const CONNECTOR_READY_POLL_MS: u64 = 100;
 
 #[derive(Debug, Deserialize)]
 struct PairingCreated {
     code: String,
     #[serde(default)]
     expires_in_secs: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadyPayload {
+    ok: bool,
+}
+
+/// Whether a mint error means "nothing is listening" (worth auto-starting
+/// the built-in connector) as opposed to "something answered and refused"
+/// (starting another connector on the port would just fail to bind).
+fn is_unreachable_error(error: &str) -> bool {
+    error.starts_with("request to ")
+}
+
+fn connector_log_path() -> PathBuf {
+    match std::env::var("HOME") {
+        Ok(home) if !home.trim().is_empty() => PathBuf::from(home)
+            .join(".luna")
+            .join("mobile-connector.log"),
+        _ => std::env::temp_dir().join("luna-mobile-connector.log"),
+    }
+}
+
+fn log_tail(path: &std::path::Path, max_lines: usize) -> String {
+    std::fs::read_to_string(path)
+        .map(|s| {
+            s.lines()
+                .rev()
+                .take(max_lines)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
+}
+
+/// Start the built-in connector (`luna mobile-connector serve`) detached on
+/// the mint port and wait for its ready file. Only for loopback mint
+/// addresses: a remote connector named explicitly is the operator's to run.
+async fn ensure_connector_started(mint: &str) -> Result<(), String> {
+    if !crate::commands::mobile_connector::is_loopback_base(mint) {
+        return Err(format!(
+            "connector address {mint} is not on this machine, so Luna cannot start it"
+        ));
+    }
+    let port = port_of(mint);
+    let ready_path = std::env::temp_dir().join(format!(
+        "luna-mobile-connector-ready-{}.json",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_file(&ready_path);
+    let log_path = connector_log_path();
+    let mut child =
+        crate::commands::mobile_connector::spawn_detached_connector(port, &ready_path, &log_path)?;
+
+    let deadline = Instant::now() + CONNECTOR_START_TIMEOUT;
+    loop {
+        if let Ok(raw) = std::fs::read_to_string(&ready_path) {
+            if let Ok(ready) = serde_json::from_str::<ReadyPayload>(&raw) {
+                let _ = std::fs::remove_file(&ready_path);
+                if ready.ok {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "built-in connector reported not-ready (log {})",
+                    log_path.display()
+                ));
+            }
+        }
+        if let Ok(Some(status)) = child.try_wait() {
+            let _ = std::fs::remove_file(&ready_path);
+            let tail = log_tail(&log_path, 6);
+            return Err(format!(
+                "built-in connector exited early ({status}){}\n{}",
+                if tail.trim().is_empty() {
+                    String::new()
+                } else {
+                    format!(":\n{tail}")
+                },
+                log_path.display()
+            ));
+        }
+        if Instant::now() >= deadline {
+            let _ = std::fs::remove_file(&ready_path);
+            return Err(format!(
+                "timed out starting the built-in connector (log {})",
+                log_path.display()
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(CONNECTOR_READY_POLL_MS)).await;
+    }
 }
 
 /// The QR payload the phone app parses after scanning: same shape the
@@ -153,7 +259,23 @@ pub(crate) async fn handle_pair_command(ui: &ChatUi, arg: Option<&str>) {
 
     let mint = mint_base(explicit);
     let qr_addr = qr_base(explicit, &mint);
-    let created = match mint_pairing_code(&mint).await {
+    // Normal case is "connector not running yet": start the built-in one
+    // detached and mint from it, so /pair works from a plain chat session
+    // with nothing else started by hand.
+    let mut created = mint_pairing_code(&mint).await;
+    if let Err(error) = &created {
+        if is_unreachable_error(error) {
+            ui.emit_above(&format!(
+                "{} Starting the built-in mobile connector…",
+                "•".cyan()
+            ));
+            created = match ensure_connector_started(&mint).await {
+                Ok(()) => mint_pairing_code(&mint).await,
+                Err(start_error) => Err(format!("{error}; auto-start failed: {start_error}")),
+            };
+        }
+    }
+    let created = match created {
         Ok(created) => created,
         Err(error) => {
             ui.emit_above(&format!(
@@ -162,11 +284,11 @@ pub(crate) async fn handle_pair_command(ui: &ChatUi, arg: Option<&str>) {
                 error
             ));
             ui.emit_above(&format!(
-                "{} Is the connector running? Start it from the luna-mobile project \
-                 (`LUNA_WEB_TOKEN=<token> luna-mobile-connector serve --host 0.0.0.0 --port 3081`), \
-                 or point Luna at it with {}/{}.",
+                "{} Luna tried to start the built-in connector automatically and could not. \
+                 Start it with `luna mobile-connector serve --host 0.0.0.0 --port 3081`, \
+                 or point Luna at a running connector with {} / {}.",
                 "•".cyan(),
-                "/pair".yellow(),
+                "/pair <connector-base>".yellow(),
                 CONNECTOR_URL_ENV,
             ));
             return;
@@ -233,6 +355,17 @@ mod tests {
         assert_eq!(port_of("http://192.168.1.10:9999"), 9999);
         assert_eq!(port_of("http://192.168.1.10"), DEFAULT_CONNECTOR_PORT);
         assert_eq!(port_of("not a url"), DEFAULT_CONNECTOR_PORT);
+    }
+
+    #[test]
+    fn only_unreachable_mints_trigger_auto_start() {
+        assert!(is_unreachable_error(
+            "request to http://127.0.0.1:3081 failed: error sending request"
+        ));
+        assert!(!is_unreachable_error(
+            "connector at http://127.0.0.1:3081 refused the pairing request (HTTP 403): x"
+        ));
+        assert!(!is_unreachable_error("building HTTP client: x"));
     }
 
     #[test]

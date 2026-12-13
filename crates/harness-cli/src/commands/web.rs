@@ -82,12 +82,12 @@ pub struct WebCommand {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct WebServerState {
-    pid: u32,
-    host: String,
-    port: u16,
-    launch_url: String,
-    log_path: PathBuf,
+pub(crate) struct WebServerState {
+    pub(crate) pid: u32,
+    pub(crate) host: String,
+    pub(crate) port: u16,
+    pub(crate) launch_url: String,
+    pub(crate) log_path: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -98,7 +98,7 @@ struct ReadyPayload {
     error: Option<String>,
 }
 
-fn runtime_dir(config: &Config) -> PathBuf {
+pub(crate) fn runtime_dir(config: &Config) -> PathBuf {
     config
         .paths
         .sessions_db
@@ -107,7 +107,7 @@ fn runtime_dir(config: &Config) -> PathBuf {
         .unwrap_or_else(harness_core::config::home_dir)
 }
 
-fn state_file_path(config: &Config) -> PathBuf {
+pub(crate) fn state_file_path(config: &Config) -> PathBuf {
     runtime_dir(config).join("web-server.json")
 }
 
@@ -115,7 +115,7 @@ fn log_file_path(config: &Config) -> PathBuf {
     runtime_dir(config).join("web.log")
 }
 
-fn read_state(path: &Path) -> Option<WebServerState> {
+pub(crate) fn read_state(path: &Path) -> Option<WebServerState> {
     let raw = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&raw).ok()
 }
@@ -166,7 +166,7 @@ fn is_pid_alive(pid: u32) -> bool {
 /// editor or build; signalling it blind would kill an unrelated process. The daemon
 /// child always carries `--daemon-child`, which is the identity we check (Linux
 /// `/proc/<pid>/cmdline`, `ps` on other Unix, the image name on Windows).
-fn pid_is_luna_web(pid: u32) -> bool {
+pub(crate) fn pid_is_luna_web(pid: u32) -> bool {
     #[cfg(target_os = "linux")]
     {
         if let Ok(raw) = std::fs::read(format!("/proc/{pid}/cmdline")) {

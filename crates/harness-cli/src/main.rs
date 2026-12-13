@@ -350,6 +350,9 @@ enum Commands {
     },
     /// Launch the browser-based web GUI and REST/WebSocket API server
     Web(commands::web::WebCommand),
+    /// Serve the built-in mobile connector (LAN bridge for the mobile app;
+    /// `/pair` in chat starts this automatically when it is not running)
+    MobileConnector(commands::mobile_connector::MobileConnectorCommand),
     /// Check for and install updates to Luna
     Update {
         /// Force re-download even if already up to date
@@ -864,6 +867,9 @@ async fn dispatch_command(
         }
         Some(Commands::Web(cmd)) => {
             commands::web::handle_web_command(cmd, config).await?;
+        }
+        Some(Commands::MobileConnector(cmd)) => {
+            commands::mobile_connector::handle_mobile_connector_command(cmd, config).await?;
         }
         Some(Commands::Update { force }) => {
             if let Err(e) = commands::update::run_update_cli(&config, force).await {
