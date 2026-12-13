@@ -431,6 +431,7 @@ fn operator_allowed(state: &AppState, headers: &HeaderMap, peer: SocketAddr) -> 
         .is_some_and(|given| constant_time_eq(given.trim(), expected))
 }
 
+#[allow(clippy::result_large_err)]
 fn operator_required(
     state: &AppState,
     headers: &HeaderMap,
@@ -447,6 +448,7 @@ fn operator_required(
     }
 }
 
+#[allow(clippy::result_large_err)]
 fn device_required(state: &AppState, headers: &HeaderMap) -> Result<String, Response> {
     device_id_of(state, headers)
         .ok_or_else(|| (StatusCode::UNAUTHORIZED, "device token required").into_response())
@@ -707,6 +709,7 @@ struct PairingCreated {
     expires_in_secs: u64,
 }
 
+#[allow(clippy::result_large_err)]
 async fn create_pairing(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -749,6 +752,7 @@ async fn redeem_pairing(
         })
 }
 
+#[allow(clippy::result_large_err)]
 async fn list_devices(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -758,6 +762,7 @@ async fn list_devices(
     Ok(Json(state.store.list_devices()))
 }
 
+#[allow(clippy::result_large_err)]
 async fn revoke_device_route(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -788,6 +793,7 @@ struct InviteCallResp {
 /// mobile WebSocket. Operator-only (loopback CLI or operator token); the
 /// phone's UI turns it into a ringing incoming-call screen while the app is
 /// connected.
+#[allow(clippy::result_large_err)]
 async fn invite_call(
     State(state): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -806,6 +812,7 @@ async fn invite_call(
     Ok(Json(InviteCallResp { call_id }))
 }
 
+#[allow(clippy::result_large_err)]
 async fn list_notifications(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -814,6 +821,7 @@ async fn list_notifications(
     Ok(Json(state.store.pending_for(&device_id)))
 }
 
+#[allow(clippy::result_large_err)]
 async fn ack_notification_route(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
