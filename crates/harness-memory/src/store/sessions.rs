@@ -3,7 +3,10 @@
 //! Direct implementation of MEMORY_STORE.md §6.4:
 //! - Connects to `sessions.db` (reads `sessions` and `messages` tables).
 //! - Pairs user messages (`> user`) with assistant responses (`assistant`) into canonical exchanges.
-//! - Files each exchange as a verbatim record with `extract_mode: transcript`.
+//! - Files each exchange as a verbatim `Transcript`-category record extract, under the same
+//!   capture gates as the background saver: greetings are not filed, identity/memory probes
+//!   are filed inactive (cold provenance), and a normalized user question already mined from
+//!   another session is not filed twice.
 //! - Builds content indexes and compact summaries for each session.
 //! - Reindexes store so mined conversations are immediately retrievable via hybrid search.
 
@@ -16,6 +19,7 @@ use harness_core::{HarnessError, MemoryCategory};
 use super::ids;
 use super::miner::{self, MineReport, TextChunk};
 use super::{MemoryStore, Record};
+use crate::saver::transcript::{classify_exchange_body, normalize_user_text, ExchangeKind};
 
 /// One row of the `sessions` table: id, created_at, updated_at, title, name, model.
 type SessionRow = (String, String, String, String, String, String);
@@ -45,6 +49,9 @@ pub fn mine_sessions(
 
     let domain = domain_override.unwrap_or("conversations").to_string();
     let mut report = MineReport::default();
+    // Normalized user questions already filed, across all sessions in this run: the same
+    // question asked in ten sessions mints one cold record, not ten searchable echoes.
+    let mut seen_questions: HashSet<String> = HashSet::new();
 
     for (session_id, _created_at_str, _updated_at_str, title, name, _model) in sessions {
         let topic_raw = session_topic(&session_id, &title, &name, topic_override);
@@ -66,6 +73,7 @@ pub fn mine_sessions(
         write_session(
             store,
             &mut report,
+            &mut seen_questions,
             &domain,
             &topic,
             &topic_raw,
@@ -224,6 +232,7 @@ fn close_exchange(
 fn write_session(
     store: &MemoryStore,
     report: &mut MineReport,
+    seen_questions: &mut HashSet<String>,
     domain: &str,
     topic: &str,
     topic_raw: &str,
@@ -239,6 +248,21 @@ fn write_session(
     for (exchange_idx, (exchange_body, authored_at, line_start, line_end)) in
         exchanges.into_iter().enumerate()
     {
+        // Capture gates, mirroring the background saver: greetings carry no durable
+        // content and are not filed; a normalized user question already mined from an
+        // earlier session is not filed twice.
+        let kind = classify_exchange_body(&exchange_body);
+        if kind == ExchangeKind::Greeting {
+            report.skipped += 1;
+            continue;
+        }
+        let user_chunk = exchange_body.split("\n\n").next().unwrap_or(&exchange_body);
+        let user_text = user_chunk.trim_start_matches('>').trim();
+        if !seen_questions.insert(normalize_user_text(user_text)) {
+            report.skipped += 1;
+            continue;
+        }
+
         let id = ids::record_id_from_chunk(domain, topic, source_file, exchange_idx);
         new_ids.insert(id.clone());
 
@@ -267,11 +291,13 @@ fn write_session(
             name: Some(format!("{} [exchange {}]", topic_raw, exchange_idx)),
             path: Some(source_file.to_string()),
             raw_content: exchange_body.clone(),
-            category: MemoryCategory::Fact,
+            // Transcripts, like saver-captured exchanges: searchable evidence, kept out
+            // of the always-loaded prompt cards. Probes are cold (inactive) provenance.
+            category: MemoryCategory::Transcript,
             confidence: 1.0,
             created_at: authored_at,
             updated_at: authored_at,
-            is_active: true,
+            is_active: kind != ExchangeKind::Probe,
             superseded_by: None,
             body: exchange_body.clone(),
         };
@@ -298,4 +324,93 @@ fn write_session(
     miner::write_summary(store, domain, topic, source_file, &all_text, &chunks)?;
     report.files += 1;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::super::{MemoryStore, StoreConfig};
+    use super::*;
+
+    fn temp_root(tag: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "luna-sessions-mine-{tag}-{}-{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ))
+    }
+
+    fn seed_sessions_db(path: &Path) {
+        let conn = rusqlite::Connection::open(path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE sessions (id TEXT, created_at TEXT, updated_at TEXT, title TEXT, name TEXT, model TEXT);
+             CREATE TABLE messages (seq INTEGER, session_id TEXT, role TEXT, content TEXT, is_summary INTEGER, created_at TEXT);",
+        )
+        .unwrap();
+        let ts = "2026-12-13T00:00:00+00:00";
+        for (id, title) in [("s1", "First"), ("s2", "Second")] {
+            conn.execute(
+                "INSERT INTO sessions VALUES (?1, ?2, ?2, ?3, '', 'test-model')",
+                rusqlite::params![id, ts, title],
+            )
+            .unwrap();
+        }
+        let rows: [(&str, &str, &str, i64); 8] = [
+            ("s1", "user", "hi", 1),
+            ("s1", "assistant", "Hello.", 2),
+            ("s1", "user", "what is my name", 3),
+            ("s1", "assistant", "Daryll.", 4),
+            ("s1", "user", "I build this repo with cargo test", 5),
+            ("s1", "assistant", "Noted.", 6),
+            ("s2", "user", "I build this repo with cargo test", 1),
+            ("s2", "assistant", "Again.", 2),
+        ];
+        for (session, role, content, seq) in rows {
+            conn.execute(
+                "INSERT INTO messages VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+                rusqlite::params![seq, session, role, content, ts],
+            )
+            .unwrap();
+        }
+    }
+
+    #[test]
+    fn mining_files_transcripts_behind_capture_gates() {
+        let root = temp_root("gates");
+        let store = MemoryStore::open(StoreConfig::new(root.clone())).unwrap();
+        let db_path = root.join("sessions.db");
+        seed_sessions_db(&db_path);
+
+        let report = mine_sessions(&store, &db_path, None, None).unwrap();
+        // Probe (inactive) + the one normal exchange are filed; the greeting and the
+        // cross-session duplicate question are skipped.
+        assert_eq!(report.records, 2, "{report:?}");
+        assert_eq!(report.skipped, 2, "{report:?}");
+
+        let records: Vec<Record> = store
+            .all_records()
+            .unwrap()
+            .into_iter()
+            .filter(|record| record.domain == "conversations")
+            .collect();
+        assert_eq!(records.len(), 2, "{records:?}");
+        assert!(records.iter().all(|r| r.category == MemoryCategory::Transcript));
+        let probe = records
+            .iter()
+            .find(|r| r.body.contains("what is my name"))
+            .expect("probe filed cold");
+        assert!(!probe.is_active, "probe must be inactive provenance");
+        let normal = records
+            .iter()
+            .find(|r| r.body.contains("cargo test"))
+            .expect("normal exchange filed");
+        assert!(normal.is_active, "normal exchange stays searchable");
+        assert!(
+            !records.iter().any(|r| r.body.starts_with("> hi")),
+            "greeting must not be filed: {records:?}"
+        );
+        let _ = fs::remove_dir_all(&root);
+    }
 }
