@@ -32,6 +32,12 @@ pub async fn native_opencode_complete(
 
     let mut full_text = String::new();
     let mut full_reasoning = String::new();
+    // The last narration segment a provider-executed tool closed. OpenCode runs tools inside
+    // the call and streams narration before each one, then the answer; only the segment after
+    // the last tool is the reply, so a closed segment is archived as the fallback for a call
+    // that ends at a tool instead of being glued onto the front of the answer.
+    let mut finished_text = String::new();
+    let mut finished_reasoning = String::new();
     let mut token_usage = None;
     // The `Completed` figure is OpenCode's cumulative total over its inner steps. A buffered
     // completion's result can be persisted as a transcript row, whose usage
@@ -43,11 +49,30 @@ pub async fn native_opencode_complete(
         match event? {
             StreamEvent::ContentDelta(delta) => full_text.push_str(&delta),
             StreamEvent::ReasoningDelta(delta) => full_reasoning.push_str(&delta),
+            StreamEvent::ToolExecuting { .. } => {
+                if !full_text.trim().is_empty() {
+                    finished_text = std::mem::take(&mut full_text);
+                } else {
+                    full_text.clear();
+                }
+                if !full_reasoning.trim().is_empty() {
+                    finished_reasoning = std::mem::take(&mut full_reasoning);
+                } else {
+                    full_reasoning.clear();
+                }
+            }
             StreamEvent::Completed {
                 usage: Some(usage), ..
             } => token_usage = Some(usage),
             _ => {}
         }
+    }
+
+    if full_text.trim().is_empty() && !finished_text.trim().is_empty() {
+        full_text = finished_text;
+    }
+    if full_reasoning.trim().is_empty() && !finished_reasoning.trim().is_empty() {
+        full_reasoning = finished_reasoning;
     }
 
     Ok(Message {

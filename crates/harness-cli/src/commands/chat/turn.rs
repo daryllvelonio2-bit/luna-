@@ -218,6 +218,10 @@ pub(super) fn launch_turn(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+    // A new turn starts with empty live buffers. Every finished turn clears them, but a hard
+    // cancel can race its clear (an aborted task on another worker streams once more after
+    // `clear_live_state`), and that stray prose must not prefix this turn's live view.
+    ui.clear_live_state();
     *active_turn = Some(tokio::spawn(async move {
         let ag = ag_ref.lock().await;
         ag.run_turn(&q_with_images, cancel_child).await
@@ -254,6 +258,9 @@ pub(super) fn launch_internal_turn(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
+    // Same clean live buffers as `launch_turn`: an internal turn follows the turn that
+    // launched it, whose stray post-clear prose must not prefix this one's live view.
+    ui.clear_live_state();
     let prompt = prompt.to_string();
     *active_turn = Some(tokio::spawn(async move {
         let ag = ag_ref.lock().await;

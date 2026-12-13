@@ -193,11 +193,36 @@ async fn collect_stderr(task: Option<tokio::task::JoinHandle<String>>) -> String
     }
 }
 
+/// The reply a buffered run assembles to: the segment after the last tool, or — when the run
+/// ended right after a tool — the last narration segment it closed.
+fn resolve_cli_reply(
+    full_text: &mut String,
+    full_reasoning: &mut String,
+    finished_text: &mut String,
+    finished_reasoning: &mut String,
+) {
+    if full_text.trim().is_empty() && !finished_text.trim().is_empty() {
+        *full_text = std::mem::take(finished_text);
+    }
+    if full_reasoning.trim().is_empty() && !finished_reasoning.trim().is_empty() {
+        *full_reasoning = std::mem::take(finished_reasoning);
+    }
+}
+
 /// Fold one JSON line of `execute` output into the accumulating reply.
+///
+/// `opencode run` executes tools inside the run and streams a narration segment before each
+/// tool, then the answer after the last one. A `tool_use` line closes the current segment:
+/// the narration is archived in `finished_*` (the fallback reply for a run that ends at a
+/// tool) and the accumulating reply starts clean, so the narration is not glued onto the
+/// front of the final answer.
+#[allow(clippy::too_many_arguments)]
 fn apply_cli_event(
     val: &serde_json::Value,
     full_text: &mut String,
     full_reasoning: &mut String,
+    finished_text: &mut String,
+    finished_reasoning: &mut String,
     token_usage: &mut Option<TokenUsage>,
     last_error: &mut Option<String>,
 ) {
@@ -215,7 +240,18 @@ fn apply_cli_event(
                 full_reasoning.push_str(text);
             }
         }
-        "tool_use" => {}
+        "tool_use" => {
+            if !full_text.trim().is_empty() {
+                *finished_text = std::mem::take(full_text);
+            } else {
+                full_text.clear();
+            }
+            if !full_reasoning.trim().is_empty() {
+                *finished_reasoning = std::mem::take(full_reasoning);
+            } else {
+                full_reasoning.clear();
+            }
+        }
         "step_finish" => {
             if let Some(usage) = parse_tokens(part) {
                 add_usage(token_usage, &usage);
@@ -244,6 +280,8 @@ pub async fn execute_opencode_completion_cli(
 
     let mut full_text = String::new();
     let mut full_reasoning = String::new();
+    let mut finished_text = String::new();
+    let mut finished_reasoning = String::new();
     let mut token_usage = None;
     let mut last_error = None;
 
@@ -277,6 +315,8 @@ pub async fn execute_opencode_completion_cli(
                 &val,
                 &mut full_text,
                 &mut full_reasoning,
+                &mut finished_text,
+                &mut finished_reasoning,
                 &mut token_usage,
                 &mut last_error,
             );
@@ -291,6 +331,13 @@ pub async fn execute_opencode_completion_cli(
             provider: "opencode".to_string(),
             message: format!("Failed to wait on opencode process: {}", e),
         })?;
+
+    resolve_cli_reply(
+        &mut full_text,
+        &mut full_reasoning,
+        &mut finished_text,
+        &mut finished_reasoning,
+    );
 
     if !status.success() && full_text.trim().is_empty() {
         let stderr_msg = collect_stderr(run.stderr_task.take()).await;
@@ -632,4 +679,55 @@ pub async fn stream_opencode_completion_cli(
 
     let rx_stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
     Ok(Box::pin(rx_stream))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fold(events: &[serde_json::Value]) -> (String, String) {
+        let (mut text, mut reasoning, mut finished_text, mut finished_reasoning) =
+            (String::new(), String::new(), String::new(), String::new());
+        let (mut usage, mut error) = (None, None);
+        for event in events {
+            apply_cli_event(
+                event,
+                &mut text,
+                &mut reasoning,
+                &mut finished_text,
+                &mut finished_reasoning,
+                &mut usage,
+                &mut error,
+            );
+        }
+        resolve_cli_reply(
+            &mut text,
+            &mut reasoning,
+            &mut finished_text,
+            &mut finished_reasoning,
+        );
+        (text, reasoning)
+    }
+
+    /// `opencode run` narrates, runs tools, then answers: the buffered reply is the segment
+    /// after the last tool, not the narration glued onto it.
+    #[test]
+    fn buffered_reply_keeps_only_the_segment_after_the_last_tool() {
+        let (text, _) = fold(&[
+            serde_json::json!({ "type": "text", "part": { "text": "Reading your project." } }),
+            serde_json::json!({ "type": "tool_use", "part": { "tool": "read" } }),
+            serde_json::json!({ "type": "text", "part": { "text": "Read: the workspace." } }),
+        ]);
+        assert_eq!(text, "Read: the workspace.");
+    }
+
+    /// A run that ends right after a tool answers with its last narration, not nothing.
+    #[test]
+    fn buffered_reply_falls_back_to_the_last_narration() {
+        let (text, _) = fold(&[
+            serde_json::json!({ "type": "text", "part": { "text": "Reading your project." } }),
+            serde_json::json!({ "type": "tool_use", "part": { "tool": "read" } }),
+        ]);
+        assert_eq!(text, "Reading your project.");
+    }
 }
