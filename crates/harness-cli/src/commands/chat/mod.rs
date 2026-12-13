@@ -53,6 +53,20 @@ use turn::Submission;
 pub(crate) type ChatAgent =
     Agent<GenericProviderClient, MemoryEngineKind, FileNotesEngine, DefaultToolRegistry>;
 
+/// Launch-time update notice for the inline REPL: one line to stderr (stdout stays
+/// clean for pipes), never awaited, so opening Luna never waits on the network.
+/// Anonymous and cache-backed; see `commands::update::check_at_launch`.
+fn spawn_update_notice(config: Config) {
+    tokio::spawn(async move {
+        if let Some(status) = crate::commands::update::check_at_launch(&config).await {
+            eprintln!(
+                "\n/update to install {} (/update dismiss to skip)",
+                status.latest_label()
+            );
+        }
+    });
+}
+
 /// Run a chat session: set it up once, then hand it to the TUI (or piped loop if unattended).
 pub async fn run_interactive_chat(
     config: Config,
@@ -70,6 +84,7 @@ pub async fn run_interactive_chat(
         .map(|v| v.eq_ignore_ascii_case("cli"))
         .unwrap_or(false);
     if force_cli {
+        spawn_update_notice(runtime.config.clone());
         interactive::run(&mut runtime).await
     } else {
         tui::run(&mut runtime).await
@@ -87,6 +102,7 @@ pub async fn run_inline_chat(
     let mut runtime =
         setup::prepare(config, cred_manager, discovery, selection, explicit_model).await?;
     if runtime.is_attended {
+        spawn_update_notice(runtime.config.clone());
         interactive::run(&mut runtime).await
     } else {
         piped::run(&mut runtime).await

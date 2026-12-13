@@ -1,14 +1,16 @@
-//! The launch-time build check and the in-place update.
+//! The launch-time release check and the in-place update.
 //!
-//! `luna` binaries are published by the `release-build` GitHub Actions workflow, so "is there a new
-//! build?" is "does the newest successful run of that workflow point at a different commit than the
-//! one this binary was built from?" The commit is baked in by `build.rs`.
+//! "Is there a new version?" is "is the latest stable GitHub Release (`/releases/latest`)
+//! tagged with a semantic version greater than the version compiled into this binary?"
+//! The version is `CARGO_PKG_VERSION`, stamped from `version.workspace` at build time.
+//! Release tags look like `v0.1.36`; only strictly newer, non-prerelease tags are offered,
+//! so a dev build ahead of the latest release is never nagged to downgrade.
 //!
-//! The check runs in the background once the chat is up: the TUI surfaces a newer build as a
+//! The check runs in the background once the chat is up: the TUI surfaces a newer release as a
 //! notice with `/update` to install it, and `luna update` runs the same check-and-install from
-//! the command line. **Update now** downloads the artifact that run already produced and swaps
-//! it in beside the running binary, with staged progress and a byte-counted bar. The running
-//! process keeps its old inode; the next launch starts the new build.
+//! the command line. **Update now** downloads that exact release's platform asset, verifies its
+//! SHA-256, and swaps it in beside the running binary, with staged progress and a byte-counted
+//! bar. The running process keeps its old inode; the next launch starts the new build.
 //!
 //! Two rules shape the rest: a launch must not wait on the network (the check gives up after
 //! [`CHECK_TIMEOUT`] and any failure means no notice), and an install must never corrupt the
@@ -16,7 +18,6 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -31,14 +32,36 @@ use harness_core::config::{self, Config};
 use super::chat::modal::paint_centred;
 use super::chat::ui::get_terminal_width;
 
-/// The commit `build.rs` stamped into this binary, or `unknown` without git metadata.
-pub const BUILD_SHA: &str = env!("LUNA_BUILD_SHA");
+/// Environment opt-out for the launch check, read alongside `update.check`.
+const NO_UPDATE_CHECK_ENV: &str = "LUNA_NO_UPDATE_CHECK";
 
-fn build_commit_ts() -> Option<u64> {
-    env!("LUNA_BUILD_COMMIT_TS")
-        .parse::<u64>()
-        .ok()
-        .filter(|ts| *ts > 0)
+fn update_check_disabled_by_env() -> bool {
+    match std::env::var(NO_UPDATE_CHECK_ENV) {
+        Err(_) => false,
+        Ok(value) => {
+            let value = value.trim();
+            !value.is_empty()
+                && !value.eq_ignore_ascii_case("0")
+                && !value.eq_ignore_ascii_case("false")
+        }
+    }
+}
+
+/// GitHub token for API calls, from the environment only.
+///
+/// The launch path must never spawn `gh` (a subprocess + credential lookup on every cold
+/// start); the public release endpoint needs no token at all, and a token when present
+/// only raises the rate limit.
+fn env_github_token() -> Option<String> {
+    for key in ["GITHUB_TOKEN", "GH_TOKEN"] {
+        if let Ok(value) = std::env::var(key) {
+            let value = value.trim();
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
 }
 
 /// A launch check may not feel like a stall. Two seconds is longer than a healthy request and
@@ -81,20 +104,16 @@ const MAX_ARTIFACT_BYTES: u64 = 256 * 1024 * 1024;
 const CACHE_FILE: &str = "update-check.json";
 const USER_AGENT: &str = "luna-update-check/1.0";
 const GITHUB_ACCEPT: &str = "application/vnd.github+json";
-/// GitHub renders a commit short-sha best at seven; the same cut is used here and in the popup.
-const SHORT_SHA: usize = 8;
 
-/// What a successful check found.
+/// What a successful check found: a newer stable release.
 #[derive(Debug, Clone, PartialEq)]
 pub struct UpdateStatus {
-    pub current: String,
-    /// The running build in `luna --version` form, e.g. `0.1.4 (6d5107c4)`.
+    /// The running build in `luna --version` form, e.g. `0.1.35 (2b88e792)`.
     pub current_version: String,
-    pub latest: String,
-    /// The package version of the newer commit, or this build's version if it could not be read.
+    /// The newer release's version, without the `v` prefix, e.g. `0.1.36`.
     pub latest_version: String,
-    /// The workflow run that produced `latest`; `None` when it came from an older cache format.
-    pub run_id: Option<u64>,
+    /// The newer release's tag as published, e.g. `v0.1.36`.
+    pub latest_tag: String,
 }
 
 impl UpdateStatus {
@@ -103,123 +122,145 @@ impl UpdateStatus {
         &self.current_version
     }
 
-    /// What the newer build calls itself: its manifest version plus the commit that carries it.
+    /// What the newer build calls itself: its release tag, e.g. `v0.1.36`.
     pub fn latest_label(&self) -> String {
-        format!("{} ({})", self.latest_version, short(&self.latest))
+        self.latest_tag.clone()
     }
 }
 
 /// The running build as `luna --version` prints it.
 pub const CURRENT_DISPLAY: &str = env!("LUNA_VERSION");
-/// Used when the newer commit's manifest cannot be fetched; the package version changes rarely.
+/// This binary's package version (`version.workspace` in the root `Cargo.toml`).
+/// The launch check compares the latest release tag against this.
 const PACKAGE_VERSION: &str = env!("CARGO_PKG_VERSION");
-/// Reading one small file from raw.githubusercontent should never hold up the question.
-const VERSION_TIMEOUT: Duration = Duration::from_millis(800);
 
 // ---------------------------------------------------------------- launch check
 
-/// Ask GitHub whether a newer build exists. `None` means "do not show anything": checking is off,
-/// the binary has no commit, the request failed, or the user chose to skip this build.
+/// Ask GitHub whether a newer release exists. `None` means "do not show anything":
+/// checking is disabled (`update.check = false` or `LUNA_NO_UPDATE_CHECK`), the latest
+/// release is not newer than this binary, the user dismissed that release, or the request
+/// failed (offline, rate-limited, malformed response — all silent, never a launch stall).
 pub async fn check_at_launch(config: &Config) -> Option<UpdateStatus> {
-    if !config.update.check || BUILD_SHA == "unknown" {
+    if !config.update.check || update_check_disabled_by_env() {
         return None;
     }
+    let Some(current) = parse_version(PACKAGE_VERSION) else {
+        return None;
+    };
     let cache = cache_path();
     let now = now_secs();
     let ttl = config.update.check_interval_hours.saturating_mul(60 * 60);
     let previous = read_cache(&cache);
-    let fresh = previous
+
+    // Fresh cache: decide locally, no network call. This is also what makes the
+    // after-upgrade relaunch silent — `checked_for` changes with the version, and a
+    // fresh entry naming this version as latest compares equal, not newer.
+    if let Some(entry) = previous
         .as_ref()
-        .filter(|entry| cache_entry_is_fresh(entry, now, ttl, BUILD_SHA));
-
-    let was_fresh = fresh.is_some();
-    let (latest, latest_commit_ts, latest_version, run_id, skipped) = match fresh {
-        Some(entry) => (
-            entry.latest.clone(),
-            entry.latest_commit_ts,
-            entry.latest_version.clone(),
-            entry.run_id,
-            entry.skipped.clone(),
-        ),
-        None => {
-            let build = fetch_latest(&config.update).await?;
-            let skipped = previous.as_ref().and_then(|entry| entry.skipped.clone());
-            write_cache(
-                &cache,
-                &CacheEntry {
-                    checked_at: now,
-                    checked_for: BUILD_SHA.to_string(),
-                    latest: build.sha.clone(),
-                    latest_commit_ts: build.commit_ts,
-                    // Filled in below, and only when the question is actually going to be asked.
-                    latest_version: String::new(),
-                    run_id: Some(build.run_id),
-                    skipped: skipped.clone(),
-                },
-            );
-            (
-                build.sha,
-                build.commit_ts,
-                String::new(),
-                Some(build.run_id),
-                skipped,
-            )
-        }
-    };
-
-    if latest == BUILD_SHA || skipped.as_deref() == Some(latest.as_str()) {
-        return None;
-    }
-    if !cached_build_is_newer_than_running(BUILD_SHA, &latest) {
-        return None;
-    }
-    // A fresh cache entry already survived the compare call when it was written, so deciding
-    // from it must not cost another network round trip — that call on every launch is what
-    // made opening Luna wait on GitHub. With both commit clocks known the comparison is
-    // local; without them, `latest` came from the newest successful run and differing from
-    // the running build is the only signal left, so it counts as newer.
-    let candidate_newer = if was_fresh {
-        match (build_commit_ts(), latest_commit_ts) {
-            (Some(current), Some(candidate)) => candidate > current,
-            _ => true,
-        }
-    } else {
-        is_candidate_newer(
-            &config.update,
-            BUILD_SHA,
-            build_commit_ts(),
-            &latest,
-            latest_commit_ts,
-        )
-        .await
-    };
-    if !candidate_newer {
-        return None;
+        .filter(|entry| cache_entry_is_fresh(entry, now, ttl, PACKAGE_VERSION))
+    {
+        return status_if_offered(&entry.latest_tag, entry.skipped.as_deref(), current);
     }
 
-    // Only a launch that is about to show the question pays for this; a normal launch never does.
-    // The answer is written back to the cache so repeated "Later"s do not refetch it.
-    let latest_version = match latest_version.is_empty() {
-        false => latest_version,
-        true => {
-            let fetched = fetch_remote_version(&config.update, &latest).await;
-            if let Some(version) = &fetched {
-                if let Some(mut entry) = read_cache(&cache).filter(|entry| entry.latest == latest) {
-                    entry.latest_version = version.clone();
-                    write_cache(&cache, &entry);
-                }
+    let skipped = previous.as_ref().and_then(|entry| entry.skipped.clone());
+    let previous_etag = previous.as_ref().and_then(|entry| entry.etag.clone());
+    let (latest_tag, etag) =
+        match fetch_latest_release(&config.update, previous_etag.as_deref()).await {
+            FetchOutcome::Latest(info) => (info.tag, info.etag),
+            FetchOutcome::NotModified => {
+                // 304: the cached tag is still current; only the freshness clock moves.
+                let tag = previous
+                    .as_ref()
+                    .map(|entry| entry.latest_tag.clone())
+                    .filter(|tag| !tag.is_empty())
+                    .unwrap_or_else(|| current_tag());
+                (tag, previous_etag)
             }
-            fetched.unwrap_or_else(|| PACKAGE_VERSION.to_string())
-        }
-    };
+            FetchOutcome::Failed => {
+                // Negative cache: record "checked, nothing newer" so a wedged or rate-limited
+                // network is not retried on every launch inside the interval.
+                (current_tag(), previous_etag)
+            }
+        };
+    write_cache(
+        &cache,
+        &CacheEntry {
+            checked_at: now,
+            checked_for: PACKAGE_VERSION.to_string(),
+            latest_tag: latest_tag.clone(),
+            skipped: skipped.clone(),
+            etag,
+        },
+    );
+    status_if_offered(&latest_tag, skipped.as_deref(), current)
+}
 
+/// This release tag for the running version, e.g. `v0.1.35`.
+fn current_tag() -> String {
+    format!("v{PACKAGE_VERSION}")
+}
+
+/// The status to show for `latest_tag`, or `None` when the release is not strictly
+/// newer than the running version or the user already dismissed it (dismissal holds
+/// until a release greater than the dismissed one exists).
+fn status_if_offered(
+    latest_tag: &str,
+    skipped: Option<&str>,
+    current: (u64, u64, u64),
+) -> Option<UpdateStatus> {
+    let latest = parse_version(latest_tag)?;
+    if latest <= current {
+        return None;
+    }
+    if let Some(skipped_tag) = skipped {
+        if skipped_tag == latest_tag {
+            return None;
+        }
+        if let Some(skipped_version) = parse_version(skipped_tag) {
+            if latest <= skipped_version {
+                return None;
+            }
+        }
+    }
     Some(UpdateStatus {
-        current: BUILD_SHA.to_string(),
         current_version: CURRENT_DISPLAY.to_string(),
-        latest,
-        latest_version,
-        run_id,
+        latest_version: latest_tag
+            .strip_prefix(['v', 'V'])
+            .unwrap_or(latest_tag)
+            .to_string(),
+        latest_tag: latest_tag.to_string(),
     })
+}
+
+/// Dismiss the currently cached newer release (`/update dismiss`).
+///
+/// Writes `skipped = latest_tag` to the cache next to `config.yaml` and returns the
+/// dismissed tag. Returns `None` when no newer release is cached.
+pub fn dismiss_update() -> Option<String> {
+    let cache = cache_path();
+    let mut entry = read_cache(&cache)?;
+    let tag = entry.latest_tag.clone();
+    if !is_newer_release(PACKAGE_VERSION, &tag) {
+        return None;
+    }
+    entry.skipped = Some(tag.clone());
+    write_cache(&cache, &entry);
+    Some(tag)
+}
+
+/// Dismiss a specific release tag shown in the TUI (`/update dismiss`).
+///
+/// Same cache write as [`dismiss_update`], keyed to the tag the notice displayed so a
+/// cache refreshed in the background cannot redirect the dismissal at another release.
+pub fn dismiss_update_tag(tag: &str) -> Option<String> {
+    if !is_newer_release(PACKAGE_VERSION, tag) {
+        return None;
+    }
+    let cache = cache_path();
+    let mut entry = read_cache(&cache).unwrap_or_default();
+    entry.skipped = Some(tag.to_string());
+    write_cache(&cache, &entry);
+    Some(tag.to_string())
 }
 
 // ---------------------------------------------------------------- progress
@@ -258,7 +299,7 @@ impl Stage {
 
     fn label(self) -> &'static str {
         match self {
-            Stage::Preparing => "Checking credentials",
+            Stage::Preparing => "Preparing the update",
             Stage::Locating => "Finding the release build",
             Stage::Downloading => "Downloading the build",
             Stage::Extracting => "Extracting the binary",
@@ -580,8 +621,30 @@ fn box_inner_bottom(total: usize) -> String {
 
 // ---------------------------------------------------------------- install
 
+/// Download one small text asset (a `.sha256` file) from a release, capped.
+async fn download_small_text(client: &reqwest::Client, url: &str) -> Option<String> {
+    let mut req = client.get(url).header("User-Agent", USER_AGENT);
+    if let Some(tok) = env_github_token() {
+        req = req.bearer_auth(tok);
+    }
+    let resp = req.send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let bytes = read_capped_bytes(resp, 64 * 1024).await.ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Download the platform asset of the exact release the check offered.
+///
+/// Fetches `/releases/tags/{tag}` for `status.latest_tag` — never blind
+/// `/releases/latest` — so the binary installed is the one the notice promised. The
+/// checksum comes from the release's `<asset>.sha256` sidecar when published (the
+/// release workflow publishes one per binary), falling back to the asset's API
+/// `digest`; a present checksum that does not match aborts the install.
 async fn download_release_asset(
     config: &Config,
+    status: &UpdateStatus,
     progress: Option<&ProgressUi>,
 ) -> Result<Option<Vec<u8>>, String> {
     let client = reqwest::Client::builder()
@@ -590,14 +653,14 @@ async fn download_release_asset(
         .map_err(|e| format!("client error: {e}"))?;
 
     let release_url = format!(
-        "https://api.github.com/repos/{}/releases/latest",
-        config.update.repo
+        "https://api.github.com/repos/{}/releases/tags/{}",
+        config.update.repo, status.latest_tag
     );
     let mut req = client
         .get(&release_url)
         .header("Accept", GITHUB_ACCEPT)
         .header("User-Agent", USER_AGENT);
-    if let Ok(tok) = github_token() {
+    if let Some(tok) = env_github_token() {
         req = req.bearer_auth(tok);
     }
 
@@ -616,16 +679,19 @@ async fn download_release_asset(
         None => return Ok(None),
     };
 
+    // Exactly the asset names the release workflow publishes. macOS publishes none, so
+    // macOS correctly finds nothing instead of matching a name that cannot exist.
     let target_names: &[&str] = if cfg!(target_os = "windows") {
-        &["luna-windows-x86_64.zip", "luna-windows-x86_64.exe"]
+        &["luna-windows-x86_64.exe"]
     } else if cfg!(target_os = "macos") {
-        &["luna-macos-x86_64", "luna-macos-aarch64"]
+        &[]
     } else {
-        &["luna-linux-x86_64", "luna-linux-x86_64.tar.gz"]
+        &["luna-linux-x86_64"]
     };
 
     let mut download_url = None;
     let mut expected_digest: Option<String> = None;
+    let mut checksum_url: Option<String> = None;
     for target in target_names {
         if let Some(asset) = assets.iter().find(|a| {
             a.get("name")
@@ -640,6 +706,20 @@ async fn download_release_asset(
                     .get("digest")
                     .and_then(|digest| digest.as_str())
                     .map(str::to_string);
+                // Preferred: the `<asset>.sha256` sidecar the workflow publishes
+                // (`<hex>  <name>`), fetched before the binary so a mismatch in the
+                // sidecar itself fails fast.
+                let sidecar_name = format!("{target}.sha256");
+                checksum_url = assets
+                    .iter()
+                    .find(|a| {
+                        a.get("name")
+                            .and_then(|n| n.as_str())
+                            .is_some_and(|name| name == sidecar_name)
+                    })
+                    .and_then(|a| a.get("browser_download_url"))
+                    .and_then(|u| u.as_str())
+                    .map(str::to_string);
                 break;
             }
         }
@@ -649,12 +729,22 @@ async fn download_release_asset(
         return Ok(None);
     };
 
+    if let Some(sidecar_url) = &checksum_url {
+        if let Some(text) = download_small_text(&client, sidecar_url).await {
+            if let Some(hex) = text.split_whitespace().next() {
+                if hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    expected_digest = Some(format!("sha256:{hex}"));
+                }
+            }
+        }
+    }
+
     if let Some(p) = progress {
         p.set_stage(Stage::Downloading);
     }
 
     let mut dl_req = client.get(&download_url).header("User-Agent", USER_AGENT);
-    if let Ok(tok) = github_token() {
+    if let Some(tok) = env_github_token() {
         dl_req = dl_req.bearer_auth(tok);
     }
     let mut dl_res = dl_req
@@ -696,122 +786,7 @@ async fn download_release_asset(
     Ok(Some(bytes))
 }
 
-async fn download_workflow_artifact(
-    run_id: u64,
-    config: &Config,
-    progress: Option<&ProgressUi>,
-) -> Result<Vec<u8>, String> {
-    let token = github_token()?;
-    let client = reqwest::Client::builder()
-        .timeout(INSTALL_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|error| format!("could not create the download client: {error}"))?;
-
-    let artifacts_url = format!(
-        "https://api.github.com/repos/{}/actions/runs/{run_id}/artifacts",
-        config.update.repo
-    );
-    let artifacts: serde_json::Value = client
-        .get(artifacts_url)
-        .bearer_auth(&token)
-        .header("Accept", GITHUB_ACCEPT)
-        .header("User-Agent", USER_AGENT)
-        .send()
-        .await
-        .map_err(|error| format!("could not list workflow artifacts: {error}"))?
-        .error_for_status()
-        .map_err(|error| format!("GitHub refused the artifact listing: {error}"))?
-        .json()
-        .await
-        .map_err(|error| format!("could not read the artifact listing: {error}"))?;
-
-    let download_url = artifacts
-        .get("artifacts")
-        .and_then(|value| value.as_array())
-        .and_then(|artifacts| {
-            // Legacy configs stored "luna-binary"; the workflow now uploads per-platform names.
-            let wanted = if config.update.artifact == "luna-binary" {
-                if cfg!(windows) {
-                    "luna-binary-windows"
-                } else {
-                    "luna-binary-linux"
-                }
-            } else {
-                config.update.artifact.as_str()
-            };
-            artifacts.iter().find(|artifact| {
-                artifact.get("name").and_then(|name| name.as_str()) == Some(wanted)
-            })
-        })
-        .and_then(|artifact| artifact.get("archive_download_url"))
-        .and_then(|url| url.as_str())
-        .ok_or_else(|| format!("run {run_id} has no '{}' artifact", config.update.artifact))?;
-
-    let response = client
-        .get(download_url)
-        .bearer_auth(&token)
-        .header("Accept", GITHUB_ACCEPT)
-        .header("User-Agent", USER_AGENT)
-        .send()
-        .await
-        .map_err(|error| format!("could not download the artifact: {error}"))?;
-    let response = match response.status().is_redirection() {
-        true => {
-            let location = response
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|value| value.to_str().ok())
-                .ok_or_else(|| "artifact download redirect had no location".to_string())?
-                .to_string();
-            client
-                .get(location)
-                .header("User-Agent", USER_AGENT)
-                .send()
-                .await
-                .map_err(|error| format!("could not download the artifact: {error}"))?
-        }
-        false => response,
-    };
-    let mut response = response
-        .error_for_status()
-        .map_err(|error| format!("GitHub refused the artifact download: {error}"))?;
-
-    if let Some(p) = progress {
-        p.set_stage(Stage::Downloading);
-    }
-    let total = response.content_length();
-    if total.is_some_and(|size| size > MAX_ARTIFACT_BYTES) {
-        return Err(format!(
-            "artifact is {total:?} bytes, over the {MAX_ARTIFACT_BYTES}-byte limit; refusing to download it"
-        ));
-    }
-    if let Some(p) = progress {
-        p.set_bytes(0, total);
-    }
-    let mut downloaded: u64 = 0;
-    let mut bytes = Vec::with_capacity(total.unwrap_or(0).min(MAX_ARTIFACT_BYTES) as usize);
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("could not read the artifact: {error}"))?
-    {
-        downloaded += chunk.len() as u64;
-        if downloaded > MAX_ARTIFACT_BYTES {
-            return Err(format!(
-                "artifact exceeded the {MAX_ARTIFACT_BYTES}-byte limit; aborting the download"
-            ));
-        }
-        bytes.extend_from_slice(&chunk);
-        if let Some(p) = progress {
-            p.set_bytes(downloaded, total);
-        }
-    }
-
-    Ok(bytes)
-}
-
-/// Download the artifact of the run the check found and replace the running binary.
+/// Download the offered release's asset and replace the running binary with it.
 ///
 /// The write is staged beside the target and renamed into place, so a failed download or a full
 /// disk leaves the current binary untouched. The running process keeps the old inode and the next
@@ -826,19 +801,14 @@ async fn install(
         p.set_stage(Stage::Locating);
     }
 
-    let bytes = match download_release_asset(config, progress).await {
-        Ok(Some(bytes)) => bytes,
-        _ => {
-            let run_id = match status.run_id {
-                Some(id) => id,
-                None => fetch_latest(&config.update)
-                    .await
-                    .map(|build| build.run_id)
-                    .ok_or_else(|| "could not find the release workflow run".to_string())?,
-            };
-            download_workflow_artifact(run_id, config, progress).await?
-        }
-    };
+    let bytes = download_release_asset(config, status, progress)
+        .await?
+        .ok_or_else(|| {
+            format!(
+                "release {} has no luna binary asset for this platform",
+                status.latest_tag
+            )
+        })?;
 
     if let Some(p) = progress {
         p.set_stage(Stage::Extracting);
@@ -849,15 +819,47 @@ async fn install(
         p.set_stage(Stage::Installing);
     }
     let installed_path = install_binary(&binary)?;
+    // Cache the installed release as this version's own check result, so the relaunch
+    // after restart compares equal (not newer) and stays silent without a network call.
     let path = cache_path();
     let mut entry = read_cache(&path).unwrap_or_default();
     entry.checked_at = now_secs();
-    entry.checked_for = status.latest.clone();
-    entry.latest = status.latest.clone();
-    entry.latest_version = status.latest_version.clone();
-    entry.run_id = status.run_id;
+    entry.checked_for = status.latest_version.clone();
+    entry.latest_tag = status.latest_tag.clone();
+    if entry.skipped.as_deref() == Some(status.latest_tag.as_str()) {
+        entry.skipped = None;
+    }
     write_cache(&path, &entry);
     Ok(installed_path)
+}
+
+/// Forced status for `luna update --force` / `/update` re-runs: fetch the latest release
+/// bypassing the cache, the dismissal, and the opt-outs (an explicit command is consent).
+/// Equal versions reinstall; a downgrade (dev build ahead of the release) is refused.
+async fn forced_status(config: &Config) -> Result<Option<UpdateStatus>, String> {
+    match fetch_latest_release(&config.update, None).await {
+        FetchOutcome::Latest(info) => {
+            let Some(latest) = parse_version(&info.tag) else {
+                return Ok(None);
+            };
+            let Some(current) = parse_version(PACKAGE_VERSION) else {
+                return Ok(None);
+            };
+            if latest < current {
+                return Ok(None);
+            }
+            Ok(Some(UpdateStatus {
+                current_version: CURRENT_DISPLAY.to_string(),
+                latest_version: info
+                    .tag
+                    .strip_prefix(['v', 'V'])
+                    .unwrap_or(&info.tag)
+                    .to_string(),
+                latest_tag: info.tag,
+            }))
+        }
+        _ => Err("Could not fetch latest release info from GitHub.".to_string()),
+    }
 }
 
 /// Run an update headlessly (e.g. from `/update` slash command).
@@ -866,19 +868,7 @@ pub async fn run_update_headless(
     force: bool,
 ) -> Result<Option<(String, String)>, String> {
     let status = if force {
-        let build = fetch_latest(&config.update)
-            .await
-            .ok_or_else(|| "Could not fetch latest release info from GitHub.".to_string())?;
-        let version = fetch_remote_version(&config.update, &build.sha)
-            .await
-            .unwrap_or_else(|| PACKAGE_VERSION.to_string());
-        Some(UpdateStatus {
-            current: BUILD_SHA.to_string(),
-            current_version: CURRENT_DISPLAY.to_string(),
-            latest: build.sha,
-            latest_version: version,
-            run_id: Some(build.run_id),
-        })
+        forced_status(config).await?
     } else {
         check_at_launch(config).await
     };
@@ -901,19 +891,7 @@ pub async fn run_update_cli(config: &Config, force: bool) -> Result<(), String> 
         config.update.repo
     );
     let status = if force {
-        let build = fetch_latest(&config.update)
-            .await
-            .ok_or_else(|| "Could not fetch latest release info from GitHub.".to_string())?;
-        let version = fetch_remote_version(&config.update, &build.sha)
-            .await
-            .unwrap_or_else(|| PACKAGE_VERSION.to_string());
-        Some(UpdateStatus {
-            current: BUILD_SHA.to_string(),
-            current_version: CURRENT_DISPLAY.to_string(),
-            latest: build.sha,
-            latest_version: version,
-            run_id: Some(build.run_id),
-        })
+        forced_status(config).await?
     } else {
         check_at_launch(config).await
     };
@@ -956,7 +934,7 @@ pub async fn run_update_cli(config: &Config, force: bool) -> Result<(), String> 
 
 /// Verify `bytes` against the release API's `sha256:<hex>` digest, when one was published.
 ///
-/// HTTPS plus the download token already authenticates the origin; the digest additionally
+/// HTTPS already authenticates the origin; the digest additionally
 /// guards against a corrupted or swapped asset becoming the installed binary. An absent
 /// digest, or one in an unrecognized format, is not an error — older releases publish none.
 fn verify_sha256_digest(bytes: &[u8], digest: Option<&str>) -> Result<(), String> {
@@ -1069,266 +1047,124 @@ fn replace_binary(target: &Path, staging: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn github_token() -> Result<String, String> {
-    for key in ["GITHUB_TOKEN", "GH_TOKEN"] {
-        if let Ok(value) = std::env::var(key) {
-            let value = value.trim();
-            if !value.is_empty() {
-                return Ok(value.to_string());
-            }
-        }
-    }
-    let output = Command::new("gh")
-        .args(["auth", "token"])
-        .output()
-        .map_err(|_| "no GitHub token: set GITHUB_TOKEN or run `gh auth login`".to_string())?;
-    if !output.status.success() {
-        return Err("no GitHub token: set GITHUB_TOKEN or run `gh auth login`".to_string());
-    }
-    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if token.is_empty() {
-        return Err("no GitHub token: set GITHUB_TOKEN or run `gh auth login`".to_string());
-    }
-    Ok(token)
-}
-
 // ---------------------------------------------------------------- GitHub and cache
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct LatestBuild {
-    pub(crate) sha: String,
-    pub(crate) run_id: u64,
-    pub(crate) commit_ts: Option<u64>,
-}
-
-fn parse_rfc3339_secs(raw: Option<&str>) -> Option<u64> {
-    let ts = chrono::DateTime::parse_from_rfc3339(raw?).ok()?.timestamp();
-    u64::try_from(ts).ok().filter(|value| *value > 0)
-}
-
-pub(crate) fn select_latest_successful_run(body: &serde_json::Value) -> Option<LatestBuild> {
-    let runs = body.get("workflow_runs")?.as_array()?;
-    let run = runs
-        .iter()
-        .filter(|run| {
-            run.get("status").and_then(serde_json::Value::as_str) == Some("completed")
-                && run.get("conclusion").and_then(serde_json::Value::as_str) == Some("success")
-                && run
-                    .get("head_sha")
-                    .and_then(serde_json::Value::as_str)
-                    .is_some_and(|sha| !sha.is_empty())
-        })
-        .max_by_key(|run| {
-            run.get("run_number")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0)
-        })?;
-    let commit_ts = parse_rfc3339_secs(
-        run.get("head_commit")
-            .and_then(|commit| commit.get("timestamp"))
-            .and_then(serde_json::Value::as_str),
-    )
-    .or_else(|| parse_rfc3339_secs(run.get("created_at").and_then(serde_json::Value::as_str)));
-    Some(LatestBuild {
-        sha: run.get("head_sha")?.as_str()?.to_string(),
-        run_id: run.get("id")?.as_u64()?,
-        commit_ts,
-    })
-}
-
-/// True when `value` could be a commit id (hex, at least a short SHA). Release metadata
-/// sometimes names a branch (`target_commitish: "main"`) instead of a commit; accepting that
-/// as a "latest build" is what poisoned the launch cache — it never equals the running SHA,
-/// so the compare call fired on every launch.
-fn looks_like_sha(value: &str) -> bool {
-    value.len() >= 7 && value.chars().all(|c| c.is_ascii_hexdigit())
-}
-
-/// The newest successful run of the release workflow or latest GitHub release.
+/// Parse a release tag or bare version into `(major, minor, patch)`.
 ///
-/// Both sources are asked concurrently under one `CHECK_TIMEOUT` budget: sequentially they
-/// cost up to 2s *each* on a slow or unreachable network, which is exactly the stall a
-/// launch check must not become.
-async fn fetch_latest(settings: &config::UpdateSettings) -> Option<LatestBuild> {
-    let client = reqwest::Client::builder()
-        .timeout(CHECK_TIMEOUT)
-        .build()
-        .ok()?;
-    let (release, runs) = tokio::join!(
-        fetch_latest_release(&client, settings),
-        fetch_latest_runs(&client, settings),
-    );
-    release.or(runs)
-}
-
-/// Latest GitHub release, when it names an actual commit.
-async fn fetch_latest_release(
-    client: &reqwest::Client,
-    settings: &config::UpdateSettings,
-) -> Option<LatestBuild> {
-    let rel_url = format!(
-        "https://api.github.com/repos/{}/releases/latest",
-        settings.repo
-    );
-    let mut rel_req = client
-        .get(&rel_url)
-        .header("Accept", GITHUB_ACCEPT)
-        .header("User-Agent", USER_AGENT);
-    if let Ok(tok) = github_token() {
-        rel_req = rel_req.bearer_auth(tok);
-    }
-    let resp = tokio::time::timeout(CHECK_TIMEOUT, rel_req.send())
-        .await
-        .ok()?
-        .ok()?;
-    if !resp.status().is_success() {
+/// Accepts `v0.1.36`, `V0.1.36`, and `0.1.36`. Anything else — prerelease suffixes
+/// (`0.1.36-rc1`), missing components, non-numeric parts — is rejected so a malformed
+/// or pre-release tag can never be offered as a stable update.
+pub(crate) fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
+    let tag = tag.trim();
+    let bare = tag.strip_prefix(['v', 'V']).unwrap_or(tag);
+    let mut parts = bare.split('.');
+    let major: u64 = parts.next()?.parse().ok()?;
+    let minor: u64 = parts.next()?.parse().ok()?;
+    let patch: u64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
         return None;
     }
-    let body: serde_json::Value = read_json_capped(resp).await?;
-    let tag = body.get("tag_name")?.as_str()?;
-    let sha = body
-        .get("target_commitish")
-        .and_then(|v| v.as_str())
-        .unwrap_or(tag)
-        .to_string();
-    if !looks_like_sha(&sha) {
-        return None;
-    }
-    Some(LatestBuild {
-        sha,
-        commit_ts: parse_rfc3339_secs(body.get("published_at").and_then(|v| v.as_str())),
-        run_id: body.get("id").and_then(|v| v.as_u64()).unwrap_or(0),
-    })
+    Some((major, minor, patch))
 }
 
-/// Newest successful run of the release workflow.
-async fn fetch_latest_runs(
-    client: &reqwest::Client,
-    settings: &config::UpdateSettings,
-) -> Option<LatestBuild> {
-    let url = format!(
-        "https://api.github.com/repos/{}/actions/workflows/{}/runs",
-        settings.repo, settings.workflow
-    );
-    let request = client
-        .get(url)
-        .query(&[
-            ("branch", settings.branch.as_str()),
-            ("status", "success"),
-            ("per_page", "20"),
-        ])
-        .header("Accept", GITHUB_ACCEPT)
-        .header("User-Agent", USER_AGENT);
-
-    let response = tokio::time::timeout(CHECK_TIMEOUT, request.send())
-        .await
-        .ok()?
-        .ok()?;
-    if !response.status().is_success() {
-        return None;
-    }
-    let body: serde_json::Value = read_json_capped(response).await?;
-    select_latest_successful_run(&body)
-}
-
-pub(crate) fn compare_status_means_newer(
-    status: &str,
-    current_ts: Option<u64>,
-    candidate_ts: Option<u64>,
-) -> bool {
-    match status {
-        "ahead" => true,
-        "behind" | "identical" => false,
-        "diverged" => matches!((current_ts, candidate_ts), (Some(cur), Some(cand)) if cand > cur),
+/// True when `latest_tag` names a release strictly newer than `current`.
+pub(crate) fn is_newer_release(current: &str, latest_tag: &str) -> bool {
+    match (parse_version(current), parse_version(latest_tag)) {
+        (Some(cur), Some(latest)) => latest > cur,
         _ => false,
     }
 }
 
-async fn is_candidate_newer(
-    settings: &config::UpdateSettings,
-    current_sha: &str,
-    current_ts: Option<u64>,
-    candidate_sha: &str,
-    candidate_ts: Option<u64>,
-) -> bool {
-    if !cached_build_is_newer_than_running(current_sha, candidate_sha) {
-        return false;
-    }
-    let url = format!(
-        "https://api.github.com/repos/{}/compare/{}...{}",
-        settings.repo, current_sha, candidate_sha
-    );
-    if let Ok(client) = reqwest::Client::builder().timeout(CHECK_TIMEOUT).build() {
-        let request = client
-            .get(url)
-            .header("Accept", GITHUB_ACCEPT)
-            .header("User-Agent", USER_AGENT);
-        if let Ok(Ok(response)) = tokio::time::timeout(CHECK_TIMEOUT, request.send()).await {
-            if response.status().is_success() {
-                if let Ok(body) = response.json::<serde_json::Value>().await {
-                    if let Some(status) = body.get("status").and_then(serde_json::Value::as_str) {
-                        return compare_status_means_newer(status, current_ts, candidate_ts);
-                    }
-                }
-            }
-        }
-    }
-    matches!((current_ts, candidate_ts), (Some(cur), Some(cand)) if cand > cur)
+/// What the newest release is, in the terms the check and the cache need.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LatestRelease {
+    pub(crate) tag: String,
+    pub(crate) etag: Option<String>,
 }
 
-/// Read the newer commit's package version from its workspace manifest.
+/// Outcome of asking GitHub for the latest release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum FetchOutcome {
+    /// A release answered (200).
+    Latest(LatestRelease),
+    /// 304: the cached response is unchanged; the caller refreshes freshness only.
+    NotModified,
+    /// Anything else: offline, timeout, rate-limited, malformed. Silent by design.
+    Failed,
+}
+
+/// Extract the tag from a `/releases/latest` body, when it is a stable release.
 ///
-/// This is best-effort and deliberately short: it only runs when the update question is about to be
-/// shown, and a timeout simply falls back to this build's version. The commit is pinned, so the
-/// answer is stable for that build.
-async fn fetch_remote_version(settings: &config::UpdateSettings, sha: &str) -> Option<String> {
-    let url = format!(
-        "https://raw.githubusercontent.com/{}/{}/Cargo.toml",
-        settings.repo, sha
-    );
-    let client = reqwest::Client::builder()
-        .timeout(VERSION_TIMEOUT)
-        .build()
-        .ok()?;
-    let response = client
-        .get(url)
-        .header("User-Agent", USER_AGENT)
-        .send()
-        .await
-        .ok()?;
-    if !response.status().is_success() {
+/// GitHub's `/latest` endpoint already excludes drafts and prereleases, but the
+/// flags are checked anyway: a hand-built or future-shaped payload must not slip a
+/// prerelease (`v0.2.0-rc1`) or draft into the stable channel. `target_commitish`
+/// is deliberately ignored — for `v0.1.33` it is the branch name `main`, which is
+/// why the old check rejected the only real release.
+pub(crate) fn parse_latest_release(body: &serde_json::Value) -> Option<String> {
+    if body.get("prerelease").and_then(serde_json::Value::as_bool) == Some(true) {
         return None;
     }
-    let manifest_bytes = read_capped_bytes(response, 1024 * 1024).await.ok()?;
-    let manifest = String::from_utf8_lossy(&manifest_bytes).into_owned();
-    parse_workspace_version(&manifest)
+    if body.get("draft").and_then(serde_json::Value::as_bool) == Some(true) {
+        return None;
+    }
+    let tag = body.get("tag_name")?.as_str()?.trim();
+    parse_version(tag)?;
+    Some(tag.to_string())
 }
 
-/// The `version` under `[workspace.package]`, which is what `CARGO_PKG_VERSION` resolves to for the
-/// crates that inherit it. Other `version` keys (dependencies, `[package]`) are ignored.
-fn parse_workspace_version(manifest: &str) -> Option<String> {
-    let mut in_workspace_package = false;
-    for line in manifest.lines() {
-        let line = line.trim();
-        if line.starts_with('[') {
-            in_workspace_package = line == "[workspace.package]";
-            continue;
-        }
-        if !in_workspace_package {
-            continue;
-        }
-        let Some(rest) = line.strip_prefix("version") else {
-            continue;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix('=') else {
-            continue;
-        };
-        let value = rest.trim().trim_matches('"');
-        if !value.is_empty() {
-            return Some(value.to_string());
-        }
+/// Ask GitHub for the latest stable release. Anonymous by design.
+///
+/// A fresh install has no GitHub token, no `gh` login, and no config file yet, so
+/// this request must work unauthenticated: the repository is public and
+/// `/releases/latest` answers without credentials. A token from the environment
+/// (`GITHUB_TOKEN`/`GH_TOKEN`) is attached when present only to raise the rate
+/// limit; its absence is never an error. The 6-hour cache plus `If-None-Match`
+/// keep anonymous calls far below GitHub's 60 requests/hour/IP allowance, and any
+/// failure (including 403 rate-limiting) is a silent negative cache entry.
+async fn fetch_latest_release(
+    settings: &config::UpdateSettings,
+    if_none_match: Option<&str>,
+) -> FetchOutcome {
+    let client = match reqwest::Client::builder().timeout(CHECK_TIMEOUT).build() {
+        Ok(client) => client,
+        Err(_) => return FetchOutcome::Failed,
+    };
+    let url = format!(
+        "https://api.github.com/repos/{}/releases/latest",
+        settings.repo
+    );
+    let mut req = client
+        .get(&url)
+        .header("Accept", GITHUB_ACCEPT)
+        .header("User-Agent", USER_AGENT);
+    if let Some(etag) = if_none_match.filter(|etag| !etag.is_empty()) {
+        req = req.header("If-None-Match", etag);
     }
-    None
+    if let Some(token) = env_github_token() {
+        req = req.bearer_auth(token);
+    }
+    let resp = match tokio::time::timeout(CHECK_TIMEOUT, req.send()).await {
+        Ok(Ok(resp)) => resp,
+        _ => return FetchOutcome::Failed,
+    };
+    if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return FetchOutcome::NotModified;
+    }
+    if !resp.status().is_success() {
+        return FetchOutcome::Failed;
+    }
+    let etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
+    let Some(body) = read_json_capped(resp).await else {
+        return FetchOutcome::Failed;
+    };
+    match parse_latest_release(&body) {
+        Some(tag) => FetchOutcome::Latest(LatestRelease { tag, etag }),
+        None => FetchOutcome::Failed,
+    }
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -1337,33 +1173,31 @@ pub(crate) struct CacheEntry {
     /// to fail a launch.
     #[serde(default)]
     pub(crate) checked_at: u64,
-    /// The `BUILD_SHA` that wrote this cache entry; reinstalling a new binary invalidates it.
+    /// The package version that wrote this cache entry; a new binary invalidates it.
     #[serde(default)]
     pub(crate) checked_for: String,
+    /// Latest release tag as GitHub reported it, e.g. `v0.1.36`. Empty on a legacy
+    /// entry written by the old commit-based check, which is therefore never fresh.
     #[serde(default)]
-    pub(crate) latest: String,
-    #[serde(default)]
-    pub(crate) latest_commit_ts: Option<u64>,
-    /// The newer commit's package version, learned lazily when the question is shown.
-    #[serde(default)]
-    pub(crate) latest_version: String,
-    /// The workflow run that produced `latest`, for the artifact download.
-    #[serde(default)]
-    pub(crate) run_id: Option<u64>,
-    /// A build the user asked not to be reminded about again.
+    pub(crate) latest_tag: String,
+    /// A release tag the user asked not to be reminded about again (`/update dismiss`).
     #[serde(default)]
     pub(crate) skipped: Option<String>,
+    /// Response validator for the conditional request; a 304 refreshes `checked_at`
+    /// without counting against the anonymous rate limit.
+    #[serde(default)]
+    pub(crate) etag: Option<String>,
 }
 
 pub(crate) fn cache_entry_is_fresh(
     entry: &CacheEntry,
     now: u64,
     ttl: u64,
-    current_sha: &str,
+    current_version: &str,
 ) -> bool {
-    !entry.latest.is_empty()
-        && !current_sha.is_empty()
-        && entry.checked_for == current_sha
+    !entry.latest_tag.is_empty()
+        && !current_version.is_empty()
+        && entry.checked_for == current_version
         && now.saturating_sub(entry.checked_at) < ttl
 }
 
@@ -1380,6 +1214,13 @@ fn read_cache(path: &Path) -> Option<CacheEntry> {
 }
 
 fn write_cache(path: &Path, entry: &CacheEntry) {
+    // A fresh device may not have its config directory created yet; the check must
+    // still be able to record its result rather than re-asking on every launch.
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
     if let Ok(raw) = serde_json::to_string(entry) {
         if let Err(error) = std::fs::write(path, raw) {
             tracing::warn!("could not update the update-check cache: {error}");
@@ -1394,89 +1235,121 @@ fn now_secs() -> u64 {
         .unwrap_or(0)
 }
 
-pub(crate) fn short(sha: &str) -> &str {
-    match sha.char_indices().nth(SHORT_SHA) {
-        Some((index, _)) => &sha[..index],
-        None => sha,
-    }
-}
-
-pub(crate) fn cached_build_is_newer_than_running(current: &str, latest: &str) -> bool {
-    !current.is_empty()
-        && !latest.is_empty()
-        && !current.starts_with(latest)
-        && !latest.starts_with(current)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn stale_update_cache_does_not_offer_the_already_installed_build() {
-        let latest_installed = "678037df1d9d29c3f7b311b953e68a1cb4cf8095";
-        let previous_running_build = "c2d3ecdd8f884cd98c9f8b7011e5de8ff25a8395";
-
-        assert!(!cached_build_is_newer_than_running(
-            latest_installed,
-            latest_installed
-        ));
-        assert!(!cached_build_is_newer_than_running(
-            latest_installed,
-            &latest_installed[..8]
-        ));
-        assert!(cached_build_is_newer_than_running(
-            previous_running_build,
-            latest_installed
-        ));
-        assert!(!cached_build_is_newer_than_running("", latest_installed));
-    }
-
-    #[test]
-    fn branch_names_are_not_commit_ids() {
-        // The cache-poisoning shape: a release targeted at a branch reports the branch name
-        // as `target_commitish`, which must never be accepted as the latest build's SHA.
-        assert!(!looks_like_sha("main"));
-        assert!(!looks_like_sha("v0.1.30"));
-        assert!(!looks_like_sha(""));
-        assert!(looks_like_sha("66716603"));
-        assert!(looks_like_sha("667166030159b3c3394fdcf8b7e7faa8585340d0"));
-    }
-
     fn status() -> UpdateStatus {
         UpdateStatus {
-            current: "1111111111111111".to_string(),
-            current_version: "0.1.4 (11111111)".to_string(),
-            latest: "2222222222222222".to_string(),
-            latest_version: "0.1.4".to_string(),
-            run_id: Some(7),
+            current_version: "0.1.35 (11111111)".to_string(),
+            latest_version: "0.1.36".to_string(),
+            latest_tag: "v0.1.36".to_string(),
         }
     }
 
     #[test]
-    fn short_sha_cuts_at_eight_characters() {
-        assert_eq!(short("0123456789abcdef"), "01234567");
-        assert_eq!(short("abc"), "abc");
-        assert_eq!(short(""), "");
+    fn version_tags_parse_and_malformed_ones_do_not() {
+        assert_eq!(parse_version("v0.1.36"), Some((0, 1, 36)));
+        assert_eq!(parse_version("V1.2.3"), Some((1, 2, 3)));
+        assert_eq!(parse_version("0.1.36"), Some((0, 1, 36)));
+        assert_eq!(parse_version("  v0.1.36  "), Some((0, 1, 36)));
+        assert_eq!(parse_version("v0.1"), None);
+        assert_eq!(parse_version("v0.1.36-rc1"), None);
+        assert_eq!(parse_version("v0.1.36.1"), None);
+        assert_eq!(parse_version("main"), None);
+        assert_eq!(parse_version(""), None);
+        assert_eq!(parse_version("v0.1.x"), None);
     }
 
     #[test]
-    fn the_workspace_version_is_parsed_from_the_manifest() {
-        assert_eq!(
-            parse_workspace_version("[workspace.package]\nversion = \"1.2.3\"\n"),
-            Some("1.2.3".to_string())
-        );
-        assert_eq!(
-            parse_workspace_version(
-                "[workspace]\nmembers = []\n\n[workspace.package]\nversion = \"0.9.0\"\n"
-            ),
-            Some("0.9.0".to_string())
-        );
-        assert_eq!(
-            parse_workspace_version("[package]\nversion = \"9.9.9\"\n"),
-            None
-        );
-        assert_eq!(parse_workspace_version(""), None);
+    fn only_strictly_newer_releases_are_offered() {
+        let current = parse_version("0.1.35").expect("current");
+        assert!(status_if_offered("v0.1.36", None, current).is_some());
+        assert!(status_if_offered("v0.2.0", None, current).is_some());
+        assert!(status_if_offered("v1.0.0", None, current).is_some());
+        assert!(status_if_offered("v0.1.35", None, current).is_none());
+        assert!(status_if_offered("v0.1.33", None, current).is_none());
+        assert!(status_if_offered("v0.1.36-rc1", None, current).is_none());
+        assert!(status_if_offered("main", None, current).is_none());
+        assert!(status_if_offered("", None, current).is_none());
+    }
+
+    #[test]
+    fn a_dismissed_release_stays_silent_until_a_newer_one_exists() {
+        let current = parse_version("0.1.35").expect("current");
+        assert!(status_if_offered("v0.1.36", Some("v0.1.36"), current).is_none());
+        assert!(status_if_offered("v0.1.36", Some("0.1.36"), current).is_none());
+        assert!(status_if_offered("v0.1.37", Some("v0.1.36"), current).is_some());
+        assert!(status_if_offered("v0.1.36", Some("v0.1.35"), current).is_some());
+    }
+
+    #[test]
+    fn prerelease_and_draft_payloads_are_never_stable_releases() {
+        let stable = serde_json::json!({
+            "tag_name": "v0.1.36",
+            "prerelease": false,
+            "draft": false,
+            "target_commitish": "main"
+        });
+        assert_eq!(parse_latest_release(&stable), Some("v0.1.36".to_string()));
+
+        let prerelease = serde_json::json!({
+            "tag_name": "v0.2.0-rc1",
+            "prerelease": true,
+            "draft": false
+        });
+        assert_eq!(parse_latest_release(&prerelease), None);
+
+        let draft = serde_json::json!({
+            "tag_name": "v0.1.36",
+            "prerelease": false,
+            "draft": true
+        });
+        assert_eq!(parse_latest_release(&draft), None);
+
+        let no_tag = serde_json::json!({ "prerelease": false, "draft": false });
+        assert_eq!(parse_latest_release(&no_tag), None);
+    }
+
+    #[test]
+    fn cache_freshness_is_keyed_to_the_running_version() {
+        let legacy = CacheEntry {
+            checked_at: 1_000,
+            checked_for: "678037df".to_string(),
+            latest_tag: String::new(),
+            ..Default::default()
+        };
+        assert!(!cache_entry_is_fresh(&legacy, 1_100, 21_600, "0.1.35"));
+
+        let same_version = CacheEntry {
+            checked_at: 1_000,
+            checked_for: "0.1.35".to_string(),
+            latest_tag: "v0.1.35".to_string(),
+            ..Default::default()
+        };
+        assert!(cache_entry_is_fresh(&same_version, 1_100, 21_600, "0.1.35"));
+        assert!(!cache_entry_is_fresh(
+            &same_version,
+            25_000,
+            21_600,
+            "0.1.35"
+        ));
+        assert!(!cache_entry_is_fresh(
+            &same_version,
+            1_100,
+            21_600,
+            "0.1.36"
+        ));
+        assert!(!cache_entry_is_fresh(&same_version, 1_100, 21_600, ""));
+    }
+
+    #[test]
+    fn is_newer_release_compares_numeric_versions() {
+        assert!(is_newer_release("0.1.35", "v0.1.36"));
+        assert!(is_newer_release("0.1.35", "v0.2.0"));
+        assert!(!is_newer_release("0.1.35", "v0.1.35"));
+        assert!(!is_newer_release("0.1.35", "v0.1.33"));
+        assert!(!is_newer_release("0.1.35", "main"));
     }
 
     fn progress(stage: Stage, downloaded: u64, total: Option<u64>) -> ProgressState {

@@ -529,11 +529,13 @@ async fn maybe_run_first_run_onboarding(
 
 /// Build the credential manager for the launch.
 ///
-/// The launch-time build-update question deliberately does **not** happen here: it used to
-/// run synchronously before any UI existed, which put up to three sequential GitHub calls
+/// The launch-time release-update question deliberately does **not** happen here: it used to
+/// run synchronously before any UI existed, which put sequential GitHub calls
 /// (each with a 2s timeout) on the critical path to the first frame. The TUI now runs the
-/// same check in the background at startup and surfaces a newer build as an in-UI notice
-/// with `/update` to install it (`luna update` remains the standalone path).
+/// same check in the background at startup and surfaces a newer release as an in-UI notice
+/// with `/update` to install it (`luna update` remains the standalone path). The check
+/// needs no GitHub token or `gh` login: a fresh install has neither, and the public
+/// release endpoint answers anonymously.
 async fn prepare_credentials(
     config: &mut Config,
     layers: &harness_core::config::Layers,

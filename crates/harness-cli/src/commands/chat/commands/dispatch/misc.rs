@@ -387,7 +387,26 @@ impl<'a> SlashContext<'a> {
         Ok(SlashOutcome::Continue)
     }
 
-    pub(super) async fn cmd_update(&mut self) -> Result<SlashOutcome, HarnessError> {
+    pub(super) async fn cmd_update(
+        &mut self,
+        arg: Option<&str>,
+    ) -> Result<SlashOutcome, HarnessError> {
+        if arg == Some("dismiss") {
+            match crate::commands::update::dismiss_update() {
+                Some(tag) => {
+                    self.ui.emit_above(&format!(
+                        "{} Won't remind you about {} again.",
+                        "✔".green().bold(),
+                        tag
+                    ));
+                }
+                None => {
+                    self.ui
+                        .emit_above(&format!("{} No update notice to dismiss.", "•".cyan()));
+                }
+            }
+            return Ok(SlashOutcome::Continue);
+        }
         self.ui
             .emit_above(&format!("{} Checking for updates...", "•".cyan()));
         match crate::commands::update::run_update_headless(self.config, false).await {

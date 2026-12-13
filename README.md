@@ -244,6 +244,14 @@ Inside chat, the slash menu carries the rest: `/compact`, `/auto-compact`, `/com
 `/bgsaver-model`, `/default_model`, `/rewind`, `/diff`, `/summarize`, `/fork`, `/todo`,
 `/tasks`, `/skills`, `/update` — run `/help` for the full list.
 
+### Updates
+
+Luna checks GitHub for a newer stable release in the background when it opens — no
+account, API key, or `gh` login needed, and opening Luna never waits on the network.
+When one exists you'll see `/update to install vX.Y.Z`; run `/update` (or
+`luna update`) to install it, `/update dismiss` to stop being reminded about that
+version. Opt out with `update.check = false` in config or `LUNA_NO_UPDATE_CHECK=1`.
+
 ---
 
 ## 🔧 Under the hood

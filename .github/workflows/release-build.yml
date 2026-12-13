@@ -99,6 +99,9 @@ jobs:
           # The updater looks for exactly these Windows names (see update.rs asset candidates).
           cp dist-windows/luna.exe release-assets/luna-windows-x86_64.exe
           (cd dist-windows && zip -q -9 ../release-assets/luna-windows-x86_64.zip luna.exe)
+          # The updater verifies downloads against these sidecars (`<hex>  <name>`).
+          (cd release-assets && sha256sum luna-linux-x86_64 > luna-linux-x86_64.sha256)
+          (cd release-assets && sha256sum luna-windows-x86_64.exe > luna-windows-x86_64.exe.sha256)
       - name: Create or Update GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -109,5 +112,5 @@ jobs:
           fi
           gh release create "$TAG" release-assets/* \
             --title "$TAG" \
-            --notes "Luna $TAG release with update notifications & self-update support (/update command & Web UI notice), and skill pinning." || \
+            --notes "Luna $TAG release. Existing installs are notified on launch when this release is newer; run /update (or luna update) inside Luna to install it." || \
           gh release upload "$TAG" release-assets/* --clobber

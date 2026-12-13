@@ -427,6 +427,26 @@ pub async fn run_slash_command(
             handle_voice_slash_command(env, st, arg).await?;
             return Ok(Flow::Continue);
         }
+        "/update" if arg == Some("dismiss") => {
+            let dismissed = match &st.update_notice {
+                Some(tag) => crate::commands::update::dismiss_update_tag(tag),
+                None => crate::commands::update::dismiss_update(),
+            };
+            match dismissed {
+                Some(tag) => {
+                    st.update_notice = None;
+                    env.ui.emit_above(&format!(
+                        "{} Won't remind you about {} again.",
+                        "✔".green().bold(),
+                        tag
+                    ));
+                }
+                None => env
+                    .ui
+                    .emit_above(&format!("{} No update notice to dismiss.", "•".cyan())),
+            }
+            return Ok(Flow::Continue);
+        }
         "/update" => {
             let config_clone = env.config.clone();
             env.ui
