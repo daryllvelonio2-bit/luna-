@@ -529,10 +529,7 @@ mod tests {
     #[test]
     fn typo_query_still_matches_on_trigram_overlap() {
         let docs = vec![
-            document(
-                "a",
-                "project luna orchestrator handoff enforcement version",
-            ),
+            document("a", "project luna orchestrator handoff enforcement version"),
             document("b", "cooking recipes for dinner tonight"),
         ];
         let hits = hybrid(&docs, "orchestrater hndoff", 0.6, 0.4, 5);

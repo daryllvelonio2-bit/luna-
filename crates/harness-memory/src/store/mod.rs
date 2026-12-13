@@ -1963,9 +1963,7 @@ fn entity_root(subject: &str) -> String {
 /// Predicate family for dedup: volatile state predicates collapse to one family so
 /// dated one-off predicates carrying a version cannot form a parallel current fact.
 fn predicate_family(predicate: &str) -> String {
-    let normalized = predicate
-        .to_lowercase()
-        .replace(['_', '-', '.'], "-");
+    let normalized = predicate.to_lowercase().replace(['_', '-', '.'], "-");
     if normalized.contains("version") {
         "version".to_string()
     } else if normalized.contains("install") {
@@ -1986,12 +1984,23 @@ fn query_words(query: &str) -> std::collections::HashSet<String> {
 }
 
 const VERSION_INTENT_WORDS: &[&str] = &[
-    "update", "updates", "updated", "latest", "version", "versions", "newest", "current",
-    "changelog", "upgrade", "upgraded",
+    "update",
+    "updates",
+    "updated",
+    "latest",
+    "version",
+    "versions",
+    "newest",
+    "current",
+    "changelog",
+    "upgrade",
+    "upgraded",
 ];
 
 fn is_version_intent(words: &std::collections::HashSet<String>) -> bool {
-    words.iter().any(|word| VERSION_INTENT_WORDS.contains(&word.as_str()))
+    words
+        .iter()
+        .any(|word| VERSION_INTENT_WORDS.contains(&word.as_str()))
 }
 
 /// Deterministic intent boost (0.0–0.35) added to a record's vector component.
@@ -2021,15 +2030,30 @@ fn intent_boost(
         || query_lower.contains("why use")
         || query_lower.contains("what does");
     if feature_intent
-        && ["feature", "capabilit", "stack", "description", "summary", "purpose"]
-            .iter()
-            .any(|needle| predicate.contains(needle))
+        && [
+            "feature",
+            "capabilit",
+            "stack",
+            "description",
+            "summary",
+            "purpose",
+        ]
+        .iter()
+        .any(|needle| predicate.contains(needle))
     {
         boost = boost.max(0.30);
     }
     let install_intent = words.iter().any(|word| {
-        ["install", "installed", "installation", "binary", "path", "location", "where"]
-            .contains(&word.as_str())
+        [
+            "install",
+            "installed",
+            "installation",
+            "binary",
+            "path",
+            "location",
+            "where",
+        ]
+        .contains(&word.as_str())
     });
     if install_intent
         && ["install", "path", "root"]
@@ -2091,10 +2115,7 @@ fn extract_semver(text: &str) -> Option<(u64, u64, u64)> {
 /// newest version only (version queries), one record per entity+predicate family,
 /// and at most two records per entity root — unless the query explicitly asks to
 /// list things. Order is preserved; the first (best-scored) survivor wins its slot.
-fn shape_search_results(
-    results: Vec<SearchResult>,
-    query: &str,
-) -> Vec<SearchResult> {
+fn shape_search_results(results: Vec<SearchResult>, query: &str) -> Vec<SearchResult> {
     let words = query_words(query);
     let list_all = words.contains("list")
         || words.contains("everything")
@@ -2418,7 +2439,10 @@ mod tests {
         store.write_record(probe).unwrap();
         let report = store.audit().unwrap();
         assert_eq!(report.alias_domains.len(), 1, "{report:?}");
-        assert_eq!(report.probe_transcripts, vec!["transcript.probe1".to_string()]);
+        assert_eq!(
+            report.probe_transcripts,
+            vec!["transcript.probe1".to_string()]
+        );
         let _ = fs::remove_dir_all(store.root());
     }
 

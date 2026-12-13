@@ -345,7 +345,9 @@ pub(super) fn normalize(text: &str) -> String {
 /// it, or when the preceding token labels it (`password`, `api_key`, ...), skipping only
 /// filler separators such as `is`, `:` or `=` between label and value.
 pub(crate) fn redact_secrets(text: &str) -> String {
-    const LABELS: &[&str] = &["password", "passwd", "secret", "token", "api_key", "api-key"];
+    const LABELS: &[&str] = &[
+        "password", "passwd", "secret", "token", "api_key", "api-key",
+    ];
     const SEPARATORS: &[&str] = &["is", ":", "="];
     let mut out = String::with_capacity(text.len());
     let mut pending_label = false;

@@ -1047,7 +1047,10 @@ fn exchange_classifier_separates_greetings_probes_and_normal_turns() {
     assert_eq!(classify_user_text("hello luna"), ExchangeKind::Greeting);
     assert_eq!(classify_user_text("what is my name"), ExchangeKind::Probe);
     assert_eq!(classify_user_text("What's my name?"), ExchangeKind::Probe);
-    assert_eq!(classify_user_text("what do you remember?"), ExchangeKind::Probe);
+    assert_eq!(
+        classify_user_text("what do you remember?"),
+        ExchangeKind::Probe
+    );
     assert_eq!(classify_user_text("who am i"), ExchangeKind::Probe);
     assert_eq!(classify_user_text("how old am i?"), ExchangeKind::Probe);
     assert_eq!(
@@ -1110,9 +1113,8 @@ async fn probes_are_filed_cold_greetings_skipped_and_repeats_filed_once() {
         .await
         .expect("retrieves");
     assert!(
-        hits.iter().all(|record| !record
-            .raw_content
-            .starts_with("> what is my name")),
+        hits.iter()
+            .all(|record| !record.raw_content.starts_with("> what is my name")),
         "probe echo leaked into search: {hits:?}"
     );
     // ...while the substantive exchange is filed active and searchable.

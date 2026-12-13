@@ -88,30 +88,68 @@ pub(crate) fn normalize_user_text(text: &str) -> String {
 }
 
 const GREETING_PHRASES: &[&str] = &[
-    "hi", "hello", "hey", "hiya", "yo", "sup", "kumusta", "musta", "kamusta",
-    "good morning", "good afternoon", "good evening",
-    "what's up", "whats up", "what is up",
+    "hi",
+    "hello",
+    "hey",
+    "hiya",
+    "yo",
+    "sup",
+    "kumusta",
+    "musta",
+    "kamusta",
+    "good morning",
+    "good afternoon",
+    "good evening",
+    "what's up",
+    "whats up",
+    "what is up",
 ];
 
 const GREETING_TOKENS: &[&str] = &[
-    "hi", "hello", "hey", "hiya", "yo", "good", "morning", "afternoon", "evening", "there",
-    "luna", "please", "kumusta", "musta",
+    "hi",
+    "hello",
+    "hey",
+    "hiya",
+    "yo",
+    "good",
+    "morning",
+    "afternoon",
+    "evening",
+    "there",
+    "luna",
+    "please",
+    "kumusta",
+    "musta",
 ];
 
 const PROBE_PHRASES: &[&str] = &[
-    "what is my name", "what's my name", "whats my name", "tell me my name",
-    "do you know my name", "who am i", "how old am i", "my name is what",
-    "what do you remember", "what you remember", "do you remember me",
-    "what is your name", "what's your name", "whats your name", "tell me your name",
-    "who are you", "what are you", "are you luna", "tell me about yourself",
+    "what is my name",
+    "what's my name",
+    "whats my name",
+    "tell me my name",
+    "do you know my name",
+    "who am i",
+    "how old am i",
+    "my name is what",
+    "what do you remember",
+    "what you remember",
+    "do you remember me",
+    "what is your name",
+    "what's your name",
+    "whats your name",
+    "tell me your name",
+    "who are you",
+    "what are you",
+    "are you luna",
+    "tell me about yourself",
     "what do you know about me",
 ];
 
 /// Tokens an identity/memory probe is made of; a short turn built only from these
 /// (and mentioning name/age/memory) is a probe even when phrased unusually.
 const PROBE_TOKENS: &[&str] = &[
-    "what", "s", "do", "you", "know", "about", "me", "my", "name", "who", "am", "i", "how",
-    "old", "age", "remember", "is", "are", "your", "tell", "luna",
+    "what", "s", "do", "you", "know", "about", "me", "my", "name", "who", "am", "i", "how", "old",
+    "age", "remember", "is", "are", "your", "tell", "luna",
 ];
 
 /// Classify one captured user turn. Deliberately conservative: anything that is not
@@ -131,7 +169,10 @@ pub(crate) fn classify_user_text(text: &str) -> ExchangeKind {
     if tokens.len() <= 4 && tokens.iter().all(|t| GREETING_TOKENS.contains(t)) {
         return ExchangeKind::Greeting;
     }
-    if PROBE_PHRASES.iter().any(|phrase| normalized.contains(phrase)) {
+    if PROBE_PHRASES
+        .iter()
+        .any(|phrase| normalized.contains(phrase))
+    {
         return ExchangeKind::Probe;
     }
     if tokens.len() <= 6

@@ -20,8 +20,8 @@ use super::model::{
 use super::parse::{parse_candidates, parse_distilled};
 use super::prompt::{EXTRACT_SYSTEM_PROMPT, SAVER_SYSTEM_PROMPT};
 use super::transcript::{
-    classify_user_text, exchanges, normalize_user_text, render_transcript, today,
-    transcript_label, truncate, truncate_block, ExchangeKind,
+    classify_user_text, exchanges, normalize_user_text, render_transcript, today, transcript_label,
+    truncate, truncate_block, ExchangeKind,
 };
 
 /// The independent memory writer.
