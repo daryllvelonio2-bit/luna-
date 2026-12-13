@@ -34,7 +34,7 @@ pub use models::{
     fetch_opencode_cli_models, fetch_opencode_model_listing, fetch_opencode_models,
     normalize_opencode_model, parse_opencode_model_ref, OPENCODE_FREE_MODELS,
 };
-pub use native::native_opencode_stream;
+pub use native::{native_opencode_stream, shutdown_active_opencode_sessions};
 pub use native_complete::{
     execute_opencode_completion, native_opencode_complete, stream_opencode_completion,
 };

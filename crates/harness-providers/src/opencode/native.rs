@@ -8,7 +8,104 @@ use harness_core::{ClarifyRequest, HarnessError};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::json;
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::atomic::Ordering;
+use std::sync::{Mutex, OnceLock};
+use std::task::{Context, Poll};
+
+#[derive(Clone)]
+struct ActiveOpencodeSession {
+    service_url: String,
+    session_id: String,
+    client: reqwest::Client,
+    headers: HeaderMap,
+}
+
+static ACTIVE_OPENCODE_SESSIONS: OnceLock<Mutex<HashMap<String, ActiveOpencodeSession>>> =
+    OnceLock::new();
+
+fn active_sessions_map() -> &'static Mutex<HashMap<String, ActiveOpencodeSession>> {
+    ACTIVE_OPENCODE_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_active_session(entry: ActiveOpencodeSession) {
+    if let Ok(mut map) = active_sessions_map().lock() {
+        map.insert(entry.session_id.clone(), entry);
+    }
+}
+
+fn take_active_session(session_id: &str) -> Option<ActiveOpencodeSession> {
+    active_sessions_map()
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(session_id))
+}
+
+async fn abort_and_delete_session(entry: ActiveOpencodeSession) {
+    let abort_url = format!("{}/api/session/{}/abort", entry.service_url, entry.session_id);
+    let _ = entry
+        .client
+        .post(&abort_url)
+        .headers(entry.headers.clone())
+        .timeout(std::time::Duration::from_millis(1_500))
+        .send()
+        .await;
+
+    let clean_url = format!("{}/api/session/{}", entry.service_url, entry.session_id);
+    let _ = entry
+        .client
+        .delete(&clean_url)
+        .headers(entry.headers)
+        .timeout(std::time::Duration::from_millis(1_500))
+        .send()
+        .await;
+}
+
+/// Abort and delete any in-flight native OpenCode sessions before Luna exits.
+pub async fn shutdown_active_opencode_sessions() {
+    let entries: Vec<ActiveOpencodeSession> = active_sessions_map()
+        .lock()
+        .ok()
+        .map(|mut map| map.drain().map(|(_, v)| v).collect())
+        .unwrap_or_default();
+    if entries.is_empty() {
+        return;
+    }
+    let mut handles = Vec::with_capacity(entries.len());
+    for entry in entries {
+        handles.push(tokio::spawn(abort_and_delete_session(entry)));
+    }
+    for handle in handles {
+        let _ = handle.await;
+    }
+}
+
+struct NativeOpencodeStream {
+    rx: tokio::sync::mpsc::Receiver<Result<StreamEvent, HarnessError>>,
+    session_id: String,
+    pump_handle: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl futures_util::Stream for NativeOpencodeStream {
+    type Item = Result<StreamEvent, HarnessError>;
+
+    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.rx.poll_recv(cx)
+    }
+}
+
+impl Drop for NativeOpencodeStream {
+    fn drop(&mut self) {
+        if let Some(handle) = self.pump_handle.take() {
+            handle.abort();
+        }
+        if let Some(entry) = take_active_session(&self.session_id) {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(abort_and_delete_session(entry));
+            }
+        }
+    }
+}
 
 use super::form::{
     form_value_for_answer, form_value_from_raw, parse_opencode_form_to_clarify, FormFieldMapping,
@@ -377,9 +474,10 @@ pub async fn native_opencode_stream(
     .await?;
 
     // 4. Transform SSE Events
-    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<StreamEvent, HarnessError>>(100);
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<StreamEvent, HarnessError>>(100);
     let mut clean_headers = auth_headers.clone();
     clean_headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    let session_id_for_stream = session_id.clone();
     let ctx = NativeStreamContext {
         service_url: service.url.trim_end_matches('/').to_string(),
         session_id,
@@ -389,19 +487,26 @@ pub async fn native_opencode_stream(
         context_estimate: heuristic_tokens(messages),
     };
 
-    tokio::spawn(async move {
-        let clean_url = format!("{}/api/session/{}", ctx.service_url, ctx.session_id);
-        run_native_event_pump(sse_resp, tx, &ctx).await;
-        let _ = ctx
-            .client
-            .delete(&clean_url)
-            .headers(ctx.headers.clone())
-            .send()
-            .await;
+    register_active_session(ActiveOpencodeSession {
+        service_url: ctx.service_url.clone(),
+        session_id: ctx.session_id.clone(),
+        client: ctx.client.clone(),
+        headers: ctx.headers.clone(),
     });
 
-    let rx_stream = futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx));
-    Ok(Box::pin(rx_stream))
+    let pump_handle = tokio::spawn(async move {
+        let session_id = ctx.session_id.clone();
+        run_native_event_pump(sse_resp, tx, &ctx).await;
+        if let Some(entry) = take_active_session(&session_id) {
+            abort_and_delete_session(entry).await;
+        }
+    });
+
+    Ok(Box::pin(NativeOpencodeStream {
+        rx,
+        session_id: session_id_for_stream,
+        pump_handle: Some(pump_handle),
+    }))
 }
 
 /// Read the SSE stream to its end, dispatching every event that belongs to this session.

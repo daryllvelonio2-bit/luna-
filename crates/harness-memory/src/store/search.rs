@@ -219,25 +219,33 @@ impl LexicalIndex {
         }
     }
 
-    /// Okapi-BM25 scoring matching the reference design's `bm25_scores` formula.
-    pub fn search(&self, query: &str, limit: usize) -> Vec<(String, f64)> {
+    /// Okapi-BM25 scoring matching the reference design's `bm25_scores` formula,
+    /// also returning distinct matched query-term counts per document so callers
+    /// don't have to re-tokenize the corpus.
+    pub fn search_with_coverage(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> (Vec<(String, f64)>, HashMap<String, usize>) {
         let query_terms = tokenize(query);
         if query_terms.is_empty() || self.documents.is_empty() {
-            return Vec::new();
+            return (Vec::new(), HashMap::new());
         }
+        let unique_query: HashSet<&str> = query_terms.iter().map(String::as_str).collect();
         let total = self.documents.len() as f64;
+        let mut coverage: HashMap<String, usize> = HashMap::new();
         let mut scored: Vec<(String, f64)> = self
             .documents
             .iter()
             .filter_map(|document| {
                 let mut score = 0.0f64;
-                let mut matched = false;
-                for term in &query_terms {
-                    let Some(&frequency) = document.terms.get(term) else {
+                let mut matched = 0usize;
+                for term in &unique_query {
+                    let Some(&frequency) = document.terms.get(*term) else {
                         continue;
                     };
-                    matched = true;
-                    let df = *self.document_frequency.get(term).unwrap_or(&0) as f64;
+                    matched += 1;
+                    let df = *self.document_frequency.get(*term).unwrap_or(&0) as f64;
                     let idf = ((total - df + 0.5) / (df + 0.5) + 1.0).ln();
                     let tf = frequency as f64;
                     let denominator = tf
@@ -245,7 +253,8 @@ impl LexicalIndex {
                             + B * document.length as f64 / self.average_length.max(1.0));
                     score += idf * (tf * (K1 + 1.0)) / denominator;
                 }
-                if matched {
+                if matched > 0 {
+                    coverage.insert(document.id.clone(), matched);
                     Some((document.id.clone(), score))
                 } else {
                     None
@@ -254,7 +263,12 @@ impl LexicalIndex {
             .collect();
         scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
         scored.truncate(limit);
-        scored
+        (scored, coverage)
+    }
+
+    /// Okapi-BM25 scoring matching the reference design's `bm25_scores` formula.
+    pub fn search(&self, query: &str, limit: usize) -> Vec<(String, f64)> {
+        self.search_with_coverage(query, limit).0
     }
 }
 
@@ -351,18 +365,14 @@ pub fn hybrid_boosted(
             .iter()
             .map(|(id, text, _)| (id.clone(), text.clone())),
     );
-    let lexical_scores: HashMap<String, f64> =
-        lexical.search(query, documents.len()).into_iter().collect();
+    let (lexical_list, coverage_map) = lexical.search_with_coverage(query, documents.len());
+    let lexical_scores: HashMap<String, f64> = lexical_list.into_iter().collect();
 
     let mut candidates: Vec<Candidate> = documents
         .iter()
-        .map(|(id, text, vector)| {
+        .map(|(id, _text, vector)| {
             let boost = *boosts.get(id).unwrap_or(&0.0f32) as f64;
-            let matched_terms = tokenize(text)
-                .iter()
-                .filter(|token| query_terms.contains(token.as_str()))
-                .collect::<HashSet<_>>()
-                .len();
+            let matched_terms = *coverage_map.get(id).unwrap_or(&0);
             Candidate {
                 id: id.clone(),
                 lexical: *lexical_scores.get(id).unwrap_or(&0.0),

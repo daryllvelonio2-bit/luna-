@@ -373,10 +373,85 @@ pub struct SearchResult {
     pub excerpt: String,
 }
 
+const LAZY_BODY_THRESHOLD: usize = 16 * 1024;
+const RECORDS_CACHE_VERSION: &str = "1";
+
 struct Indexed {
     path: PathBuf,
     record: Record,
     vector: Vec<f32>,
+    clean_search_text: String,
+    lazy_body: bool,
+}
+
+impl Indexed {
+    fn from_record(
+        path: PathBuf,
+        mut record: Record,
+        vector: Vec<f32>,
+        clean_search_text: String,
+    ) -> Self {
+        let lazy_body =
+            record.body.len() > LAZY_BODY_THRESHOLD || record.raw_content.len() > LAZY_BODY_THRESHOLD;
+        if lazy_body {
+            record.body = String::new();
+            record.raw_content = String::new();
+        }
+        Self {
+            path,
+            record,
+            vector,
+            clean_search_text,
+            lazy_body,
+        }
+    }
+
+    fn materialize_record(&self) -> Record {
+        if !self.lazy_body {
+            return self.record.clone();
+        }
+        if let Ok(text) = fs::read_to_string(&self.path) {
+            if let Ok(full) = Record::from_document(&text) {
+                return full;
+            }
+        }
+        self.record.clone()
+    }
+
+    fn to_memory(&self) -> MemoryRecord {
+        if !self.lazy_body {
+            return self.record.to_memory();
+        }
+        self.materialize_record().to_memory()
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<(i64, i64)> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime = meta.modified().ok()?;
+    let dur = mtime.duration_since(std::time::UNIX_EPOCH).ok()?;
+    let nanos = i64::try_from(dur.as_nanos()).unwrap_or(i64::MAX);
+    let size = i64::try_from(meta.len()).unwrap_or(i64::MAX);
+    Some((nanos, size))
+}
+
+fn encode_vector(v: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(v.len() * 4);
+    for &f in v {
+        out.extend_from_slice(&f.to_le_bytes());
+    }
+    out
+}
+
+fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
+    if bytes.len() != embed::DIM * 4 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(embed::DIM);
+    for chunk in bytes.chunks_exact(4) {
+        out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    }
+    Some(out)
 }
 
 #[derive(Default)]
@@ -555,13 +630,12 @@ impl MemoryStore {
                 }
             }
 
-            let vector = embed::embed(&search_text(&record));
-            written.push(Indexed {
-                path,
-                record,
-                vector,
-            });
+            let clean_text = search_text(&record);
+            let vector = embed::embed(&clean_text);
+            written.push(Indexed::from_record(path, record, vector, clean_text));
         }
+
+        self.cache_upsert_batch(&written);
 
         let ids: std::collections::HashSet<&str> =
             written.iter().map(|doc| doc.record.id.as_str()).collect();
@@ -585,6 +659,7 @@ impl MemoryStore {
             return Ok(false);
         };
         fs::remove_file(&path).map_err(io_err)?;
+        self.cache_delete_path(&path);
         let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
         cache.docs.retain(|doc| doc.record.id != id);
         Ok(true)
@@ -600,6 +675,7 @@ impl MemoryStore {
                 Err(error) => warn!("could not delete record file '{}': {error}", path.display()),
             }
         }
+        self.cache_clear();
         let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
         cache.docs.clear();
         cache.loaded = true;
@@ -632,25 +708,243 @@ impl MemoryStore {
         Ok(paths)
     }
 
+    fn records_cache_path(&self) -> PathBuf {
+        self.config.root.join("search_index").join("records_cache.db")
+    }
+
+    fn open_records_cache(&self) -> Option<rusqlite::Connection> {
+        let path = self.records_cache_path();
+        if let Some(parent) = path.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let conn = rusqlite::Connection::open(&path).ok()?;
+        conn.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA synchronous=NORMAL;
+             CREATE TABLE IF NOT EXISTS meta (
+                 key TEXT PRIMARY KEY,
+                 value TEXT NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS records (
+                 path TEXT PRIMARY KEY,
+                 mtime_ns INTEGER NOT NULL,
+                 file_size INTEGER NOT NULL,
+                 meta_json TEXT NOT NULL,
+                 search_text TEXT NOT NULL,
+                 vector BLOB NOT NULL,
+                 lazy_body INTEGER NOT NULL
+             );",
+        )
+        .ok()?;
+        let stored_ver: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'cache_version'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        let stored_emb: Option<String> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE key = 'embedder_id'",
+                [],
+                |row| row.get(0),
+            )
+            .ok();
+        if stored_ver.as_deref() != Some(RECORDS_CACHE_VERSION)
+            || stored_emb.as_deref() != Some(embed::identity())
+        {
+            let _ = conn.execute("DELETE FROM records", []);
+            let _ = conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('cache_version', ?1), ('embedder_id', ?2)",
+                rusqlite::params![RECORDS_CACHE_VERSION, embed::identity()],
+            );
+        }
+        Some(conn)
+    }
+
+    fn cache_upsert_batch(&self, items: &[Indexed]) {
+        if items.is_empty() {
+            return;
+        }
+        let Some(mut conn) = self.open_records_cache() else {
+            return;
+        };
+        let Ok(tx) = conn.transaction() else {
+            return;
+        };
+        if let Ok(mut stmt) = tx.prepare(
+            "INSERT OR REPLACE INTO records (path, mtime_ns, file_size, meta_json, search_text, vector, lazy_body)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        ) {
+            for doc in items {
+                let Some((mtime_ns, file_size)) = file_stamp(&doc.path) else {
+                    continue;
+                };
+                let Ok(meta_json) = serde_json::to_string(&doc.record) else {
+                    continue;
+                };
+                let vec_bytes = encode_vector(&doc.vector);
+                let _ = stmt.execute(rusqlite::params![
+                    doc.path.to_string_lossy().as_ref(),
+                    mtime_ns,
+                    file_size,
+                    meta_json,
+                    doc.clean_search_text,
+                    vec_bytes,
+                    i64::from(doc.lazy_body),
+                ]);
+            }
+        }
+        let _ = tx.commit();
+    }
+
+    fn cache_delete_path(&self, path: &Path) {
+        let Some(conn) = self.open_records_cache() else {
+            return;
+        };
+        let _ = conn.execute(
+            "DELETE FROM records WHERE path = ?1",
+            [path.to_string_lossy().as_ref()],
+        );
+    }
+
+    fn cache_clear(&self) {
+        let Some(conn) = self.open_records_cache() else {
+            return;
+        };
+        let _ = conn.execute("DELETE FROM records", []);
+    }
+
     fn load_all(&self) -> Result<Vec<Indexed>, HarnessError> {
-        let mut docs = Vec::new();
+        let paths = self.all_record_paths()?;
+        struct CachedRow {
+            mtime_ns: i64,
+            file_size: i64,
+            meta_json: String,
+            search_text: String,
+            vector: Vec<u8>,
+            lazy_body: bool,
+        }
+        let mut conn = self.open_records_cache();
+        let mut cached_map: HashMap<String, CachedRow> = HashMap::new();
+        if let Some(ref c) = conn {
+            if let Ok(mut stmt) = c.prepare(
+                "SELECT path, mtime_ns, file_size, meta_json, search_text, vector, lazy_body FROM records",
+            ) {
+                if let Ok(rows) = stmt.query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        CachedRow {
+                            mtime_ns: row.get(1)?,
+                            file_size: row.get(2)?,
+                            meta_json: row.get(3)?,
+                            search_text: row.get(4)?,
+                            vector: row.get(5)?,
+                            lazy_body: row.get::<_, i64>(6)? != 0,
+                        },
+                    ))
+                }) {
+                    for row in rows.flatten() {
+                        cached_map.insert(row.0, row.1);
+                    }
+                }
+            }
+        }
+
+        let mut docs = Vec::with_capacity(paths.len());
         let mut invalid = Vec::new();
-        for path in self.all_record_paths()? {
-            match fs::read_to_string(&path) {
-                Ok(text) => match Record::from_document(&text) {
-                    Ok(record) => {
-                        let vector = embed::embed(&search_text(&record));
+        let mut to_upsert: Vec<(String, i64, i64, String, String, Vec<u8>, bool)> = Vec::new();
+        let mut seen_keys: std::collections::HashSet<String> =
+            std::collections::HashSet::with_capacity(paths.len());
+
+        for path in paths {
+            let key = path.to_string_lossy().into_owned();
+            seen_keys.insert(key.clone());
+            if let (Some((mtime_ns, file_size)), Some(entry)) =
+                (file_stamp(&path), cached_map.get(&key))
+            {
+                if entry.mtime_ns == mtime_ns && entry.file_size == file_size {
+                    if let (Ok(record), Some(vector)) = (
+                        serde_json::from_str::<Record>(&entry.meta_json),
+                        decode_vector(&entry.vector),
+                    ) {
                         docs.push(Indexed {
                             path,
                             record,
                             vector,
+                            clean_search_text: entry.search_text.clone(),
+                            lazy_body: entry.lazy_body,
                         });
+                        continue;
+                    }
+                }
+            }
+
+            match fs::read_to_string(&path) {
+                Ok(text) => match Record::from_document(&text) {
+                    Ok(record) => {
+                        let clean_text = search_text(&record);
+                        let vector = embed::embed(&clean_text);
+                        let indexed = Indexed::from_record(path, record, vector, clean_text);
+                        if let Some((mtime_ns, file_size)) = file_stamp(&indexed.path) {
+                            if let Ok(meta_json) = serde_json::to_string(&indexed.record) {
+                                to_upsert.push((
+                                    key,
+                                    mtime_ns,
+                                    file_size,
+                                    meta_json,
+                                    indexed.clean_search_text.clone(),
+                                    encode_vector(&indexed.vector),
+                                    indexed.lazy_body,
+                                ));
+                            }
+                        }
+                        docs.push(indexed);
                     }
                     Err(error) => invalid.push((path, error)),
                 },
                 Err(error) => invalid.push((path, error.to_string())),
             }
         }
+
+        let stale_keys: Vec<String> = cached_map
+            .keys()
+            .filter(|k| !seen_keys.contains(*k))
+            .cloned()
+            .collect();
+        if (!to_upsert.is_empty() || !stale_keys.is_empty()) && conn.is_some() {
+            if let Some(ref mut c) = conn {
+                if let Ok(tx) = c.transaction() {
+                    if !stale_keys.is_empty() {
+                        if let Ok(mut del) = tx.prepare("DELETE FROM records WHERE path = ?1") {
+                            for k in &stale_keys {
+                                let _ = del.execute([k]);
+                            }
+                        }
+                    }
+                    if !to_upsert.is_empty() {
+                        if let Ok(mut ins) = tx.prepare(
+                            "INSERT OR REPLACE INTO records (path, mtime_ns, file_size, meta_json, search_text, vector, lazy_body)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        ) {
+                            for (k, mtime, sz, meta, st, vec_b, lazy) in &to_upsert {
+                                let _ = ins.execute(rusqlite::params![
+                                    k,
+                                    mtime,
+                                    sz,
+                                    meta,
+                                    st,
+                                    vec_b,
+                                    i64::from(*lazy)
+                                ]);
+                            }
+                        }
+                    }
+                    let _ = tx.commit();
+                }
+            }
+        }
+
         for (path, error) in invalid {
             tracing::warn!(
                 "memory store: skipping unreadable record {}: {}",
@@ -679,14 +973,17 @@ impl MemoryStore {
     pub fn all_records(&self) -> Result<Vec<Record>, HarnessError> {
         self.ensure_loaded()?;
         let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
-        Ok(cache.docs.iter().map(|doc| doc.record.clone()).collect())
+        Ok(cache.docs.iter().map(Indexed::materialize_record).collect())
     }
 
     pub fn active_records(&self) -> Result<Vec<Record>, HarnessError> {
-        Ok(self
-            .all_records()?
-            .into_iter()
-            .filter(|record| record.is_active)
+        self.ensure_loaded()?;
+        let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
+        Ok(cache
+            .docs
+            .iter()
+            .filter(|doc| doc.record.is_active)
+            .map(Indexed::materialize_record)
             .collect())
     }
 
@@ -699,7 +996,7 @@ impl MemoryStore {
             .iter()
             .find(|doc| doc.record.id.eq_ignore_ascii_case(id_or_subject.trim()));
         if let Some(doc) = exact {
-            return Ok(Some(doc.record.clone()));
+            return Ok(Some(doc.materialize_record()));
         }
         Ok(cache
             .docs
@@ -710,7 +1007,7 @@ impl MemoryStore {
                         || format!("{}.{}", doc.record.subject, doc.record.predicate)
                             .eq_ignore_ascii_case(&needle))
             })
-            .map(|doc| doc.record.clone()))
+            .map(Indexed::materialize_record))
     }
 
     /// Hybrid search over active records. Abstains (empty) when nothing matches:
@@ -723,6 +1020,16 @@ impl MemoryStore {
     ) -> Result<Vec<SearchResult>, HarnessError> {
         self.ensure_loaded()?;
         let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
+        self.search_in_cache(&cache, query, filter, limit)
+    }
+
+    fn search_in_cache(
+        &self,
+        cache: &Cache,
+        query: &str,
+        filter: &SearchFilter,
+        limit: usize,
+    ) -> Result<Vec<SearchResult>, HarnessError> {
         let filtered: Vec<&Indexed> = cache
             .docs
             .iter()
@@ -770,7 +1077,7 @@ impl MemoryStore {
             .map(|doc| {
                 (
                     doc.record.id.clone(),
-                    search_text(&doc.record),
+                    doc.clean_search_text.clone(),
                     doc.vector.clone(),
                 )
             })
@@ -834,8 +1141,10 @@ impl MemoryStore {
                     .as_ref()
                     .and_then(|src| index_boosts.get(src))
                     .map(|b| b.preview.clone());
+                let record = doc.materialize_record();
+                let hit_excerpt = excerpt(&record.body, query);
                 Some(SearchResult {
-                    record: doc.record.clone(),
+                    record,
                     path: doc.path.clone(),
                     score: hit.score,
                     lexical: hit.lexical,
@@ -843,7 +1152,7 @@ impl MemoryStore {
                     index_boost: hit.index_boost,
                     matched_via: hit.matched_via,
                     index_preview: preview,
-                    excerpt: excerpt(&doc.record.body, query),
+                    excerpt: hit_excerpt,
                 })
             })
             .collect();
@@ -888,68 +1197,76 @@ impl MemoryStore {
         query: &str,
         limit: usize,
     ) -> Result<Vec<MemoryRecord>, HarnessError> {
+        self.ensure_loaded()?;
+        let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
         let mut memories: Vec<MemoryRecord> = Vec::new();
 
         // 1. L0/L1 Priority: User profile, preferences, workflow rules, code patterns, and canonical project cards
-        if let Ok(active) = self.active_records() {
-            let is_user_or_workflow = |r: &Record| -> bool {
-                let sub_lower = r.subject.to_ascii_lowercase();
-                let dom_lower = r.domain.to_ascii_lowercase();
-                matches!(
-                    r.category,
-                    MemoryCategory::UserProfile
-                        | MemoryCategory::WorkflowRule
-                        | MemoryCategory::CodePattern
-                ) || sub_lower.starts_with("user")
-                    || sub_lower.starts_with("preference")
-                    || sub_lower.starts_with("workflow")
-                    || dom_lower.starts_with("user")
-                    || dom_lower.starts_with("preference")
-                    || dom_lower.starts_with("workflow")
-            };
-            let is_transient_status = |r: &Record| -> bool {
-                matches!(
-                    r.predicate.to_ascii_lowercase().as_str(),
-                    "status" | "git_status" | "git-status" | "branch"
-                )
-            };
-            let mut l0_l1: Vec<&Record> = active
-                .iter()
-                .filter(|r| r.category != MemoryCategory::Transcript && !is_transient_status(r))
-                .filter(|r| {
-                    is_user_or_workflow(r)
-                        || r.domain.eq_ignore_ascii_case("project")
-                        || r.topic.eq_ignore_ascii_case("project")
-                        || r.subject.starts_with("project.")
-                        || matches!(
-                            r.predicate.as_str(),
-                            "build-command"
-                                | "build_command"
-                                | "test-command"
-                                | "test_command"
-                                | "run-command"
-                                | "run_command"
-                                | "root"
-                                | "stack"
-                                | "runbook"
-                        )
+        let is_user_or_workflow = |r: &Record| -> bool {
+            let sub_lower = r.subject.to_ascii_lowercase();
+            let dom_lower = r.domain.to_ascii_lowercase();
+            matches!(
+                r.category,
+                MemoryCategory::UserProfile
+                    | MemoryCategory::WorkflowRule
+                    | MemoryCategory::CodePattern
+            ) || sub_lower.starts_with("user")
+                || sub_lower.starts_with("preference")
+                || sub_lower.starts_with("workflow")
+                || dom_lower.starts_with("user")
+                || dom_lower.starts_with("preference")
+                || dom_lower.starts_with("workflow")
+        };
+        let is_transient_status = |r: &Record| -> bool {
+            matches!(
+                r.predicate.to_ascii_lowercase().as_str(),
+                "status" | "git_status" | "git-status" | "branch"
+            )
+        };
+        let mut l0_l1: Vec<&Indexed> = cache
+            .docs
+            .iter()
+            .filter(|doc| {
+                let r = &doc.record;
+                r.is_active
+                    && r.category != MemoryCategory::Transcript
+                    && !is_transient_status(r)
+            })
+            .filter(|doc| {
+                let r = &doc.record;
+                is_user_or_workflow(r)
+                    || r.domain.eq_ignore_ascii_case("project")
+                    || r.topic.eq_ignore_ascii_case("project")
+                    || r.subject.starts_with("project.")
+                    || matches!(
+                        r.predicate.as_str(),
+                        "build-command"
+                            | "build_command"
+                            | "test-command"
+                            | "test_command"
+                            | "run-command"
+                            | "run_command"
+                            | "root"
+                            | "stack"
+                            | "runbook"
+                    )
+            })
+            .collect();
+        l0_l1.sort_by(|a, b| {
+            let a_prio = is_user_or_workflow(&a.record);
+            let b_prio = is_user_or_workflow(&b.record);
+            b_prio
+                .cmp(&a_prio)
+                .then_with(|| {
+                    b.record
+                        .confidence
+                        .partial_cmp(&a.record.confidence)
+                        .unwrap_or(std::cmp::Ordering::Equal)
                 })
-                .collect();
-            l0_l1.sort_by(|a, b| {
-                let a_prio = is_user_or_workflow(a);
-                let b_prio = is_user_or_workflow(b);
-                b_prio
-                    .cmp(&a_prio)
-                    .then_with(|| {
-                        b.confidence
-                            .partial_cmp(&a.confidence)
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
-                    .then_with(|| b.filed_at.cmp(&a.filed_at))
-            });
-            for r in l0_l1.into_iter().take(limit.min(8)) {
-                memories.push(r.to_memory());
-            }
+                .then_with(|| b.record.filed_at.cmp(&a.record.filed_at))
+        });
+        for doc in l0_l1.into_iter().take(limit.min(8)) {
+            memories.push(doc.to_memory());
         }
 
         // 2. Query search
@@ -958,7 +1275,9 @@ impl MemoryStore {
                 exclude_category: Some(MemoryCategory::Transcript),
                 ..SearchFilter::default()
             };
-            if let Ok(results) = self.search(query, &filter, limit - memories.len()) {
+            if let Ok(results) =
+                self.search_in_cache(&cache, query, &filter, limit - memories.len())
+            {
                 for res in results {
                     let mem = res.record.to_memory();
                     if !memories.iter().any(|m| m.id == mem.id) {
@@ -970,17 +1289,21 @@ impl MemoryStore {
 
         // 3. Fallback to active records if still under limit
         if memories.len() < limit {
-            if let Ok(mut active) = self.active_records() {
-                active.retain(|r| r.category != MemoryCategory::Transcript);
-                active.sort_by_key(|r| std::cmp::Reverse(r.filed_at));
-                for r in active {
-                    let mem = r.to_memory();
-                    if !memories.iter().any(|m| m.id == mem.id) {
-                        memories.push(mem);
-                        if memories.len() >= limit {
-                            break;
-                        }
-                    }
+            let mut active: Vec<&Indexed> = cache
+                .docs
+                .iter()
+                .filter(|doc| {
+                    doc.record.is_active && doc.record.category != MemoryCategory::Transcript
+                })
+                .collect();
+            active.sort_by_key(|doc| std::cmp::Reverse(doc.record.filed_at));
+            for doc in active {
+                if memories.iter().any(|m| m.id == doc.record.id) {
+                    continue;
+                }
+                memories.push(doc.to_memory());
+                if memories.len() >= limit {
+                    break;
                 }
             }
         }
@@ -1014,10 +1337,12 @@ impl MemoryStore {
 
     /// Enumerate all project names discovered in active records.
     pub fn list_projects(&self) -> Result<Vec<String>, HarnessError> {
+        self.ensure_loaded()?;
+        let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
         let mut projects = std::collections::BTreeSet::new();
-        let active = self.active_records()?;
-        for r in active {
-            if r.category == MemoryCategory::Transcript {
+        for doc in &cache.docs {
+            let r = &doc.record;
+            if !r.is_active || r.category == MemoryCategory::Transcript {
                 continue;
             }
             if let Some(ref name) = r.name {
@@ -1801,19 +2126,25 @@ impl MemoryStore {
 
     /// Counts by domain and topic for `luna memory status`.
     pub fn status(&self) -> Result<StatusReport, HarnessError> {
-        let records = self.active_records()?;
+        self.ensure_loaded()?;
+        let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
         let mut by_domain: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
-        for record in &records {
+        let mut count = 0usize;
+        for doc in &cache.docs {
+            if !doc.record.is_active {
+                continue;
+            }
+            count += 1;
             *by_domain
-                .entry(record.domain.clone())
+                .entry(doc.record.domain.clone())
                 .or_default()
-                .entry(record.topic.clone())
+                .entry(doc.record.topic.clone())
                 .or_insert(0) += 1;
         }
         Ok(StatusReport {
             root: self.config.root.clone(),
             embedder: self.config.embedder.clone(),
-            records: records.len(),
+            records: count,
             by_domain,
         })
     }
@@ -1915,7 +2246,45 @@ pub struct StatusReport {
     pub by_domain: BTreeMap<String, BTreeMap<String, usize>>,
 }
 
+/// Strip inline `data:<mime>;base64,<payload>` URLs from derived text (indexing,
+/// embedding, entity extraction, and excerpts) without modifying canonical files.
+pub(crate) fn strip_data_urls(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains("data:") {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len().min(4096));
+    let mut rest = text;
+    let mut changed = false;
+    while let Some(idx) = rest.find("data:") {
+        let after = &rest[idx..];
+        let header_end = after.len().min(80);
+        if let Some(b64_rel) = after[..header_end].find(";base64,") {
+            let payload_start = idx + b64_rel + ";base64,".len();
+            let payload_end = rest[payload_start..]
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, ')' | '>' | '"' | '\'' | '`' | ',')
+                })
+                .map(|rel| payload_start + rel)
+                .unwrap_or(rest.len());
+            out.push_str(&rest[..idx]);
+            out.push_str("[image]");
+            rest = &rest[payload_end..];
+            changed = true;
+        } else {
+            let advance = idx + "data:".len();
+            out.push_str(&rest[..advance]);
+            rest = &rest[advance..];
+        }
+    }
+    if !changed {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    out.push_str(rest);
+    std::borrow::Cow::Owned(out)
+}
+
 fn search_text(record: &Record) -> String {
+    let clean_body = strip_data_urls(&record.body);
     format!(
         "{} {} {} {} {} {}",
         record.subject,
@@ -1923,11 +2292,13 @@ fn search_text(record: &Record) -> String {
         record.object,
         record.name.as_deref().unwrap_or(""),
         record.path.as_deref().unwrap_or(""),
-        record.body
+        clean_body
     )
 }
 
 fn excerpt(body: &str, query: &str) -> String {
+    let clean_body = strip_data_urls(body);
+    let body = clean_body.as_ref();
     let query_terms = search::tokenize(query);
     let lower = body.to_lowercase();
     let anchor = query_terms
@@ -2661,5 +3032,44 @@ mod tests {
         let report = store.audit().unwrap();
         assert_eq!(report.duplicate_active.len(), 1);
         let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn strip_data_urls_removes_base64_but_preserves_prose() {
+        let plain = "hello world without data url";
+        assert!(matches!(strip_data_urls(plain), std::borrow::Cow::Borrowed(_)));
+
+        let with_img = "before data:image/png;base64,iVBORw0KGgoAAAANSUhEUg== after";
+        assert_eq!(strip_data_urls(with_img).as_ref(), "before [image] after");
+    }
+
+    #[test]
+    fn lazy_body_and_persistent_cache_preserve_full_record_on_reopen() {
+        let store = temp_store();
+        let root = store.root().to_path_buf();
+        let big_b64 = "A".repeat(32_768);
+        let full_body = format!("realistic shader comparison\n\ndata:image/png;base64,{big_b64}");
+        let mut rec = Record::from_memory(&memory("session.s1", "realistic shader comparison"));
+        rec.id = "rec_big_b64".to_string();
+        rec.category = MemoryCategory::Transcript;
+        rec.body = full_body.clone();
+        rec.raw_content = full_body.clone();
+        store.write_record(rec).unwrap();
+
+        // Reopen a fresh store; it should load from search_index/records_cache.db
+        // with lazy_body = true and still materialize the full unmodified body.
+        let reopened = MemoryStore::open(StoreConfig::new(root.clone())).unwrap();
+        assert!(root.join("search_index").join("records_cache.db").exists());
+        let fetched = reopened.get_record("rec_big_b64").unwrap().unwrap();
+        assert_eq!(fetched.body.trim_end(), full_body);
+
+        let hits = reopened
+            .search("realistic shader", &SearchFilter::default(), 5)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].record.body.trim_end(), full_body);
+        assert!(!hits[0].excerpt.contains(&big_b64));
+
+        let _ = fs::remove_dir_all(root);
     }
 }

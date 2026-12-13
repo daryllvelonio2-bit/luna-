@@ -18,9 +18,9 @@ pub fn identity() -> &'static str {
     "hash-fnv-v1:384"
 }
 
-fn feature(text: &str) -> u64 {
+fn feature_bytes(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for byte in text.as_bytes() {
+    for byte in bytes {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
@@ -35,8 +35,8 @@ pub fn embed(text: &str) -> Vec<f32> {
         return vector;
     }
 
-    let mut add = |term: &str, weight: f32| {
-        let hash = feature(term);
+    let mut add_bytes = |bytes: &[u8], weight: f32| {
+        let hash = feature_bytes(bytes);
         let index = (hash as usize) % DIM;
         // A sign bit keeps collisions from always reinforcing each other.
         let sign = if (hash >> 63) & 1 == 1 { -1.0 } else { 1.0 };
@@ -44,17 +44,31 @@ pub fn embed(text: &str) -> Vec<f32> {
     };
 
     for token in &tokens {
-        add(token, 1.0);
-        let chars: Vec<char> = token.chars().collect();
-        if chars.len() >= 3 {
-            for window in chars.windows(3) {
-                let trigram: String = window.iter().collect();
-                add(&trigram, 0.35);
-            }
+        add_bytes(token.as_bytes(), 1.0);
+        // Skip trigram expansion on oversized non-prose tokens (e.g., base64/hex blobs).
+        if token.len() > 128 {
+            continue;
         }
+        // Hash 3-char UTF-8 windows directly without allocating a Vec<char> or String per trigram.
+        let mut ci = token.char_indices().map(|(i, _)| i);
+        let Some(mut i0) = ci.next() else { continue };
+        let Some(mut i1) = ci.next() else { continue };
+        let Some(mut i2) = ci.next() else { continue };
+        for i3 in ci {
+            add_bytes(&token.as_bytes()[i0..i3], 0.35);
+            i0 = i1;
+            i1 = i2;
+            i2 = i3;
+        }
+        add_bytes(&token.as_bytes()[i0..], 0.35);
     }
+    let mut bigram_buf = String::new();
     for pair in tokens.windows(2) {
-        add(&format!("{} {}", pair[0], pair[1]), 0.5);
+        bigram_buf.clear();
+        bigram_buf.push_str(&pair[0]);
+        bigram_buf.push(' ');
+        bigram_buf.push_str(&pair[1]);
+        add_bytes(bigram_buf.as_bytes(), 0.5);
     }
 
     let norm = vector

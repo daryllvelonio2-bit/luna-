@@ -610,7 +610,11 @@ fn main() -> Result<(), HarnessError> {
             tokio::runtime::Builder::new_multi_thread()
                 .enable_all()
                 .build()?
-                .block_on(main_async())
+                .block_on(async {
+                    let out = main_async().await;
+                    harness_providers::opencode::shutdown_active_opencode_sessions().await;
+                    out
+                })
         })
         .map_err(|error| {
             HarnessError::Io(format!("could not start the Luna runtime thread: {error}"))

@@ -519,11 +519,12 @@ fn entity_word_regex() -> &'static Regex {
 /// Extract entity proper nouns (frequency >= 2, top 5).
 /// Content-index entity extractor (`build_content_index_lines`).
 pub(crate) fn extract_entities(text: &str) -> Vec<String> {
+    let clean = super::strip_data_urls(text);
     let re = entity_word_regex();
     let mut counts: HashMap<String, usize> = HashMap::new();
     let stop_words: HashSet<&'static str> = super::search::STOPWORDS.iter().copied().collect();
 
-    for m in re.find_iter(text) {
+    for m in re.find_iter(clean.as_ref()) {
         let word = m.as_str();
         let lower = word.to_lowercase();
         if stop_words.contains(lower.as_str()) || word.len() < 3 {
