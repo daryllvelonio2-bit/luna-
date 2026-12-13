@@ -144,9 +144,7 @@ pub async fn check_at_launch(config: &Config) -> Option<UpdateStatus> {
     if !config.update.check || update_check_disabled_by_env() {
         return None;
     }
-    let Some(current) = parse_version(PACKAGE_VERSION) else {
-        return None;
-    };
+    let current = parse_version(PACKAGE_VERSION)?;
     let cache = cache_path();
     let now = now_secs();
     let ttl = config.update.check_interval_hours.saturating_mul(60 * 60);
@@ -173,7 +171,7 @@ pub async fn check_at_launch(config: &Config) -> Option<UpdateStatus> {
                     .as_ref()
                     .map(|entry| entry.latest_tag.clone())
                     .filter(|tag| !tag.is_empty())
-                    .unwrap_or_else(|| current_tag());
+                    .unwrap_or_else(current_tag);
                 (tag, previous_etag)
             }
             FetchOutcome::Failed => {
