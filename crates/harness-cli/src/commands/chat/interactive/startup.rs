@@ -74,7 +74,8 @@ pub(super) async fn seed(env: &mut Env<'_>) -> Result<Startup, HarnessError> {
 
     install_key_readers(key_tx);
 
-    let st = build_repl_state(env, turns, pending_images);
+    let mut st = build_repl_state(env, turns, pending_images);
+    restore_saved_orchestrator(env, &mut st).await;
 
     Ok(Startup {
         st,
@@ -231,6 +232,54 @@ fn install_key_readers(key_tx: mpsc::UnboundedSender<AppKey>) {
     });
 }
 
+/// Switch a resumed session onto its saved preset's planner model, as the TUI does: without
+/// the switch the first turn would run on setup's model while the preset's prompt and tool
+/// bans say planner.
+async fn restore_saved_orchestrator(env: &mut Env<'_>, st: &mut ReplState) {
+    use crate::commands::chat::tui::actions::orchestrator::{
+        build_orchestrator_prompt_block, phase_spec, switch_agent_phase, Phase,
+    };
+    let Some(name) = st.active_orchestrator.clone() else {
+        return;
+    };
+    let Some(orch) = env.config.orchestrators.get(&name).cloned() else {
+        st.active_orchestrator = None;
+        return;
+    };
+    let spec = phase_spec(&orch, Phase::Planner, 0);
+    let block = build_orchestrator_prompt_block(&name, &orch);
+    let effort = env.agent.lock().await.reasoning_effort();
+    match switch_agent_phase(
+        &env.agent,
+        env.config,
+        &env.cred_manager,
+        &env.discovery,
+        env.session_id.as_str(),
+        &spec,
+        effort,
+        block,
+        Phase::Planner,
+    )
+    .await
+    {
+        Ok(switched) => {
+            st.phase = Phase::Planner;
+            *env.current_provider = switched.provider;
+            *env.current_model = switched.model.clone();
+            env.ui.set_status(
+                &switched.model,
+                env.ui.current_context_used(),
+                switched.ctx_max,
+            );
+        }
+        Err(error) => {
+            env.ui.set_transient_error(Some(format!(
+                "Saved orchestrator '{name}' could not be restored: {error}"
+            )));
+        }
+    }
+}
+
 /// Build the loop-local state a freshly seeded session starts with.
 fn build_repl_state(
     env: &Env<'_>,
@@ -270,6 +319,13 @@ fn build_repl_state(
     // would start a turn with no job context.
     let pending_job_turn: Option<(String, std::time::Instant)> = None;
 
+    let active_orchestrator =
+        crate::commands::chat::tui::actions::orchestrator::load_session_orchestrator(
+            env.config,
+            env.session_id.as_str(),
+        )
+        .filter(|name| env.config.orchestrators.contains_key(name));
+
     ReplState {
         turns,
         process_expanded: false,
@@ -287,5 +343,8 @@ fn build_repl_state(
         pending_job_turn,
         pending_images,
         history_path,
+        active_orchestrator,
+        phase: crate::commands::chat::tui::actions::orchestrator::Phase::Planner,
+        handoff_streak: 0,
     }
 }

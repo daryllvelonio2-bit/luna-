@@ -274,6 +274,7 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         has_unread_done: false,
         active_orchestrator: st.active_orchestrator.take(),
         phase: st.phase,
+        handoff_streak: st.handoff_streak,
     };
     st.background_sessions.insert(old_id, slot);
 }
@@ -368,17 +369,25 @@ pub(crate) async fn restore_background_session(
             // No subagent pool: the executor model takes over this session by provider switch
             // (`enter_phase`), it is never spawned as a `delegate_task` child.
             env.delegate_tool.set_subagent_pool(Vec::new());
-            let prompt_block = super::orchestrator::build_orchestrator_prompt_block(name, orch);
-            if let Ok(mut ag) = env.agent.try_lock() {
-                ag.set_orchestrator_prompt(Some(prompt_block));
-            }
             // Resume in the phase the session was parked in: a hand-off may have landed (or be
             // about to) while it was in the background, and relabelling it planner here would
             // run the executor's stint on the planner's prompt and tools.
             st.phase = slot.phase;
+            st.handoff_streak = slot.handoff_streak;
+            let prompt_block = match slot.phase {
+                super::orchestrator::Phase::Executor => {
+                    super::orchestrator::build_phase_block(name, orch, slot.phase)
+                }
+                super::orchestrator::Phase::Planner => {
+                    super::orchestrator::build_orchestrator_prompt_block(name, orch)
+                }
+            };
+            if let Ok(mut ag) = env.agent.try_lock() {
+                ag.set_orchestrator_prompt(Some(prompt_block));
+            }
             if let Ok(ag) = env.agent.try_lock() {
                 let registry = ag.registry().clone();
-                super::orchestrator::apply_orchestrator_tools(&registry, true).await;
+                super::orchestrator::apply_phase_tools(&registry, slot.phase).await;
             }
         }
     } else {

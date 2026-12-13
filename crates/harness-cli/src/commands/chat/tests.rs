@@ -339,6 +339,15 @@ fn slash_commands_includes_usage() {
 }
 
 #[test]
+fn slash_commands_includes_pair() {
+    use super::commands::SLASH_COMMANDS;
+    assert!(
+        SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/pair"),
+        "/pair must be registered so the mobile app can be paired from chat"
+    );
+}
+
+#[test]
 fn slash_commands_includes_mcp() {
     use super::commands::SLASH_COMMANDS;
     assert!(

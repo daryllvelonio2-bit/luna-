@@ -491,6 +491,27 @@ fn handoff_from_tool_calls(calls: &[ToolCall]) -> Option<TurnHandoff> {
     })
 }
 
+/// The hand-off a round actually earned: the call must also have executed cleanly.
+///
+/// A banned or denied hand-off tool returns an error result, and honouring its arguments anyway
+/// would move control on a plan nobody accepted — an executor phase that emits `implement`
+/// would hand off to itself forever. Only a call whose executed record for this round is
+/// neither an error nor a denial counts.
+fn successful_handoff(calls: &[ToolCall], executed: &[TurnToolCall]) -> Option<TurnHandoff> {
+    calls.iter().find_map(|call| {
+        let candidate = handoff_from_tool_calls(std::slice::from_ref(call))?;
+        executed
+            .iter()
+            .any(|done| {
+                done.name == call.name
+                    && done.arguments == call.arguments
+                    && !done.is_error
+                    && !done.denied
+            })
+            .then_some(candidate)
+    })
+}
+
 /// What replaying the session produced for the first request of a turn.
 struct OpenedTurn {
     system_text: String,
@@ -873,9 +894,11 @@ where
         // read-only calls run together, and anything the human gate may touch stays serial (see
         // `dispatch.rs` for what that costs and why the boundary is where it is).
         //
-        // The hand-off is read from the arguments before the calls are consumed: `implement` and
-        // `hand_back` change who is in control, so the round that asked for one is the turn's last.
-        let handoff = handoff_from_tool_calls(&response.tool_calls);
+        // The hand-off is read from the arguments, but only honoured once the round has run:
+        // `implement` and `hand_back` change who is in control, so the round that earned one
+        // is the turn's last, while a banned or denied call moves nothing.
+        let executed_before = state.executed_tools.len();
+        let round_calls = response.tool_calls.clone();
         let mut pending_images = Vec::new();
         {
             let mut dispatch_state = DispatchState {
@@ -896,7 +919,8 @@ where
         // The round ran to completion first, so the tool results — including the implementer's
         // acknowledgement — are in the transcript before control moves.
         if state.handoff.is_none() {
-            state.handoff = handoff;
+            state.handoff =
+                successful_handoff(&round_calls, &state.executed_tools[executed_before..]);
         }
 
         // Check for mid-turn steering queued while tools were executing

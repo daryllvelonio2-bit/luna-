@@ -216,4 +216,10 @@ pub(super) struct ReplState {
     pub(super) pending_images: Arc<Mutex<Vec<String>>>,
     /// Where typed lines are remembered between sessions.
     pub(super) history_path: Option<std::path::PathBuf>,
+    /// Orchestrator preset saved for this session, restored at startup like the TUI does.
+    pub(super) active_orchestrator: Option<String>,
+    /// Which half of that preset holds the conversation right now.
+    pub(super) phase: crate::commands::chat::tui::actions::orchestrator::Phase,
+    /// Hand-offs chained inside the current user turn, capped like the TUI's.
+    pub(super) handoff_streak: u32,
 }

@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "harness-app"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1540,7 +1540,7 @@ dependencies = [
 
 [[package]]
 name = "harness-cli"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "arboard",
  "async-trait",
@@ -1571,6 +1571,7 @@ dependencies = [
  "image",
  "libc",
  "pulldown-cmark",
+ "qrcode",
  "ratatui",
  "reqwest",
  "rodio",
@@ -1594,7 +1595,7 @@ dependencies = [
 
 [[package]]
 name = "harness-core"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1621,7 +1622,7 @@ dependencies = [
 
 [[package]]
 name = "harness-desktop"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "rand 0.8.8",
  "serde",
@@ -1630,7 +1631,7 @@ dependencies = [
 
 [[package]]
 name = "harness-desktop-linux"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "harness-desktop",
  "serde",
@@ -1641,7 +1642,7 @@ dependencies = [
 
 [[package]]
 name = "harness-mcp"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "async-trait",
  "futures-util",
@@ -1658,7 +1659,7 @@ dependencies = [
 
 [[package]]
 name = "harness-memory"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1680,7 +1681,7 @@ dependencies = [
 
 [[package]]
 name = "harness-note-graph"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "chrono",
  "harness-core",
@@ -1692,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "harness-notes"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1712,7 +1713,7 @@ dependencies = [
 
 [[package]]
 name = "harness-onboarding"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "crossterm",
  "harness-core",
@@ -1725,7 +1726,7 @@ dependencies = [
 
 [[package]]
 name = "harness-plugins"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1754,7 +1755,7 @@ dependencies = [
 
 [[package]]
 name = "harness-providers"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1780,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "harness-scheduler"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1799,7 +1800,7 @@ dependencies = [
 
 [[package]]
 name = "harness-web"
-version = "0.1.33"
+version = "0.1.34"
 dependencies = [
  "axum",
  "chrono",
@@ -3580,6 +3581,12 @@ name = "pxfm"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
+
+[[package]]
+name = "qrcode"
+version = "0.14.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d68782463e408eb1e668cf6152704bd856c78c5b6417adaee3203d8f4c1fc9ec"
 
 [[package]]
 name = "quick-error"

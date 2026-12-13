@@ -394,7 +394,28 @@ impl From<TurnHandoff> for Phase {
     }
 }
 
-/// Advertise one phase's tools to whichever model is about to run.
+/// How many hand-offs one user turn may chain before the drivers stop it.
+///
+/// A planner/executor pair that keeps handing control back and forth is a loop, not progress;
+/// the cap ends the chain with an error the person can see instead of spinning forever.
+pub const MAX_HANDOFFS_PER_TURN: u32 = 10;
+
+impl Phase {
+    /// The short name shown wherever the current phase is labelled.
+    pub fn label(&self) -> &'static str {
+        match self {
+            Phase::Planner => "planner",
+            Phase::Executor => "executor",
+        }
+    }
+}
+
+/// Advertise one phase's tools to whichever model is about to run, and ban the other half's.
+///
+/// Hiding alone is only an invitation: a hidden tool still executes, so a planner that emits
+/// `patch` anyway would implement as itself and no hand-off would ever fire. Banning refuses
+/// those calls at dispatch, which is what makes the planner actually hand over — even when
+/// the preset's executor and planner are the same provider and model.
 pub async fn apply_phase_tools(registry: &Arc<DefaultToolRegistry>, phase: Phase) {
     match phase {
         Phase::Planner => {
@@ -403,7 +424,11 @@ pub async fn apply_phase_tools(registry: &Arc<DefaultToolRegistry>, phase: Phase
             registry
                 .set_tools_hidden(&["patch", "write_file", "delegate_task", "hand_back"], true)
                 .await;
+            registry
+                .set_tools_banned(&["patch", "write_file", "delegate_task", "hand_back"], true)
+                .await;
             registry.set_tools_hidden(&["implement"], false).await;
+            registry.set_tools_banned(&["implement"], false).await;
         }
         Phase::Executor => {
             // The executor does the work in this same session; the hand-off tools are how it
@@ -412,7 +437,13 @@ pub async fn apply_phase_tools(registry: &Arc<DefaultToolRegistry>, phase: Phase
                 .set_tools_hidden(&["patch", "write_file", "hand_back"], false)
                 .await;
             registry
+                .set_tools_banned(&["patch", "write_file", "hand_back"], false)
+                .await;
+            registry
                 .set_tools_hidden(&["implement", "delegate_task"], true)
+                .await;
+            registry
+                .set_tools_banned(&["implement", "delegate_task"], true)
                 .await;
         }
     }
@@ -500,10 +531,15 @@ pub async fn enter_phase(
     block: String,
 ) -> Result<(), HarnessError> {
     let Some(name) = st.active_orchestrator.clone() else {
-        return Ok(());
+        return Err(HarnessError::ConfigurationError(
+            "orchestrator hand-off failed: no active orchestrator preset for this session"
+                .to_string(),
+        ));
     };
     let Some(orch) = env.config.orchestrators.get(&name).cloned() else {
-        return Ok(());
+        return Err(HarnessError::ConfigurationError(format!(
+            "orchestrator hand-off failed: preset '{name}' is no longer in the config"
+        )));
     };
     let spec = phase_spec(&orch, phase, pool_index);
     let switched = switch_agent_phase(
@@ -659,7 +695,13 @@ pub async fn apply_orchestrator_tools(registry: &Arc<DefaultToolRegistry>, activ
             .set_tools_hidden(&["patch", "write_file", "delegate_task"], false)
             .await;
         registry
+            .set_tools_banned(&["patch", "write_file", "delegate_task"], false)
+            .await;
+        registry
             .set_tools_hidden(&["implement", "hand_back"], true)
+            .await;
+        registry
+            .set_tools_banned(&["implement", "hand_back"], true)
             .await;
     }
 }
@@ -784,6 +826,52 @@ mod tests {
             ],
             "restored toolset: {restored:?}"
         );
+    }
+
+    /// Hiding is not enforcement: the planner's writing tools and the executor's `implement`
+    /// are banned at dispatch, so emitting one anyway is refused instead of executed. With no
+    /// preset active both hand-off tools stay banned.
+    #[tokio::test]
+    async fn phase_tools_are_banned_not_only_hidden() {
+        let registry = Arc::new(DefaultToolRegistry::new());
+        for name in ["patch", "write_file", "implement", "hand_back"] {
+            registry.register(Arc::new(StubTool(name))).await.unwrap();
+        }
+        let refused = |name: &'static str| {
+            let registry = registry.clone();
+            async move {
+                let call = harness_core::types::ToolCall {
+                    id: format!("call_{name}"),
+                    name: name.to_string(),
+                    arguments: serde_json::json!({}),
+                    signature: None,
+                };
+                registry
+                    .execute(&call, &CancellationToken::new())
+                    .await
+                    .unwrap()
+                    .is_error
+            }
+        };
+
+        apply_phase_tools(&registry, Phase::Planner).await;
+        assert!(refused("patch").await, "planner must not patch");
+        assert!(refused("write_file").await, "planner must not write");
+        assert!(refused("hand_back").await, "planner must not hand back");
+        assert!(
+            !refused("implement").await,
+            "planner hands over with implement"
+        );
+
+        apply_phase_tools(&registry, Phase::Executor).await;
+        assert!(refused("implement").await, "executor must not implement");
+        assert!(!refused("patch").await, "executor patches");
+        assert!(!refused("hand_back").await, "executor hands back");
+
+        apply_orchestrator_tools(&registry, false).await;
+        assert!(refused("implement").await, "no preset: implement banned");
+        assert!(refused("hand_back").await, "no preset: hand_back banned");
+        assert!(!refused("patch").await, "no preset: patch restored");
     }
 
     /// The advertised names, in list order, for the assertions above.

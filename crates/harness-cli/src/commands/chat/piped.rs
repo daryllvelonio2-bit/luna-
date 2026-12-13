@@ -26,6 +26,7 @@ use super::viewer;
 
 /// Run the piping loop until stdin closes or the user asks to leave.
 pub(super) async fn run(rt: &mut ChatRuntime) -> Result<(), HarnessError> {
+    restore_saved_orchestrator(rt).await;
     let cancel_token = CancellationToken::new();
     let mut turns: Vec<TurnRecord> = Vec::new();
     let mut process_expanded = false;
@@ -770,6 +771,87 @@ async fn handle_goal_command_piped(
     Ok(true)
 }
 
+/// Switch the piped session onto its saved preset's planner model, as the TUI and the inline
+/// REPL do on resume.
+async fn restore_saved_orchestrator(rt: &mut ChatRuntime) {
+    use crate::commands::chat::tui::actions::orchestrator::{
+        build_orchestrator_prompt_block, load_session_orchestrator, phase_spec, switch_agent_phase,
+        Phase,
+    };
+    let Some(name) = load_session_orchestrator(&rt.config, &rt.session_id) else {
+        return;
+    };
+    let Some(orch) = rt.config.orchestrators.get(&name).cloned() else {
+        return;
+    };
+    let spec = phase_spec(&orch, Phase::Planner, 0);
+    let block = build_orchestrator_prompt_block(&name, &orch);
+    let effort = rt.agent.lock().await.reasoning_effort();
+    match switch_agent_phase(
+        &rt.agent,
+        &rt.config,
+        &rt.cred_manager,
+        &rt.discovery,
+        &rt.session_id,
+        &spec,
+        effort,
+        block,
+        Phase::Planner,
+    )
+    .await
+    {
+        Ok(switched) => {
+            rt.current_provider = switched.provider;
+            rt.current_model = switched.model;
+        }
+        Err(error) => {
+            eprintln!(
+                "{} Saved orchestrator '{name}' could not be restored: {error}",
+                "✖".red().bold()
+            );
+        }
+    }
+}
+
+/// Switch the piped session to the phase a hand-off targets; returns the model now in charge.
+async fn switch_piped_phase(
+    rt: &mut ChatRuntime,
+    target: &harness_core::TurnHandoff,
+) -> Result<String, HarnessError> {
+    use crate::commands::chat::tui::actions::orchestrator::{
+        build_handoff_block, load_session_orchestrator, phase_spec, switch_agent_phase, Phase,
+    };
+    let Some(name) = load_session_orchestrator(&rt.config, &rt.session_id) else {
+        return Err(HarnessError::ConfigurationError(
+            "no active orchestrator preset for this session".to_string(),
+        ));
+    };
+    let Some(orch) = rt.config.orchestrators.get(&name).cloned() else {
+        return Err(HarnessError::ConfigurationError(format!(
+            "preset '{name}' is no longer in the config"
+        )));
+    };
+    let phase: Phase = target.clone().into();
+    let spec = phase_spec(&orch, phase, 0);
+    let block = build_handoff_block(&name, &orch, target);
+    let effort = rt.agent.lock().await.reasoning_effort();
+    let switched = switch_agent_phase(
+        &rt.agent,
+        &rt.config,
+        &rt.cred_manager,
+        &rt.discovery,
+        &rt.session_id,
+        &spec,
+        effort,
+        block,
+        phase,
+    )
+    .await?;
+    rt.current_provider = switched.provider;
+    rt.current_model = switched.model.clone();
+    Ok(switched.model)
+}
+
 /// Expand a skill invocation, reject unknown commands, and run one agent turn.
 async fn run_piped_turn(
     rt: &mut ChatRuntime,
@@ -797,30 +879,62 @@ async fn run_piped_turn(
         return Ok(());
     }
     let ag_ref = rt.agent.clone();
-    let q = query.to_string();
-    let cancel_child = cancel_token.child_token();
-    let res = {
-        let ag = ag_ref.lock().await;
-        ag.run_turn(&q, cancel_child).await
-    };
-    match res {
-        Ok(outcome) => {
-            rt.usage
-                .record_chat(
-                    &rt.current_provider,
-                    &rt.current_model,
-                    Some(rt.session_id.as_str()),
-                    &outcome,
-                )
-                .await;
-            println!(
-                "\n{}\n{}\n",
-                LUNA_LABEL.bold().green(),
-                reply_for_display(&outcome.reply)
-            );
-        }
-        Err(e) => {
-            eprintln!("\n{} Error: {}\n", "✖".red().bold(), e);
+    let mut prompt = query.to_string();
+    let mut handoff_streak: u32 = 0;
+    loop {
+        let cancel_child = cancel_token.child_token();
+        let res = {
+            let ag = ag_ref.lock().await;
+            ag.run_turn(&prompt, cancel_child).await
+        };
+        match res {
+            Ok(outcome) => {
+                rt.usage
+                    .record_chat(
+                        &rt.current_provider,
+                        &rt.current_model,
+                        Some(rt.session_id.as_str()),
+                        &outcome,
+                    )
+                    .await;
+                let handoff = outcome.handoff.clone();
+                if handoff.is_none() {
+                    println!(
+                        "\n{}\n{}\n",
+                        LUNA_LABEL.bold().green(),
+                        reply_for_display(&outcome.reply)
+                    );
+                    break;
+                }
+                let target = handoff.expect("checked above");
+                if handoff_streak
+                    >= crate::commands::chat::tui::actions::orchestrator::MAX_HANDOFFS_PER_TURN
+                {
+                    eprintln!(
+                        "{} Hand-off limit reached ({} in one turn); the chain was stopped.",
+                        "✖".red().bold(),
+                        crate::commands::chat::tui::actions::orchestrator::MAX_HANDOFFS_PER_TURN
+                    );
+                    break;
+                }
+                match switch_piped_phase(rt, &target).await {
+                    Ok(model) => {
+                        handoff_streak += 1;
+                        println!("{} Hand-off: next model ({model})", "↪".cyan().bold());
+                        prompt = crate::commands::chat::tui::actions::orchestrator::handoff_prompt(
+                            &target,
+                        );
+                    }
+                    Err(error) => {
+                        eprintln!("{} Hand-off failed: {error}", "✖".red().bold());
+                        break;
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("\n{} Error: {}\n", "✖".red().bold(), e);
+                break;
+            }
         }
     }
     Ok(())

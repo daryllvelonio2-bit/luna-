@@ -11,6 +11,7 @@ mod dispatch;
 mod features;
 mod goal;
 mod models;
+mod pair;
 mod picker;
 mod profile_wizard;
 mod reasoning;
@@ -48,6 +49,7 @@ pub(crate) use super::connect::{
 pub(crate) use bgsaver::{apply_bgsaver_model_choice, handle_bgsaver_model_command};
 pub(crate) use dir::{apply_dir_choice, handle_dir_command, parse_dir_args, reset_workspace};
 pub(crate) use goal::{emit_goal_status, handle_goal_command};
+pub(crate) use pair::handle_pair_command;
 pub(crate) use picker::{input_from_rx, select_from_rx, select_slash_command};
 pub(crate) use usage::handle_usage_command;
 pub(crate) use worker::RESERVED_COMMAND_NAMES;

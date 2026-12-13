@@ -317,6 +317,7 @@ pub(crate) const RESERVED_COMMAND_NAMES: &[&str] = &[
     "/heartbeat",
     "/hb",
     "/connect",
+    "/pair",
     "/dir",
     "/workspace",
     "/delete",

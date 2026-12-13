@@ -16,6 +16,9 @@ pub struct DefaultToolRegistry {
     /// Names left out of the advertised tool list. The tools stay registered and executable;
     /// hiding is only about what the model is offered.
     hidden: RwLock<HashSet<String>>,
+    /// Names refused at dispatch. Unlike `hidden`, a banned tool does not run: the caller gets
+    /// an error result, so a role that must never edit cannot do so by emitting the call anyway.
+    banned: RwLock<HashSet<String>>,
 }
 
 impl DefaultToolRegistry {
@@ -24,7 +27,27 @@ impl DefaultToolRegistry {
             tools: RwLock::new(HashMap::new()),
             middlewares: RwLock::new(Vec::new()),
             hidden: RwLock::new(HashSet::new()),
+            banned: RwLock::new(HashSet::new()),
         }
+    }
+
+    /// Ban or unban names at dispatch. A banned tool stays registered but `execute` refuses it
+    /// with an error result and the tool body never runs — the enforcement behind role toolsets
+    /// (an orchestrator planner that must not edit even if it emits the call anyway).
+    pub async fn set_tools_banned(&self, names: &[&str], banned: bool) {
+        let mut set = self.banned.write().await;
+        for name in names {
+            if banned {
+                set.insert((*name).to_string());
+            } else {
+                set.remove(*name);
+            }
+        }
+    }
+
+    /// Whether `name` is currently banned at dispatch.
+    pub async fn is_tool_banned(&self, name: &str) -> bool {
+        self.banned.read().await.contains(name)
     }
 
     /// Hide or reveal names in the list advertised to the model. Hidden tools are still
@@ -143,6 +166,25 @@ impl ToolRegistry for DefaultToolRegistry {
         cancel_token: &CancellationToken,
         progress: Option<&ToolProgress>,
     ) -> Result<ToolResult, HarnessError> {
+        // A banned tool never reaches its body or the middlewares: dispatch says no, in-band,
+        // so the model reads the refusal and continues with the tools its role was offered.
+        // Aliases resolve the way the lookup below resolves them, or `bash` would slip past a
+        // ban on `terminal`.
+        let resolved_name = match call.name.as_str() {
+            "bash" => "terminal",
+            "read" => "read_file",
+            other => other,
+        };
+        if self.is_tool_banned(resolved_name).await || self.is_tool_banned(&call.name).await {
+            return Ok(ToolResult::error(
+                &call.id,
+                format!(
+                    "tool '{}' is not available in the current role and was not run. \
+                     Use only the tools offered for this role.",
+                    call.name
+                ),
+            ));
+        }
         let (tool, mws) = {
             let map = self.tools.read().await;
             let mws = self.middlewares.read().await.clone();
@@ -289,5 +331,43 @@ mod tests {
 
         registry.set_tools_hidden(&["write_file"], false).await;
         assert_eq!(names().await, vec!["read_file", "write_file"]);
+    }
+
+    /// A banned tool is refused at dispatch: an error result, the body never runs, and unbanning
+    /// restores execution. This is the enforcement hiding alone never provided.
+    #[tokio::test]
+    async fn a_banned_tool_is_refused_at_dispatch_until_unbanned() {
+        let registry = DefaultToolRegistry::new();
+        registry
+            .register(Arc::new(NamedTool("write_file", true)))
+            .await
+            .expect("register");
+        let call = crate::types::ToolCall {
+            id: "call_banned".to_string(),
+            name: "write_file".to_string(),
+            arguments: serde_json::json!({}),
+            signature: None,
+        };
+
+        registry.set_tools_banned(&["write_file"], true).await;
+        assert!(registry.is_tool_banned("write_file").await);
+        let refused = registry
+            .execute(&call, &CancellationToken::new())
+            .await
+            .expect("a ban is an in-band refusal, not an error");
+        assert!(refused.is_error, "banned tool must not report success");
+        assert!(
+            refused.content.contains("write_file"),
+            "refusal names the tool: {}",
+            refused.content
+        );
+
+        registry.set_tools_banned(&["write_file"], false).await;
+        assert!(!registry.is_tool_banned("write_file").await);
+        let allowed = registry
+            .execute(&call, &CancellationToken::new())
+            .await
+            .expect("unbanned tool executes");
+        assert_eq!(allowed.content, "ok");
     }
 }

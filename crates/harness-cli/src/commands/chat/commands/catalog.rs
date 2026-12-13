@@ -296,6 +296,10 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         details: "Add providers and API keys",
     },
     SlashCommand {
+        name: "/pair",
+        details: "Show a QR code to pair the Luna mobile app (saved on the phone; /pair [connector-base])",
+    },
+    SlashCommand {
         name: "/dir",
         details: "Inspect, change, or reset workspace directory (/dir reset to restore default)",
     },

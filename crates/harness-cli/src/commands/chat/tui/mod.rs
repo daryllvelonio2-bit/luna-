@@ -8,7 +8,7 @@
 //! - [`input`]: `crossterm::event::EventStream` keyboard, mouse, and paste handling
 //! - [`actions`]: turn lifecycle, slash commands, session switching, pickers
 
-mod actions;
+pub(in crate::commands::chat) mod actions;
 pub(in crate::commands::chat) use actions::instructions::active_instruction_bodies;
 mod input;
 mod markdown;
@@ -1009,6 +1009,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         model_runs: Default::default(),
         active_orchestrator: None,
         phase: actions::orchestrator::Phase::Planner,
+        handoff_streak: 0,
         memory_project_filter: None,
         compacted_added: 0,
         compacted_deleted: 0,
@@ -1036,13 +1037,22 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
             // (`enter_phase`), it is never spawned as a `delegate_task` child.
             env.delegate_tool.set_subagent_pool(Vec::new());
             let prompt_block = actions::build_orchestrator_prompt_block(&saved_orch, orch);
-            // Drop the agent guard before the tool switch; it must not be held across the call.
-            let registry = {
-                let mut ag = env.agent.lock().await;
-                ag.set_orchestrator_prompt(Some(prompt_block));
-                ag.registry().clone()
-            };
-            actions::orchestrator::apply_orchestrator_tools(&registry, true).await;
+            // Switch the session onto the preset's planner model, effort included: restoring
+            // only the prompt and tools would run the saved preset's first turn on whatever
+            // model setup resolved, not the planner the preset names.
+            if let Err(error) = actions::orchestrator::enter_phase(
+                env,
+                &mut st,
+                actions::orchestrator::Phase::Planner,
+                0,
+                prompt_block,
+            )
+            .await
+            {
+                env.ui.set_transient_error(Some(format!(
+                    "Saved orchestrator '{saved_orch}' could not be restored: {error}"
+                )));
+            }
         }
     }
     if voice_active {

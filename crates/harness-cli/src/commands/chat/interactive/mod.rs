@@ -110,7 +110,7 @@ pub(super) async fn run(runtime: &mut ChatRuntime) -> Result<(), HarnessError> {
                     std::future::pending().await
                 }
             } => {
-                turn_end::handle(&env, &mut st, turn_res).await;
+                turn_end::handle(&mut env, &mut st, turn_res).await;
             }
         }
     }

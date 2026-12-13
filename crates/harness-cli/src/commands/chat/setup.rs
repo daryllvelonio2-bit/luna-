@@ -1106,11 +1106,16 @@ async fn register_task_and_core_tools(
     let implement_tool = Arc::new(ImplementTool::new());
     registry.register(implement_tool).await?;
     registry.set_tools_hidden(&["implement"], true).await;
+    // Banned as well as hidden: without an active preset there is no other model to hand to,
+    // so a stray `implement` call must be refused rather than end the turn with a hand-off
+    // nobody continues.
+    registry.set_tools_banned(&["implement"], true).await;
 
     // The mirror of `implement`: the executor's way to hand control back to the planner. Hidden
     // everywhere except the executor phase of an active preset.
     registry.register(Arc::new(HandBackTool)).await?;
     registry.set_tools_hidden(&["hand_back"], true).await;
+    registry.set_tools_banned(&["hand_back"], true).await;
 
     // Register core filesystem and shell tools (§2.2)
     let sudo_cache = Arc::new(std::sync::Mutex::new(std::env::var("SUDO_PASSWORD").ok()));

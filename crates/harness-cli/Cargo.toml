@@ -54,6 +54,7 @@ unicode-width = { workspace = true }
 rusqlite = { workspace = true }
 similar = { workspace = true }
 reqwest = { workspace = true }
+qrcode = { version = "0.14", default-features = false }
 tokio-tungstenite = { workspace = true }
 url = { workspace = true }
 

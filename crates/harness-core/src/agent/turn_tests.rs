@@ -52,6 +52,51 @@ fn hand_back_reports_done_and_defaults_to_friction() {
     );
 }
 
+fn executed(
+    name: &str,
+    arguments: serde_json::Value,
+    is_error: bool,
+    denied: bool,
+) -> TurnToolCall {
+    TurnToolCall {
+        name: name.to_string(),
+        arguments,
+        output: String::new(),
+        is_error,
+        denied,
+    }
+}
+
+/// A hand-off only counts when its call actually ran: a banned `implement` in the executor
+/// phase (error result) and a denied `hand_back` (gate refusal) must not move control.
+#[test]
+fn only_a_successfully_executed_call_hands_over() {
+    let plan = json!({ "plan": "Fix x" });
+    let calls = [tool_call("implement", plan.clone())];
+    assert_eq!(
+        successful_handoff(&calls, &[executed("implement", plan.clone(), false, false)]),
+        Some(TurnHandoff::Executor {
+            plan: "Fix x".to_string()
+        })
+    );
+    assert_eq!(
+        successful_handoff(&calls, &[executed("implement", plan.clone(), true, false)]),
+        None
+    );
+    assert_eq!(
+        successful_handoff(&calls, &[executed("implement", plan.clone(), false, true)]),
+        None
+    );
+    assert_eq!(successful_handoff(&calls, &[]), None);
+
+    let report = json!({ "report": "green", "done": true });
+    let calls = [tool_call("hand_back", report.clone())];
+    assert_eq!(
+        successful_handoff(&calls, &[executed("hand_back", report, true, false)]),
+        None
+    );
+}
+
 /// An ordinary round is not a hand-off, and neither is a read call that happens to be named
 /// like one of the two.
 #[test]

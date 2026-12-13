@@ -42,6 +42,14 @@ impl<'a> SlashContext<'a> {
         Ok(SlashOutcome::Continue)
     }
 
+    pub(super) async fn cmd_pair(
+        &mut self,
+        arg: Option<&str>,
+    ) -> Result<SlashOutcome, HarnessError> {
+        handle_pair_command(self.ui, arg).await;
+        Ok(SlashOutcome::Continue)
+    }
+
     pub(super) async fn cmd_dir(
         &mut self,
         arg: Option<&str>,

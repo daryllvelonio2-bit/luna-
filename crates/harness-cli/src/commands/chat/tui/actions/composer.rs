@@ -113,23 +113,59 @@ pub async fn submit_composer(
     env.ui.clear_transient_error();
     st.jump_to_latest();
     st.system_notices.clear();
-    if let Some(ref orch_name) = st.active_orchestrator {
-        if let Some(orch) = env.config.orchestrators.get(orch_name) {
+    // A fresh user message starts a fresh hand-off chain.
+    st.handoff_streak = 0;
+    if let Some(ref orch_name) = st.active_orchestrator.clone() {
+        if env.config.orchestrators.get(orch_name.as_str()).is_none() {
+            // The preset vanished from the config: deactivate loudly instead of launching the
+            // turn on a stale phase's prompt and tool bans.
+            st.system_notices.push(SystemNotice::new(format!(
+                "Orchestrator preset '{orch_name}' no longer exists; deactivated."
+            )));
+            st.active_orchestrator = None;
+            if let Ok(mut ag) = env.agent.try_lock() {
+                ag.set_orchestrator_prompt(None);
+                super::orchestrator::apply_orchestrator_tools(&ag.registry().clone(), false).await;
+            }
+        } else if let Some(orch) = env.config.orchestrators.get(orch_name.as_str()) {
             // Keep the block and the tools on the phase the session is actually in: an executor
             // stint that has not handed back yet must not be re-labelled as the planner.
             let phase = st.phase;
             let prompt_block = super::orchestrator::build_phase_block(orch_name, orch, phase);
-            if let Ok(mut ag) = env.agent.try_lock() {
-                ag.set_orchestrator_prompt(Some(prompt_block));
-                // Keep the advertised toolset in sync with the phase's prompt.
-                let registry = ag.registry().clone();
-                super::orchestrator::apply_phase_tools(&registry, phase).await;
+            match env.agent.try_lock() {
+                Ok(mut ag) => {
+                    ag.set_orchestrator_prompt(Some(prompt_block));
+                    // Keep the advertised/banned toolset in sync with the phase's prompt.
+                    let registry = ag.registry().clone();
+                    super::orchestrator::apply_phase_tools(&registry, phase).await;
+                }
+                Err(_) => {
+                    // Never launch on a stale phase sync: hold the line in the queue and say so.
+                    env.ui.set_transient_error(Some(
+                        "Session agent is busy; your message is queued and will send next.".into(),
+                    ));
+                    st.queue.push_back(submitted.expanded_text);
+                    env.ui.set_queue_depth(st.queue.len());
+                    return Ok(Flow::Continue);
+                }
             }
         }
-    } else if let Ok(mut ag) = env.agent.try_lock() {
-        ag.set_orchestrator_prompt(None);
-        // Clear orchestrator toolset: restore default tools.
-        super::orchestrator::apply_orchestrator_tools(&ag.registry().clone(), false).await;
+    } else {
+        match env.agent.try_lock() {
+            Ok(mut ag) => {
+                ag.set_orchestrator_prompt(None);
+                // Clear orchestrator toolset: restore default tools.
+                super::orchestrator::apply_orchestrator_tools(&ag.registry().clone(), false).await;
+            }
+            Err(_) => {
+                env.ui.set_transient_error(Some(
+                    "Session agent is busy; your message is queued and will send next.".into(),
+                ));
+                st.queue.push_back(submitted.expanded_text);
+                env.ui.set_queue_depth(st.queue.len());
+                return Ok(Flow::Continue);
+            }
+        }
     }
     launch_turn(
         &submitted.expanded_text,

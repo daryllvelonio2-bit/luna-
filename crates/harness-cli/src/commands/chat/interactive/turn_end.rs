@@ -13,7 +13,7 @@ use harness_core::{GoalRunState, GoalVerdict};
 
 /// Record the turn, repaint, and pump whatever was queued while it ran.
 pub(super) async fn handle(
-    env: &Env<'_>,
+    env: &mut Env<'_>,
     st: &mut ReplState,
     turn_res: Result<
         Result<harness_core::TurnOutcome, harness_core::HarnessError>,
@@ -46,8 +46,10 @@ pub(super) async fn handle(
     let interruptions =
         std::mem::take(&mut *env.interruptions.lock().unwrap_or_else(|e| e.into_inner()));
     let turn_dur = st.turn_start.elapsed();
+    let mut handoff: Option<harness_core::TurnHandoff> = None;
     let goal_reply = match turn_res {
         Ok(Ok(outcome)) => {
+            handoff = outcome.handoff.clone();
             let reply = outcome.reply.clone();
             handle_success(env, st, outcome, interruptions, current_tools, turn_dur).await;
             Some(reply)
@@ -93,6 +95,45 @@ pub(super) async fn handle(
         env.ui.set_queue_depth(st.queue.len());
     }
 
+    // Hand control to the other model of the preset and continue there immediately, exactly
+    // like the TUI: dropping the hand-off here would strand the plan on the planner's model.
+    if let Some(target) = handoff {
+        if st.handoff_streak
+            >= crate::commands::chat::tui::actions::orchestrator::MAX_HANDOFFS_PER_TURN
+        {
+            env.ui.emit_above(&format!(
+                "{} Hand-off limit reached ({} in one turn); the chain was stopped.",
+                "✖".red().bold(),
+                crate::commands::chat::tui::actions::orchestrator::MAX_HANDOFFS_PER_TURN
+            ));
+            st.handoff_streak = 0;
+        } else {
+            match enter_handoff_phase(env, st, &target).await {
+                Ok(()) => {
+                    st.handoff_streak += 1;
+                    launch_internal_turn(
+                        &crate::commands::chat::tui::actions::orchestrator::handoff_prompt(&target),
+                        &env.ui,
+                        &env.agent,
+                        &env.in_flight_tools,
+                        &mut st.current_cancel,
+                        &mut st.current_query,
+                        &mut st.turn_start,
+                        &mut st.active_turn,
+                    );
+                    return;
+                }
+                Err(error) => {
+                    env.ui
+                        .emit_above(&format!("{} Hand-off failed: {error}", "✖".red().bold()));
+                    st.handoff_streak = 0;
+                }
+            }
+        }
+    } else {
+        st.handoff_streak = 0;
+    }
+
     if let Some(reply) = goal_reply {
         advance_goal_if_active(env, st, &reply);
     }
@@ -111,6 +152,59 @@ pub(super) async fn handle(
         &mut st.turn_start,
         &mut st.active_turn,
     );
+}
+
+/// Switch the session agent to the phase a hand-off targets and mirror the new model into the
+/// session bookkeeping, the same switch `enter_phase` performs for the TUI.
+async fn enter_handoff_phase(
+    env: &mut Env<'_>,
+    st: &mut ReplState,
+    target: &harness_core::TurnHandoff,
+) -> Result<(), HarnessError> {
+    use crate::commands::chat::tui::actions::orchestrator::{
+        build_handoff_block, phase_spec, switch_agent_phase, Phase,
+    };
+    let Some(name) = st.active_orchestrator.clone() else {
+        return Err(HarnessError::ConfigurationError(
+            "no active orchestrator preset for this session".to_string(),
+        ));
+    };
+    let Some(orch) = env.config.orchestrators.get(&name).cloned() else {
+        return Err(HarnessError::ConfigurationError(format!(
+            "preset '{name}' is no longer in the config"
+        )));
+    };
+    let phase: Phase = target.clone().into();
+    let spec = phase_spec(&orch, phase, 0);
+    let block = build_handoff_block(&name, &orch, target);
+    let effort = env.agent.lock().await.reasoning_effort();
+    let switched = switch_agent_phase(
+        &env.agent,
+        env.config,
+        &env.cred_manager,
+        &env.discovery,
+        env.session_id.as_str(),
+        &spec,
+        effort,
+        block,
+        phase,
+    )
+    .await?;
+    st.phase = phase;
+    *env.current_provider = switched.provider;
+    *env.current_model = switched.model.clone();
+    env.ui.set_status(
+        &switched.model,
+        env.ui.current_context_used(),
+        switched.ctx_max,
+    );
+    env.ui.emit_above(&format!(
+        "{} Hand-off: {} takes over ({})",
+        "↪".cyan().bold(),
+        phase.label(),
+        switched.model
+    ));
+    Ok(())
 }
 
 async fn handle_success(

@@ -132,6 +132,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         model_runs: Default::default(),
         active_orchestrator: None,
         phase: crate::commands::chat::tui::actions::orchestrator::Phase::Planner,
+        handoff_streak: 0,
         memory_project_filter: None,
         compacted_added: 0,
         compacted_deleted: 0,

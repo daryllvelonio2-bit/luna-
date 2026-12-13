@@ -514,7 +514,7 @@ pub(crate) fn render_composer_card(
         let (lead_model_span, provider_span) = if let Some(ref orch_name) = st.active_orchestrator {
             (
                 Span::styled(
-                    format!("Orchestrator: {orch_name}"),
+                    format!("Orchestrator: {orch_name} · {}", st.phase.label()),
                     Style::default()
                         .fg(accent_coral())
                         .bg(bg_surface())

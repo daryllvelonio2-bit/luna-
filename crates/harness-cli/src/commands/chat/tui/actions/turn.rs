@@ -426,55 +426,69 @@ pub async fn handle_turn_end(
     // Hand control to the other model of the preset and run its half immediately: the person
     // asked one question and is watching one turn, not driving two agents by hand.
     if let Some(target) = handoff {
-        st.current_query.clear();
-        st.live_content_cache = Default::default();
-        st.live_reasoning_cache = Default::default();
-        st.active_item_cache.clear();
-        let preset = st.active_orchestrator.clone().unwrap_or_default();
-        let orch = env
-            .config
-            .orchestrators
-            .get(&preset)
-            .cloned()
-            .unwrap_or_default();
-        let prompt = super::orchestrator::handoff_prompt(&target);
-        let block = super::orchestrator::build_handoff_block(&preset, &orch, &target);
-        let (label, model) = match &target {
-            harness_core::TurnHandoff::Executor { .. } => (
-                "executor",
-                orch.subagents
-                    .first()
-                    .map(|sub| sub.model.clone())
-                    .unwrap_or_else(|| orch.orchestrator.model.clone()),
-            ),
-            harness_core::TurnHandoff::Planner { .. } => {
-                ("planner", orch.orchestrator.model.clone())
+        if st.handoff_streak >= super::orchestrator::MAX_HANDOFFS_PER_TURN {
+            let error = format!(
+                "Hand-off limit reached ({} in one turn); the chain was stopped.",
+                super::orchestrator::MAX_HANDOFFS_PER_TURN
+            );
+            st.system_notices.push(SystemNotice::new(error.clone()));
+            env.ui.set_transient_error(Some(error));
+            st.handoff_streak = 0;
+        } else {
+            st.handoff_streak += 1;
+            st.current_query.clear();
+            st.live_content_cache = Default::default();
+            st.live_reasoning_cache = Default::default();
+            st.active_item_cache.clear();
+            let preset = st.active_orchestrator.clone().unwrap_or_default();
+            let orch = env
+                .config
+                .orchestrators
+                .get(&preset)
+                .cloned()
+                .unwrap_or_default();
+            let prompt = super::orchestrator::handoff_prompt(&target);
+            let block = super::orchestrator::build_handoff_block(&preset, &orch, &target);
+            let (label, model) = match &target {
+                harness_core::TurnHandoff::Executor { .. } => (
+                    "executor",
+                    orch.subagents
+                        .first()
+                        .map(|sub| sub.model.clone())
+                        .unwrap_or_else(|| orch.orchestrator.model.clone()),
+                ),
+                harness_core::TurnHandoff::Planner { .. } => {
+                    ("planner", orch.orchestrator.model.clone())
+                }
+            };
+            st.system_notices.push(SystemNotice::new(format!(
+                "↪ Hand-off: {label} takes over ({model})"
+            )));
+            let phase: super::orchestrator::Phase = target.clone().into();
+            match super::orchestrator::enter_phase(env, st, phase, 0, block).await {
+                Err(error) => {
+                    env.ui
+                        .set_transient_error(Some(format!("Hand-off failed: {error}")));
+                }
+                Ok(()) => {
+                    launch_internal_turn(
+                        &prompt,
+                        &env.ui,
+                        &env.agent,
+                        &env.in_flight_tools,
+                        &mut st.current_cancel,
+                        &mut st.current_query,
+                        &mut st.turn_start,
+                        &mut st.active_turn,
+                    );
+                }
             }
-        };
-        st.system_notices.push(SystemNotice::new(format!(
-            "↪ Hand-off: {label} takes over ({model})"
-        )));
-        let phase: super::orchestrator::Phase = target.clone().into();
-        match super::orchestrator::enter_phase(env, st, phase, 0, block).await {
-            Err(error) => {
-                env.ui
-                    .set_transient_error(Some(format!("Hand-off failed: {error}")));
-            }
-            Ok(()) => {
-                launch_internal_turn(
-                    &prompt,
-                    &env.ui,
-                    &env.agent,
-                    &env.in_flight_tools,
-                    &mut st.current_cancel,
-                    &mut st.current_query,
-                    &mut st.turn_start,
-                    &mut st.active_turn,
-                );
-            }
+            st.prune_stale_notices();
+            return;
         }
-        st.prune_stale_notices();
-        return;
+    } else {
+        // A turn that ended on its own closes any hand-off chain it was part of.
+        st.handoff_streak = 0;
     }
 
     // Work loop: evaluate this turn and schedule the next one. Runs after
@@ -725,8 +739,17 @@ pub async fn handle_background_turn_end(
     // the foreground path: switching the parked session's own agent to the executor/planner
     // model. Dropping the hand-off here would strand the plan with nobody working it.
     if let Some(target) = bg_handoff {
-        if let Some(preset) = slot.active_orchestrator.clone() {
+        if slot.handoff_streak >= super::orchestrator::MAX_HANDOFFS_PER_TURN {
+            let error = format!(
+                "Hand-off limit reached ({} in one turn); the chain was stopped.",
+                super::orchestrator::MAX_HANDOFFS_PER_TURN
+            );
+            slot.system_notices.push(SystemNotice::new(error.clone()));
+            slot.ui.set_transient_error(Some(error));
+            slot.handoff_streak = 0;
+        } else if let Some(preset) = slot.active_orchestrator.clone() {
             if let Some(orch) = env.config.orchestrators.get(&preset).cloned() {
+                slot.handoff_streak += 1;
                 let prompt = super::orchestrator::handoff_prompt(&target);
                 let block = super::orchestrator::build_handoff_block(&preset, &orch, &target);
                 let phase: super::orchestrator::Phase = target.clone().into();
@@ -788,8 +811,21 @@ pub async fn handle_background_turn_end(
                 }
                 slot.prune_stale_notices();
                 return;
+            } else {
+                let error =
+                    format!("Hand-off failed: preset '{preset}' is no longer in the config");
+                slot.system_notices.push(SystemNotice::new(error.clone()));
+                slot.ui.set_transient_error(Some(error));
             }
+        } else {
+            let error =
+                "Hand-off failed: no active orchestrator preset for this session".to_string();
+            slot.system_notices.push(SystemNotice::new(error.clone()));
+            slot.ui.set_transient_error(Some(error));
         }
+    } else {
+        // A turn that ended on its own closes any hand-off chain it was part of.
+        slot.handoff_streak = 0;
     }
 
     if let Some(reply) = goal_reply {

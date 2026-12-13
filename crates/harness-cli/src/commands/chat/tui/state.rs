@@ -1188,6 +1188,9 @@ pub struct TuiState {
     /// Which half of that preset holds the conversation right now: the planner until an
     /// `implement` hand-off moves control to the executor, and back again on `hand_back`.
     pub phase: Phase,
+    /// Hand-offs chained inside the current user turn, capped so a planner/executor pair
+    /// ping-ponging control ends with an error instead of looping forever.
+    pub handoff_streak: u32,
     /// Active project filter for memories in this session (`None` = all memories passed).
     pub memory_project_filter: Option<String>,
     /// Preserved code changes from compacted turns

@@ -138,6 +138,8 @@ pub struct BackgroundSession {
     /// Which orchestrator model holding this parked session, so a hand-off that lands while it
     /// is parked continues on the right model instead of being dropped.
     pub phase: crate::commands::chat::tui::actions::orchestrator::Phase,
+    /// Hand-offs chained inside the parked session's current user turn (see `TuiState`).
+    pub handoff_streak: u32,
 }
 
 /// A transient notice in the TUI transcript (compaction reports, queue notices, goal updates).

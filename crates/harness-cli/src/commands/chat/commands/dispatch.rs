@@ -26,10 +26,10 @@ use super::{
     handle_compact_command, handle_compact_model_switch, handle_default_model_switch,
     handle_delete_command, handle_diff_command, handle_dir_command, handle_feature_toggle,
     handle_fork_command, handle_goal_command, handle_memory_command, handle_model_switch,
-    handle_name_command, handle_new_command, handle_reasoning_switch, handle_rewind_command,
-    handle_sessions_switch, handle_settings_command, handle_summarize_and_new_command,
-    handle_thinking_switch, handle_usage_command, parse_profile_command, profile_wizard, worker,
-    Feature, FeatureToggles,
+    handle_name_command, handle_new_command, handle_pair_command, handle_reasoning_switch,
+    handle_rewind_command, handle_sessions_switch, handle_settings_command,
+    handle_summarize_and_new_command, handle_thinking_switch, handle_usage_command,
+    parse_profile_command, profile_wizard, worker, Feature, FeatureToggles,
 };
 
 mod context;
@@ -181,6 +181,7 @@ impl<'a> SlashContext<'a> {
             "/reasoning" => self.cmd_reasoning(arg).await,
             "/thinking" | "/think" => self.cmd_thinking(arg).await,
             "/connect" => self.cmd_connect().await,
+            "/pair" => self.cmd_pair(arg).await,
             "/name" => self.cmd_name(arg).await,
             "/dir" | "/workspace" => self.cmd_dir(arg).await,
             "/sessions" | "/session" => self.cmd_sessions(arg).await,
