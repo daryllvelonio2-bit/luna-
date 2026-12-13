@@ -457,8 +457,29 @@ pub async fn apply_transcript_click(
             }
         }
         TranscriptClickTarget::ToggleLiveToolStep(step_idx) => {
-            if !st.expanded_live_tools.remove(&step_idx) {
+            // A step that is still running also owns the live tail in ChatUi (shared with
+            // Ctrl+O). Keep the two in step so one click expands the header and the tail
+            // together, and a click after Ctrl+O collapses instead of re-expanding.
+            let is_running = env
+                .in_flight_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(step_idx)
+                .is_some_and(|item| {
+                    !item.is_thinking()
+                        && !item.is_assistant_text()
+                        && !item.is_user_message()
+                        && item.result_formatted.is_empty()
+                });
+            let was_open = st.expanded_live_tools.contains(&step_idx)
+                || (is_running && env.ui.live_tool_output_expanded());
+            if was_open {
+                st.expanded_live_tools.remove(&step_idx);
+            } else {
                 st.expanded_live_tools.insert(step_idx);
+            }
+            if is_running {
+                env.ui.set_live_tool_output_expanded(!was_open);
             }
         }
         TranscriptClickTarget::ToggleLiveThinking => {

@@ -111,6 +111,8 @@ pub struct TuiLiveSnapshot {
     pub tool_output_tail: Vec<String>,
     pub activity_tool_output_hidden: usize,
     pub activity_tool_output_raw: Vec<String>,
+    /// Whether Ctrl+O expanded the live tool tail for the running call.
+    pub tool_output_expanded: bool,
     /// The pty session the agent is driving, if one is open and recent enough to show.
     pub pty_pane: Option<TuiPtyPane>,
     pub compacting: Option<(bool, f32)>,
@@ -321,6 +323,7 @@ impl ChatUi {
                 let (hidden, raw_lines) = live.tool_output.raw_tail(limit);
                 snap.activity_tool_output_hidden = hidden;
                 snap.activity_tool_output_raw = raw_lines;
+                snap.tool_output_expanded = live.tool_output_expanded;
             }
             if let Some(comp) = &live.compaction {
                 snap.compacting = Some((comp.forced, comp.started.elapsed().as_secs_f32()));

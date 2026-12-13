@@ -165,6 +165,22 @@ impl ChatUi {
         self.animate_tick();
         expanded
     }
+    /// Whether the live tail is currently expanded (see [`Self::toggle_live_expanded`]).
+    pub fn live_tool_output_expanded(&self) -> bool {
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .tool_output_expanded
+    }
+    /// Set the live tail expansion directly, so a mouse click on the running card can keep
+    /// it in step with the transcript's own expanded state instead of blindly toggling.
+    pub fn set_live_tool_output_expanded(&self, expanded: bool) {
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            live.tool_output_expanded = expanded;
+        }
+        self.animate_tick();
+    }
     /// Update the display block limit for thinking blocks.
     pub fn set_display_block_limit(&self, limit: Option<usize>) {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());

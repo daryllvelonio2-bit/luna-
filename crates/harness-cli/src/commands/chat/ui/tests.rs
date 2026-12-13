@@ -95,6 +95,25 @@ fn expanding_the_tail_reveals_the_buffered_lines_until_the_call_ends() {
 }
 
 #[test]
+fn live_tool_output_expanded_setter_round_trips_into_the_snapshot() {
+    let ui = ChatUi::new(true);
+    ui.start_activity("$ cargo build", "terminal", &serde_json::json!({}));
+
+    assert!(!ui.live_tool_output_expanded());
+    assert!(!ui.tui_snapshot(80).tool_output_expanded);
+
+    ui.set_live_tool_output_expanded(true);
+    assert!(ui.live_tool_output_expanded());
+    assert!(
+        ui.tui_snapshot(80).tool_output_expanded,
+        "the renderer expands the running card header from the same flag"
+    );
+
+    ui.set_live_tool_output_expanded(false);
+    assert!(!ui.tui_snapshot(80).tool_output_expanded);
+}
+
+#[test]
 fn a_new_tool_call_starts_with_an_empty_tail() {
     let ui = ChatUi::new(true);
     ui.start_activity("$ one", "terminal", &serde_json::json!({}));

@@ -911,6 +911,9 @@ pub(crate) fn render_active_turn_process(
         if item.result_formatted.is_empty() && snap.activity_call.is_none() {
             push_running_tool_card(
                 out,
+                hit_targets,
+                Some(TranscriptClickTarget::ToggleLiveToolStep(step_idx)),
+                open_tool,
                 &item.tool_name,
                 item.arguments.as_ref(),
                 Some(&item.call_formatted),
@@ -938,8 +941,25 @@ pub(crate) fn render_active_turn_process(
                 &snap.activity_tool_output_raw,
             )
         };
+        // The running call is the in-flight item that has not produced a result yet
+        // (pushed by the observer at ToolExecuting). Keying the click target and the
+        // open flag by that step index means expanding while it runs carries over to
+        // the completed card rendered for the same step. Ctrl+O's live-tail flag
+        // (`snap.tool_output_expanded`) expands the header too.
+        let running_idx = in_flight_tools.iter().rposition(|item| {
+            !item.is_thinking()
+                && !item.is_assistant_text()
+                && !item.is_user_message()
+                && item.result_formatted.is_empty()
+        });
+        let open_running = process_expanded
+            || snap.tool_output_expanded
+            || running_idx.is_some_and(|idx| expanded_live_tools.contains(&idx));
         push_running_tool_card(
             out,
+            hit_targets,
+            running_idx.map(TranscriptClickTarget::ToggleLiveToolStep),
+            open_running,
             tool_name,
             snap.activity_args.as_ref(),
             Some(call),
@@ -1656,6 +1676,9 @@ pub(crate) fn push_completed_tool_card(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn push_running_tool_card(
     out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    click_target: Option<TranscriptClickTarget>,
+    open: bool,
     tool_name: &str,
     arguments: Option<&serde_json::Value>,
     fallback_call: Option<&str>,
@@ -1679,14 +1702,20 @@ pub(crate) fn push_running_tool_card(
     let header_lines = wrap_plain_text(&full_header, wrap_w);
     let total_header_lines = header_lines.len();
     let visible_header_lines =
-        if prefix == "$ " && total_header_lines > COMMAND_HEADER_COLLAPSED_LINES {
+        if !open && prefix == "$ " && total_header_lines > COMMAND_HEADER_COLLAPSED_LINES {
             COMMAND_HEADER_COLLAPSED_LINES
         } else {
             total_header_lines
         };
     let hidden_header_lines = total_header_lines.saturating_sub(visible_header_lines);
 
-    push_card_blank_row(out, None, None, accent_coral(), width);
+    push_card_blank_row(
+        out,
+        Some(hit_targets),
+        click_target.as_ref(),
+        accent_coral(),
+        width,
+    );
     for (i, hline) in header_lines
         .into_iter()
         .take(visible_header_lines)
@@ -1695,8 +1724,8 @@ pub(crate) fn push_running_tool_card(
         if i == 0 {
             push_card_row(
                 out,
-                None,
-                None,
+                Some(hit_targets),
+                click_target.as_ref(),
                 accent_coral(),
                 width,
                 vec![
@@ -1723,8 +1752,8 @@ pub(crate) fn push_running_tool_card(
         } else {
             push_card_row(
                 out,
-                None,
-                None,
+                Some(hit_targets),
+                click_target.as_ref(),
                 accent_coral(),
                 width,
                 vec![
@@ -1748,8 +1777,8 @@ pub(crate) fn push_running_tool_card(
         };
         push_card_row(
             out,
-            None,
-            None,
+            Some(hit_targets),
+            click_target.as_ref(),
             accent_coral(),
             width,
             vec![Span::styled(
@@ -1763,12 +1792,18 @@ pub(crate) fn push_running_tool_card(
     }
 
     if !raw_tail.is_empty() || hidden_lines > 0 {
-        push_card_blank_row(out, None, None, accent_coral(), width);
+        push_card_blank_row(
+            out,
+            Some(hit_targets),
+            click_target.as_ref(),
+            accent_coral(),
+            width,
+        );
         if hidden_lines > 0 {
             push_card_row(
                 out,
-                None,
-                None,
+                Some(hit_targets),
+                click_target.as_ref(),
                 accent_coral(),
                 width,
                 vec![Span::styled(
@@ -1782,8 +1817,8 @@ pub(crate) fn push_running_tool_card(
             for wrapped in wrap_plain_text(&clean, card_inner_w) {
                 push_card_row(
                     out,
-                    None,
-                    None,
+                    Some(hit_targets),
+                    click_target.as_ref(),
                     accent_coral(),
                     width,
                     vec![Span::styled(
@@ -1795,7 +1830,13 @@ pub(crate) fn push_running_tool_card(
         }
     }
 
-    push_card_blank_row(out, None, None, accent_coral(), width);
+    push_card_blank_row(
+        out,
+        Some(hit_targets),
+        click_target.as_ref(),
+        accent_coral(),
+        width,
+    );
     out.push(Line::default());
 }
 

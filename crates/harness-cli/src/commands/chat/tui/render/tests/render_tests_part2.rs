@@ -1342,6 +1342,126 @@ fn command_header_truncates_after_three_blocks_and_expands_on_click() {
 }
 
 #[test]
+fn running_command_header_truncates_and_expands_on_click() {
+    // The still-running card truncates its `$` header exactly like a completed one,
+    // but clicking it must expand: the indicator row (and the header rows) carry a
+    // ToggleLiveToolStep target for the running step. Regression: the running card
+    // registered no hit targets at all, so clicks on it did nothing.
+    let command = "cd /tmp/work\ncargo fmt --check\ncargo clippy --all-targets\ncargo test -p harness-cli\ngit status";
+    let in_flight = vec![
+        TurnProcessItem::thinking_with_duration("plan the checks", Some(0.5)),
+        TurnProcessItem {
+            tool_name: "terminal".to_string(),
+            call_formatted: "$ cd /tmp/work".to_string(),
+            result_formatted: String::new(),
+            diff_lines: Vec::new(),
+            output: String::new(),
+            output_dropped: 0,
+            arguments: Some(serde_json::json!({ "command": command })),
+            duration_secs: None,
+            is_error: false,
+        },
+    ];
+    let make_snap = |tool_output_expanded: bool| TuiLiveSnapshot {
+        activity_call: Some("$ cd /tmp/work".to_string()),
+        activity_tool_name: Some("terminal".to_string()),
+        activity_args: Some(serde_json::json!({ "command": command })),
+        activity_elapsed_secs: Some(1.2),
+        tool_output_expanded,
+        ..Default::default()
+    };
+    let render = |snap: &TuiLiveSnapshot, expanded_live_tools: &HashSet<usize>| {
+        let mut out = Vec::new();
+        let mut hits = Vec::new();
+        let mut content_cache = crate::commands::chat::tui::state::LiveContentCache::default();
+        let mut reasoning_cache = crate::commands::chat::tui::state::LiveReasoningCache::default();
+        let mut active_cache = Vec::new();
+        render_active_turn_process(
+            &mut out,
+            &mut hits,
+            &mut content_cache,
+            &mut reasoning_cache,
+            &mut active_cache,
+            snap,
+            &in_flight,
+            false,
+            false,
+            None,
+            &HashSet::new(),
+            expanded_live_tools,
+            LiveThinkingView::Tail,
+            0,
+            2.0,
+            80,
+            76,
+            false,
+        );
+        (out, hits)
+    };
+
+    // Collapsed: first 3 command lines + clickable truncation indicator.
+    let (out_closed, hits_closed) = render(&make_snap(false), &HashSet::new());
+    let joined_closed = out_closed
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(joined_closed.contains("$ cd /tmp/work"), "{joined_closed}");
+    assert!(
+        joined_closed.contains("cargo clippy --all-targets"),
+        "{joined_closed}"
+    );
+    assert!(
+        !joined_closed.contains("cargo test -p harness-cli"),
+        "4th command line should be hidden while running, got:\n{joined_closed}"
+    );
+    assert!(
+        joined_closed.contains("… (2 more lines) (1.2s)"),
+        "expected running-card truncation indicator, got:\n{joined_closed}"
+    );
+    let indicator_row = out_closed
+        .iter()
+        .position(|l| line_text(l).contains("… (2 more lines)"))
+        .expect("truncation indicator row");
+    assert!(
+        hits_closed.iter().any(|(row, t)| {
+            *row == indicator_row && matches!(t, TranscriptClickTarget::ToggleLiveToolStep(1))
+        }),
+        "running indicator row should be clickable to expand"
+    );
+    let header_row = out_closed
+        .iter()
+        .position(|l| line_text(l).contains("$ cd /tmp/work"))
+        .expect("running header row");
+    assert!(
+        hits_closed.iter().any(|(row, t)| {
+            *row == header_row && matches!(t, TranscriptClickTarget::ToggleLiveToolStep(1))
+        }),
+        "running header row should be clickable to expand"
+    );
+
+    // Expanded (by click state or by Ctrl+O's live-tail flag): every command line
+    // visible, no truncation indicator.
+    for (expanded, snap_expanded) in [(HashSet::from([1]), false), (HashSet::new(), true)] {
+        let (out_open, _) = render(&make_snap(snap_expanded), &expanded);
+        let joined_open = out_open
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined_open.contains("cargo test -p harness-cli"),
+            "expanded running header should show every line, got:\n{joined_open}"
+        );
+        assert!(joined_open.contains("git status"), "{joined_open}");
+        assert!(
+            !joined_open.contains("more lines"),
+            "no truncation indicator when expanded, got:\n{joined_open}"
+        );
+    }
+}
+
+#[test]
 fn esc_dismisses_trailing_command_output_and_leaves_model_turns() {
     use crate::commands::chat::tui::input::keys::dismiss_command_output;
 
