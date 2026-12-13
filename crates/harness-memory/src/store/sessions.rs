@@ -396,7 +396,9 @@ mod tests {
             .filter(|record| record.domain == "conversations")
             .collect();
         assert_eq!(records.len(), 2, "{records:?}");
-        assert!(records.iter().all(|r| r.category == MemoryCategory::Transcript));
+        assert!(records
+            .iter()
+            .all(|r| r.category == MemoryCategory::Transcript));
         let probe = records
             .iter()
             .find(|r| r.body.contains("what is my name"))
