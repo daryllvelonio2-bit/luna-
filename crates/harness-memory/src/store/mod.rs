@@ -802,6 +802,15 @@ impl MemoryStore {
                 *boost_by_id.entry(doc.record.id.clone()).or_insert(0.0) += boost;
             }
         }
+        // Source-authority boost: curated gold facts outrank raw transcripts at similar
+        // lexical scores, so "Daryll" returns the profile fact instead of a conversation
+        // that merely mentions the name. Transcripts still surface when no gold record
+        // matches the query terms.
+        for doc in &filtered {
+            if doc.record.category != MemoryCategory::Transcript {
+                *boost_by_id.entry(doc.record.id.clone()).or_insert(0.0) += 0.25;
+            }
+        }
 
         let hits = search::hybrid_boosted(
             &documents,
@@ -1258,6 +1267,13 @@ impl MemoryStore {
         let mut by_root: HashMap<String, Vec<(Semver, String)>> = HashMap::new();
         for record in &parsed {
             if !record.is_active || record.category == MemoryCategory::Transcript {
+                continue;
+            }
+            // Only current-state predicates can be stale. A dated event record that
+            // merely mentions an older version (a merge fix at 0.1.34) is history, not
+            // a competing current fact.
+            let family = predicate_family(&record.predicate);
+            if family != "version" && family != "install-path" && family != "profile" {
                 continue;
             }
             if let Some(version) = extract_semver(&record.object) {
@@ -2103,9 +2119,16 @@ fn extract_semver(text: &str) -> Option<Semver> {
             }
         }
         if parts.len() == 3 {
-            let candidate = (parts[0], parts[1], parts[2]);
-            if best.is_none() || candidate > best.unwrap() {
-                best = Some(candidate);
+            // An IPv4-shaped quadruple (192.168.43.1) is an address, not a version:
+            // a fourth numeric component follows the third triple here.
+            let is_ipv4_shape = j < chars.len()
+                && chars[j] == '.'
+                && chars.get(j + 1).is_some_and(|c| c.is_ascii_digit());
+            if !is_ipv4_shape {
+                let candidate = (parts[0], parts[1], parts[2]);
+                if best.is_none() || candidate > best.unwrap() {
+                    best = Some(candidate);
+                }
             }
         }
         i = j.max(i + 1);
@@ -2134,6 +2157,11 @@ fn shape_search_results(results: Vec<SearchResult>, query: &str) -> Vec<SearchRe
             })
             .collect();
         if let Some(ceiling) = versions.iter().flatten().max().copied() {
+            // A version question answered by a gold current-state record at the ceiling
+            // must not also surface transcripts that merely mention updates/versions.
+            let gold_at_ceiling = pool.iter().zip(&versions).any(|(r, v)| {
+                r.record.category != MemoryCategory::Transcript && *v == Some(ceiling)
+            });
             let distinct: std::collections::HashSet<Semver> =
                 versions.iter().flatten().copied().collect();
             if distinct.len() > 1 {
@@ -2143,6 +2171,9 @@ fn shape_search_results(results: Vec<SearchResult>, query: &str) -> Vec<SearchRe
                     .filter(|(_, version)| version.is_none() || *version == Some(ceiling))
                     .map(|(result, _)| result)
                     .collect();
+            }
+            if gold_at_ceiling {
+                pool.retain(|r| r.record.category != MemoryCategory::Transcript);
             }
         }
     }
@@ -2316,6 +2347,83 @@ mod tests {
         assert!(
             wrong_domain.is_empty(),
             "wrong-domain query must abstain: {wrong_domain:?}"
+        );
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn gold_facts_outrank_transcripts_on_topic_match() {
+        let store = temp_store();
+        store
+            .write_record(shaped_record(
+                "user_profile_name",
+                "user-profile",
+                "user.profile",
+                "name",
+                "Daryll",
+            ))
+            .unwrap();
+        let mut transcript = shaped_record(
+            "transcript_x",
+            "conversations",
+            "session.abc",
+            "exchange.0",
+            "seed",
+        );
+        transcript.category = MemoryCategory::Transcript;
+        transcript.body = format!(
+            "{}{}",
+            "Daryll Daryll Daryll mentioned Daryll. ",
+            "filler words about unrelated topics in a long conversation. ".repeat(10)
+        );
+        transcript.raw_content = transcript.body.clone();
+        transcript.object = "Daryll mentioned in conversation".to_string();
+        store.write_record(transcript).unwrap();
+        let results = store.search("Daryll", &SearchFilter::default(), 5).unwrap();
+        assert_eq!(
+            results.first().map(|r| r.record.id.as_str()),
+            Some("user_profile_name"),
+            "{results:?}"
+        );
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn extract_semver_ignores_ipv4_shapes() {
+        assert_eq!(extract_semver("installed on 192.168.43.1:5555"), None);
+        assert_eq!(
+            extract_semver("v1.1.0 built on 192.168.43.1"),
+            Some((1, 1, 0))
+        );
+        assert_eq!(extract_semver("luna 0.1.35 (f1c69f0)"), Some((0, 1, 35)));
+    }
+
+    #[test]
+    fn audit_stale_versions_ignore_event_records() {
+        let store = temp_store();
+        store
+            .write_record(shaped_record(
+                "proj_profile",
+                "project-rust-agent-harness",
+                "project.rust_agent_harness",
+                "profile",
+                "Binary currently installed: luna 0.1.35",
+            ))
+            .unwrap();
+        store
+            .write_record(shaped_record(
+                "proj_event",
+                "project-rust-agent-harness",
+                "project.rust_agent_harness",
+                "orchestrator_handoff_fix_2026-12-13",
+                "Merged to main, version 0.1.34 installed",
+            ))
+            .unwrap();
+        let report = store.audit().unwrap();
+        assert!(
+            report.stale_version_records.is_empty(),
+            "{:?}",
+            report.stale_version_records
         );
         let _ = fs::remove_dir_all(store.root());
     }
