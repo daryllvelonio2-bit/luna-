@@ -431,7 +431,13 @@ pub fn generate_summary(
 
     for (i, chunk) in chunks.iter().enumerate() {
         let window = if chunk.content.len() > 2000 {
-            &chunk.content[..2000]
+            // Byte 2000 can land inside a multi-byte char (TUI box-drawing in mined
+            // transcripts); walk back to a char boundary instead of panicking.
+            let mut end = 2000;
+            while !chunk.content.is_char_boundary(end) {
+                end -= 1;
+            }
+            &chunk.content[..end]
         } else {
             &chunk.content
         };
@@ -604,6 +610,21 @@ fn unescape(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_window_truncation_respects_char_boundaries() {
+        // '│' (U+2502) is 3 bytes at 1998..2001, so byte 2000 falls inside it.
+        let content = format!("{}│{}", "a".repeat(1998), "b".repeat(100));
+        let chunks = vec![TextChunk {
+            content,
+            chunk_index: 0,
+            line_start: 1,
+            line_end: 2,
+        }];
+        let summary =
+            generate_summary("conversations", "t", "sessions.db::s1", 1, "title", &chunks);
+        assert_eq!(summary.entries.len(), 1);
+    }
 
     #[test]
     fn test_summary_spec_constant() {
