@@ -116,7 +116,7 @@ pub async fn submit_composer(
     // A fresh user message starts a fresh hand-off chain.
     st.handoff_streak = 0;
     if let Some(ref orch_name) = st.active_orchestrator.clone() {
-        if env.config.orchestrators.get(orch_name.as_str()).is_none() {
+        if !env.config.orchestrators.contains_key(orch_name.as_str()) {
             // The preset vanished from the config: deactivate loudly instead of launching the
             // turn on a stale phase's prompt and tool bans.
             st.system_notices.push(SystemNotice::new(format!(
