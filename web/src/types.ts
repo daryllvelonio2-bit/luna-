@@ -555,6 +555,8 @@ export interface BootstrapPayload {
   skills?: SkillSummary[];
   mcp_servers?: McpServerSummary[];
   pinned_skills?: string[];
+  /** Route-availability flags (mobile parity); `voice` is always false. */
+  capabilities?: Record<string, boolean>;
 }
 
 export interface PinnedSkillItem {

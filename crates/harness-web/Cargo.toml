@@ -15,6 +15,9 @@ harness-notes = { workspace = true }
 harness-note-graph = { workspace = true }
 harness-plugins = { workspace = true }
 harness-scheduler = { workspace = true }
+harness-mcp = { workspace = true }
+base64 = { workspace = true }
+futures-util = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 serde = { workspace = true }

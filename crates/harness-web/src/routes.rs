@@ -82,6 +82,9 @@ pub struct GuiBootstrapPayload {
     pub skills: Vec<serde_json::Value>,
     pub mcp_servers: Vec<serde_json::Value>,
     pub pinned_skills: Vec<String>,
+    /// Route-availability flags for API clients (mobile app): which parity
+    /// surfaces this server build exposes, e.g. `voice: false` always.
+    pub capabilities: serde_json::Value,
 }
 
 #[derive(Serialize)]
@@ -146,7 +149,9 @@ pub fn create_router(state: Arc<WebState>) -> Router {
         .merge(crate::knowledge_routes::knowledge_router())
         .merge(crate::plugin_routes::plugin_router())
         .merge(crate::extra_routes::extra_router())
-        .merge(crate::schedule_routes::schedule_router());
+        .merge(crate::schedule_routes::schedule_router())
+        .merge(crate::parity_routes::parity_router())
+        .merge(crate::memory_routes::memory_router());
     router
         // Authenticate every privileged API call (HTTP and WebSocket) before the
         // handler runs. Only the launch-token exchange, static assets, and the
@@ -591,6 +596,7 @@ async fn bootstrap(
         skills,
         mcp_servers,
         pinned_skills: cfg.agent.pinned_skills.clone(),
+        capabilities: crate::parity_routes::mobile_capabilities(),
     }))
 }
 

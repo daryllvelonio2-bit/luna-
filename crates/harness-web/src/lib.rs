@@ -9,6 +9,8 @@
 pub mod auth;
 pub mod extra_routes;
 pub mod knowledge_routes;
+pub mod memory_routes;
+pub mod parity_routes;
 pub mod plugin_routes;
 pub mod routes;
 pub mod schedule_routes;
