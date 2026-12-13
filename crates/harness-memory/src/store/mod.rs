@@ -2156,12 +2156,28 @@ fn shape_search_results(results: Vec<SearchResult>, query: &str) -> Vec<SearchRe
                 ))
             })
             .collect();
-        if let Some(ceiling) = versions.iter().flatten().max().copied() {
-            // A version question answered by a gold current-state record at the ceiling
-            // must not also surface transcripts that merely mention updates/versions.
-            let gold_at_ceiling = pool.iter().zip(&versions).any(|(r, v)| {
-                r.record.category != MemoryCategory::Transcript && *v == Some(ceiling)
-            });
+        // Gold (non-transcript) records define the version ceiling: transcript bodies
+        // mention many unrelated semvers (Bevy 0.20.1 sorts above luna 0.1.35), so a
+        // corpus-wide ceiling would filter stale gold in and transcripts never out.
+        // When any gold record in the pool carries a version, it wins outright:
+        // transcripts are dropped for this query and stale gold versions filtered.
+        let gold_ceiling = pool
+            .iter()
+            .zip(&versions)
+            .filter(|(r, _)| r.record.category != MemoryCategory::Transcript)
+            .filter_map(|(_, v)| *v)
+            .max();
+        if let Some(ceiling) = gold_ceiling {
+            pool = pool
+                .into_iter()
+                .zip(versions)
+                .filter(|(r, version)| {
+                    r.record.category != MemoryCategory::Transcript
+                        && (*version == Some(ceiling) || version.is_none())
+                })
+                .map(|(result, _)| result)
+                .collect();
+        } else if let Some(ceiling) = versions.iter().flatten().max().copied() {
             let distinct: std::collections::HashSet<Semver> =
                 versions.iter().flatten().copied().collect();
             if distinct.len() > 1 {
@@ -2171,9 +2187,6 @@ fn shape_search_results(results: Vec<SearchResult>, query: &str) -> Vec<SearchRe
                     .filter(|(_, version)| version.is_none() || *version == Some(ceiling))
                     .map(|(result, _)| result)
                     .collect();
-            }
-            if gold_at_ceiling {
-                pool.retain(|r| r.record.category != MemoryCategory::Transcript);
             }
         }
     }
@@ -2485,6 +2498,49 @@ mod tests {
         assert_eq!(
             results.first().map(|r| r.record.id.as_str()),
             Some("proj_new")
+        );
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn version_query_drops_transcripts_when_gold_version_present() {
+        let store = temp_store();
+        store
+            .write_record(shaped_record(
+                "proj_new",
+                "project-rust-agent-harness",
+                "project.rust_agent_harness",
+                "version",
+                "luna 0.1.35 installed",
+            ))
+            .unwrap();
+        let mut transcript = shaped_record(
+            "transcript_updates",
+            "conversations",
+            "session.abc",
+            "exchange.0",
+            "seed",
+        );
+        transcript.category = MemoryCategory::Transcript;
+        transcript.object = "check luna updates bevy 0.20.1 latest updates".to_string();
+        transcript.body =
+            "luna updates latest version bevy 0.20.1 check for new updates luna updates"
+                .to_string();
+        transcript.raw_content = transcript.body.clone();
+        store.write_record(transcript).unwrap();
+        let results = store
+            .search("luna updates", &SearchFilter::default(), 5)
+            .unwrap();
+        assert!(
+            results
+                .iter()
+                .all(|r| r.record.category != MemoryCategory::Transcript),
+            "{results:?}"
+        );
+        assert_eq!(
+            results.first().map(|r| r.record.id.as_str()),
+            Some("proj_new"),
+            "{results:?}"
         );
         let _ = fs::remove_dir_all(store.root());
     }
