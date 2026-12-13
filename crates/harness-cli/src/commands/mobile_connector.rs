@@ -100,7 +100,8 @@ pub(crate) fn is_loopback_base(base: &str) -> bool {
         return false;
     };
     match url.host() {
-        Some(url::Host::Ipv4(ip)) | Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
         None => false,
     }
