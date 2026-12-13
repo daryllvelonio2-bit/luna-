@@ -297,7 +297,13 @@ async fn test_phase2_search_improvement_via_index_boost() {
     let top = &results[0];
     assert_eq!(top.record.id, "luna.auth_jwt");
     assert_eq!(top.matched_via, "record+index");
-    assert_eq!(top.index_boost, 0.40);
+    // Total boost = content-index boost (0.40) + gold-category boost (0.25):
+    // curated non-transcript records get the source-authority boost on top.
+    assert!(
+        (top.index_boost - 0.65).abs() < 0.001,
+        "expected total boost ~0.65, got {}",
+        top.index_boost
+    );
     assert!(top.index_preview.is_some());
     assert!(top.score > 0.40);
 }
