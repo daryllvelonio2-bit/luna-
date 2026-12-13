@@ -99,14 +99,11 @@ pub(crate) fn is_loopback_base(base: &str) -> bool {
     let Ok(url) = url::Url::parse(base) else {
         return false;
     };
-    let Some(host) = url.host_str() else {
-        return false;
-    };
-    if host.eq_ignore_ascii_case("localhost") {
-        return true;
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) | Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
     }
-    host.parse::<std::net::IpAddr>()
-        .is_ok_and(|ip| ip.is_loopback())
 }
 
 fn env_non_empty(name: &str) -> Option<String> {
