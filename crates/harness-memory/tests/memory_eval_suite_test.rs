@@ -416,3 +416,32 @@ async fn test_memory_eval_suite_recall_at_k() {
     assert_eq!(recall_3, 1.0, "Recall@3 should be 1.00, got: {recall_3:.2}");
     assert_eq!(recall_5, 1.0, "Recall@5 should be 1.00, got: {recall_5:.2}");
 }
+
+/// Negative retrieval: a query about something the store has never heard of must
+/// return nothing — not the most recent records as filler.
+#[tokio::test]
+async fn test_retrieve_abstains_on_unknown_queries() {
+    let memory = Arc::new(SqliteMemoryEngine::in_memory().unwrap());
+    let rec = MemoryRecord {
+        id: "project.smartlab.build".to_string(),
+        subject: "project.smartlab".to_string(),
+        predicate: "build-command".to_string(),
+        object: "composer install".to_string(),
+        name: None,
+        path: None,
+        raw_content: "project.smartlab build-command composer install".to_string(),
+        category: MemoryCategory::WorkflowRule,
+        confidence: 0.95,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        is_active: true,
+        superseded_by: None,
+    };
+    memory.save(&rec).await.unwrap();
+
+    let hits = memory
+        .retrieve("quantum zebra pineapple unpublished nonexistent xyzzy", 5)
+        .await
+        .unwrap();
+    assert!(hits.is_empty(), "unknown query returned filler: {hits:?}");
+}

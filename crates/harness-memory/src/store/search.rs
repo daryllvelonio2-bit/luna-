@@ -274,7 +274,34 @@ struct Candidate {
     lexical: f64,
     vector: f64,
     boost: f64,
+    /// Distinct query terms present in the document text (coverage, for abstention).
+    matched_terms: usize,
 }
+
+/// How many distinct query terms a document must contain to be returned at all.
+///
+/// Short queries need only one anchor term. Mid-length queries must match a third of
+/// their terms (so a lone common word cannot make unrelated records "relevant"), and
+/// long compound queries are held to two matches per record — each fact in a compound
+/// question legitimately matches only its own slice of the terms.
+fn required_matches(query_terms: usize) -> usize {
+    match query_terms {
+        0..=2 => 1,
+        3..=8 => (query_terms + 2) / 3,
+        _ => 2,
+    }
+}
+
+/// Vector similarity at or above which a document is returned on trigram overlap alone
+/// (typos and near-miss spellings that no exact query term survives).
+const VECTOR_ONLY_MIN: f64 = 0.35;
+/// Absolute BM25 at which a single rare matched term (high IDF, e.g. a version token in a
+/// typo'd query) is evidence enough on its own, provided coverage is within one term of
+/// the requirement. Common-word matches score far below this.
+const RARE_LEXICAL_MIN: f64 = 3.0;
+/// Floor for the relative-vector escape: the best trigram match in the corpus must also
+/// clear this absolute similarity, so "least unrelated" junk cannot pass on relativity.
+const RELATIVE_VECTOR_MIN: f64 = 0.15;
 
 /// Hybrid search re-ranking.
 /// Matches the reference design `_hybrid_rank` (searcher/ranking.py:170) verbatim:
@@ -311,6 +338,13 @@ pub fn hybrid_boosted(
     if documents.is_empty() || query.trim().is_empty() {
         return Vec::new();
     }
+    // Abstention, part 1: a query with no content terms (empty, or stopwords only such as
+    // "the") matches nothing by definition — return empty instead of filler.
+    let query_terms: HashSet<String> = tokenize(query).into_iter().collect();
+    if query_terms.is_empty() {
+        return Vec::new();
+    }
+    let required = required_matches(query_terms.len());
     let query_vector = embed::embed(query);
     let lexical = LexicalIndex::build(
         documents
@@ -322,20 +356,43 @@ pub fn hybrid_boosted(
 
     let mut candidates: Vec<Candidate> = documents
         .iter()
-        .map(|(id, _, vector)| {
+        .map(|(id, text, vector)| {
             let boost = *boosts.get(id).unwrap_or(&0.0f32) as f64;
+            let matched_terms = tokenize(text)
+                .iter()
+                .filter(|token| query_terms.contains(token.as_str()))
+                .collect::<HashSet<_>>()
+                .len();
             Candidate {
                 id: id.clone(),
                 lexical: *lexical_scores.get(id).unwrap_or(&0.0),
                 // Absolute cosine similarity clamped to [0, 1], matching _distance_to_similarity
                 vector: embed::cosine(&query_vector, vector).max(0.0) as f64,
                 boost,
+                matched_terms,
             }
         })
-        .filter(|candidate| {
-            candidate.lexical > 0.0 || candidate.vector > 0.0 || candidate.boost > 0.0
-        })
         .collect();
+
+    // Abstention, part 2: hash-collision vectors are > 0 for most pairs, so a bare
+    // `vector > 0` filter returns the whole corpus for a nonsense query. A candidate
+    // survives only on real term coverage, a rare-term lexical anchor within one term
+    // of coverage, strong (or corpus-best, above a floor) trigram overlap for typos,
+    // or a content-index/intent boost anchored by at least one matched term.
+    // No survivors means no results — never filler.
+    let max_vector = candidates.iter().map(|c| c.vector).fold(0.0f64, f64::max);
+    let near_required = required.saturating_sub(1);
+    candidates.retain(|candidate| {
+        candidate.matched_terms >= required
+            || (candidate.matched_terms >= near_required
+                && candidate.matched_terms >= 1
+                && candidate.lexical >= RARE_LEXICAL_MIN)
+            || candidate.vector >= VECTOR_ONLY_MIN
+            || (candidate.matched_terms >= near_required
+                && candidate.vector >= RELATIVE_VECTOR_MIN
+                && candidate.vector >= 0.6 * max_vector)
+            || (candidate.boost > 0.0 && candidate.matched_terms >= 1)
+    });
 
     if candidates.is_empty() {
         return Vec::new();
@@ -442,6 +499,44 @@ mod tests {
         assert_eq!(hits.first().map(|h| h.id.as_str()), Some("b"));
         assert_eq!(hits[0].matched_via, "record+index");
         assert_eq!(hits[0].index_boost, 0.40);
+    }
+
+    #[test]
+    fn nonsense_query_abstains_instead_of_returning_filler() {
+        let docs = vec![
+            document("a", "records are stored as markdown files"),
+            document("b", "quantum chromodynamics lattice gauge theory"),
+            document("c", "the entity exists in the session summary"),
+        ];
+        // "entity" appears in doc c, but one matched term out of seven is not relevance.
+        let hits = hybrid(
+            &docs,
+            "quantum zebra pineapple unpublished nonexistent entity xyzzy",
+            0.6,
+            0.4,
+            5,
+        );
+        assert!(hits.is_empty(), "expected abstention, got {hits:?}");
+    }
+
+    #[test]
+    fn stopword_only_and_empty_queries_abstain() {
+        let docs = vec![document("a", "markdown memory records store")];
+        assert!(hybrid(&docs, "the a an", 0.6, 0.4, 5).is_empty());
+        assert!(hybrid(&docs, "", 0.6, 0.4, 5).is_empty());
+    }
+
+    #[test]
+    fn typo_query_still_matches_on_trigram_overlap() {
+        let docs = vec![
+            document(
+                "a",
+                "project luna orchestrator handoff enforcement version",
+            ),
+            document("b", "cooking recipes for dinner tonight"),
+        ];
+        let hits = hybrid(&docs, "orchestrater hndoff", 0.6, 0.4, 5);
+        assert_eq!(hits.first().map(|h| h.id.as_str()), Some("a"), "{hits:?}");
     }
 
     #[test]

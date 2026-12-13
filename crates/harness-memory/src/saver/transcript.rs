@@ -58,6 +58,99 @@ fn flush_exchange(out: &mut Vec<String>, user: &mut Option<String>, replies: &mu
     out.push(body);
 }
 
+/// What kind of user turn an exchange starts with, for the capture-time gate in
+/// [`super::save::MemorySaver::capture`]: greetings carry no durable content and
+/// identity/memory probes ("what is my name", "what do you remember?") must be filed
+/// cold (`is_active = false`) so they stay retrievable by id for provenance without
+/// ever matching a search and outranking the gold fact that answers them.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ExchangeKind {
+    Greeting,
+    Probe,
+    Normal,
+}
+
+/// Normalize a user turn for classification and question-level dedup: lowercased,
+/// whitespace collapsed, trailing sentence punctuation stripped.
+pub(crate) fn normalize_user_text(text: &str) -> String {
+    let lowered = text
+        .trim()
+        .trim_start_matches('>')
+        .trim()
+        .to_lowercase()
+        .replace(['\u{2019}', '\u{2018}', '`'], "'");
+    let collapsed: Vec<&str> = lowered.split_whitespace().collect();
+    collapsed
+        .join(" ")
+        .trim_end_matches(['?', '.', '!', ','])
+        .trim()
+        .to_string()
+}
+
+const GREETING_PHRASES: &[&str] = &[
+    "hi", "hello", "hey", "hiya", "yo", "sup", "kumusta", "musta", "kamusta",
+    "good morning", "good afternoon", "good evening",
+    "what's up", "whats up", "what is up",
+];
+
+const GREETING_TOKENS: &[&str] = &[
+    "hi", "hello", "hey", "hiya", "yo", "good", "morning", "afternoon", "evening", "there",
+    "luna", "please", "kumusta", "musta",
+];
+
+const PROBE_PHRASES: &[&str] = &[
+    "what is my name", "what's my name", "whats my name", "tell me my name",
+    "do you know my name", "who am i", "how old am i", "my name is what",
+    "what do you remember", "what you remember", "do you remember me",
+    "what is your name", "what's your name", "whats your name", "tell me your name",
+    "who are you", "what are you", "are you luna", "tell me about yourself",
+    "what do you know about me",
+];
+
+/// Tokens an identity/memory probe is made of; a short turn built only from these
+/// (and mentioning name/age/memory) is a probe even when phrased unusually.
+const PROBE_TOKENS: &[&str] = &[
+    "what", "s", "do", "you", "know", "about", "me", "my", "name", "who", "am", "i", "how",
+    "old", "age", "remember", "is", "are", "your", "tell", "luna",
+];
+
+/// Classify one captured user turn. Deliberately conservative: anything that is not
+/// clearly a greeting or a self-referential probe stays `Normal` and is filed active.
+pub(crate) fn classify_user_text(text: &str) -> ExchangeKind {
+    let normalized = normalize_user_text(text);
+    if normalized.is_empty() {
+        return ExchangeKind::Greeting;
+    }
+    if GREETING_PHRASES.contains(&normalized.as_str()) {
+        return ExchangeKind::Greeting;
+    }
+    let tokens: Vec<&str> = normalized
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|token| !token.is_empty())
+        .collect();
+    if tokens.len() <= 4 && tokens.iter().all(|t| GREETING_TOKENS.contains(t)) {
+        return ExchangeKind::Greeting;
+    }
+    if PROBE_PHRASES.iter().any(|phrase| normalized.contains(phrase)) {
+        return ExchangeKind::Probe;
+    }
+    if tokens.len() <= 6
+        && tokens.iter().all(|t| PROBE_TOKENS.contains(t))
+        && tokens
+            .iter()
+            .any(|t| matches!(*t, "remember" | "name" | "age" | "who"))
+    {
+        return ExchangeKind::Probe;
+    }
+    ExchangeKind::Normal
+}
+
+/// The user turn of a stored exchange body (`"> {user}\n\n{reply}"`), classified.
+pub(crate) fn classify_exchange_body(body: &str) -> ExchangeKind {
+    let first = body.lines().next().unwrap_or_default();
+    classify_user_text(first.trim_start_matches('>').trim())
+}
+
 /// A short searchable label for a raw exchange: the user's first non-empty line.
 pub(super) fn transcript_label(body: &str) -> String {
     let first = body

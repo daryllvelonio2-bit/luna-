@@ -382,14 +382,6 @@ const ALL_ACTIVE_SQL: &str = "SELECT id, subject, predicate, object, raw_content
                  FROM memories
                  WHERE is_active = 1";
 
-/// Recent active memories, preferring curated cards over transcripts.
-const RECENT_ACTIVE_SQL: &str = "SELECT id, subject, predicate, object, raw_content, category, confidence, created_at, updated_at, is_active, superseded_by, name, path
-                     FROM memories
-                     WHERE is_active = 1
-                     ORDER BY CASE WHEN category = 'transcript' THEN 1 ELSE 0 END ASC,
-                              updated_at DESC
-                     LIMIT ?1";
-
 /// Recent active non-transcript memories.
 const RECENT_NON_TRANSCRIPT_SQL: &str = "SELECT id, subject, predicate, object, raw_content, category, confidence, created_at, updated_at, is_active, superseded_by, name, path
                      FROM memories
@@ -829,11 +821,9 @@ impl MemoryEngine for SqliteMemoryEngine {
             push_scored(&mut memories, scored, limit);
         }
 
-        // If query search returned fewer than limit, also fetch recent top active memories
-        if memories.len() < limit {
-            append_recent(&conn, &mut memories, limit, RECENT_ACTIVE_SQL)?;
-        }
-
+        // No recency filler: a query that matches nothing returns nothing, mirroring the
+        // Markdown store. (retrieve_cards below keeps its recent-context fill, which is
+        // prompt-block behavior, not search behavior.)
         Ok(memories)
     }
 

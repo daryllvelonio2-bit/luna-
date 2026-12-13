@@ -713,7 +713,8 @@ impl MemoryStore {
             .map(|doc| doc.record.clone()))
     }
 
-    /// Hybrid search over active records, with a recency fallback.
+    /// Hybrid search over active records. Abstains (empty) when nothing matches:
+    /// callers must not substitute recent records for an answer to a real query.
     pub fn search(
         &self,
         query: &str,
@@ -730,14 +731,14 @@ impl MemoryStore {
                 filter
                     .domain
                     .as_ref()
-                    .map(|domain| ids::slugify(domain) == ids::slugify(&doc.record.domain))
+                    .map(|domain| canonical_slug(domain) == canonical_slug(&doc.record.domain))
                     .unwrap_or(true)
             })
             .filter(|doc| {
                 filter
                     .topic
                     .as_ref()
-                    .map(|topic| ids::slugify(topic) == ids::slugify(&doc.record.topic))
+                    .map(|topic| canonical_slug(topic) == canonical_slug(&doc.record.topic))
                     .unwrap_or(true)
             })
             // Time windows use the content's authored time (`created_at`),
@@ -789,6 +790,18 @@ impl MemoryStore {
                 }
             }
         }
+        // Intent boosts: deterministic query-word → predicate-family preferences
+        // ("luna updates" wants the version predicate, "luna features" wants features,
+        // "my name" wants the name predicate) so broad entity-only queries stop
+        // returning every snapshot that mentions the entity.
+        let intent_words = query_words(query);
+        let query_lower = query.to_lowercase();
+        for doc in &filtered {
+            let boost = intent_boost(&intent_words, &query_lower, &doc.record);
+            if boost > 0.0 {
+                *boost_by_id.entry(doc.record.id.clone()).or_insert(0.0) += boost;
+            }
+        }
 
         let hits = search::hybrid_boosted(
             &documents,
@@ -802,7 +815,7 @@ impl MemoryStore {
             .iter()
             .map(|doc| (doc.record.id.as_str(), *doc))
             .collect();
-        let mut results: Vec<SearchResult> = hits
+        let results: Vec<SearchResult> = hits
             .into_iter()
             .filter_map(|hit| {
                 let doc = by_id.get(hit.id.as_str())?;
@@ -825,28 +838,11 @@ impl MemoryStore {
                 })
             })
             .collect();
+        // Shape the overfetched pool (one best record per entity+predicate family,
+        // newest version only for version queries, per-entity cap), then truncate.
+        // An empty pool stays empty: no recency filler for a real query.
+        let mut results = shape_search_results(results, query);
         results.truncate(limit);
-
-        if results.is_empty() && !filtered.is_empty() {
-            // Recency fallback mirrors the SQLite engine: a query that matches
-            // nothing still gets the most recent active records instead of an
-            // empty prompt block.
-            results = filtered
-                .iter()
-                .take(limit)
-                .map(|doc| SearchResult {
-                    record: doc.record.clone(),
-                    path: doc.path.clone(),
-                    score: 0.0,
-                    lexical: 0.0,
-                    vector: 0.0,
-                    index_boost: 0.0,
-                    matched_via: "record".to_string(),
-                    index_preview: None,
-                    excerpt: excerpt(&doc.record.body, query),
-                })
-                .collect();
-        }
         Ok(results)
     }
 
@@ -1186,6 +1182,7 @@ impl MemoryStore {
     pub fn audit(&self) -> Result<AuditReport, HarnessError> {
         let mut report = AuditReport::default();
         let mut seen: HashMap<(String, String), String> = HashMap::new();
+        let mut parsed: Vec<Record> = Vec::new();
         let paths = self.all_record_paths()?;
         let stems: HashSet<String> = paths
             .iter()
@@ -1235,7 +1232,70 @@ impl MemoryStore {
                         .push(format!("{previous} / {}", record.id));
                 }
             }
+            parsed.push(record);
         }
+
+        // Alias domains: distinct on-disk spellings that canonicalize to one domain.
+        let mut spellings: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+        for record in &parsed {
+            spellings
+                .entry(canonical_slug(&record.domain))
+                .or_default()
+                .insert(record.domain.clone());
+        }
+        for (canonical, variants) in &spellings {
+            if variants.len() > 1 {
+                report.alias_domains.push(format!(
+                    "{canonical}: {}",
+                    variants.iter().cloned().collect::<Vec<_>>().join(", ")
+                ));
+            }
+        }
+        report.alias_domains.sort();
+
+        // Stale versions: per entity root, every semver-bearing active record that is
+        // not the newest version of that entity.
+        let mut by_root: HashMap<String, Vec<((u64, u64, u64), String)>> = HashMap::new();
+        for record in &parsed {
+            if !record.is_active || record.category == MemoryCategory::Transcript {
+                continue;
+            }
+            if let Some(version) = extract_semver(&record.object) {
+                by_root
+                    .entry(entity_root(&record.subject))
+                    .or_default()
+                    .push((version, record.id.clone()));
+            }
+        }
+        for (root, versions) in &by_root {
+            let distinct: HashSet<(u64, u64, u64)> =
+                versions.iter().map(|(version, _)| *version).collect();
+            if distinct.len() < 2 {
+                continue;
+            }
+            let ceiling = versions.iter().map(|(version, _)| *version).max().unwrap();
+            for (version, id) in versions {
+                if *version < ceiling {
+                    report.stale_version_records.push(format!(
+                        "{id} (entity {root}, version {}.{}.{})",
+                        version.0, version.1, version.2
+                    ));
+                }
+            }
+        }
+        report.stale_version_records.sort();
+
+        // Active probe transcripts: searchable question echoes that outrank gold facts.
+        for record in &parsed {
+            if record.is_active
+                && record.category == MemoryCategory::Transcript
+                && crate::saver::transcript::classify_exchange_body(&record.body)
+                    == crate::saver::transcript::ExchangeKind::Probe
+            {
+                report.probe_transcripts.push(record.id.clone());
+            }
+        }
+        report.probe_transcripts.sort();
         Ok(report)
     }
 
@@ -1487,7 +1547,13 @@ impl MemoryStore {
             if subject.chars().count() > 80 || object.chars().count() > 80 {
                 continue;
             }
-            if links::is_generic_entity(subject) || links::is_generic_entity(object) {
+            // Short numeric objects ("23", "5432") are real values, not generic filler:
+            // the <3-char generic-entity rejection must not drop an age or a port.
+            let object_is_short_numeric =
+                object.chars().len() < 3 && object.chars().all(|c| c.is_ascii_digit());
+            if links::is_generic_entity(subject)
+                || (links::is_generic_entity(object) && !object_is_short_numeric)
+            {
                 continue;
             }
             let marker = format!("{subject} {}", record.predicate).to_lowercase();
@@ -1815,6 +1881,15 @@ pub struct AuditReport {
     pub empty_bodies: Vec<String>,
     pub dangling_supersessions: Vec<String>,
     pub duplicate_active: Vec<String>,
+    /// Canonical domains spelled more than one way on disk (e.g. `project.rust-agent-harness`
+    /// beside `project-rust-agent-harness`): one line per group, spellings joined by ", ".
+    pub alias_domains: Vec<String>,
+    /// Active records carrying a semver older than their entity's newest version.
+    pub stale_version_records: Vec<String>,
+    /// Active transcript records whose user turn is an identity/memory probe. These are
+    /// what `memory_search` used to surface for "what is my name"; the cleanup pass
+    /// deactivates them (cold provenance) rather than deleting.
+    pub probe_transcripts: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -1856,7 +1931,7 @@ fn excerpt(body: &str, query: &str) -> String {
         .nth(320)
         .map(|(index, _)| start + index)
         .unwrap_or(body.len());
-    let mut text = body[start..end].trim().to_string();
+    let mut text = crate::saver::evidence::redact_secrets(body[start..end].trim());
     if start > 0 {
         text.insert(0, '…');
     }
@@ -1864,6 +1939,210 @@ fn excerpt(body: &str, query: &str) -> String {
         text.push('…');
     }
     text
+}
+
+/// Domain/topic spelling with every separator unified: `project.rust-agent-harness`,
+/// `project_rust_agent_harness` and `project-rust-agent-harness` are one domain.
+/// Files on disk keep their current spelling until the migration pass; filters and
+/// the audit report treat the spellings as aliases.
+fn canonical_slug(text: &str) -> String {
+    ids::slugify(text).replace('.', "-")
+}
+
+/// Aggregation root of a subject: its first two dotted segments, canonicalized
+/// (`project.smartlab.accounts.patient` → `project-smartlab`).
+fn entity_root(subject: &str) -> String {
+    let mut parts = subject.split('.');
+    let first = parts.next().unwrap_or_default();
+    match parts.next() {
+        Some(second) if !second.is_empty() => canonical_slug(&format!("{first}.{second}")),
+        _ => canonical_slug(first),
+    }
+}
+
+/// Predicate family for dedup: volatile state predicates collapse to one family so
+/// dated one-off predicates carrying a version cannot form a parallel current fact.
+fn predicate_family(predicate: &str) -> String {
+    let normalized = predicate
+        .to_lowercase()
+        .replace(['_', '-', '.'], "-");
+    if normalized.contains("version") {
+        "version".to_string()
+    } else if normalized.contains("install") {
+        "install-path".to_string()
+    } else {
+        normalized
+    }
+}
+
+/// Lowercased alphanumeric words of a query, for intent detection.
+fn query_words(query: &str) -> std::collections::HashSet<String> {
+    query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+const VERSION_INTENT_WORDS: &[&str] = &[
+    "update", "updates", "updated", "latest", "version", "versions", "newest", "current",
+    "changelog", "upgrade", "upgraded",
+];
+
+fn is_version_intent(words: &std::collections::HashSet<String>) -> bool {
+    words.iter().any(|word| VERSION_INTENT_WORDS.contains(&word.as_str()))
+}
+
+/// Deterministic intent boost (0.0–0.35) added to a record's vector component.
+fn intent_boost(
+    words: &std::collections::HashSet<String>,
+    query_lower: &str,
+    record: &Record,
+) -> f32 {
+    let predicate = record
+        .predicate
+        .to_lowercase()
+        .replace(['_', '-', '.'], "-");
+    let mut boost = 0.0f32;
+    if is_version_intent(words) {
+        if predicate.contains("version") {
+            boost = boost.max(0.30);
+        } else if predicate.contains("install") {
+            boost = boost.max(0.15);
+        } else if extract_semver(&format!("{} {}", record.object, record.body)).is_some() {
+            boost = boost.max(0.10);
+        }
+    }
+    let feature_intent = words
+        .iter()
+        .any(|word| ["feature", "features", "capability", "capabilities"].contains(&word.as_str()))
+        || query_lower.contains("can do")
+        || query_lower.contains("why use")
+        || query_lower.contains("what does");
+    if feature_intent
+        && ["feature", "capabilit", "stack", "description", "summary", "purpose"]
+            .iter()
+            .any(|needle| predicate.contains(needle))
+    {
+        boost = boost.max(0.30);
+    }
+    let install_intent = words.iter().any(|word| {
+        ["install", "installed", "installation", "binary", "path", "location", "where"]
+            .contains(&word.as_str())
+    });
+    if install_intent
+        && ["install", "path", "root"]
+            .iter()
+            .any(|needle| predicate.contains(needle))
+    {
+        boost = boost.max(0.30);
+    }
+    let identity_intent = query_lower.contains("my name")
+        || query_lower.contains("who am i")
+        || (words.contains("age") && words.contains("old"));
+    if identity_intent && (predicate == "name" || predicate == "age") {
+        boost = boost.max(0.35);
+    }
+    boost
+}
+
+/// Highest `x.y.z` version-looking triple in `text`, if any.
+fn extract_semver(text: &str) -> Option<(u64, u64, u64)> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut best: Option<(u64, u64, u64)> = None;
+    let mut i = 0;
+    while i < chars.len() {
+        if !chars[i].is_ascii_digit() {
+            i += 1;
+            continue;
+        }
+        let mut parts: Vec<u64> = Vec::new();
+        let mut j = i;
+        while j < chars.len() && parts.len() < 3 {
+            let start = j;
+            while j < chars.len() && chars[j].is_ascii_digit() {
+                j += 1;
+            }
+            let value: u64 = chars[start..j]
+                .iter()
+                .collect::<String>()
+                .parse()
+                .unwrap_or(0);
+            parts.push(value);
+            if j < chars.len() && chars[j] == '.' && parts.len() < 3 {
+                j += 1;
+            } else {
+                break;
+            }
+        }
+        if parts.len() == 3 {
+            let candidate = (parts[0], parts[1], parts[2]);
+            if best.is_none() || candidate > best.unwrap() {
+                best = Some(candidate);
+            }
+        }
+        i = j.max(i + 1);
+    }
+    best
+}
+
+/// Shape an overfetched, score-ordered result pool into useful answers:
+/// newest version only (version queries), one record per entity+predicate family,
+/// and at most two records per entity root — unless the query explicitly asks to
+/// list things. Order is preserved; the first (best-scored) survivor wins its slot.
+fn shape_search_results(
+    results: Vec<SearchResult>,
+    query: &str,
+) -> Vec<SearchResult> {
+    let words = query_words(query);
+    let list_all = words.contains("list")
+        || words.contains("everything")
+        || query.to_lowercase().contains("show all");
+    let mut pool = results;
+    if is_version_intent(&words) {
+        let versions: Vec<Option<(u64, u64, u64)>> = pool
+            .iter()
+            .map(|r| {
+                extract_semver(&format!(
+                    "{} {} {}",
+                    r.record.predicate, r.record.object, r.record.body
+                ))
+            })
+            .collect();
+        if let Some(ceiling) = versions.iter().flatten().max().copied() {
+            let distinct: std::collections::HashSet<(u64, u64, u64)> =
+                versions.iter().flatten().copied().collect();
+            if distinct.len() > 1 {
+                pool = pool
+                    .into_iter()
+                    .zip(versions)
+                    .filter(|(_, version)| version.is_none() || *version == Some(ceiling))
+                    .map(|(result, _)| result)
+                    .collect();
+            }
+        }
+    }
+    let mut seen_facts: std::collections::HashSet<(String, String)> =
+        std::collections::HashSet::new();
+    let mut per_entity: HashMap<String, usize> = HashMap::new();
+    let mut shaped: Vec<SearchResult> = Vec::with_capacity(pool.len());
+    for result in pool {
+        let root = entity_root(&result.record.subject);
+        let fact = (root.clone(), predicate_family(&result.record.predicate));
+        if !seen_facts.insert(fact) {
+            continue;
+        }
+        if !list_all {
+            let count = per_entity.entry(root).or_insert(0);
+            if *count >= 2 {
+                continue;
+            }
+            *count += 1;
+        }
+        shaped.push(result);
+    }
+    shaped
 }
 
 fn collect_record_paths(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), HarnessError> {
@@ -1961,6 +2240,221 @@ mod tests {
         assert_eq!(
             results.first().map(|r| r.record.id.as_str()),
             Some("user.profile")
+        );
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    fn shaped_record(
+        id: &str,
+        domain: &str,
+        subject: &str,
+        predicate: &str,
+        object: &str,
+    ) -> Record {
+        let mut record = Record::from_memory(&memory(id, object));
+        record.domain = domain.to_string();
+        record.subject = subject.to_string();
+        record.predicate = predicate.to_string();
+        record.object = object.to_string();
+        record.body = object.to_string();
+        record
+    }
+
+    #[test]
+    fn search_abstains_on_no_match_and_wrong_domain() {
+        let store = temp_store();
+        store
+            .write_record(shaped_record(
+                "user_profile_name",
+                "user-profile",
+                "user.profile",
+                "name",
+                "Daryll",
+            ))
+            .unwrap();
+        let junk = store
+            .search(
+                "quantum zebra pineapple unpublished nonexistent xyzzy",
+                &SearchFilter::default(),
+                5,
+            )
+            .unwrap();
+        assert!(junk.is_empty(), "nonsense query must abstain: {junk:?}");
+        let wrong_domain = store
+            .search(
+                "Daryll",
+                &SearchFilter {
+                    domain: Some("project.sombie".to_string()),
+                    ..SearchFilter::default()
+                },
+                5,
+            )
+            .unwrap();
+        assert!(
+            wrong_domain.is_empty(),
+            "wrong-domain query must abstain: {wrong_domain:?}"
+        );
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn domain_filter_treats_separator_spellings_as_one_domain() {
+        let store = temp_store();
+        store
+            .write_record(shaped_record(
+                "proj_version",
+                "project.rust-agent-harness",
+                "project.rust_agent_harness",
+                "version",
+                "luna 0.1.34 installed",
+            ))
+            .unwrap();
+        let results = store
+            .search(
+                "luna version",
+                &SearchFilter {
+                    domain: Some("project-rust-agent-harness".to_string()),
+                    ..SearchFilter::default()
+                },
+                5,
+            )
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn version_query_keeps_only_the_newest_semver() {
+        let store = temp_store();
+        store
+            .write_record(shaped_record(
+                "proj_old",
+                "project-rust-agent-harness",
+                "project.rust_agent_harness",
+                "version",
+                "luna 0.1.23 installed from release asset",
+            ))
+            .unwrap();
+        store
+            .write_record(shaped_record(
+                "proj_new",
+                "project-rust-agent-harness",
+                "project.rust_agent_harness",
+                "install_path",
+                "luna 0.1.34 installed at home local bin luna",
+            ))
+            .unwrap();
+        let results = store
+            .search("luna updates latest version", &SearchFilter::default(), 5)
+            .unwrap();
+        assert!(
+            results.iter().all(|r| !r.record.object.contains("0.1.23")),
+            "stale version leaked into results: {results:?}"
+        );
+        assert_eq!(
+            results.first().map(|r| r.record.id.as_str()),
+            Some("proj_new")
+        );
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn shaping_dedups_same_subject_and_predicate() {
+        let store = temp_store();
+        store
+            .write_record(shaped_record(
+                "dup_one",
+                "user-profile",
+                "user.profile",
+                "name",
+                "Daryll the rust engineer",
+            ))
+            .unwrap();
+        store
+            .write_record(shaped_record(
+                "dup_two",
+                "user-profile",
+                "user.profile",
+                "name",
+                "Daryll the rust engineer building luna",
+            ))
+            .unwrap();
+        let results = store
+            .search("Daryll name", &SearchFilter::default(), 5)
+            .unwrap();
+        assert_eq!(results.len(), 1, "{results:?}");
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn audit_reports_alias_domains_and_probe_transcripts() {
+        let store = temp_store();
+        store
+            .write_record(shaped_record(
+                "alias_a",
+                "project.rust-agent-harness",
+                "project.rust_agent_harness",
+                "version",
+                "luna 0.1.34",
+            ))
+            .unwrap();
+        store
+            .write_record(shaped_record(
+                "alias_b",
+                "project-rust-agent-harness",
+                "project.rust_agent_harness",
+                "features",
+                "luna terminal agent harness features",
+            ))
+            .unwrap();
+        let mut probe = shaped_record(
+            "transcript.probe1",
+            "transcript",
+            "transcript.probe1",
+            "exchange",
+            "> what is my name\n\nDaryll",
+        );
+        probe.category = MemoryCategory::Transcript;
+        store.write_record(probe).unwrap();
+        let report = store.audit().unwrap();
+        assert_eq!(report.alias_domains.len(), 1, "{report:?}");
+        assert_eq!(report.probe_transcripts, vec!["transcript.probe1".to_string()]);
+        let _ = fs::remove_dir_all(store.root());
+    }
+
+    #[test]
+    fn kg_derivation_keeps_short_numeric_objects() {
+        let store = temp_store();
+        store
+            .write_record(shaped_record(
+                "user_name",
+                "user-profile",
+                "user.profile",
+                "name",
+                "Daryll",
+            ))
+            .unwrap();
+        store
+            .write_record(shaped_record(
+                "user_age",
+                "user-profile",
+                "user.profile",
+                "age",
+                "23",
+            ))
+            .unwrap();
+        store.reindex().unwrap();
+        let result = store
+            .kg()
+            .query_entity("user.profile", None, Some("outgoing"))
+            .unwrap();
+        assert!(
+            result
+                .facts
+                .iter()
+                .any(|t| t.predicate == "age" && t.object == "23"),
+            "age triple missing: {:?}",
+            result.facts
         );
         let _ = fs::remove_dir_all(store.root());
     }

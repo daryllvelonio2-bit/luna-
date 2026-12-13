@@ -1,6 +1,6 @@
 //! [`MemorySaver`]: the independent writer, its model calls, and the store reads it makes.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -20,7 +20,8 @@ use super::model::{
 use super::parse::{parse_candidates, parse_distilled};
 use super::prompt::{EXTRACT_SYSTEM_PROMPT, SAVER_SYSTEM_PROMPT};
 use super::transcript::{
-    exchanges, render_transcript, today, transcript_label, truncate, truncate_block,
+    classify_user_text, exchanges, normalize_user_text, render_transcript, today,
+    transcript_label, truncate, truncate_block, ExchangeKind,
 };
 
 /// The independent memory writer.
@@ -88,6 +89,15 @@ impl MemorySaver {
     /// reproducible, often enormous, and the distilled cards are what make it useful. The user's
     /// words and the model's reply are the part that cannot be reconstructed.
     ///
+    /// Capture-time gate, on top of the content-addressed dedup below:
+    ///
+    /// - the same normalized user question twice in one tail is filed once (the assistant's
+    ///   differing replies no longer mint a fresh searchable record per repeat);
+    /// - a pure greeting/filler turn files nothing — it carries no durable content;
+    /// - an identity/memory probe ("what is my name", "what do you remember?") is filed
+    ///   inactive: kept by id as provenance, but excluded from every active-record search,
+    ///   so the stored *question* can never outrank the gold fact that answers it.
+    ///
     /// Returns how many new transcript records were written.
     async fn capture(&self, tail: &[Message]) -> usize {
         if !self.memory_enabled.load(Ordering::Relaxed) {
@@ -95,7 +105,21 @@ impl MemorySaver {
         }
 
         let mut written = 0;
+        let mut seen_questions: HashSet<String> = HashSet::new();
         for body in exchanges(tail) {
+            let user_text = body
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches('>')
+                .trim();
+            if !seen_questions.insert(normalize_user_text(user_text)) {
+                continue;
+            }
+            let kind = classify_user_text(user_text);
+            if kind == ExchangeKind::Greeting {
+                continue;
+            }
             let hash = crate::store::ids::delimited_sha256(&[&body], 24);
             let id = format!("transcript.{hash}");
             match self.memory.get_record(&id).await {
@@ -125,7 +149,8 @@ impl MemorySaver {
                 confidence: 1.0,
                 created_at: chrono::Utc::now(),
                 updated_at: chrono::Utc::now(),
-                is_active: true,
+                // Probes are cold provenance: retrievable by id, invisible to search.
+                is_active: kind != ExchangeKind::Probe,
                 superseded_by: None,
             };
             match self.memory.save(&record).await {

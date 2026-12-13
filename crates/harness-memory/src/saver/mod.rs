@@ -11,7 +11,10 @@
 //! [`MemoryCategory::Transcript`] record. That half is deterministic: a provider failure, a
 //! paraphrased reply, or an explicit `noop` cannot lose the conversation. The records are
 //! content-addressed, so the overlapping interval and idle windows are idempotent, and they are
-//! kept out of the always-loaded prompt while staying visible to `memory_search`.
+//! kept out of the always-loaded prompt while staying visible to `memory_search` — with one
+//! capture-time gate: repeated questions in one tail are filed once, pure greetings are not
+//! filed, and identity/memory probes are filed inactive (cold provenance, never searchable),
+//! so a stored question can never outrank the gold fact that answers it.
 //!
 //! The model-facing half is deliberately conservative:
 //!
@@ -36,13 +39,13 @@
 //! [`transcript`] the rendered conversation.
 
 mod apply;
-mod evidence;
+pub(crate) mod evidence;
 mod model;
 mod parse;
 mod plan;
 mod prompt;
 mod save;
-mod transcript;
+pub(crate) mod transcript;
 mod workspace;
 
 #[cfg(test)]

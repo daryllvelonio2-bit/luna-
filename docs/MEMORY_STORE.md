@@ -536,10 +536,29 @@ Pipeline, in order:
 7. Content-index boost: the best pointer-index hit per `source_file` adds
    `+ memory.store.index_boost * (1 - rank / n_hits)` to that source's records.
    Content indexes never remove candidates.
-8. Sort by score and truncate to `limit`.
+8. Intent boost: deterministic query-word preferences (version/latest/update →
+   `version`/`install` predicates; features/capabilities → feature-like predicates;
+   install/where → install/path predicates; "my name"/"how old" → `name`/`age`).
+9. Abstention: a candidate must match enough distinct query terms (coverage scales
+   with query length), carry a rare-term lexical anchor, clear a trigram-vector
+   threshold (typos), or hold an anchored boost. Stopword-only queries and queries
+   with no survivors return **empty** — there is no recency filler.
+10. Sort by score, shape the overfetched pool, truncate to `limit`. Shaping keeps
+    one record per entity+predicate family, only the newest semver on version
+    queries, and at most two records per entity root (unless the query asks to
+    list). Domain/topic filters treat `.`, `_` and `-` spellings as one domain.
 
-Reranking and `parent_record_id` deduplication are not implemented; every hit
-is an independent record.
+Search excerpts and `memory_search` result text redact credential-shaped tokens
+(`[REDACTED]`); direct get-by-id stays verbatim for the owner.
+
+At capture time the background saver files repeated questions in one tail once,
+skips pure greetings, and files identity/memory probes inactive — cold provenance
+that search (active records only) can never surface ahead of the gold fact.
+
+`luna memory audit` additionally reports alias-domain spelling groups, stale
+version records (older semvers per entity), and active probe transcripts. Those
+three lists are the dry-run input for the store cleanup pass: apply by
+superseding/deactivating, never by editing files by hand.
 
 Result shape (CLI `--json`; MCP returns the same records inside a `content`
 text block and adds `count`):

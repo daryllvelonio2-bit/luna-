@@ -337,6 +337,43 @@ pub(super) fn normalize(text: &str) -> String {
         .to_lowercase()
 }
 
+/// Replace credential-shaped tokens with `[REDACTED]`, preserving whitespace.
+///
+/// This is the read-side counterpart of the save-time scan: a record that was filed before
+/// the scan existed (or by a path that skipped it) must not surface its secret in a search
+/// excerpt or a `memory_search` result. A token is redacted when [`contains_secret`] flags
+/// it, or when the preceding token labels it (`password`, `api_key`, ...), skipping only
+/// filler separators such as `is`, `:` or `=` between label and value.
+pub(crate) fn redact_secrets(text: &str) -> String {
+    const LABELS: &[&str] = &["password", "passwd", "secret", "token", "api_key", "api-key"];
+    const SEPARATORS: &[&str] = &["is", ":", "="];
+    let mut out = String::with_capacity(text.len());
+    let mut pending_label = false;
+    for chunk in text.split_inclusive(|c: char| c.is_whitespace()) {
+        let core = chunk.trim_end();
+        let trailing = &chunk[core.len()..];
+        if core.is_empty() {
+            out.push_str(chunk);
+            continue;
+        }
+        let lower = core.to_lowercase();
+        let bare = lower.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+        if contains_secret(core) || (pending_label && !SEPARATORS.contains(&bare)) {
+            out.push_str("[REDACTED]");
+            out.push_str(trailing);
+            pending_label = false;
+            continue;
+        }
+        if SEPARATORS.contains(&bare) && pending_label {
+            out.push_str(chunk);
+            continue;
+        }
+        pending_label = LABELS.iter().any(|label| bare.contains(label));
+        out.push_str(chunk);
+    }
+    out
+}
+
 /// Whether any text field of an operation looks like a credential.
 pub(super) fn operation_is_secret(operation: &Operation) -> bool {
     let mut fields: Vec<&str> = Vec::new();

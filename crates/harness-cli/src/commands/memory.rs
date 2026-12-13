@@ -715,6 +715,9 @@ async fn handle_audit(store: &MemoryStore, json: bool) -> Result<(), HarnessErro
                 "empty_bodies": report.empty_bodies,
                 "dangling_supersessions": report.dangling_supersessions,
                 "duplicate_active": report.duplicate_active,
+                "alias_domains": report.alias_domains,
+                "stale_version_records": report.stale_version_records,
+                "probe_transcripts": report.probe_transcripts,
             }))
             .unwrap_or_default()
         );
@@ -726,11 +729,17 @@ async fn handle_audit(store: &MemoryStore, json: bool) -> Result<(), HarnessErro
         print_issues("empty bodies", &report.empty_bodies);
         print_issues("dangling supersessions", &report.dangling_supersessions);
         print_issues("duplicate active", &report.duplicate_active);
+        print_issues("alias domains", &report.alias_domains);
+        print_issues("stale version records", &report.stale_version_records);
+        print_issues("active probe transcripts", &report.probe_transcripts);
         if report.invalid.is_empty()
             && report.unreadable.is_empty()
             && report.empty_bodies.is_empty()
             && report.dangling_supersessions.is_empty()
             && report.duplicate_active.is_empty()
+            && report.alias_domains.is_empty()
+            && report.stale_version_records.is_empty()
+            && report.probe_transcripts.is_empty()
         {
             println!("clean");
         }

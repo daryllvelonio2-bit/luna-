@@ -669,15 +669,17 @@ impl Tool for MemorySearchTool {
         let results: Vec<serde_json::Value> = records
             .iter()
             .map(|record| {
+                // Search results are model-context-bound: credential-shaped values are
+                // redacted here (direct get-by-id stays verbatim for the owner).
                 json!({
                     "id": record.id,
                     "category": record.category.to_string(),
                     "subject": record.subject,
                     "predicate": record.predicate,
-                    "object": record.object,
+                    "object": crate::saver::evidence::redact_secrets(&record.object),
                     "name": record.name,
                     "path": record.path,
-                    "text": record.raw_content,
+                    "text": crate::saver::evidence::redact_secrets(&record.raw_content),
                     "confidence": record.confidence,
                     "updated_at": record.updated_at,
                 })

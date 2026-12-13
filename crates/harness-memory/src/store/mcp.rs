@@ -727,7 +727,9 @@ fn dispatch_search_tool(
                         "topic": r.record.topic,
                         "subject": r.record.subject,
                         "predicate": r.record.predicate,
-                        "object": r.record.object,
+                        // Excerpts are already redacted by the store; the short object
+                        // field can itself be a credential value, so redact it too.
+                        "object": crate::saver::evidence::redact_secrets(&r.record.object),
                         "score": r.score,
                         "excerpt": r.excerpt
                     })

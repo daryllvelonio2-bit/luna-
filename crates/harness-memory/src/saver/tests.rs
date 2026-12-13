@@ -21,7 +21,9 @@ use super::model::{
 };
 use super::parse::parse_distilled;
 use super::save::MemorySaver;
-use super::transcript::{render_transcript, truncate, truncate_block, Provenance};
+use super::transcript::{
+    classify_user_text, render_transcript, truncate, truncate_block, ExchangeKind, Provenance,
+};
 use super::SaverPolicy;
 
 /// A provider that answers with canned strings, and records the prompts it was given.
@@ -1036,6 +1038,94 @@ async fn raw_exchanges_are_filed_verbatim_even_when_the_model_fails() {
         .await
         .expect("retrieves")
         .is_empty());
+}
+
+#[test]
+fn exchange_classifier_separates_greetings_probes_and_normal_turns() {
+    assert_eq!(classify_user_text("hi"), ExchangeKind::Greeting);
+    assert_eq!(classify_user_text("Good morning!"), ExchangeKind::Greeting);
+    assert_eq!(classify_user_text("hello luna"), ExchangeKind::Greeting);
+    assert_eq!(classify_user_text("what is my name"), ExchangeKind::Probe);
+    assert_eq!(classify_user_text("What's my name?"), ExchangeKind::Probe);
+    assert_eq!(classify_user_text("what do you remember?"), ExchangeKind::Probe);
+    assert_eq!(classify_user_text("who am i"), ExchangeKind::Probe);
+    assert_eq!(classify_user_text("how old am i?"), ExchangeKind::Probe);
+    assert_eq!(
+        classify_user_text("I build this repo with cargo test"),
+        ExchangeKind::Normal
+    );
+    assert_eq!(
+        classify_user_text("tell me about the orchestrator handoff"),
+        ExchangeKind::Normal
+    );
+    assert_eq!(
+        classify_user_text("what is the build command for smartlab"),
+        ExchangeKind::Normal
+    );
+}
+
+#[tokio::test]
+async fn probes_are_filed_cold_greetings_skipped_and_repeats_filed_once() {
+    let (saver, memory, _notes) = saver(CannedProvider::failing());
+    let tail = vec![
+        Message::user("hi"),
+        Message::assistant("Hello."),
+        Message::user("what is my name"),
+        Message::assistant("Daryll."),
+        Message::user("what is my name?"),
+        Message::assistant("Still Daryll."),
+        Message::user("I run cargo test --all for this repo"),
+        Message::assistant("Noted."),
+    ];
+    // Capture runs before the failing model pass, as in the verbatim test above.
+    assert!(saver.distil(&tail).await.is_err());
+
+    // The probe exists for provenance but is inactive, so search never returns it.
+    let probe_id = format!(
+        "transcript.{}",
+        crate::store::ids::delimited_sha256(&["> what is my name\n\nDaryll."], 24)
+    );
+    let probe = memory
+        .get_record(&probe_id)
+        .await
+        .expect("looks up the probe")
+        .expect("probe exchange is filed cold");
+    assert!(!probe.is_active);
+    let greeting_id = format!(
+        "transcript.{}",
+        crate::store::ids::delimited_sha256(&["> hi\n\nHello."], 24)
+    );
+    assert!(
+        memory
+            .get_record(&greeting_id)
+            .await
+            .expect("looks up the greeting")
+            .is_none(),
+        "greetings must not be filed at all"
+    );
+
+    // Search for the probe question finds no transcript echo of itself...
+    let hits = memory
+        .retrieve("what is my name", 10)
+        .await
+        .expect("retrieves");
+    assert!(
+        hits.iter().all(|record| !record
+            .raw_content
+            .starts_with("> what is my name")),
+        "probe echo leaked into search: {hits:?}"
+    );
+    // ...while the substantive exchange is filed active and searchable.
+    let hits = memory
+        .retrieve("cargo test --all", 10)
+        .await
+        .expect("retrieves");
+    assert!(
+        hits.iter().any(|record| record
+            .raw_content
+            .starts_with("> I run cargo test --all for this repo")),
+        "normal exchange missing from search: {hits:?}"
+    );
 }
 
 #[tokio::test]
