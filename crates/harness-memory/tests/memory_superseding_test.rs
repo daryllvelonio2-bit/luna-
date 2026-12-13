@@ -273,7 +273,8 @@ async fn test_forget_all_memories() {
         .await
         .unwrap();
 
-    assert_eq!(engine.retrieve("user", 5).await.unwrap().len(), 2);
+    // Only user.profile matches "user"; search no longer pads results with recent records.
+    assert_eq!(engine.retrieve("user", 5).await.unwrap().len(), 1);
 
     // Forget all via "all"
     engine.forget("all").await.unwrap();
@@ -317,7 +318,8 @@ async fn test_forget_wildcard_memories() {
         .await
         .unwrap();
 
-    assert_eq!(engine.retrieve("skills", 5).await.unwrap().len(), 3);
+    // Only user.skills.list matches "skills"; no recency filler pads the result.
+    assert_eq!(engine.retrieve("skills", 5).await.unwrap().len(), 1);
 
     // Wildcard forget "user.*"
     engine.forget("user.*").await.unwrap();
@@ -328,7 +330,8 @@ async fn test_forget_wildcard_memories() {
         .is_none());
     assert!(engine.get_record("user.profile").await.unwrap().is_none());
     assert!(engine.get_record("project.luna").await.unwrap().is_some());
-    assert_eq!(engine.retrieve("skills", 5).await.unwrap().len(), 1);
+    // The matching record is forgotten; project.luna remains but does not match "skills".
+    assert_eq!(engine.retrieve("skills", 5).await.unwrap().len(), 0);
 }
 
 #[tokio::test]

@@ -1268,8 +1268,7 @@ impl MemoryStore {
             }
         }
         for (root, versions) in &by_root {
-            let distinct: HashSet<Semver> =
-                versions.iter().map(|(version, _)| *version).collect();
+            let distinct: HashSet<Semver> = versions.iter().map(|(version, _)| *version).collect();
             if distinct.len() < 2 {
                 continue;
             }

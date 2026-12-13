@@ -826,7 +826,10 @@ mod tests {
         // The pointer card's own text is only the note title, which does not match
         // "build command"; search no longer fills results with recent records, so
         // the count is the note alone (its body is what answers the query).
-        assert_eq!(body["count"], 1, "note only, no filler pointer card: {body}");
+        assert_eq!(
+            body["count"], 1,
+            "note only, no filler pointer card: {body}"
+        );
     }
 
     #[tokio::test]
