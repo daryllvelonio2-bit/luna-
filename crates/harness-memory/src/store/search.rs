@@ -287,7 +287,7 @@ struct Candidate {
 fn required_matches(query_terms: usize) -> usize {
     match query_terms {
         0..=2 => 1,
-        3..=8 => (query_terms + 2) / 3,
+        3..=8 => query_terms.div_ceil(3),
         _ => 2,
     }
 }

@@ -1255,7 +1255,7 @@ impl MemoryStore {
 
         // Stale versions: per entity root, every semver-bearing active record that is
         // not the newest version of that entity.
-        let mut by_root: HashMap<String, Vec<((u64, u64, u64), String)>> = HashMap::new();
+        let mut by_root: HashMap<String, Vec<(Semver, String)>> = HashMap::new();
         for record in &parsed {
             if !record.is_active || record.category == MemoryCategory::Transcript {
                 continue;
@@ -1268,7 +1268,7 @@ impl MemoryStore {
             }
         }
         for (root, versions) in &by_root {
-            let distinct: HashSet<(u64, u64, u64)> =
+            let distinct: HashSet<Semver> =
                 versions.iter().map(|(version, _)| *version).collect();
             if distinct.len() < 2 {
                 continue;
@@ -2071,10 +2071,13 @@ fn intent_boost(
     boost
 }
 
+/// A parsed `major.minor.patch` version triple.
+type Semver = (u64, u64, u64);
+
 /// Highest `x.y.z` version-looking triple in `text`, if any.
-fn extract_semver(text: &str) -> Option<(u64, u64, u64)> {
+fn extract_semver(text: &str) -> Option<Semver> {
     let chars: Vec<char> = text.chars().collect();
-    let mut best: Option<(u64, u64, u64)> = None;
+    let mut best: Option<Semver> = None;
     let mut i = 0;
     while i < chars.len() {
         if !chars[i].is_ascii_digit() {
@@ -2122,7 +2125,7 @@ fn shape_search_results(results: Vec<SearchResult>, query: &str) -> Vec<SearchRe
         || query.to_lowercase().contains("show all");
     let mut pool = results;
     if is_version_intent(&words) {
-        let versions: Vec<Option<(u64, u64, u64)>> = pool
+        let versions: Vec<Option<Semver>> = pool
             .iter()
             .map(|r| {
                 extract_semver(&format!(
@@ -2132,7 +2135,7 @@ fn shape_search_results(results: Vec<SearchResult>, query: &str) -> Vec<SearchRe
             })
             .collect();
         if let Some(ceiling) = versions.iter().flatten().max().copied() {
-            let distinct: std::collections::HashSet<(u64, u64, u64)> =
+            let distinct: std::collections::HashSet<Semver> =
                 versions.iter().flatten().copied().collect();
             if distinct.len() > 1 {
                 pool = pool
