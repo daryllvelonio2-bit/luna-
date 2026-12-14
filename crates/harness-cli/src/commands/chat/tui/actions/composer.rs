@@ -82,6 +82,36 @@ pub async fn submit_composer(
         return Ok(Flow::Continue);
     }
 
+    if st.remote_turn_active {
+        if let Some(bridge) = st.web_bridge.clone() {
+            let text = submitted.expanded_text;
+            let images = std::mem::take(
+                &mut *st.pending_images.lock().unwrap_or_else(|e| e.into_inner()),
+            );
+            env.in_flight_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(TurnProcessItem::user_message(&text));
+            st.jump_to_latest();
+            st.system_notices.push(SystemNotice::new(
+                "↳ Held until the running turn finishes, then sent",
+            ));
+            let sid = env.session_id.clone();
+            let mode = if env.plan_mode.load(Ordering::SeqCst) {
+                "plan"
+            } else {
+                "build"
+            };
+            let ui = env.ui.clone();
+            tokio::spawn(async move {
+                if let Err(err) = bridge.send_message(&sid, text, images, mode).await {
+                    ui.set_transient_error(Some(err));
+                }
+            });
+            return Ok(Flow::Continue);
+        }
+    }
+
     if st.active_turn.is_some() {
         let text = submitted.expanded_text;
         env.in_flight_tools
@@ -167,20 +197,11 @@ pub async fn submit_composer(
             }
         }
     }
-    launch_turn(
+    super::launch_remote_or_local_turn(
         &submitted.expanded_text,
         display_opt,
-        &env.ui,
-        &st.turns,
-        st.process_expanded,
-        &st.pending_images,
-        &env.plan_mode,
-        &env.agent,
-        &env.in_flight_tools,
-        &mut st.current_cancel,
-        &mut st.current_query,
-        &mut st.turn_start,
-        &mut st.active_turn,
+        env,
+        st,
     );
     if st.voice_active && !st.voice_speech_queue.is_turn_muted() {
         let ack = crate::commands::voice::generate_instant_voice_ack(&submitted.expanded_text);
@@ -979,21 +1000,7 @@ pub async fn run_slash_command(
                 env.ui.set_queue_depth(st.queue.len());
             } else {
                 st.jump_to_latest();
-                launch_turn(
-                    &prompt,
-                    Some(&display),
-                    &env.ui,
-                    &st.turns,
-                    st.process_expanded,
-                    &st.pending_images,
-                    &env.plan_mode,
-                    &env.agent,
-                    &env.in_flight_tools,
-                    &mut st.current_cancel,
-                    &mut st.current_query,
-                    &mut st.turn_start,
-                    &mut st.active_turn,
-                );
+                super::launch_remote_or_local_turn(&prompt, Some(&display), env, st);
             }
             Ok(Flow::Continue)
         }

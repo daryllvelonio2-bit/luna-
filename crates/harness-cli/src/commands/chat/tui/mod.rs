@@ -13,8 +13,10 @@ pub(in crate::commands::chat) use actions::instructions::active_instruction_bodi
 mod input;
 mod markdown;
 mod render;
+pub(in crate::commands::chat::tui) mod session_lock;
 mod state;
 pub(in crate::commands::chat) mod theme;
+pub(in crate::commands::chat::tui) mod web_bridge;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -120,6 +122,10 @@ pub(crate) fn trace_event(label: &str) {
 
 /// Run the full-screen OpenCode-style TUI until the user exits.
 pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<(), HarnessError> {
+    let initial_lock = session_lock::TuiSessionLock::acquire(
+        &crate::commands::web::runtime_dir(&runtime.config),
+        &runtime.session_id,
+    )?;
     runtime.ui.set_tui_mode(true);
     // The system prompt is built per turn, so flipping this before the first turn is enough to
     // add the rich-output block for the full-screen renderer without touching inline/piped runs.
@@ -133,6 +139,21 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     theme::set_active_theme(env.config.display.theme);
     crate::startup_trace::mark("tui_terminal_entered");
     let mut st = init_tui_state(&mut env).await?;
+    st.session_lock = Some(initial_lock);
+    let (remote_tx, remote_rx) = tokio::sync::mpsc::unbounded_channel();
+    let tui_notifier_bridge = env.ui.tui_notifier();
+    if let Some(bridge) = web_bridge::WebBridge::connect_or_start(
+        env.config,
+        env.session_id.as_str(),
+        remote_tx,
+        tui_notifier_bridge,
+    )
+    .await
+    {
+        st.web_bridge = Some(bridge);
+        st.remote_event_rx = Some(remote_rx);
+        actions::hydrate_remote_active_turn(&env, &mut st).await;
+    }
 
     // Provider picker rows in the background (see the `provider_items` field): the modal
     // opens from cached rows and `apply_picker_load` folds these in when they land.
@@ -371,6 +392,19 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
             }
 
+            maybe_remote = async {
+                if let Some(ref mut rx) = st.remote_event_rx {
+                    rx.recv().await
+                } else {
+                    std::future::pending().await
+                }
+            } => {
+                if let Some(evt) = maybe_remote {
+                    actions::handle_remote_app_event(&mut env, &mut st, evt).await;
+                    needs_redraw = true;
+                }
+            }
+
             maybe_picker = st.picker_rx.recv() => {
                 if let Some(load) = maybe_picker {
                     actions::apply_picker_load(&mut st, load);
@@ -602,7 +636,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                             + st.composer.image_count();
                         let modal_up = !matches!(st.modal, ActiveModal::None);
                         if can_auto_resume(
-                            st.active_turn.is_some(),
+                            st.active_turn.is_some() || st.remote_turn_active,
                             env.compacting.load(Ordering::SeqCst),
                             st.queue.len(),
                             &st.composer.text,
@@ -634,6 +668,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
 
                 let busy = st.active_turn.is_some()
+                    || st.remote_turn_active
                     || env.compacting.load(Ordering::SeqCst)
                     || !st.queue.is_empty();
                 if st.idle_pass.tick(
@@ -1025,6 +1060,10 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         diff_cache_added: 0,
         diff_cache_deleted: 0,
         diff_cache_valid: false,
+        session_lock: None,
+        web_bridge: None,
+        remote_turn_active: false,
+        remote_event_rx: None,
     };
     if let Some(saved_orch) =
         actions::load_session_orchestrator(env.config, env.session_id.as_str())

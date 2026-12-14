@@ -717,6 +717,7 @@ fn make_bg_slot(
         active_orchestrator: None,
         phase: crate::commands::chat::tui::actions::orchestrator::Phase::Planner,
         handoff_streak: 0,
+        session_lock: None,
     }
 }
 

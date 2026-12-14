@@ -1271,6 +1271,10 @@ pub async fn interrupt_turn(env: &Env<'_>, st: &mut TuiState) {
     st.voice_ack_sent = false;
     st.active_goal = None;
     env.ui.set_goal_status(None);
+    if st.remote_turn_active {
+        super::cancel_remote_turn(env, st);
+        return;
+    }
     let ctx_max = context_window(
         env.config,
         env.discovery.as_ref(),

@@ -149,6 +149,39 @@ pub enum AppEvent {
     },
 }
 
+impl AppEvent {
+    pub fn session_id(&self) -> &str {
+        match self {
+            Self::TurnStarted { session_id, .. }
+            | Self::TurnFinished { session_id, .. }
+            | Self::TurnFailed { session_id, .. }
+            | Self::ReasoningDelta { session_id, .. }
+            | Self::ContentDelta { session_id, .. }
+            | Self::ToolExecuting { session_id, .. }
+            | Self::ToolOutput { session_id, .. }
+            | Self::ToolExecuted { session_id, .. }
+            | Self::ContextTokensUpdated { session_id, .. }
+            | Self::CompactionStarted { session_id, .. }
+            | Self::CompactionFinished { session_id, .. }
+            | Self::MemorySaved { session_id, .. }
+            | Self::NoteSaved { session_id, .. }
+            | Self::MemoryPassStarted { session_id, .. }
+            | Self::MemoryPassFinished { session_id, .. }
+            | Self::Interrupted { session_id, .. }
+            | Self::Steered { session_id, .. }
+            | Self::SubagentStarted { session_id, .. }
+            | Self::SubagentProgress { session_id, .. }
+            | Self::SubagentFinished { session_id, .. }
+            | Self::JobCompleted { session_id, .. }
+            | Self::ModelChanged { session_id, .. }
+            | Self::ApprovalRequested { session_id, .. }
+            | Self::ClarifyRequested { session_id, .. }
+            | Self::SudoRequested { session_id, .. }
+            | Self::ArtifactRecorded { session_id, .. } => session_id.as_str(),
+        }
+    }
+}
+
 pub type AppEventSender = broadcast::Sender<AppEvent>;
 
 /// Convert a core [`AgentEvent`] into an [`AppEvent`] scoped to `session_id`.

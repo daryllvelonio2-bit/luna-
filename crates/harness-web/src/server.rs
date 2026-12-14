@@ -153,6 +153,15 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         }
     };
 
+    if let Some(runtime_dir) = state.config.read().await.paths.sessions_db.parent() {
+        let _ = std::fs::create_dir_all(runtime_dir);
+        let token_path = runtime_dir.join("web-local-token");
+        let _ = harness_core::fsutil::write_private(
+            &token_path,
+            state.auth.local_cli_token().as_bytes(),
+        );
+    }
+
     // Advertised root URL. Always http here: TLS flags are refused above, so an https
     // advertised URL can only come from a --public-url in front of a TLS-terminating proxy.
     let advertised_url = options

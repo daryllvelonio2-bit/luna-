@@ -27,6 +27,9 @@ pub struct WebAuthState {
     pub launch_token: String,
     /// Launch token is single-use: consumed on first successful exchange.
     launch_consumed: AtomicBool,
+    /// Reusable owner-only local token for same-user CLI/TUI clients so they
+    /// never consume the single-use browser launch token.
+    local_cli_token: String,
     /// Active authorized session cookies issued after exchanging the launch token,
     /// with the instant each expires.
     authorized_sessions: RwLock<HashMap<String, Instant>>,
@@ -48,9 +51,16 @@ impl WebAuthState {
             format!("{:032x}", u128::from_be_bytes(bytes))
         });
 
+        let local_cli_token = {
+            let mut bytes = [0u8; 16];
+            rand::thread_rng().fill_bytes(&mut bytes);
+            format!("{:032x}", u128::from_be_bytes(bytes))
+        };
+
         Self {
             launch_token,
             launch_consumed: AtomicBool::new(false),
+            local_cli_token,
             authorized_sessions: RwLock::new(HashMap::new()),
             bound_host,
             trusted_hosts,
@@ -74,6 +84,14 @@ impl WebAuthState {
         } else {
             None
         }
+    }
+
+    pub fn local_cli_token(&self) -> &str {
+        &self.local_cli_token
+    }
+
+    pub fn is_local_token_authorized(&self, token: &str) -> bool {
+        constant_time_eq(token.trim(), &self.local_cli_token)
     }
 
     /// Check if a session cookie token is valid.

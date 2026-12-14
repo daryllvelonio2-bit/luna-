@@ -1,0 +1,478 @@
+//! Live bridge between the Terminal TUI and `luna web`.
+//!
+//! Routing TUI turns through `luna web` and subscribing to `/api/ws` makes
+//! `luna web` the single execution host for active sessions, so a session
+//! started in the TUI streams live in the web/mobile app and vice versa.
+
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use futures_util::StreamExt;
+use harness_app::events::AppEvent;
+use harness_core::Config;
+use serde::Deserialize;
+use tokio::sync::{mpsc, Notify};
+
+use crate::commands::web;
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RemoteToolCallSnapshot {
+    pub name: String,
+    pub arguments: serde_json::Value,
+    pub output: String,
+    pub is_error: Option<bool>,
+    pub finished: bool,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct RemoteActiveTurn {
+    pub active: bool,
+    pub query: String,
+    pub reasoning: String,
+    pub content: String,
+    pub tool_calls: Vec<RemoteToolCallSnapshot>,
+    pub started_at_unix_ms: u64,
+}
+
+#[derive(Clone)]
+pub(crate) struct WebBridge {
+    client: reqwest::Client,
+    runtime_dir: std::path::PathBuf,
+    base_url: Arc<RwLock<String>>,
+    local_token: Arc<RwLock<String>>,
+    active_session: Arc<RwLock<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ReadyFilePayload {
+    ok: bool,
+}
+
+fn read_local_token(runtime_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(runtime_dir.join("web-local-token")).ok()?;
+    let trimmed = raw.trim().to_string();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn base_url_from_state(st: &web::WebServerState) -> String {
+    let host = match st.host.as_str() {
+        "0.0.0.0" | "" => "127.0.0.1",
+        "::" => "::1",
+        other => other,
+    };
+    if host.contains(':') && !host.starts_with('[') {
+        format!("http://[{host}]:{}", st.port)
+    } else {
+        format!("http://{host}:{}", st.port)
+    }
+}
+
+fn discover_running_web(config: &Config) -> Option<(String, String)> {
+    let runtime = web::runtime_dir(config);
+    let st = web::read_state(&web::state_file_path(config))?;
+    if !web::pid_is_luna_web(st.pid) {
+        return None;
+    }
+    let token = read_local_token(&runtime)?;
+    Some((base_url_from_state(&st), token))
+}
+
+async fn ensure_web_running(config: &Config) -> Option<(String, String)> {
+    if let Some(found) = discover_running_web(config) {
+        return Some(found);
+    }
+
+    let exe = std::env::current_exe().ok()?;
+    let ready_path = std::env::temp_dir().join(format!(
+        "luna-tui-web-ready-{}.json",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_file(&ready_path);
+
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([
+        "web",
+        "--daemon-child",
+        "--no-open",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "3080",
+        "--ready-file",
+    ])
+    .arg(&ready_path)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
+
+    let mut child = cmd.spawn().ok()?;
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    while std::time::Instant::now() < deadline {
+        if let Ok(raw) = std::fs::read_to_string(&ready_path) {
+            let _ = std::fs::remove_file(&ready_path);
+            if let Ok(payload) = serde_json::from_str::<ReadyFilePayload>(&raw) {
+                if payload.ok {
+                    return discover_running_web(config);
+                }
+            }
+            return None;
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            let _ = std::fs::remove_file(&ready_path);
+            return discover_running_web(config);
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let _ = std::fs::remove_file(&ready_path);
+    discover_running_web(config)
+}
+
+impl WebBridge {
+    /// Connect to a running `luna web` daemon (auto-starting it detached if needed)
+    /// and spawn a background WebSocket listener forwarding `AppEvent`s for the
+    /// active TUI session.
+    pub async fn connect_or_start(
+        config: &Config,
+        initial_session_id: &str,
+        event_tx: mpsc::UnboundedSender<AppEvent>,
+        notifier: Arc<Notify>,
+    ) -> Option<Self> {
+        if std::env::var_os("LUNA_NO_WEB_DAEMON").is_some() {
+            return None;
+        }
+        let (base_url, token) = ensure_web_running(config).await?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(15))
+            .build()
+            .ok()?;
+
+        let bridge = Self {
+            client,
+            runtime_dir: web::runtime_dir(config),
+            base_url: Arc::new(RwLock::new(base_url)),
+            local_token: Arc::new(RwLock::new(token)),
+            active_session: Arc::new(RwLock::new(initial_session_id.to_string())),
+        };
+
+        bridge.spawn_ws_listener(config.clone(), event_tx, notifier);
+        Some(bridge)
+    }
+
+    pub fn set_session(&self, session_id: &str) {
+        if let Ok(mut guard) = self.active_session.write() {
+            *guard = session_id.to_string();
+        }
+    }
+
+    fn auth_headers(&self) -> (String, String) {
+        let base = self
+            .base_url
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_else(|_| "http://127.0.0.1:3080".to_string());
+        let tok = self
+            .local_token
+            .read()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        (base, tok)
+    }
+
+    fn spawn_ws_listener(
+        &self,
+        config: Config,
+        event_tx: mpsc::UnboundedSender<AppEvent>,
+        notifier: Arc<Notify>,
+    ) {
+        let base_url = self.base_url.clone();
+        let local_token = self.local_token.clone();
+        let active_session = self.active_session.clone();
+        let runtime_dir = self.runtime_dir.clone();
+
+        tokio::spawn(async move {
+            loop {
+                let (base, tok) = {
+                    let b = base_url.read().map(|g| g.clone()).unwrap_or_default();
+                    let t = local_token.read().map(|g| g.clone()).unwrap_or_default();
+                    (b, t)
+                };
+                let ws_base = base
+                    .replacen("https://", "wss://", 1)
+                    .replacen("http://", "ws://", 1);
+                let ws_url = format!("{ws_base}/api/ws");
+
+                let req = url::Url::parse(&ws_url).ok().and_then(|u| {
+                    let host = match u.port() {
+                        Some(p) => format!("{}:{p}", u.host_str().unwrap_or("127.0.0.1")),
+                        None => u.host_str().unwrap_or("127.0.0.1").to_string(),
+                    };
+                    tokio_tungstenite::tungstenite::http::Request::builder()
+                        .uri(ws_url.as_str())
+                        .header("Host", host)
+                        .header("X-Luna-Local-Token", tok.as_str())
+                        .header(
+                            "Sec-WebSocket-Key",
+                            tokio_tungstenite::tungstenite::handshake::client::generate_key(),
+                        )
+                        .header("Sec-WebSocket-Version", "13")
+                        .header("Connection", "Upgrade")
+                        .header("Upgrade", "websocket")
+                        .body(())
+                        .ok()
+                });
+
+                if let Some(req) = req {
+                    if let Ok((mut stream, _)) = tokio_tungstenite::connect_async(req).await {
+                        while let Some(msg) = stream.next().await {
+                            let Ok(msg) = msg else {
+                                break;
+                            };
+                            if let tokio_tungstenite::tungstenite::Message::Text(txt) = msg {
+                                if let Ok(evt) = serde_json::from_str::<AppEvent>(&txt) {
+                                    let current_sid = active_session
+                                        .read()
+                                        .map(|g| g.clone())
+                                        .unwrap_or_default();
+                                    if evt.session_id() == current_sid {
+                                        if event_tx.send(evt).is_err() {
+                                            return;
+                                        }
+                                        notifier.notify_one();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if event_tx.is_closed() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if let Some((new_base, new_tok)) = discover_running_web(&config) {
+                    if let Ok(mut b) = base_url.write() {
+                        *b = new_base;
+                    }
+                    if let Ok(mut t) = local_token.write() {
+                        *t = new_tok;
+                    }
+                } else if let Some(new_tok) = read_local_token(&runtime_dir) {
+                    if let Ok(mut t) = local_token.write() {
+                        *t = new_tok;
+                    }
+                }
+            }
+        });
+    }
+
+    pub async fn fetch_active_turn(&self, session_id: &str) -> Option<RemoteActiveTurn> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/active");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<RemoteActiveTurn>().await.ok()
+    }
+
+    pub async fn send_message(
+        &self,
+        session_id: &str,
+        message: String,
+        images: Vec<String>,
+        mode: &str,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/send");
+        let body = serde_json::json!({
+            "message": message,
+            "images": if images.is_empty() { None } else { Some(images) },
+            "mode": mode,
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        Ok(())
+    }
+
+    pub async fn interrupt_turn(&self, session_id: &str) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/interrupt");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("interrupt failed: {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub async fn set_session_model(
+        &self,
+        session_id: &str,
+        provider: &str,
+        model: &str,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/models/default");
+        let body = serde_json::json!({
+            "provider": provider,
+            "model": model,
+            "scope": "session",
+            "session_id": session_id,
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("set model failed: {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub async fn resolve_approval(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        decision: harness_core::ApprovalDecision,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/approval");
+        let body = match decision {
+            harness_core::ApprovalDecision::Run => serde_json::json!({
+                "request_id": request_id,
+                "decision": "run",
+            }),
+            harness_core::ApprovalDecision::RunWithArguments(arguments) => serde_json::json!({
+                "request_id": request_id,
+                "decision": "run_with_args",
+                "arguments": arguments,
+            }),
+            harness_core::ApprovalDecision::DenyWithFeedback(feedback) => serde_json::json!({
+                "request_id": request_id,
+                "decision": "deny_with_feedback",
+                "feedback": feedback,
+            }),
+            harness_core::ApprovalDecision::Deny => serde_json::json!({
+                "request_id": request_id,
+                "decision": "deny",
+            }),
+        };
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("approval failed: {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub async fn resolve_clarify(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        response: harness_core::ClarifyResponse,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/clarify");
+        let answers: Vec<serde_json::Value> = response
+            .answers
+            .into_iter()
+            .map(|a| {
+                serde_json::json!({
+                    "question": a.question,
+                    "answer": a.answer,
+                    "choice_index": a.choice_index,
+                })
+            })
+            .collect();
+        let body = serde_json::json!({
+            "request_id": request_id,
+            "answers": answers,
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("clarify failed: {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub async fn resolve_sudo(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        password: Option<String>,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/sudo");
+        let body = serde_json::json!({
+            "request_id": request_id,
+            "password": password,
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("sudo failed: {}", resp.status()));
+        }
+        Ok(())
+    }
+}

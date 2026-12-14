@@ -112,6 +112,10 @@ pub fn create_router(state: Arc<WebState>) -> Router {
             "/api/sessions/{session_id}/transcript",
             get(get_session_transcript),
         )
+        .route(
+            "/api/sessions/{session_id}/active",
+            get(get_session_active_turn),
+        )
         .route("/api/sessions/{session_id}/send", post(send_message))
         .route("/api/sessions/{session_id}/interrupt", post(interrupt_turn))
         .route("/api/sessions/{session_id}/rename", post(rename_session))
@@ -202,6 +206,16 @@ async fn require_api_auth(
     let public = !path.starts_with("/api/") || path == "/api/auth/status";
     if public {
         return next.run(req).await;
+    }
+
+    if let Some(local_tok) = req
+        .headers()
+        .get("x-luna-local-token")
+        .and_then(|v| v.to_str().ok())
+    {
+        if state.auth.is_local_token_authorized(local_tok) {
+            return next.run(req).await;
+        }
     }
 
     match session_cookie(req.headers()) {
@@ -667,6 +681,13 @@ async fn create_session(
 #[derive(Deserialize)]
 struct TranscriptQuery {
     limit: Option<usize>,
+}
+
+async fn get_session_active_turn(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+) -> Json<crate::state::ActiveTurnSnapshot> {
+    Json(state.active_turn_snapshot(&session_id))
 }
 
 async fn get_session_transcript(

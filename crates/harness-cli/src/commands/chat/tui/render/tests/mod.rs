@@ -148,6 +148,10 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         diff_cache_added: 0,
         diff_cache_deleted: 0,
         diff_cache_valid: false,
+        session_lock: None,
+        web_bridge: None,
+        remote_turn_active: false,
+        remote_event_rx: None,
     }
 }
 

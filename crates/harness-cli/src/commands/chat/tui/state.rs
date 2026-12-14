@@ -1206,6 +1206,15 @@ pub struct TuiState {
     pub diff_anim_target_added: usize,
     pub diff_anim_target_deleted: usize,
     pub diff_anim_start: Option<std::time::Instant>,
+    /// Exclusive advisory OS lock for the currently active TUI session.
+    pub(crate) session_lock: Option<crate::commands::chat::tui::session_lock::TuiSessionLock>,
+    /// Live bridge to `luna web` for shared execution & `/api/ws` streaming.
+    pub(crate) web_bridge: Option<crate::commands::chat::tui::web_bridge::WebBridge>,
+    /// Whether a turn is currently executing on `luna web` for the displayed session.
+    pub(crate) remote_turn_active: bool,
+    /// Incoming `AppEvent`s from `luna web`'s `/api/ws` for the displayed session.
+    pub(crate) remote_event_rx:
+        Option<tokio::sync::mpsc::UnboundedReceiver<harness_app::events::AppEvent>>,
 }
 
 /// How long a changed digit takes to roll to its new value.

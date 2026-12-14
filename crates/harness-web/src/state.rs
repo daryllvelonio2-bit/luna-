@@ -38,6 +38,25 @@ pub struct WebGoalStatus {
     pub running: bool,
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct LiveToolCallSnapshot {
+    pub name: String,
+    pub arguments: serde_json::Value,
+    pub output: String,
+    pub is_error: Option<bool>,
+    pub finished: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct ActiveTurnSnapshot {
+    pub active: bool,
+    pub query: String,
+    pub reasoning: String,
+    pub content: String,
+    pub tool_calls: Vec<LiveToolCallSnapshot>,
+    pub started_at_unix_ms: u64,
+}
+
 pub struct ActiveGoalHandle {
     pub status: WebGoalStatus,
     pub cancel: CancellationToken,
@@ -66,6 +85,7 @@ pub struct WebState {
     /// Set the session cookie with `Secure` (advertised URL is HTTPS, via a proxy).
     pub cookie_secure: bool,
     pub sessions: Mutex<HashMap<String, Arc<ActiveSessionHandle>>>,
+    pub active_turns: std::sync::Mutex<HashMap<String, ActiveTurnSnapshot>>,
     pub session_agents: RwLock<BTreeMap<String, String>>,
     pub session_profiles: RwLock<BTreeMap<String, String>>,
     pub memory_store: Mutex<Option<(Arc<harness_memory::MemoryStore>, std::time::Instant)>>,
@@ -135,6 +155,7 @@ impl WebState {
             auth: Arc::new(WebAuthState::new(bound_host, trusted_hosts, static_token)),
             cookie_secure,
             sessions: Mutex::new(HashMap::new()),
+            active_turns: std::sync::Mutex::new(HashMap::new()),
             session_agents: RwLock::new(BTreeMap::new()),
             session_profiles: RwLock::new(BTreeMap::new()),
             memory_store: Mutex::new(None),
@@ -263,8 +284,118 @@ impl WebState {
         }
     }
 
+    pub fn active_turn_snapshot(&self, session_id: &str) -> ActiveTurnSnapshot {
+        self.active_turns
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
     pub fn emit_event(&self, event: AppEvent) {
+        self.record_active_turn_event(&event);
         let _ = self.event_tx.send(event);
+    }
+
+    fn record_active_turn_event(&self, event: &AppEvent) {
+        const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
+        let mut map = self.active_turns.lock().unwrap_or_else(|e| e.into_inner());
+        match event {
+            AppEvent::TurnStarted { session_id, query } => {
+                let now_ms = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_millis() as u64)
+                    .unwrap_or(0);
+                map.insert(
+                    session_id.clone(),
+                    ActiveTurnSnapshot {
+                        active: true,
+                        query: query.clone(),
+                        reasoning: String::new(),
+                        content: String::new(),
+                        tool_calls: Vec::new(),
+                        started_at_unix_ms: now_ms,
+                    },
+                );
+            }
+            AppEvent::ReasoningDelta { session_id, delta } => {
+                if let Some(snap) = map.get_mut(session_id) {
+                    snap.reasoning.push_str(delta);
+                }
+            }
+            AppEvent::ContentDelta { session_id, delta } => {
+                if let Some(snap) = map.get_mut(session_id) {
+                    snap.content.push_str(delta);
+                }
+            }
+            AppEvent::ToolExecuting {
+                session_id,
+                name,
+                arguments,
+            } => {
+                if let Some(snap) = map.get_mut(session_id) {
+                    snap.tool_calls.push(LiveToolCallSnapshot {
+                        name: name.clone(),
+                        arguments: arguments.clone(),
+                        output: String::new(),
+                        is_error: None,
+                        finished: false,
+                    });
+                }
+            }
+            AppEvent::ToolOutput {
+                session_id,
+                name,
+                chunk,
+            } => {
+                if let Some(snap) = map.get_mut(session_id) {
+                    if let Some(tool) = snap
+                        .tool_calls
+                        .iter_mut()
+                        .rev()
+                        .find(|t| !t.finished && t.name == *name)
+                    {
+                        tool.output.push_str(chunk);
+                        if tool.output.len() > MAX_TOOL_OUTPUT_BYTES {
+                            let drain_to = tool
+                                .output
+                                .floor_char_boundary(tool.output.len() - MAX_TOOL_OUTPUT_BYTES);
+                            tool.output.drain(..drain_to);
+                        }
+                    }
+                }
+            }
+            AppEvent::ToolExecuted {
+                session_id,
+                name,
+                is_error,
+                output,
+            } => {
+                if let Some(snap) = map.get_mut(session_id) {
+                    if let Some(tool) = snap
+                        .tool_calls
+                        .iter_mut()
+                        .rev()
+                        .find(|t| !t.finished && t.name == *name)
+                    {
+                        tool.finished = true;
+                        tool.is_error = Some(*is_error);
+                        if tool.output.is_empty() && !output.is_empty() {
+                            let start = output.len().saturating_sub(MAX_TOOL_OUTPUT_BYTES);
+                            let start = output.ceil_char_boundary(start);
+                            tool.output = output[start..].to_string();
+                        }
+                    }
+                }
+            }
+            AppEvent::TurnFinished { session_id, .. }
+            | AppEvent::TurnFailed { session_id, .. }
+            | AppEvent::Interrupted { session_id, .. } => {
+                map.remove(session_id);
+            }
+            _ => {}
+        }
     }
 
     /// Remove cached session runtimes that are not currently running a turn so they

@@ -275,6 +275,7 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         active_orchestrator: st.active_orchestrator.take(),
         phase: st.phase,
         handoff_streak: st.handoff_streak,
+        session_lock: st.session_lock.take(),
     };
     st.background_sessions.insert(old_id, slot);
 }
@@ -361,6 +362,11 @@ pub(crate) async fn restore_background_session(
     st.diff_anim_target_deleted = slot.session_max_deleted;
     st.diff_anim_start = None;
     st.pending_modals = slot.pending_modals;
+    st.session_lock = slot.session_lock;
+    st.remote_turn_active = false;
+    if let Some(ref bridge) = st.web_bridge {
+        bridge.set_session(env.session_id.as_str());
+    }
     st.active_orchestrator = slot
         .active_orchestrator
         .or_else(|| super::orchestrator::load_session_orchestrator(env.config, env.session_id));
@@ -410,6 +416,7 @@ pub(crate) async fn restore_background_session(
     env.todo_scope.set_session(env.session_id.as_str());
     todo::refresh_panel(&env.ui, &env.todo_scope);
     apply_agent_mode(env, st, st.mode);
+    super::hydrate_remote_active_turn(env, st).await;
 }
 
 type SessionRuntimeBundle = (
@@ -584,6 +591,11 @@ pub async fn switch_to_session(
         return Ok(());
     }
 
+    let new_lock = crate::commands::chat::tui::session_lock::TuiSessionLock::acquire(
+        &crate::commands::web::runtime_dir(env.config),
+        target_id,
+    )?;
+
     let record = env.store.get(target_id).await?;
     for (prov, cred_id) in &record.credential_priorities {
         env.cred_manager
@@ -631,6 +643,11 @@ pub async fn switch_to_session(
     park_or_discard_current_session(env, st).await;
 
     *env.session_id = target_id.to_string();
+    st.session_lock = Some(new_lock);
+    st.remote_turn_active = false;
+    if let Some(ref bridge) = st.web_bridge {
+        bridge.set_session(target_id);
+    }
     env.agent = agent.clone();
     env.ui = ui.clone();
     env.in_flight_tools = in_flight_tools;
@@ -674,6 +691,7 @@ pub async fn switch_to_session(
     env.ui.set_session_name(&record.name);
     env.ui.clear_live_state();
     env.ui.clear_transient_error();
+    super::hydrate_remote_active_turn(env, st).await;
 
     let ui_tokens = env.ui.clone();
     let agent_tokens = agent.clone();
@@ -732,10 +750,20 @@ pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<
     let new_toggles = env.feature_toggles.snapshot();
     env.feature_toggles.restore(saved_toggles);
 
+    let new_lock = crate::commands::chat::tui::session_lock::TuiSessionLock::acquire(
+        &crate::commands::web::runtime_dir(env.config),
+        &new_id,
+    )?;
+
     park_or_discard_current_session(env, st).await;
     env.feature_toggles.restore(new_toggles);
 
     *env.session_id = new_id.clone();
+    st.session_lock = Some(new_lock);
+    st.remote_turn_active = false;
+    if let Some(ref bridge) = st.web_bridge {
+        bridge.set_session(&new_id);
+    }
     env.agent = agent;
     env.ui = ui;
     env.in_flight_tools = in_flight_tools;

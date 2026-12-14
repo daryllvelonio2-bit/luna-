@@ -140,6 +140,7 @@ pub struct BackgroundSession {
     pub phase: crate::commands::chat::tui::actions::orchestrator::Phase,
     /// Hand-offs chained inside the parked session's current user turn (see `TuiState`).
     pub handoff_streak: u32,
+    pub(crate) session_lock: Option<crate::commands::chat::tui::session_lock::TuiSessionLock>,
 }
 
 /// A transient notice in the TUI transcript (compaction reports, queue notices, goal updates).
