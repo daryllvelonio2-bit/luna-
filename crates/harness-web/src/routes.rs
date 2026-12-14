@@ -1134,17 +1134,30 @@ async fn resolve_approval(
         _ => ApprovalDecision::Deny,
     };
 
-    let mut pending = handle.pending_approvals.lock().await;
-    let sender = if let Some(req_id) = payload.request_id {
-        pending.remove(&req_id)
-    } else {
-        // Pop the first pending if request_id not specified
-        let first_key = pending.keys().next().cloned();
-        first_key.and_then(|k| pending.remove(&k))
+    let (resolved_id, sender) = {
+        let mut pending = handle.pending_approvals.lock().await;
+        match payload.request_id {
+            Some(req_id) => {
+                let tx = pending.remove(&req_id);
+                (tx.as_ref().map(|_| req_id), tx)
+            }
+            None => {
+                let first_key = pending.keys().next().cloned();
+                let tx = first_key.as_ref().and_then(|k| pending.remove(k));
+                (tx.as_ref().and(first_key), tx)
+            }
+        }
     };
+    drop(map);
 
     if let Some(tx) = sender {
         let _ = tx.send(dec);
+    }
+    if let Some(request_id) = resolved_id {
+        state.emit_event(AppEvent::ApprovalResolved {
+            request_id,
+            session_id,
+        });
     }
 
     Ok(StatusCode::OK)
@@ -1198,16 +1211,30 @@ async fn resolve_clarify(
         answers,
     };
 
-    let mut pending = handle.pending_clarifies.lock().await;
-    let sender = if let Some(req_id) = payload.request_id {
-        pending.remove(&req_id)
-    } else {
-        let first_key = pending.keys().next().cloned();
-        first_key.and_then(|k| pending.remove(&k))
+    let (resolved_id, sender) = {
+        let mut pending = handle.pending_clarifies.lock().await;
+        match payload.request_id {
+            Some(req_id) => {
+                let tx = pending.remove(&req_id);
+                (tx.as_ref().map(|_| req_id), tx)
+            }
+            None => {
+                let first_key = pending.keys().next().cloned();
+                let tx = first_key.as_ref().and_then(|k| pending.remove(k));
+                (tx.as_ref().and(first_key), tx)
+            }
+        }
     };
+    drop(map);
 
     if let Some(tx) = sender {
         let _ = tx.send(resp);
+    }
+    if let Some(request_id) = resolved_id {
+        state.emit_event(AppEvent::ClarifyResolved {
+            request_id,
+            session_id,
+        });
     }
 
     Ok(StatusCode::OK)
@@ -1247,9 +1274,25 @@ async fn resolve_sudo(
         .get(&session_id)
         .ok_or_else(|| (StatusCode::NOT_FOUND, "session not active".into()))?;
 
-    let mut pending = handle.pending_sudos.lock().await;
-    if let Some(tx) = take_pending_sudo(&mut pending, payload.request_id) {
+    let (resolved_id, sender) = {
+        let mut pending = handle.pending_sudos.lock().await;
+        let resolved_key = payload
+            .request_id
+            .clone()
+            .or_else(|| pending.keys().next().cloned());
+        let tx = take_pending_sudo(&mut pending, payload.request_id);
+        (tx.as_ref().and(resolved_key), tx)
+    };
+    drop(map);
+
+    if let Some(tx) = sender {
         let _ = tx.send(payload.password);
+    }
+    if let Some(request_id) = resolved_id {
+        state.emit_event(AppEvent::SudoResolved {
+            request_id,
+            session_id,
+        });
     }
 
     Ok(StatusCode::OK)

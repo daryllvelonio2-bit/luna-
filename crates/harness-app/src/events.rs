@@ -131,15 +131,27 @@ pub enum AppEvent {
         session_id: String,
         request: ApprovalRequest,
     },
+    ApprovalResolved {
+        request_id: String,
+        session_id: String,
+    },
     ClarifyRequested {
         request_id: String,
         session_id: String,
         request: ClarifyRequest,
     },
+    ClarifyResolved {
+        request_id: String,
+        session_id: String,
+    },
     SudoRequested {
         request_id: String,
         session_id: String,
         command: String,
+    },
+    SudoResolved {
+        request_id: String,
+        session_id: String,
     },
     /// A screenshot or image was recorded for the session. `artifact` is the stored
     /// record's metadata (no inline bytes — clients fetch those from the content route).
@@ -175,8 +187,11 @@ impl AppEvent {
             | Self::JobCompleted { session_id, .. }
             | Self::ModelChanged { session_id, .. }
             | Self::ApprovalRequested { session_id, .. }
+            | Self::ApprovalResolved { session_id, .. }
             | Self::ClarifyRequested { session_id, .. }
+            | Self::ClarifyResolved { session_id, .. }
             | Self::SudoRequested { session_id, .. }
+            | Self::SudoResolved { session_id, .. }
             | Self::ArtifactRecorded { session_id, .. } => session_id.as_str(),
         }
     }

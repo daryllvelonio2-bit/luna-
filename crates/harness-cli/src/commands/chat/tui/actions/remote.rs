@@ -359,6 +359,18 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 });
             }
         }
+        AppEvent::ApprovalResolved { .. } => {
+            if matches!(st.modal, ActiveModal::Approval { .. }) {
+                st.modal = ActiveModal::None;
+                st.promote_pending_modal();
+            } else if let Some(pos) = st
+                .pending_modals
+                .iter()
+                .position(|m| matches!(m, PendingModal::Approval { .. }))
+            {
+                st.pending_modals.remove(pos);
+            }
+        }
         AppEvent::ClarifyRequested {
             request_id,
             request,
@@ -382,6 +394,18 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 });
             }
         }
+        AppEvent::ClarifyResolved { .. } => {
+            if matches!(st.modal, ActiveModal::Clarify { .. }) {
+                st.modal = ActiveModal::None;
+                st.promote_pending_modal();
+            } else if let Some(pos) = st
+                .pending_modals
+                .iter()
+                .position(|m| matches!(m, PendingModal::Clarify { .. }))
+            {
+                st.pending_modals.remove(pos);
+            }
+        }
         AppEvent::SudoRequested {
             request_id,
             command,
@@ -403,6 +427,18 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                         }
                     }
                 });
+            }
+        }
+        AppEvent::SudoResolved { .. } => {
+            if matches!(st.modal, ActiveModal::Sudo { .. }) {
+                st.modal = ActiveModal::None;
+                st.promote_pending_modal();
+            } else if let Some(pos) = st
+                .pending_modals
+                .iter()
+                .position(|m| matches!(m, PendingModal::Sudo { .. }))
+            {
+                st.pending_modals.remove(pos);
             }
         }
         AppEvent::JobCompleted {
