@@ -27,7 +27,9 @@ pub async fn collect_subagent_entries(env: &Env<'_>) -> Vec<SubagentUiEntry> {
         .map(|(id, goal, act)| (id, (goal, act)))
         .collect();
 
+    let mut seen_ids = std::collections::HashSet::new();
     for task in tasks {
+        seen_ids.insert(task.id.clone());
         let is_worker = task.command.starts_with("worker:");
         let is_sub =
             task.id.starts_with("sub_") || is_worker || task.command.starts_with("subagent:");
@@ -117,7 +119,52 @@ pub async fn collect_subagent_entries(env: &Env<'_>) -> Vec<SubagentUiEntry> {
         });
     }
 
+    for rec in env.ui.delegate_task_records() {
+        if !seen_ids.insert(rec.id.clone()) {
+            continue;
+        }
+        let (agent, title) = parse_delegate_goal(&rec.goal);
+        entries.push(SubagentUiEntry {
+            id: rec.id,
+            agent,
+            title,
+            status: rec.status,
+            activity: rec.activity,
+            elapsed_secs: rec.elapsed_secs,
+            turns: Vec::new(),
+            log_tail: rec.log_tail,
+        });
+    }
+
     entries
+}
+
+fn parse_delegate_goal(goal: &str) -> (String, String) {
+    let trimmed = goal.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let agent = rest[..end].trim();
+            let title = rest[end + 1..].trim();
+            if !agent.is_empty() {
+                return (
+                    agent.to_string(),
+                    if title.is_empty() {
+                        "Subagent".to_string()
+                    } else {
+                        title.to_string()
+                    },
+                );
+            }
+        }
+    }
+    (
+        "Subagent".to_string(),
+        if trimmed.is_empty() {
+            "Subagent".to_string()
+        } else {
+            trimmed.to_string()
+        },
+    )
 }
 
 pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
@@ -151,7 +198,8 @@ pub async fn open_subagent_inspector(env: &Env<'_>, st: &mut TuiState, target_id
 
 pub async fn interrupt_subagent(env: &Env<'_>, st: &mut TuiState, id: &str) {
     let killed = env.delegate_tool.kill(id).await;
-    env.ui.finish_delegate_task(id);
+    env.ui
+        .finish_delegate_task_with_result(id, false, "cancelled by user");
     if killed {
         env.ui.emit_above(&format!("Stopped subagent [{id}]"));
     }

@@ -150,8 +150,8 @@ impl ObserverState {
                 };
                 self.ui.update_delegate_task(&id, &label);
             }
-            harness_core::AgentEvent::SubagentFinished { id, .. } => {
-                self.ui.finish_delegate_task(&id);
+            harness_core::AgentEvent::SubagentFinished { id, ok, summary } => {
+                self.ui.finish_delegate_task_with_result(&id, ok, &summary);
             }
         }
     }

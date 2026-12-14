@@ -8,6 +8,19 @@ pub(super) struct DelegateTaskView {
     pub(super) id: String,
     pub(super) goal: String,
     pub(super) activity: String,
+    pub(super) started_at: std::time::Instant,
+    pub(super) log_tail: Vec<String>,
+}
+
+/// Snapshot of a delegated child (running or recently finished) for the subagent modal/inspector.
+#[derive(Clone, Debug)]
+pub struct DelegateTaskRecord {
+    pub id: String,
+    pub goal: String,
+    pub status: String,
+    pub activity: String,
+    pub elapsed_secs: u64,
+    pub log_tail: Vec<String>,
 }
 
 /// A memory the background saver just wrote, as the composer announces it.

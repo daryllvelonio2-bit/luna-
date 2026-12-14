@@ -5,7 +5,8 @@ use harness_core::tools::todo::TodoSnapshot;
 
 use super::super::render::OutputBlockKind;
 use super::panels::{
-    BoxDrawnMetrics, ChatStatus, DelegateTaskView, LandingAnimation, LiveRegion, MemoryNotice,
+    BoxDrawnMetrics, ChatStatus, DelegateTaskRecord, DelegateTaskView, LandingAnimation,
+    LiveRegion, MemoryNotice,
 };
 use super::terminal::PaintInFlight;
 
@@ -30,6 +31,10 @@ pub struct ChatUi {
     /// Delegated children that are still running. These stay visible above the composer after
     /// the main turn ends, so a background task never disappears without a trace.
     pub(super) delegate_tasks: Arc<Mutex<Vec<DelegateTaskView>>>,
+    /// Recent delegated children (running or finished) so the subagent modal and inspector can
+    /// show live progress and recent history even when the backend is OpenCode rather than
+    /// Luna's built-in `delegate_task` tool.
+    pub(super) delegate_history: Arc<Mutex<Vec<DelegateTaskRecord>>>,
     /// Memories the detached saver just wrote, shown above the status line until the next turn.
     pub(super) memory_notices: Arc<Mutex<Vec<MemoryNotice>>>,
     /// Whether a turn is in flight. Only the composer's hint reads it: the empty line says
@@ -151,6 +156,7 @@ impl ChatUi {
             todo_collapsed: Arc::new(AtomicBool::new(false)),
             queue_depth: Arc::new(AtomicUsize::new(0)),
             delegate_tasks: Arc::new(Mutex::new(Vec::new())),
+            delegate_history: Arc::new(Mutex::new(Vec::new())),
             memory_notices: Arc::new(Mutex::new(Vec::new())),
             turn_active: Arc::new(AtomicBool::new(false)),
             box_drawn: Arc::new(AtomicBool::new(false)),
@@ -194,6 +200,35 @@ impl ChatUi {
             .iter()
             .map(|t| (t.id.clone(), t.goal.clone(), t.activity.clone()))
             .collect()
+    }
+    pub fn delegate_task_records(&self) -> Vec<DelegateTaskRecord> {
+        let tasks = self
+            .delegate_tasks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let history = self
+            .delegate_history
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut out = Vec::with_capacity(tasks.len() + history.len());
+        let mut seen = std::collections::HashSet::new();
+        for t in tasks.iter() {
+            seen.insert(t.id.clone());
+            out.push(DelegateTaskRecord {
+                id: t.id.clone(),
+                goal: t.goal.clone(),
+                status: "running".to_string(),
+                activity: t.activity.clone(),
+                elapsed_secs: t.started_at.elapsed().as_secs(),
+                log_tail: t.log_tail.clone(),
+            });
+        }
+        for rec in history.iter().rev() {
+            if seen.insert(rec.id.clone()) {
+                out.push(rec.clone());
+            }
+        }
+        out
     }
     /// Tell the UI that a modal owns the screen, or that it has been given back.
     ///

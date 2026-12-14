@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use harness_core::tools::todo::TodoSnapshot;
 
 use super::format::{format_delegate_task_row, format_save_notice};
-use super::panels::{DelegateTaskView, MemoryNotice, MAX_MEMORY_NOTICES};
+use super::panels::{DelegateTaskRecord, DelegateTaskView, MemoryNotice, MAX_MEMORY_NOTICES};
 use super::terminal::get_terminal_width;
 use super::view::ChatUi;
 
@@ -78,6 +78,7 @@ impl ChatUi {
     }
     /// Show a delegated child above the composer.
     pub fn start_delegate_task(&self, id: &str, goal: &str) {
+        let now = std::time::Instant::now();
         let changed = {
             let mut tasks = self
                 .delegate_tasks
@@ -93,10 +94,36 @@ impl ChatUi {
                     id: id.to_string(),
                     goal: goal.to_string(),
                     activity: "starting".to_string(),
+                    started_at: now,
+                    log_tail: Vec::new(),
                 });
                 true
             }
         };
+        {
+            let mut history = self
+                .delegate_history
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(rec) = history.iter_mut().find(|r| r.id == id) {
+                rec.goal = goal.to_string();
+                rec.status = "running".to_string();
+                rec.activity = "starting".to_string();
+            } else {
+                history.push(DelegateTaskRecord {
+                    id: id.to_string(),
+                    goal: goal.to_string(),
+                    status: "running".to_string(),
+                    activity: "starting".to_string(),
+                    elapsed_secs: 0,
+                    log_tail: Vec::new(),
+                });
+                if history.len() > 50 {
+                    let drop_n = history.len() - 50;
+                    history.drain(..drop_n);
+                }
+            }
+        }
         if changed {
             self.redraw_box();
         }
@@ -104,6 +131,7 @@ impl ChatUi {
     /// Update what a running delegated child is doing.
     pub fn update_delegate_task(&self, id: &str, activity: &str) {
         let mut changed = false;
+        let mut snapshot_log: Option<(u64, Vec<String>)> = None;
         {
             let mut tasks = self
                 .delegate_tasks
@@ -112,8 +140,27 @@ impl ChatUi {
             if let Some(task) = tasks.iter_mut().find(|task| task.id == id) {
                 if task.activity != activity {
                     task.activity = activity.to_string();
+                    if task.log_tail.last().map(String::as_str) != Some(activity) {
+                        task.log_tail.push(activity.to_string());
+                        if task.log_tail.len() > 120 {
+                            let drop_n = task.log_tail.len() - 120;
+                            task.log_tail.drain(..drop_n);
+                        }
+                    }
+                    snapshot_log = Some((task.started_at.elapsed().as_secs(), task.log_tail.clone()));
                     changed = true;
                 }
+            }
+        }
+        if let Some((elapsed, log)) = snapshot_log {
+            let mut history = self
+                .delegate_history
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(rec) = history.iter_mut().find(|r| r.id == id) {
+                rec.activity = activity.to_string();
+                rec.elapsed_secs = elapsed;
+                rec.log_tail = log;
             }
         }
         if changed {
@@ -122,16 +169,57 @@ impl ChatUi {
     }
     /// Remove a delegated child after it finishes.
     pub fn finish_delegate_task(&self, id: &str) {
-        let changed = {
+        self.finish_delegate_task_with_result(id, true, "");
+    }
+    /// Remove a delegated child after it finishes, recording its outcome in `delegate_history`.
+    pub fn finish_delegate_task_with_result(&self, id: &str, ok: bool, summary: &str) {
+        let removed = {
             let mut tasks = self
                 .delegate_tasks
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let before = tasks.len();
-            tasks.retain(|task| task.id != id);
-            before != tasks.len()
+            let pos = tasks.iter().position(|task| task.id == id);
+            pos.map(|idx| tasks.remove(idx))
         };
-        if changed {
+        let status = if ok { "completed" } else { "failed" };
+        let summary_trimmed = summary.trim();
+        {
+            let mut history = self
+                .delegate_history
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(rec) = history.iter_mut().find(|r| r.id == id) {
+                rec.status = status.to_string();
+                rec.activity = status.to_string();
+                if let Some(ref t) = removed {
+                    rec.elapsed_secs = t.started_at.elapsed().as_secs();
+                    rec.log_tail = t.log_tail.clone();
+                }
+                if !summary_trimmed.is_empty() {
+                    for line in summary_trimmed.lines() {
+                        rec.log_tail.push(line.to_string());
+                    }
+                    if rec.log_tail.len() > 120 {
+                        let drop_n = rec.log_tail.len() - 120;
+                        rec.log_tail.drain(..drop_n);
+                    }
+                }
+            } else if let Some(ref t) = removed {
+                let mut log = t.log_tail.clone();
+                if !summary_trimmed.is_empty() {
+                    log.extend(summary_trimmed.lines().map(str::to_string));
+                }
+                history.push(DelegateTaskRecord {
+                    id: t.id.clone(),
+                    goal: t.goal.clone(),
+                    status: status.to_string(),
+                    activity: status.to_string(),
+                    elapsed_secs: t.started_at.elapsed().as_secs(),
+                    log_tail: log,
+                });
+            }
+        }
+        if removed.is_some() {
             self.redraw_box();
         }
     }

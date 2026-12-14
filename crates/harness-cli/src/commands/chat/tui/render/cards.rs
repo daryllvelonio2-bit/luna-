@@ -658,21 +658,12 @@ pub(crate) fn render_completed_turn_process(
             }
         } else {
             let open = expanded_tools.contains(&(turn_idx, tool_group_idx));
-            let click_target = if item.tool_name == "delegate_task" {
-                match item
-                    .arguments
-                    .as_ref()
-                    .and_then(|a| a.get("task_id"))
-                    .and_then(|v| v.as_str())
-                {
-                    Some(id) if !id.is_empty() => {
-                        TranscriptClickTarget::OpenSubagent(id.to_string())
-                    }
-                    _ => TranscriptClickTarget::OpenSubagents,
-                }
-            } else {
-                TranscriptClickTarget::ToggleTurnTools(turn_idx, tool_group_idx)
-            };
+            let click_target =
+                subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
+                    .unwrap_or(TranscriptClickTarget::ToggleTurnTools(
+                        turn_idx,
+                        tool_group_idx,
+                    ));
             push_completed_tool_card(
                 out,
                 hit_targets,
@@ -895,12 +886,15 @@ pub(crate) fn render_active_turn_process(
                     tmp_out.push(Line::default());
                 }
             } else {
+                let click_target =
+                    subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
+                        .unwrap_or(TranscriptClickTarget::ToggleLiveToolStep(step_idx));
                 push_completed_tool_card(
                     &mut tmp_out,
                     &mut tmp_hits,
                     item,
                     open_tool,
-                    TranscriptClickTarget::ToggleLiveToolStep(step_idx),
+                    click_target,
                     width,
                     card_inner_w,
                 );
@@ -926,10 +920,13 @@ pub(crate) fn render_active_turn_process(
             continue;
         }
         if item.result_formatted.is_empty() && snap.activity_call.is_none() {
+            let click_target =
+                subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
+                    .or(Some(TranscriptClickTarget::ToggleLiveToolStep(step_idx)));
             push_running_tool_card(
                 out,
                 hit_targets,
-                Some(TranscriptClickTarget::ToggleLiveToolStep(step_idx)),
+                click_target,
                 open_tool,
                 &item.tool_name,
                 item.arguments.as_ref(),
@@ -972,10 +969,12 @@ pub(crate) fn render_active_turn_process(
         let open_running = process_expanded
             || snap.tool_output_expanded
             || running_idx.is_some_and(|idx| expanded_live_tools.contains(&idx));
+        let click_target = subagent_click_target(tool_name, snap.activity_args.as_ref(), "")
+            .or_else(|| running_idx.map(TranscriptClickTarget::ToggleLiveToolStep));
         push_running_tool_card(
             out,
             hit_targets,
-            running_idx.map(TranscriptClickTarget::ToggleLiveToolStep),
+            click_target,
             open_running,
             tool_name,
             snap.activity_args.as_ref(),
@@ -1213,6 +1212,50 @@ pub(crate) fn push_settled_thinking_block(
     }
 }
 
+fn extract_subagent_session_id(
+    arguments: Option<&serde_json::Value>,
+    output: &str,
+) -> Option<String> {
+    if let Some(args) = arguments {
+        for key in ["task_id", "sessionID", "session_id", "id"] {
+            if let Some(id) = args.get(key).and_then(|v| v.as_str()) {
+                let trimmed = id.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    for marker in ["sessionID: ", "session_id: "] {
+        if let Some(pos) = output.find(marker) {
+            let rest = &output[pos + marker.len()..];
+            let token: String = rest
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !matches!(c, ')' | ',' | '.' | ']'))
+                .collect();
+            if !token.is_empty() {
+                return Some(token);
+            }
+        }
+    }
+    None
+}
+
+fn subagent_click_target(
+    tool_name: &str,
+    arguments: Option<&serde_json::Value>,
+    output: &str,
+) -> Option<TranscriptClickTarget> {
+    if tool_name == "delegate_task" || tool_name == "subagent" {
+        match extract_subagent_session_id(arguments, output) {
+            Some(id) => Some(TranscriptClickTarget::OpenSubagent(id)),
+            None => Some(TranscriptClickTarget::OpenSubagents),
+        }
+    } else {
+        None
+    }
+}
+
 pub(crate) fn format_opencode_tool_header(
     tool_name: &str,
     arguments: Option<&serde_json::Value>,
@@ -1292,6 +1335,19 @@ pub(crate) fn format_opencode_tool_header(
             {
                 return ("← ", format!("Write {}", shorten_path(p)));
             }
+        }
+        "subagent" => {
+            let agent = arg_str("agent").or_else(|| arg_str("subagent_type"));
+            let desc = arg_str("description")
+                .or_else(|| arg_str("title"))
+                .or_else(|| arg_str("goal"));
+            let label = match (agent, desc) {
+                (Some(a), Some(d)) => format!("Subagent [{a}]: {d}"),
+                (None, Some(d)) => format!("Subagent: {d}"),
+                (Some(a), None) => format!("Subagent [{a}]"),
+                (None, None) => "Subagent".to_string(),
+            };
+            return ("◈ ", label);
         }
         "delegate_task" => {
             let worker = arg_str("worker");
@@ -1594,6 +1650,22 @@ pub(crate) fn push_completed_tool_card(
                 )],
             );
         }
+    } else if item.tool_name == "subagent" && !item.is_error {
+        let status_line = match extract_subagent_session_id(item.arguments.as_ref(), &item.output) {
+            Some(sid) => format!("  Spawned in background ({sid}) · click to view progress"),
+            None => "  Spawned in background · click to view progress".to_string(),
+        };
+        push_card_row(
+            out,
+            Some(hit_targets),
+            Some(&click_target),
+            border_color,
+            width,
+            vec![Span::styled(
+                truncate_str(&status_line, card_inner_w),
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            )],
+        );
     } else if !item.output.trim().is_empty() {
         // A closed card shows 10 lines; count the rest without allocating a String per
         // line of a potentially huge output. An open card collects everything, as before.

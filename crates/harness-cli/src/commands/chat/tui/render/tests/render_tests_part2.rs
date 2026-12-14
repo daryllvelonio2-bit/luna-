@@ -1553,3 +1553,85 @@ fn remote_active_turn_renders_user_message_before_completion() {
         "expected active turn footer while remote turn is active, got:\n{text}"
     );
 }
+
+#[test]
+fn opencode_subagent_tool_card_hides_prompt_and_routes_click_to_inspector() {
+    let item = TurnProcessItem {
+        tool_name: "subagent".to_string(),
+        call_formatted: "🔧 subagent agent=\"general\" description=\"MCP servers\" prompt=\"SECRET PROMPT\"".to_string(),
+        result_formatted: "✔ ok".to_string(),
+        diff_lines: Vec::new(),
+        output: "The subagent is working in the background (sessionID: ses_abc123). You will receive a <background-result kind=\"subagent\"> message when it goes idle.".to_string(),
+        output_dropped: 0,
+        arguments: Some(serde_json::json!({
+            "agent": "general",
+            "description": "MCP servers",
+            "prompt": "SECRET PROMPT"
+        })),
+        duration_secs: Some(0.2),
+        is_error: false,
+    };
+
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    let turn = TurnRecord {
+        user_query: "go".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: vec![item],
+        duration: std::time::Duration::from_secs(1),
+        reply: String::new(),
+        command_output: false,
+    };
+    push_turn_items(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        true,
+        false,
+        None,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        80,
+        76,
+    );
+
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        joined.contains("Subagent [general]: MCP servers"),
+        "expected clean subagent header, got:\n{joined}"
+    );
+    assert!(
+        joined.contains("Spawned in background (ses_abc123) · click to view progress"),
+        "expected clean background status line, got:\n{joined}"
+    );
+    assert!(
+        !joined.contains("SECRET PROMPT") && !joined.contains("background-result"),
+        "prompt and raw instructions must be hidden, got:\n{joined}"
+    );
+    assert!(
+        hits.iter()
+            .any(|(_, target)| *target == TranscriptClickTarget::OpenSubagent("ses_abc123".to_string())),
+        "expected click target to open ses_abc123 inspector, got: {hits:?}"
+    );
+}
+
+#[test]
+fn chat_ui_delegate_history_persists_live_and_finished_subagents() {
+    let ui = crate::commands::chat::ui::ChatUi::new(false);
+    ui.start_delegate_task("ses_live1", "[general] Scan repo");
+    ui.update_delegate_task("ses_live1", "bash running");
+    let running = ui.delegate_task_records();
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0].id, "ses_live1");
+    assert_eq!(running[0].status, "running");
+    assert_eq!(running[0].activity, "bash running");
+    assert_eq!(running[0].log_tail, vec!["bash running".to_string()]);
+
+    ui.finish_delegate_task_with_result("ses_live1", true, "All done");
+    let after = ui.delegate_task_records();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].status, "completed");
+    assert!(after[0].log_tail.contains(&"All done".to_string()));
+}
