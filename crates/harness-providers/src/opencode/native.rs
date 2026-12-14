@@ -845,7 +845,15 @@ async fn handle_child_event(
         | "session.next.execution.failed"
         | "session.error"
         | "session.next.error" => {
-            let msg = execution_failed_message(data);
+            let msg = data
+                .get("error")
+                .and_then(|e| {
+                    e.get("message")
+                        .and_then(|m| m.as_str())
+                        .map(str::to_string)
+                        .or_else(|| Some(e.to_string()))
+                })
+                .unwrap_or_else(|| "Execution failed".to_string());
             finish_child_session(tx, state, child_id, false, msg).await
         }
         "session.tool.input.started" | "session.next.tool.input.started" => {
