@@ -210,30 +210,33 @@ fn read_token_file(path: &Path) -> Option<String> {
         .filter(|token| token.len() >= 16)
 }
 
-/// Resolve the harness token for proxied phone routes without making the
-/// operator start `luna web` by hand:
+/// Ensure a local `luna web` upstream is running when needed, without
+/// consuming its single-use browser launch token when `web-local-token` is
+/// available:
 ///
-/// 1. A running `luna web` (identity-checked via `web-server.json`): reuse
-///    its launch token, preferring the persisted connector token when the
-///    running web server is one this connector spawned earlier.
+/// 1. A running `luna web` (identity-checked via `web-server.json`): if
+///    `web-local-token` exists, return `None` so the connector reads the
+///    reusable local token from `runtime_dir` directly; otherwise fall back to
+///    its launch token.
 /// 2. No web server running and the upstream is loopback: spawn a detached
-///    `luna web --daemon-child` with the persisted static token and use it.
-/// 3. Otherwise `None`: pairing still works; proxied routes fail with a
-///    clear error until a token is configured.
+///    `luna web --daemon-child` (which writes `web-local-token` and
+///    `web-server.json`), then let the connector read `web-local-token`.
+/// 3. Otherwise `None`: pairing still works; proxied routes fail until a
+///    token or local runtime is available.
 fn ensure_upstream_token(config: &Config, luna_base: &str) -> Option<String> {
     let runtime = web::runtime_dir(config);
-    let token_path = runtime.join("mobile-web-token");
-    let file_token = read_token_file(&token_path);
+    let local_token_path = runtime.join("web-local-token");
 
     if let Some(state) = web::read_state(&web::state_file_path(config)) {
         if web::pid_is_luna_web(state.pid) {
-            let launch_token = token_query_param(&state.launch_url);
-            if let (Some(file), Some(launch)) = (&file_token, &launch_token) {
-                if file == launch {
-                    return file_token;
-                }
+            if local_token_path.is_file()
+                && std::fs::read_to_string(&local_token_path)
+                    .map(|s| !s.trim().is_empty())
+                    .unwrap_or(false)
+            {
+                return None;
             }
-            return launch_token.or(file_token);
+            return token_query_param(&state.launch_url);
         }
     }
 
@@ -244,19 +247,6 @@ fn ensure_upstream_token(config: &Config, luna_base: &str) -> Option<String> {
         .ok()
         .and_then(|url| url.port())
         .unwrap_or(3080);
-
-    let token = match file_token {
-        Some(token) => token,
-        None => {
-            let token = uuid::Uuid::new_v4().simple().to_string();
-            if let Some(parent) = token_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            // Owner-only: this token unlocks the web session exchange.
-            let _ = harness_core::fsutil::write_private(token_path.as_path(), token.as_bytes());
-            token
-        }
-    };
 
     let ready_path = std::env::temp_dir().join(format!(
         "luna-mobile-web-ready-{}.json",
@@ -271,8 +261,6 @@ fn ensure_upstream_token(config: &Config, luna_base: &str) -> Option<String> {
         "127.0.0.1".to_string(),
         "--port".to_string(),
         port.to_string(),
-        "--token".to_string(),
-        token.clone(),
         "--ready-file".to_string(),
         ready_path.display().to_string(),
     ];
@@ -290,7 +278,7 @@ fn ensure_upstream_token(config: &Config, luna_base: &str) -> Option<String> {
             if let Ok(ready) = serde_json::from_str::<ReadyPayload>(&raw) {
                 let _ = std::fs::remove_file(&ready_path);
                 if ready.ok {
-                    return Some(token);
+                    return None;
                 }
                 tracing::warn!("mobile connector: spawned luna web reported not-ready");
                 return None;
@@ -326,11 +314,9 @@ pub async fn handle_mobile_connector_command(
         }
     }
 
-    let luna_base = args
-        .luna_url
-        .clone()
-        .or_else(|| env_non_empty("LUNA_WEB_URL"))
-        .unwrap_or_else(|| "http://127.0.0.1:3080".to_string());
+    let explicit_luna_url = args.luna_url.clone().or_else(|| env_non_empty("LUNA_WEB_URL"));
+    let pin_luna_base = explicit_luna_url.is_some();
+    let luna_base = explicit_luna_url.unwrap_or_else(|| "http://127.0.0.1:3080".to_string());
     let operator_token = args
         .operator_token
         .clone()
@@ -341,7 +327,9 @@ pub async fn handle_mobile_connector_command(
         .filter(|t| !t.trim().is_empty())
         .or_else(|| env_non_empty("LUNA_WEB_TOKEN"))
         .or_else(|| ensure_upstream_token(&config, &luna_base));
-    if luna_token.is_none() {
+    let runtime_dir =
+        (luna_token.is_none() && is_loopback_base(&luna_base)).then(|| web::runtime_dir(&config));
+    if luna_token.is_none() && runtime_dir.is_none() {
         tracing::warn!(
             "mobile connector: no harness token available; pairing works but \
              proxied app routes need `luna web` or LUNA_WEB_TOKEN"
@@ -352,6 +340,8 @@ pub async fn handle_mobile_connector_command(
         host: args.host,
         port: args.port,
         luna_base,
+        pin_luna_base,
+        runtime_dir,
         luna_token,
         operator_token,
         ready_file: args.ready_file,

@@ -77,8 +77,15 @@ pub struct MobileConnectorOptions {
     pub port: u16,
     /// Upstream harness web server base URL (default `http://127.0.0.1:3080`).
     pub luna_base: String,
+    /// When true, keep `luna_base` fixed instead of following `web-server.json`
+    /// port changes in `runtime_dir`.
+    pub pin_luna_base: bool,
+    /// Optional local runtime directory (`~/.luna`) containing
+    /// `web-local-token` and `web-server.json` for reusable local-token auth
+    /// and automatic recovery across `luna web` restarts.
+    pub runtime_dir: Option<PathBuf>,
     /// Static harness token exchanged for the session cookie. `None` is fine
-    /// for pairing-only use: proxied routes fail until it is provided.
+    /// for pairing-only use or when `runtime_dir` provides `web-local-token`.
     pub luna_token: Option<String>,
     /// Operator token allowing non-loopback admin calls (`X-Operator-Token`).
     pub operator_token: Option<String>,
@@ -93,6 +100,8 @@ impl Default for MobileConnectorOptions {
             host: "0.0.0.0".to_string(),
             port: 3081,
             luna_base: "http://127.0.0.1:3080".to_string(),
+            pin_luna_base: false,
+            runtime_dir: None,
             luna_token: None,
             operator_token: None,
             ready_file: None,
@@ -396,15 +405,27 @@ pub fn device_token_from(headers: &HeaderMap) -> Option<String> {
     (!token.is_empty()).then(|| token.to_string())
 }
 
+#[derive(Clone, Debug)]
+enum UpstreamAuth {
+    LocalToken(String),
+    Cookie(String),
+}
+
 struct AppState {
     store: Arc<MobileStore>,
     http: reqwest::Client,
     /// Client with redirects disabled, only for the token exchange.
     exchange_http: reqwest::Client,
-    luna_base: String,
+    luna_base: Mutex<String>,
+    pin_luna_base: bool,
+    runtime_dir: Option<PathBuf>,
     luna_token: Option<String>,
+    /// Reusable owner-only local token read from `runtime_dir/web-local-token`.
+    local_token: Mutex<Option<String>>,
     /// `luna_session=<value>` cookie header value once exchanged.
     luna_cookie: Mutex<Option<String>>,
+    /// Serializes token discovery / exchange so concurrent callers do not race.
+    exchange_lock: Mutex<()>,
     /// Operator token for non-loopback admin calls (`X-Operator-Token`).
     operator_token: Option<String>,
     mobile_tx: broadcast::Sender<serde_json::Value>,
@@ -454,20 +475,106 @@ fn device_required(state: &AppState, headers: &HeaderMap) -> Result<String, Resp
         .ok_or_else(|| (StatusCode::UNAUTHORIZED, "device token required").into_response())
 }
 
-/// Exchange the harness token for a `luna_session` cookie. The harness
-/// issues it as a 302 to `/`; redirects are disabled so the `Set-Cookie`
-/// header can be read directly instead of depending on a cookie jar.
-async fn ensure_luna_session(state: &Arc<AppState>) -> Result<String, String> {
-    if let Some(cookie) = state.luna_cookie.lock().await.clone() {
-        return Ok(cookie);
+#[derive(Debug, Deserialize)]
+struct DiscoveredWebState {
+    #[serde(default)]
+    host: String,
+    #[serde(default)]
+    port: u16,
+}
+
+fn format_local_base(host: &str, port: u16) -> String {
+    let host = match host.trim() {
+        "0.0.0.0" | "" => "127.0.0.1",
+        "::" => "::1",
+        other => other,
+    };
+    if host.contains(':') && !host.starts_with('[') {
+        format!("http://[{host}]:{port}")
+    } else {
+        format!("http://{host}:{port}")
     }
+}
+
+fn read_local_upstream(dir: &Path) -> (Option<String>, Option<String>) {
+    let token = std::fs::read_to_string(dir.join("web-local-token"))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let base = std::fs::read_to_string(dir.join("web-server.json"))
+        .ok()
+        .and_then(|raw| serde_json::from_str::<DiscoveredWebState>(&raw).ok())
+        .filter(|st| st.port > 0)
+        .map(|st| format_local_base(&st.host, st.port));
+    (token, base)
+}
+
+fn is_loopback_url(base: &str) -> bool {
+    let Ok(url) = url::Url::parse(base) else {
+        return false;
+    };
+    match url.host_str() {
+        Some("localhost") | Some("127.0.0.1") | Some("::1") | Some("[::1]") => true,
+        Some(host) => host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback()),
+        None => false,
+    }
+}
+
+async fn invalidate_upstream_auth(state: &Arc<AppState>) {
+    *state.local_token.lock().await = None;
+    *state.luna_cookie.lock().await = None;
+}
+
+/// Obtain upstream authentication (`x-luna-local-token` from `runtime_dir` when
+/// available, otherwise exchanging the configured static `luna_token` once for a
+/// `luna_session` cookie). Serialized via `exchange_lock` so concurrent callers
+/// never race on a single-use launch token.
+async fn ensure_upstream_auth(state: &Arc<AppState>) -> Result<(String, UpstreamAuth), String> {
+    if let Some(tok) = state.local_token.lock().await.clone() {
+        let base = state.luna_base.lock().await.clone();
+        return Ok((base, UpstreamAuth::LocalToken(tok)));
+    }
+    if let Some(cookie) = state.luna_cookie.lock().await.clone() {
+        let base = state.luna_base.lock().await.clone();
+        return Ok((base, UpstreamAuth::Cookie(cookie)));
+    }
+
+    let _guard = state.exchange_lock.lock().await;
+
+    if let Some(tok) = state.local_token.lock().await.clone() {
+        let base = state.luna_base.lock().await.clone();
+        return Ok((base, UpstreamAuth::LocalToken(tok)));
+    }
+    if let Some(cookie) = state.luna_cookie.lock().await.clone() {
+        let base = state.luna_base.lock().await.clone();
+        return Ok((base, UpstreamAuth::Cookie(cookie)));
+    }
+
+    if let Some(dir) = &state.runtime_dir {
+        let (discovered_tok, discovered_base) = read_local_upstream(dir);
+        if !state.pin_luna_base {
+            if let Some(new_base) = discovered_base {
+                *state.luna_base.lock().await = new_base;
+            }
+        }
+        if let Some(tok) = discovered_tok {
+            *state.local_token.lock().await = Some(tok.clone());
+            let base = state.luna_base.lock().await.clone();
+            return Ok((base, UpstreamAuth::LocalToken(tok)));
+        }
+    }
+
     let token = state.luna_token.as_deref().ok_or_else(|| {
         "no harness token configured for the mobile connector: start `luna web` \
          (the built-in connector does this automatically when it can) or pass \
          --luna-token / LUNA_WEB_TOKEN"
             .to_string()
     })?;
-    let url = format!("{}/?token={}", state.luna_base.trim_end_matches('/'), token);
+    let base = state.luna_base.lock().await.clone();
+    let url = format!("{}/?token={}", base.trim_end_matches('/'), token);
     let resp = state
         .exchange_http
         .get(&url)
@@ -494,7 +601,109 @@ async fn ensure_luna_session(state: &Arc<AppState>) -> Result<String, String> {
             )
         })?;
     *state.luna_cookie.lock().await = Some(cookie.clone());
-    Ok(cookie)
+    Ok((base, UpstreamAuth::Cookie(cookie)))
+}
+
+async fn try_ensure_local_web(state: &Arc<AppState>) -> bool {
+    let Some(dir) = &state.runtime_dir else {
+        return false;
+    };
+    let _guard = state.exchange_lock.lock().await;
+
+    let (discovered_tok, discovered_base) = read_local_upstream(dir);
+    let current_base = state.luna_base.lock().await.clone();
+    let candidate_base = if !state.pin_luna_base {
+        if let Some(ref b) = discovered_base {
+            *state.luna_base.lock().await = b.clone();
+            b.clone()
+        } else {
+            current_base
+        }
+    } else {
+        current_base
+    };
+
+    if !is_loopback_url(&candidate_base) {
+        return false;
+    }
+
+    let parsed = match url::Url::parse(&candidate_base) {
+        Ok(u) => u,
+        Err(_) => return false,
+    };
+    let port = parsed.port_or_known_default().unwrap_or(3080);
+    let host = parsed.host_str().unwrap_or("127.0.0.1").trim_matches(['[', ']']);
+    let addr = format!("{host}:{port}");
+    if tokio::net::TcpStream::connect(&addr).await.is_ok() {
+        if let Some(tok) = discovered_tok {
+            *state.local_token.lock().await = Some(tok);
+        }
+        return true;
+    }
+
+    let Ok(exe) = std::env::current_exe() else {
+        return false;
+    };
+    let ready_path = std::env::temp_dir().join(format!(
+        "luna-connector-web-ready-{}.json",
+        Uuid::new_v4().simple()
+    ));
+    let _ = std::fs::remove_file(&ready_path);
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args([
+        "web",
+        "--daemon-child",
+        "--no-open",
+        "--host",
+        "127.0.0.1",
+        "--port",
+        &port.to_string(),
+        "--ready-file",
+    ])
+    .arg(&ready_path)
+    .stdin(std::process::Stdio::null())
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null());
+
+    let Ok(mut child) = cmd.spawn() else {
+        return false;
+    };
+
+    #[derive(Deserialize)]
+    struct WebReady {
+        ok: bool,
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        if let Ok(raw) = std::fs::read_to_string(&ready_path) {
+            if let Ok(ready) = serde_json::from_str::<WebReady>(&raw) {
+                let _ = std::fs::remove_file(&ready_path);
+                if ready.ok {
+                    let (tok, new_base) = read_local_upstream(dir);
+                    if !state.pin_luna_base {
+                        if let Some(b) = new_base {
+                            *state.luna_base.lock().await = b;
+                        }
+                    }
+                    if let Some(t) = tok {
+                        *state.local_token.lock().await = Some(t);
+                    }
+                    return true;
+                }
+                return false;
+            }
+        }
+        if let Ok(Some(_)) = child.try_wait() {
+            let _ = std::fs::remove_file(&ready_path);
+            return false;
+        }
+        if Instant::now() >= deadline {
+            let _ = std::fs::remove_file(&ready_path);
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 /// Map a harness app-event JSON value to a phone notification, if the event
@@ -621,16 +830,17 @@ fn spawn_upstream_forwarder(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut backoff = UPSTREAM_RECONNECT_MIN_SECS;
         loop {
-            let cookie = match ensure_luna_session(&state).await {
-                Ok(c) => c,
+            let (base, auth) = match ensure_upstream_auth(&state).await {
+                Ok(pair) => pair,
                 Err(err) => {
                     tracing::warn!("upstream session: {err}");
+                    let _ = try_ensure_local_web(&state).await;
                     tokio::time::sleep(Duration::from_secs(backoff)).await;
                     backoff = (backoff * 2).min(UPSTREAM_RECONNECT_MAX_SECS);
                     continue;
                 }
             };
-            let url = ws_url_for(&state.luna_base);
+            let url = ws_url_for(&base);
             // `into_client_request` on the URL string generates the required
             // handshake headers (sec-websocket-key etc.); a hand-built
             // http::Request would be missing them and rejected.
@@ -643,17 +853,21 @@ fn spawn_upstream_forwarder(state: Arc<AppState>) {
                     continue;
                 }
             };
-            match tokio_tungstenite::tungstenite::http::header::HeaderValue::from_str(&cookie) {
+            let (header_name, header_raw) = match &auth {
+                UpstreamAuth::LocalToken(tok) => ("x-luna-local-token", tok.as_str()),
+                UpstreamAuth::Cookie(cookie) => ("cookie", cookie.as_str()),
+            };
+            match tokio_tungstenite::tungstenite::http::header::HeaderValue::from_str(header_raw) {
                 Ok(value) => {
                     request.headers_mut().insert(
                         tokio_tungstenite::tungstenite::http::header::HeaderName::from_static(
-                            "cookie",
+                            header_name,
                         ),
                         value,
                     );
                 }
                 Err(err) => {
-                    tracing::warn!("bad upstream cookie header: {err}");
+                    tracing::warn!("bad upstream auth header: {err}");
                     tokio::time::sleep(Duration::from_secs(backoff)).await;
                     continue;
                 }
@@ -662,7 +876,11 @@ fn spawn_upstream_forwarder(state: Arc<AppState>) {
                 Ok(pair) => pair,
                 Err(err) => {
                     tracing::warn!("upstream ws connect failed: {err}");
-                    *state.luna_cookie.lock().await = None;
+                    invalidate_upstream_auth(&state).await;
+                    if try_ensure_local_web(&state).await {
+                        backoff = UPSTREAM_RECONNECT_MIN_SECS;
+                        continue;
+                    }
                     tokio::time::sleep(Duration::from_secs(backoff)).await;
                     backoff = (backoff * 2).min(UPSTREAM_RECONNECT_MAX_SECS);
                     continue;
@@ -697,7 +915,12 @@ fn spawn_upstream_forwarder(state: Arc<AppState>) {
                 }
             }
             tracing::warn!("upstream harness ws disconnected; reconnecting");
-            *state.luna_cookie.lock().await = None;
+            // Re-read local token on reconnect in case `luna web` restarted; keep
+            // cookie auth intact across transient WS closes so static tokens are
+            // not re-exchanged unnecessarily.
+            if matches!(auth, UpstreamAuth::LocalToken(_)) {
+                *state.local_token.lock().await = None;
+            }
             tokio::time::sleep(Duration::from_secs(backoff)).await;
         }
     });
@@ -1022,34 +1245,46 @@ async fn proxy_handler(State(state): State<Arc<AppState>>, req: Request) -> Resp
 
     let mut retried = false;
     loop {
-        let cookie = match ensure_luna_session(&state).await {
-            Ok(c) => c,
+        let (base, auth) = match ensure_upstream_auth(&state).await {
+            Ok(pair) => pair,
             Err(err) => {
+                if !retried && try_ensure_local_web(&state).await {
+                    retried = true;
+                    continue;
+                }
                 return (StatusCode::BAD_GATEWAY, err).into_response();
             }
         };
-        let url = format!("{}{path}{query}", state.luna_base.trim_end_matches('/'));
-        let mut builder = state
-            .http
-            .request(method.clone(), &url)
-            .header("cookie", &cookie);
+        let url = format!("{}{path}{query}", base.trim_end_matches('/'));
+        let mut builder = state.http.request(method.clone(), &url);
+        builder = match &auth {
+            UpstreamAuth::LocalToken(tok) => builder.header("x-luna-local-token", tok),
+            UpstreamAuth::Cookie(cookie) => builder.header("cookie", cookie),
+        };
         if let Some(ct) = &content_type {
             builder = builder.header("content-type", ct);
         }
         let resp = match builder.body(body.clone()).send().await {
             Ok(r) => r,
             Err(err) => {
+                if !retried && state.runtime_dir.is_some() {
+                    retried = true;
+                    invalidate_upstream_auth(&state).await;
+                    if try_ensure_local_web(&state).await {
+                        continue;
+                    }
+                }
                 return (
                     StatusCode::BAD_GATEWAY,
                     format!("harness unreachable: {err}"),
                 )
-                    .into_response()
+                    .into_response();
             }
         };
         if resp.status() == StatusCode::UNAUTHORIZED && !retried {
-            // Cookie expired (harness restarted): re-exchange once and retry.
+            // Token/cookie expired or `luna web` restarted: refresh and retry once.
             retried = true;
-            *state.luna_cookie.lock().await = None;
+            invalidate_upstream_auth(&state).await;
             continue;
         }
         let status = resp.status();
@@ -1161,13 +1396,18 @@ pub async fn run_mobile_connector(
         .timeout(Duration::from_secs(UPSTREAM_TIMEOUT_SECS))
         .build()?;
     let (mobile_tx, _) = broadcast::channel(MOBILE_BROADCAST_CAPACITY);
+    let initial_base = options.luna_base.trim_end_matches('/').to_string();
     let state = Arc::new(AppState {
         store: Arc::new(MobileStore::new(data_file_path())),
         http,
         exchange_http,
-        luna_base: options.luna_base.trim_end_matches('/').to_string(),
+        luna_base: Mutex::new(initial_base.clone()),
+        pin_luna_base: options.pin_luna_base,
+        runtime_dir: options.runtime_dir,
         luna_token,
+        local_token: Mutex::new(None),
         luna_cookie: Mutex::new(None),
+        exchange_lock: Mutex::new(()),
         operator_token,
         mobile_tx,
     });
@@ -1183,11 +1423,8 @@ pub async fn run_mobile_connector(
         options.host, options.port
     );
     println!("luna mobile-connector: phone base URL: http://{lan_ip}:{bound_port}");
-    println!(
-        "luna mobile-connector: upstream harness: {}",
-        state.luna_base
-    );
-    if state.luna_token.is_none() {
+    println!("luna mobile-connector: upstream harness: {initial_base}");
+    if state.luna_token.is_none() && state.runtime_dir.is_none() {
         println!(
             "luna mobile-connector: WARNING no harness token configured; \
              pairing works, but proxied app routes will fail until one is provided"
@@ -1298,5 +1535,55 @@ mod tests {
             "xyz789".parse().expect("header value"),
         );
         assert_eq!(device_token_from(&headers).as_deref(), Some("xyz789"));
+    }
+
+    #[tokio::test]
+    async fn local_token_discovery_follows_web_restarts() {
+        let dir = std::env::temp_dir().join(format!(
+            "luna-mobile-connector-rt-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create runtime dir");
+        std::fs::write(dir.join("web-local-token"), "tok-1\n").expect("write token 1");
+        std::fs::write(
+            dir.join("web-server.json"),
+            r#"{"host":"127.0.0.1","port":3080}"#,
+        )
+        .expect("write state 1");
+
+        let (mobile_tx, _) = broadcast::channel(8);
+        let state = Arc::new(AppState {
+            store: Arc::new(MobileStore::new(dir.join("devices.json"))),
+            http: reqwest::Client::new(),
+            exchange_http: reqwest::Client::new(),
+            luna_base: Mutex::new("http://127.0.0.1:3080".to_string()),
+            pin_luna_base: false,
+            runtime_dir: Some(dir.clone()),
+            luna_token: None,
+            local_token: Mutex::new(None),
+            luna_cookie: Mutex::new(None),
+            exchange_lock: Mutex::new(()),
+            operator_token: None,
+            mobile_tx,
+        });
+
+        let (base1, auth1) = ensure_upstream_auth(&state).await.expect("first auth");
+        assert_eq!(base1, "http://127.0.0.1:3080");
+        assert!(matches!(auth1, UpstreamAuth::LocalToken(ref t) if t == "tok-1"));
+
+        // Simulate `luna web` restart with a new token and port.
+        std::fs::write(dir.join("web-local-token"), "tok-2\n").expect("write token 2");
+        std::fs::write(
+            dir.join("web-server.json"),
+            r#"{"host":"0.0.0.0","port":4090}"#,
+        )
+        .expect("write state 2");
+        invalidate_upstream_auth(&state).await;
+
+        let (base2, auth2) = ensure_upstream_auth(&state).await.expect("second auth");
+        assert_eq!(base2, "http://127.0.0.1:4090");
+        assert!(matches!(auth2, UpstreamAuth::LocalToken(ref t) if t == "tok-2"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
