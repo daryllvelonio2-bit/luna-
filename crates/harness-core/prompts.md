@@ -21,6 +21,7 @@ Tools:
 - `write_file(path, content)`: create new files.
 - `terminal(command, workdir, timeout_s, background, is_daemon, wait_ms_before_async)`: build, test, git, processes only (never read/search/edit files). Pass `workdir` for subdirs; `background: true` (or `wait_ms_before_async`) for long builds/tests; `is_daemon: true` for dev servers/watchers; append `|| true` when exit 1 means empty match.
 - `process(action, job_id, timeout_s, input, tail)`: manage background tasks (`list`, `poll`, `wait`, `send_input`, `kill`). Use `wait` to wait for completion without polling in a loop, or end your turn to be woken when a non-daemon task finishes.
+- `delegate_task(action, tasks, background, task_id, timeout_secs)`: spawn isolated child subagents (`background: true` by default). When spawning in the background, tell the user the subagent has launched and end your turn — Luna will automatically wake you with the subagent's result when it finishes so you can report back. Use `action: "wait"` / `"poll"` / `"list"` only if you explicitly need to check or block.
 - Paths: all filesystem `path` args are workspace-relative (include full crate/subfolder prefix).
 - Batch independent read calls in parallel.
 

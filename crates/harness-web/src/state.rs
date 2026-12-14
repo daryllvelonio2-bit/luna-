@@ -661,12 +661,14 @@ impl WebState {
                 }));
         }
 
-        // Extract `job_rx` here before `runtime` is moved into `handle`, then spawn the listener
-        // right after `handle` is constructed so it can hold a `Weak<ActiveSessionHandle>`.
+        // Extract `job_rx` and `delegate_tool` here before `runtime` is moved into `handle`,
+        // then wire both completion listeners right after `handle` is constructed so they
+        // hold a `Weak<ActiveSessionHandle>`.
         let mut job_rx = std::mem::replace(
             &mut runtime.channels.job_rx,
             tokio::sync::mpsc::unbounded_channel().1,
         );
+        let delegate_tool = runtime.delegate_tool.clone();
 
         let pending_approvals = Arc::new(Mutex::new(HashMap::new()));
         let pending_clarifies = Arc::new(Mutex::new(HashMap::new()));
@@ -813,84 +815,92 @@ impl WebState {
                                 let resume_prompt = "[background job finished]\n\
                                     A background shell job you started has just stopped. Read its result above, then continue \
                                     the task: report what happened, or take the next step the result calls for. Do not repeat \
-                                    work that already finished.".to_string();
-                                if target_handle.turn_running.load(Ordering::SeqCst) {
-                                    let mut q = target_handle.queued_messages.lock().await;
-                                    if q.len() < 20 {
-                                        q.push_back(resume_prompt);
-                                    }
-                                } else {
-                                    let wake_tx = job_tx.clone();
-                                    let wake_sid = owner.clone();
-                                    tokio::spawn(async move {
-                                        let cancel = CancellationToken::new();
-                                        *target_handle
-                                            .active_cancel
-                                            .lock()
-                                            .unwrap_or_else(|e| e.into_inner()) =
-                                            Some(cancel.clone());
-                                        target_handle.turn_running.store(true, Ordering::SeqCst);
-                                        let _ = wake_tx.send(AppEvent::TurnStarted {
-                                            session_id: wake_sid.clone(),
-                                            query: resume_prompt.clone(),
-                                        });
-                                        let started = std::time::Instant::now();
-                                        let (agent, provider, model) = {
-                                            let rt = target_handle.runtime.lock().await;
-                                            (
-                                                rt.agent.clone(),
-                                                rt.current_provider.clone(),
-                                                rt.current_model.clone(),
-                                            )
-                                        };
-                                        let res = {
-                                            let ag = agent.lock().await;
-                                            ag.run_turn(&resume_prompt, cancel).await
-                                        };
-                                        target_handle.turn_running.store(false, Ordering::SeqCst);
-                                        let elapsed = started.elapsed().as_millis() as u64;
-                                        match res {
-                                            Ok(turn_outcome) => {
-                                                {
-                                                    let rt = target_handle.runtime.lock().await;
-                                                    rt.usage
-                                                        .record_chat(
-                                                            &provider,
-                                                            &model,
-                                                            Some(&wake_sid),
-                                                            &turn_outcome,
-                                                        )
-                                                        .await;
-                                                }
-                                                let usage = turn_outcome.usage;
-                                                let _ = wake_tx.send(AppEvent::TurnFinished {
-                                                    session_id: wake_sid,
-                                                    reply: turn_outcome.reply,
-                                                    duration_ms: elapsed,
-                                                    prompt_tokens: usage
-                                                        .as_ref()
-                                                        .map(|u| u.prompt_tokens)
-                                                        .unwrap_or(0),
-                                                    completion_tokens: usage
-                                                        .as_ref()
-                                                        .map(|u| u.completion_tokens)
-                                                        .unwrap_or(0),
-                                                });
-                                            }
-                                            Err(err) => {
-                                                let _ = wake_tx.send(AppEvent::TurnFailed {
-                                                    session_id: wake_sid,
-                                                    error: err.to_string(),
-                                                });
-                                            }
-                                        }
-                                    });
-                                }
+                                    work that already finished."
+                                    .to_string();
+                                wake_session_from_background(
+                                    job_tx.clone(),
+                                    target_handle,
+                                    owner,
+                                    resume_prompt,
+                                )
+                                .await;
                             }
                         }
                     }
                 }
             });
+        }
+
+        // Forward background delegated subagent completions into the owning session's store
+        // and wake the parent session so it can report back to the user automatically.
+        {
+            let sub_tx = self.event_tx.clone();
+            let sub_sid = session_id.to_string();
+            let sub_store = self.store.clone();
+            let sub_handle = Arc::downgrade(&handle);
+            delegate_tool.set_notifier(Arc::new(move |record| {
+                let record = record.clone();
+                let sub_tx = sub_tx.clone();
+                let sub_sid = sub_sid.clone();
+                let sub_store = sub_store.clone();
+                let sub_handle = sub_handle.clone();
+                tokio::spawn(async move {
+                    let owner = record
+                        .parent_session
+                        .clone()
+                        .unwrap_or_else(|| sub_sid.clone());
+                    let (status_label, body) = match &record.status {
+                        harness_core::tools::delegate::SubagentStatus::Completed {
+                            reply, ..
+                        } => {
+                            let text = reply.trim();
+                            (
+                                "completed",
+                                if text.is_empty() {
+                                    "(no output)".to_string()
+                                } else {
+                                    text.to_string()
+                                },
+                            )
+                        }
+                        harness_core::tools::delegate::SubagentStatus::Failed {
+                            error, ..
+                        } => ("failed", error.clone()),
+                        harness_core::tools::delegate::SubagentStatus::Running => {
+                            ("finished", String::new())
+                        }
+                    };
+                    let sys_text = format!(
+                        "[background subagent finished]\n\
+                         Subagent {} {}: {}\n\
+                         \n\
+                         Result:\n{}",
+                        record.id, status_label, record.goal, body
+                    );
+                    if let Err(err) = sub_store
+                        .append(&owner, &harness_core::Message::system(sys_text), false)
+                        .await
+                    {
+                        tracing::warn!("failed to record background subagent completion: {err}");
+                    }
+
+                    if owner == sub_sid {
+                        if let Some(target_handle) = sub_handle.upgrade() {
+                            let resume_prompt = "[background subagent finished]\n\
+                                A background subagent you spawned has just finished. Read its result above, then report back \
+                                to the user or take the next step the result calls for. Do not repeat work that already finished."
+                                .to_string();
+                            wake_session_from_background(
+                                sub_tx,
+                                target_handle,
+                                owner,
+                                resume_prompt,
+                            )
+                            .await;
+                        }
+                    }
+                });
+            }));
         }
         if let Some(agent_id) = plugin_agent_id {
             self.session_agents
@@ -1132,4 +1142,80 @@ fn build_schedule_execution_prompt(task: &ScheduleTask) -> String {
     lines.push(String::new());
     lines.push(task.instruction.clone());
     lines.join("\n")
+}
+
+/// Wake an idle session with `resume_prompt` (or queue it if a turn is already
+/// running), draining any queued wakeups after each turn completes.
+async fn wake_session_from_background(
+    wake_tx: broadcast::Sender<AppEvent>,
+    target_handle: Arc<ActiveSessionHandle>,
+    wake_sid: String,
+    resume_prompt: String,
+) {
+    if target_handle.turn_running.load(Ordering::SeqCst) {
+        let mut q = target_handle.queued_messages.lock().await;
+        if q.len() < 20 {
+            q.push_back(resume_prompt);
+        }
+        return;
+    }
+
+    tokio::spawn(async move {
+        let mut next_prompt = Some(resume_prompt);
+        while let Some(prompt) = next_prompt {
+            let cancel = CancellationToken::new();
+            *target_handle
+                .active_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+            target_handle.turn_running.store(true, Ordering::SeqCst);
+            let _ = wake_tx.send(AppEvent::TurnStarted {
+                session_id: wake_sid.clone(),
+                query: prompt.clone(),
+            });
+            let started = std::time::Instant::now();
+            let (agent, provider, model) = {
+                let rt = target_handle.runtime.lock().await;
+                (
+                    rt.agent.clone(),
+                    rt.current_provider.clone(),
+                    rt.current_model.clone(),
+                )
+            };
+            let res = {
+                let ag = agent.lock().await;
+                ag.run_turn(&prompt, cancel).await
+            };
+            target_handle.turn_running.store(false, Ordering::SeqCst);
+            let elapsed = started.elapsed().as_millis() as u64;
+            match res {
+                Ok(turn_outcome) => {
+                    {
+                        let rt = target_handle.runtime.lock().await;
+                        rt.usage
+                            .record_chat(&provider, &model, Some(&wake_sid), &turn_outcome)
+                            .await;
+                    }
+                    let usage = turn_outcome.usage;
+                    let _ = wake_tx.send(AppEvent::TurnFinished {
+                        session_id: wake_sid.clone(),
+                        reply: turn_outcome.reply,
+                        duration_ms: elapsed,
+                        prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
+                        completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
+                    });
+                }
+                Err(err) => {
+                    let _ = wake_tx.send(AppEvent::TurnFailed {
+                        session_id: wake_sid.clone(),
+                        error: err.to_string(),
+                    });
+                }
+            }
+            next_prompt = {
+                let mut q = target_handle.queued_messages.lock().await;
+                q.pop_front()
+            };
+        }
+    });
 }
