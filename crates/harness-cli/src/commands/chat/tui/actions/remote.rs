@@ -11,7 +11,7 @@ use super::super::super::interactive::state::Env;
 use super::super::super::observers::agent_observer;
 use super::super::super::render::parse_turns_from_history;
 use super::super::super::turn::launch_turn;
-use super::super::state::{PendingModal, SystemNotice, TuiState};
+use super::super::state::{ActiveModal, PendingModal, SystemNotice, TuiState};
 use super::{refresh_tabs, sync_turn_meta_len};
 use crate::commands::context_window::context_window;
 
