@@ -42,7 +42,10 @@ fn take_active_session(session_id: &str) -> Option<ActiveOpencodeSession> {
 }
 
 async fn abort_and_delete_session(entry: ActiveOpencodeSession) {
-    let abort_url = format!("{}/api/session/{}/abort", entry.service_url, entry.session_id);
+    let abort_url = format!(
+        "{}/api/session/{}/abort",
+        entry.service_url, entry.session_id
+    );
     let _ = entry
         .client
         .post(&abort_url)

@@ -85,9 +85,8 @@ pub async fn submit_composer(
     if st.remote_turn_active {
         if let Some(bridge) = st.web_bridge.clone() {
             let text = submitted.expanded_text;
-            let images = std::mem::take(
-                &mut *st.pending_images.lock().unwrap_or_else(|e| e.into_inner()),
-            );
+            let images =
+                std::mem::take(&mut *st.pending_images.lock().unwrap_or_else(|e| e.into_inner()));
             env.in_flight_tools
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -197,12 +196,7 @@ pub async fn submit_composer(
             }
         }
     }
-    super::launch_remote_or_local_turn(
-        &submitted.expanded_text,
-        display_opt,
-        env,
-        st,
-    );
+    super::launch_remote_or_local_turn(&submitted.expanded_text, display_opt, env, st);
     if st.voice_active && !st.voice_speech_queue.is_turn_muted() {
         let ack = crate::commands::voice::generate_instant_voice_ack(&submitted.expanded_text);
         env.in_flight_tools

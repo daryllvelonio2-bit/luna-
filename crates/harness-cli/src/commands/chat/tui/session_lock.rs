@@ -139,7 +139,10 @@ mod tests {
         let second = TuiSessionLock::acquire(dir.path(), "sess-abc");
         assert!(second.is_err(), "second TUI lock on same session must fail");
         let msg = second.unwrap_err().to_string();
-        assert!(msg.contains("already open in another terminal TUI"), "{msg}");
+        assert!(
+            msg.contains("already open in another terminal TUI"),
+            "{msg}"
+        );
 
         // Different session can still be locked concurrently.
         let other = TuiSessionLock::acquire(dir.path(), "sess-xyz")

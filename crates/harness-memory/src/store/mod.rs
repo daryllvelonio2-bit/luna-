@@ -730,7 +730,10 @@ impl MemoryStore {
     }
 
     fn records_cache_path(&self) -> PathBuf {
-        self.config.root.join("search_index").join("records_cache.db")
+        self.config
+            .root
+            .join("search_index")
+            .join("records_cache.db")
     }
 
     fn open_records_cache(&self) -> Option<rusqlite::Connection> {
@@ -1283,9 +1286,7 @@ impl MemoryStore {
             .iter()
             .filter(|doc| {
                 let r = &doc.record;
-                r.is_active
-                    && r.category != MemoryCategory::Transcript
-                    && !is_transient_status(r)
+                r.is_active && r.category != MemoryCategory::Transcript && !is_transient_status(r)
             })
             .filter(|doc| {
                 let r = &doc.record;
@@ -3092,7 +3093,10 @@ mod tests {
     #[test]
     fn strip_data_urls_removes_base64_but_preserves_prose() {
         let plain = "hello world without data url";
-        assert!(matches!(strip_data_urls(plain), std::borrow::Cow::Borrowed(_)));
+        assert!(matches!(
+            strip_data_urls(plain),
+            std::borrow::Cow::Borrowed(_)
+        ));
 
         let with_img = "before data:image/png;base64,iVBORw0KGgoAAAANSUhEUg== after";
         assert_eq!(strip_data_urls(with_img).as_ref(), "before [image] after");

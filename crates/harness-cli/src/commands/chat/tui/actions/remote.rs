@@ -252,11 +252,7 @@ pub(crate) fn launch_remote_or_local_turn(
 }
 
 /// Apply one `AppEvent` received from `luna web`'s `/api/ws` stream.
-pub(crate) async fn handle_remote_app_event(
-    env: &mut Env<'_>,
-    st: &mut TuiState,
-    evt: AppEvent,
-) {
+pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState, evt: AppEvent) {
     if evt.session_id() != env.session_id.as_str() {
         return;
     }
@@ -312,7 +308,8 @@ pub(crate) async fn handle_remote_app_event(
             }
             refresh_tabs(env, st).await;
             if let Some(msg) = err_msg {
-                st.system_notices.push(SystemNotice::new(format!("⚠ {msg}")));
+                st.system_notices
+                    .push(SystemNotice::new(format!("⚠ {msg}")));
             }
         }
         AppEvent::ModelChanged {
@@ -347,7 +344,8 @@ pub(crate) async fn handle_remote_app_event(
                 let ui = env.ui.clone();
                 tokio::spawn(async move {
                     if let Ok(decision) = rx.await {
-                        if let Err(err) = bridge.resolve_approval(&sid, &request_id, decision).await {
+                        if let Err(err) = bridge.resolve_approval(&sid, &request_id, decision).await
+                        {
                             ui.set_transient_error(Some(err));
                         }
                     }
