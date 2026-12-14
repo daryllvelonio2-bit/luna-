@@ -68,6 +68,7 @@ pub fn get_provider_catalog() -> Vec<ProviderDescriptor> {
         ollama_descriptor(),
         opencode_descriptor(),
         opencode_cli_descriptor(),
+        opencode_free_descriptor(),
         openrouter_descriptor(),
         together_descriptor(),
         mistral_descriptor(),
@@ -297,6 +298,47 @@ fn opencode_cli_descriptor() -> ProviderDescriptor {
             ("opencode/big-pickle", 128_000),
             ("longcat-2.5-preview-free", 128_000),
             ("opencode/longcat-2.5-preview-free", 128_000),
+        ]),
+    }
+}
+
+/// Direct Zen free-tier route: Luna's own tool loop over `POST /chat/completions`, spending the
+/// anonymous `public` free-tier token from the credential pool — the OpenCode account key is
+/// only the failover for when that token is retired (throttled). No local
+/// daemon and no `opencode run` child — unlike `opencode`/`opencode-cli`, which hand the whole
+/// turn to OpenCode's agent. Only the currently-free chat models are declared; windows are the
+/// `limit.context` values the Zen `/models` listing publishes. The `opencode/`-prefixed spellings
+/// mirror the other OpenCode descriptors so a model ref copied from a daemon/cli session still
+/// resolves its window here (the client strips the prefix before sending — Zen rejects it).
+fn opencode_free_descriptor() -> ProviderDescriptor {
+    ProviderDescriptor {
+        id: "opencode-free".to_string(),
+        display_name: "OpenCode (Free Direct)".to_string(),
+        default_base_url: "https://opencode.ai/zen/v1".to_string(),
+        models_endpoint: "/models".to_string(),
+        timeout_secs: DEFAULT_TIMEOUT_SECS,
+        auth_header_format: AuthHeaderFormat::Bearer,
+        context_windows: ctx_windows(&[
+            ("deepseek-v4.1-flash-free", 200_000),
+            ("opencode/deepseek-v4.1-flash-free", 200_000),
+            ("big-pickle", 200_000),
+            ("opencode/big-pickle", 200_000),
+            ("mimo-v2.6-flash-free", 200_000),
+            ("opencode/mimo-v2.6-flash-free", 200_000),
+            ("iceman-free", 262_144),
+            ("opencode/iceman-free", 262_144),
+            ("nemotron-3.5-lightning-free", 262_144),
+            ("opencode/nemotron-3.5-lightning-free", 262_144),
+            ("flint-v1.1-free", 262_144),
+            ("opencode/flint-v1.1-free", 262_144),
+            ("nemotron-3.5-super-vl-free", 1_048_576),
+            ("opencode/nemotron-3.5-super-vl-free", 1_048_576),
+            ("hy4-flash-free", 1_048_576),
+            ("opencode/hy4-flash-free", 1_048_576),
+            ("muse-ember-1.1-free", 1_048_576),
+            ("opencode/muse-ember-1.1-free", 1_048_576),
+            ("subq-savant-1.4-free", 4_194_304),
+            ("opencode/subq-savant-1.4-free", 4_194_304),
         ]),
     }
 }
@@ -860,7 +902,10 @@ pub fn canonical_provider_key(id: &str) -> String {
 /// size as usage. An explicit user pick of an OpenCode model for such a job is still honored
 /// by the pickers that offer it; this only stops the *defaults*.
 pub fn is_opencode_agent_route(id: &str) -> bool {
-    canonical_provider_key(id).starts_with("opencode")
+    // `opencode-free` is a direct API route (the client's generic `/chat/completions` path), not
+    // OpenCode's agent loop, despite the prefix: background jobs may default onto it.
+    let key = canonical_provider_key(id);
+    key != "opencode-free" && key.starts_with("opencode")
 }
 
 /// Whether `id`'s route is known to cache a stable prompt prefix.
@@ -984,6 +1029,7 @@ pub fn get_default_model(provider: &str) -> &'static str {
         "codex" => "gpt-5.6-luna",
         "opencode" | "opencode-zen" => "deepseek-v4.1-flash-free",
         "opencode-cli" => "opencode/deepseek-v4.1-flash-free",
+        "opencode-free" => "deepseek-v4.1-flash-free",
         _ => "default",
     }
 }
@@ -1172,6 +1218,37 @@ mod tests {
             "opencode/deepseek-v4.1-flash-free"
         );
         assert_eq!(find_provider("opencode-agent").unwrap().id, "opencode");
+    }
+
+    #[test]
+    fn opencode_free_is_a_direct_zen_route_not_an_agent_route() {
+        let descriptor = find_provider("opencode-free").expect("free direct descriptor");
+        assert_eq!(descriptor.id, "opencode-free");
+        assert_eq!(
+            descriptor.default_base_url, "https://opencode.ai/zen/v1",
+            "the direct route talks to Zen, never to the loopback daemon"
+        );
+        assert!(matches!(
+            descriptor.auth_header_format,
+            AuthHeaderFormat::Bearer
+        ));
+        assert_eq!(
+            get_default_model("opencode-free"),
+            "deepseek-v4.1-flash-free"
+        );
+        // Direct API: compaction may default onto it, unlike the daemon/cli agent routes.
+        assert!(!is_opencode_agent_route("opencode-free"));
+        assert!(is_opencode_agent_route("opencode"));
+        assert!(is_opencode_agent_route("opencode-cli"));
+        // Only free models are declared, under both spellings.
+        assert_eq!(
+            get_context_window("opencode-free", "deepseek-v4.1-flash-free"),
+            Some(200_000)
+        );
+        assert_eq!(
+            get_context_window("opencode-free", "opencode/big-pickle"),
+            Some(200_000)
+        );
     }
 
     #[test]

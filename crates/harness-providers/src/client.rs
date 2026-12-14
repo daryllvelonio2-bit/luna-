@@ -828,6 +828,17 @@ impl GenericProviderClient {
         self.retire_if_auth_failure(&secret, res).await
     }
 
+    /// The model id as the Zen gateway expects it. Zen rejects the `opencode/`-prefixed
+    /// spelling a ref copied from a daemon/CLI session carries ("Model is unavailable"), so
+    /// the direct free route sends the bare id; every other provider sends what it was given.
+    fn direct_model_id<'a>(&self, model: &'a str) -> &'a str {
+        if self.provider_id.eq_ignore_ascii_case("opencode-free") {
+            model.strip_prefix("opencode/").unwrap_or(model)
+        } else {
+            model
+        }
+    }
+
     /// The `/chat/completions` body for a non-streaming request.
     fn build_complete_body(
         &self,
@@ -836,6 +847,7 @@ impl GenericProviderClient {
         tools: &[ToolDefinition],
         options: &CompletionOptions,
     ) -> serde_json::Value {
+        let model = self.direct_model_id(model);
         let mut body = json!({
             "model": model,
             "messages": self.serialize_messages(messages, model),
@@ -866,6 +878,7 @@ impl GenericProviderClient {
         tools: &[ToolDefinition],
         options: &CompletionOptions,
     ) -> serde_json::Value {
+        let model = self.direct_model_id(model);
         let mut body = json!({
             "model": model,
             "messages": self.serialize_messages(messages, model),
@@ -1393,7 +1406,11 @@ impl GenericProviderClient {
             .await;
         }
 
-        if self.provider_id.starts_with("opencode") || self.base_url.contains("opencode.ai") {
+        // `opencode-free` only looks like an agent route: it is a direct Zen API route and falls
+        // through to the generic `/chat/completions` path below (Luna's tools, pool credential).
+        if !self.provider_id.eq_ignore_ascii_case("opencode-free")
+            && (self.provider_id.starts_with("opencode") || self.base_url.contains("opencode.ai"))
+        {
             return crate::opencode::execute_opencode_completion(
                 &model,
                 messages,
@@ -1464,7 +1481,9 @@ impl GenericProviderClient {
             .await;
         }
 
-        if self.provider_id.starts_with("opencode") || self.base_url.contains("opencode.ai") {
+        if !self.provider_id.eq_ignore_ascii_case("opencode-free")
+            && (self.provider_id.starts_with("opencode") || self.base_url.contains("opencode.ai"))
+        {
             return crate::opencode::stream_opencode_completion(
                 &model,
                 messages,

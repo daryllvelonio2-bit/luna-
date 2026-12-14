@@ -775,6 +775,12 @@ pub(crate) async fn import_opencode(
             ));
         }
     }
+    // The pool's priority flag only decides ordering under FillFirst; under the default rotation
+    // the pool's first active row wins. The direct free route takes the `public` token by name
+    // either way, so this only keeps the agent routes on the real account key.
+    let _ = cred_manager
+        .set_rotation_strategy("opencode", RotationStrategy::FillFirst)
+        .await;
     if !skipped_oauth.is_empty() {
         ui.emit_above(&format!(
             "{} Skipped OAuth login(s) in OpenCode (no api key to import; use them through OpenCode itself): {}",

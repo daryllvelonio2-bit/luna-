@@ -512,6 +512,18 @@ impl ModelDiscovery {
             AuthHeaderFormat::None => {}
         }
 
+        // Zen sits behind a bot wall that refuses nameless clients (Cloudflare 1010); the
+        // completion path already answers with the OpenCode client identity, so discovery
+        // presents the same one.
+        if provider_id.starts_with("opencode") {
+            headers.insert(
+                "User-Agent",
+                HeaderValue::from_static(
+                    "opencode/1.19.5 ai-sdk/provider-utils/4.0.23 runtime/bun/1.4.4",
+                ),
+            );
+        }
+
         let resp = http_client
             .get(&url)
             .headers(headers)
@@ -560,6 +572,19 @@ impl ModelDiscovery {
                 })?;
 
         let mut listing = listing_from_catalog(&body_json);
+        // The Zen listing carries every paid model too; the free route offers only the free
+        // set its descriptor declares (bare ids — the gateway rejects the prefixed spelling).
+        if provider_id == "opencode-free" {
+            let free: std::collections::HashSet<&str> = descriptor
+                .context_windows
+                .keys()
+                .map(|id| id.strip_prefix("opencode/").unwrap_or(id))
+                .collect();
+            listing.models.retain(|model| free.contains(model.as_str()));
+            listing
+                .context_windows
+                .retain(|model, _| free.contains(model.as_str()));
+        }
         listing.models.sort();
         listing.models.dedup();
         Ok(listing)

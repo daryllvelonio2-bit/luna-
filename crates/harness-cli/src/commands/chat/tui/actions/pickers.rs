@@ -122,6 +122,9 @@ pub async fn build_provider_items_with_usage(
                 || p.id.eq_ignore_ascii_case(current_provider)
                 || (p.id == "opencode" && has_opencode_daemon)
                 || (p.id == "opencode-cli" && has_opencode_cli)
+                // The direct free route reads the `opencode` pool (it sends the `public` free
+                // token from it), so that pool being loaded configures it too.
+                || (p.id == "opencode-free" && loaded_canonical.contains(&"opencode".to_string()))
         })
         .cloned()
         .collect();
@@ -177,13 +180,18 @@ pub async fn build_provider_items_with_usage(
         if is_current {
             tags.push("active".to_string());
         }
-        if loaded_canonical.contains(&harness_providers::catalog::canonical_provider_key(&p.id)) {
+        if loaded_canonical.contains(&harness_providers::catalog::canonical_provider_key(&p.id))
+            || (p.id.eq_ignore_ascii_case("opencode-free")
+                && loaded_canonical.contains(&"opencode".to_string()))
+        {
             tags.push("configured".to_string());
         }
         if p.id.eq_ignore_ascii_case("opencode") && has_opencode_daemon {
             tags.push("daemon".to_string());
         } else if p.id.eq_ignore_ascii_case("opencode-cli") && has_opencode_cli {
             tags.push("cli".to_string());
+        } else if p.id.eq_ignore_ascii_case("opencode-free") {
+            tags.push("direct".to_string());
         } else if p.id.eq_ignore_ascii_case("antigravity") || p.id.eq_ignore_ascii_case("agy") {
             if let Some(account) = antigravity_account.clone() {
                 tags.push(account);

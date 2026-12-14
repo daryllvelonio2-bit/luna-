@@ -139,6 +139,45 @@ fn canonical_key(provider: &str) -> String {
     crate::catalog::canonical_provider_key(provider)
 }
 
+/// The catalog id of the direct Zen free-tier route.
+const OPENCODE_FREE_PROVIDER: &str = "opencode-free";
+
+/// The keyless token the Zen free tier answers to.
+const OPENCODE_FREE_TOKEN: &str = "public";
+
+/// Whether a pool row is the keyless Zen free-tier token rather than a real account key.
+///
+/// Detection labels it `opencode-free`; a store written before that label existed still carries
+/// the token itself, so both spellings are matched.
+fn is_free_tier_credential(cred: &CredentialEntry) -> bool {
+    cred.api_key == OPENCODE_FREE_TOKEN || cred.label == OPENCODE_FREE_PROVIDER
+}
+
+/// The pool a canonical provider id actually reads. `opencode-free` is its own catalog route
+/// (so descriptor lookup stays distinct from the daemon's), but OpenCode import registers the
+/// account key and the `public` free fallback under `opencode`; until a pool exists under the
+/// free id itself, the free route reads that pool instead of reporting "no credentials".
+///
+/// A shared pool is why the free route cannot just take the pool's priority row: the priority
+/// row is the metered account key, and spending it on this route bills the account for models
+/// the free tier covers. [`acquire_credential_inner`] therefore picks the free token by name
+/// from whatever pool this resolves to.
+///
+/// [`acquire_credential_inner`]: CredentialManager::acquire_credential_inner
+fn pool_key_with_fallback(
+    providers: &std::collections::HashMap<String, ProviderAuthState>,
+    canonical: &str,
+) -> String {
+    if canonical == OPENCODE_FREE_PROVIDER
+        && !providers.contains_key(canonical)
+        && providers.contains_key("opencode")
+    {
+        "opencode".to_string()
+    } else {
+        canonical.to_string()
+    }
+}
+
 /// The indices of the credentials that have not been retired.
 fn active_credential_indices(provider_state: &ProviderAuthState) -> Vec<usize> {
     provider_state
@@ -1036,10 +1075,11 @@ impl CredentialManager {
             tracing::warn!("could not absorb credential disk state: {error}");
         }
         let state = self.state.read().await;
+        let pool_key = pool_key_with_fallback(&state.providers, &p_lower);
         let pool =
             state
                 .providers
-                .get(&p_lower)
+                .get(&pool_key)
                 .ok_or_else(|| HarnessError::AuthenticationFailed {
                     provider: provider.to_string(),
                     message: "No credentials registered for provider in Luna Auth".to_string(),
@@ -1089,6 +1129,11 @@ impl CredentialManager {
             tracing::warn!("could not absorb credential disk state: {error}");
         }
         let mut state = self.state.write().await;
+        // The direct free route (`opencode-free`) spends the pool OpenCode import creates
+        // (`opencode`: the account key, with `public` as fallback) unless the user keeps a
+        // pool of its own under the free id.
+        let free_route = p_lower == OPENCODE_FREE_PROVIDER;
+        let p_lower = pool_key_with_fallback(&state.providers, &p_lower);
         let provider_state = state.providers.get_mut(&p_lower).ok_or_else(|| {
             HarnessError::AuthenticationFailed {
                 provider: provider.to_string(),
@@ -1131,6 +1176,18 @@ impl CredentialManager {
                     ),
                 });
             }
+        } else if free_route {
+            // The free route is the one route whose whole point is the free tier: it sends the
+            // keyless token, and the account key answers only when the free tier is done (the
+            // token retired after a 429, or a store too old to carry it).
+            match provider_state
+                .credentials
+                .iter()
+                .position(|c| !c.is_temporarily_disabled && is_free_tier_credential(c))
+            {
+                Some(idx) => idx,
+                None => select_credential_index(provider_state, &active_credentials),
+            }
         } else {
             select_credential_index(provider_state, &active_credentials)
         };
@@ -1163,7 +1220,8 @@ impl CredentialManager {
     /// [`acquire_credential`]: CredentialManager::acquire_credential
     pub async fn mark_credential_failed(&self, provider: &str, api_key: &str) -> bool {
         let mut state = self.state.write().await;
-        let Some(p) = state.providers.get_mut(&canonical_key(provider)) else {
+        let pool_key = pool_key_with_fallback(&state.providers, &canonical_key(provider));
+        let Some(p) = state.providers.get_mut(&pool_key) else {
             return false;
         };
 
@@ -1295,6 +1353,7 @@ impl CredentialManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use secrecy::ExposeSecret;
 
     #[test]
     fn a_missing_home_is_an_error_not_a_cwd_relocation() {
@@ -1531,6 +1590,99 @@ mod tests {
             vec!["opencode".to_string()]
         );
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// The free route reads the `opencode` pool when it has none of its own — but it spends the
+    /// keyless free token out of that pool, not the pool's priority account key. The account key
+    /// belongs to the `opencode` agent routes; sending it on the free route bills the account for
+    /// models the free tier covers.
+    #[tokio::test]
+    async fn the_free_route_spends_the_free_token_not_the_shared_pools_account_key() {
+        let mgr = CredentialManager::new(Some(temp_store_path())).expect("manager");
+        mgr.add_credential("opencode", "opencode-free", "public", false)
+            .await
+            .expect("free token");
+        mgr.add_credential("opencode", "opencode-account", "sk-account", true)
+            .await
+            .expect("account");
+        // Import sets FillFirst, so the pool's priority row leads for the routes that read it.
+        mgr.set_rotation_strategy("opencode", RotationStrategy::FillFirst)
+            .await
+            .expect("strategy");
+
+        let secret = mgr
+            .acquire_credential("opencode-free")
+            .await
+            .expect("free route acquires from the opencode pool");
+        assert_eq!(
+            secret.expose_secret(),
+            "public",
+            "the free route must send the keyless free token, not the account key"
+        );
+
+        // Only the free route is rerouted: the agent route keeps the priority account key.
+        let secret = mgr
+            .acquire_credential("opencode")
+            .await
+            .expect("account route acquires");
+        assert_eq!(secret.expose_secret(), "sk-account");
+
+        // An explicit credential id still resolves through the same fallback pool.
+        let by_id = mgr
+            .get_credential_secret_by_id("opencode-free", "opencode-account")
+            .await
+            .expect("by-id lookup follows the fallback pool");
+        assert_eq!(by_id.expose_secret(), "sk-account");
+    }
+
+    /// A store that predates the free token (or one the user pruned) must still answer on the
+    /// free route instead of reporting "no credentials", and a pool under the free id takes
+    /// precedence over the shared one.
+    #[tokio::test]
+    async fn the_free_route_reads_the_opencode_pool_until_it_has_its_own() {
+        let mgr = CredentialManager::new(Some(temp_store_path())).expect("manager");
+        mgr.add_credential("opencode", "opencode-account", "sk-account", true)
+            .await
+            .expect("account");
+
+        let secret = mgr
+            .acquire_credential("opencode-free")
+            .await
+            .expect("no free token in the pool: the account key is what is left to send");
+        assert_eq!(secret.expose_secret(), "sk-account");
+
+        // A pool under the free id wins over the fallback pool.
+        mgr.add_credential("opencode-free", "free-own", "sk-own", true)
+            .await
+            .expect("own pool");
+        let secret = mgr
+            .acquire_credential("opencode-free")
+            .await
+            .expect("own pool acquires");
+        assert_eq!(secret.expose_secret(), "sk-own");
+    }
+
+    /// The free tier is metered: a 429 retires the token for the rest of the run, and the free
+    /// route then hands the request to the account key rather than re-sending a throttled token.
+    #[tokio::test]
+    async fn a_retired_free_token_hands_the_free_route_to_the_account_key() {
+        let mgr = CredentialManager::new(Some(temp_store_path())).expect("manager");
+        mgr.add_credential("opencode", "opencode-free", "public", false)
+            .await
+            .expect("free token");
+        mgr.add_credential("opencode", "opencode-account", "sk-account", true)
+            .await
+            .expect("account");
+
+        assert!(
+            mgr.mark_credential_failed("opencode-free", "public").await,
+            "the rate-limited free token must be retired for this run"
+        );
+        let secret = mgr
+            .acquire_credential("opencode-free")
+            .await
+            .expect("the account key answers once the free token is retired");
+        assert_eq!(secret.expose_secret(), "sk-account");
     }
 
     fn temp_store_path() -> std::path::PathBuf {

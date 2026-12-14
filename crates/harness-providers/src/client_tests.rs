@@ -385,3 +385,35 @@ fn a_close_tag_before_the_open_tag_does_not_panic() {
     assert_eq!(reasoning, None);
     assert_eq!(content.as_deref(), Some("a <think> that never closes"));
 }
+
+#[test]
+fn the_direct_free_route_sends_bare_model_ids_to_zen() {
+    // Zen rejects `opencode/<model>` with "Model is unavailable"; a ref copied from a
+    // daemon/CLI session must reach the gateway bare. Other providers keep their model id.
+    let messages = vec![Message::user("hi")];
+    let free = client_for("opencode-free", "https://opencode.ai/zen/v1");
+    let body = free.build_complete_body(
+        "opencode/deepseek-v4.1-flash-free",
+        &messages,
+        &[],
+        &CompletionOptions::default(),
+    );
+    assert_eq!(body["model"], "deepseek-v4.1-flash-free");
+
+    let stream = free.build_stream_body(
+        "opencode/big-pickle",
+        &messages,
+        &[],
+        &CompletionOptions::default(),
+    );
+    assert_eq!(stream["model"], "big-pickle");
+
+    let other = client_for("openrouter", "https://openrouter.ai/api/v1");
+    let body = other.build_complete_body(
+        "opencode/deepseek-v4.1-flash-free",
+        &messages,
+        &[],
+        &CompletionOptions::default(),
+    );
+    assert_eq!(body["model"], "opencode/deepseek-v4.1-flash-free");
+}

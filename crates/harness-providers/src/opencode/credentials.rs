@@ -9,9 +9,11 @@ pub struct DetectedOpencodeCredential {
     /// Whether this key should be the one the pool hands out first.
     ///
     /// The anonymous free-tier token is a FALLBACK: it is registered so a machine with no
-    /// OpenCode account still has something to send, but it must never outrank a real key.
-    /// The free tier is metered, and a metered token that wins the rotation turns every
-    /// request into a rate-limit wait.
+    /// OpenCode account still has something to send, but it must never outrank a real key for
+    /// the shared `opencode` routes. The free tier is metered, and a metered token that wins the
+    /// rotation turns every request into a rate-limit wait. The direct `opencode-free` route
+    /// does not read this flag: it sends the free token by name whatever the ordering
+    /// (`harness_providers::auth`).
     pub is_priority: bool,
 }
 
