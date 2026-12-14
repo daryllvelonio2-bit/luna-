@@ -147,7 +147,8 @@ impl ChatUi {
                             task.log_tail.drain(..drop_n);
                         }
                     }
-                    snapshot_log = Some((task.started_at.elapsed().as_secs(), task.log_tail.clone()));
+                    snapshot_log =
+                        Some((task.started_at.elapsed().as_secs(), task.log_tail.clone()));
                     changed = true;
                 }
             }

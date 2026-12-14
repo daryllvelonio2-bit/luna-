@@ -1612,7 +1612,8 @@ fn opencode_subagent_tool_card_hides_prompt_and_routes_click_to_inspector() {
     );
     assert!(
         hits.iter()
-            .any(|(_, target)| *target == TranscriptClickTarget::OpenSubagent("ses_abc123".to_string())),
+            .any(|(_, target)| *target
+                == TranscriptClickTarget::OpenSubagent("ses_abc123".to_string())),
         "expected click target to open ses_abc123 inspector, got: {hits:?}"
     );
 }
