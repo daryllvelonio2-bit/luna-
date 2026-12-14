@@ -155,8 +155,12 @@ fn is_free_tier_credential(cred: &CredentialEntry) -> bool {
 
 /// The pool a canonical provider id actually reads. `opencode-free` is its own catalog route
 /// (so descriptor lookup stays distinct from the daemon's), but OpenCode import registers the
-/// account key and the `public` free fallback under `opencode`; until a pool exists under the
-/// free id itself, the free route reads that pool instead of reporting "no credentials".
+/// account key and the `public` free fallback under `opencode`; until a pool of its own holds
+/// credentials, the free route reads that pool instead of reporting "no credentials".
+///
+/// A pool entry under the free id with no credentials does not count as its own: setting a
+/// strategy or a priority on the free id writes one, and letting an empty entry win would strand
+/// the route on a pool that can never hand out a key.
 ///
 /// A shared pool is why the free route cannot just take the pool's priority row: the priority
 /// row is the metered account key, and spending it on this route bills the account for models
@@ -168,14 +172,15 @@ fn pool_key_with_fallback(
     providers: &std::collections::HashMap<String, ProviderAuthState>,
     canonical: &str,
 ) -> String {
-    if canonical == OPENCODE_FREE_PROVIDER
-        && !providers.contains_key(canonical)
-        && providers.contains_key("opencode")
-    {
-        "opencode".to_string()
-    } else {
-        canonical.to_string()
+    if canonical == OPENCODE_FREE_PROVIDER {
+        let has_own_pool = providers
+            .get(canonical)
+            .is_some_and(|p| !p.credentials.is_empty());
+        if !has_own_pool && providers.contains_key("opencode") {
+            return "opencode".to_string();
+        }
     }
+    canonical.to_string()
 }
 
 /// The indices of the credentials that have not been retired.
@@ -846,11 +851,10 @@ impl CredentialManager {
         let provider_lower = canonical_key(provider);
         let disk = self
             .mutate_store_on_disk(|store| {
-                store
-                    .providers
-                    .entry(provider_lower.clone())
-                    .or_default()
-                    .strategy = strategy;
+                // The strategy belongs to the pool the route reads: naming the free id sets the
+                // strategy of the `opencode` pool it shares rather than an empty pool of its own.
+                let key = pool_key_with_fallback(&store.providers, &provider_lower);
+                store.providers.entry(key).or_default().strategy = strategy;
             })
             .await?;
         self.sync_memory_from_disk(&disk).await;
@@ -867,7 +871,8 @@ impl CredentialManager {
 
         let disk = self
             .mutate_store_on_disk(|store| {
-                if let Some(provider_state) = store.providers.get_mut(&provider_lower) {
+                let key = pool_key_with_fallback(&store.providers, &provider_lower);
+                if let Some(provider_state) = store.providers.get_mut(&key) {
                     for cred in &mut provider_state.credentials {
                         if cred.id == label_or_id || cred.label == label_or_id {
                             cred.is_priority = true;
@@ -899,7 +904,8 @@ impl CredentialManager {
 
         let disk = self
             .mutate_store_on_disk(|store| {
-                if let Some(provider_state) = store.providers.get_mut(&provider_lower) {
+                let key = pool_key_with_fallback(&store.providers, &provider_lower);
+                if let Some(provider_state) = store.providers.get_mut(&key) {
                     for cred in &mut provider_state.credentials {
                         if cred.id == label_or_id || cred.label == label_or_id {
                             cred.is_priority = false;
@@ -1267,9 +1273,10 @@ impl CredentialManager {
     /// Get the configured rotation strategy for a provider.
     pub async fn get_rotation_strategy(&self, provider: &str) -> RotationStrategy {
         let state = self.state.read().await;
+        let key = pool_key_with_fallback(&state.providers, &canonical_key(provider));
         state
             .providers
-            .get(&canonical_key(provider))
+            .get(&key)
             .map(|p| p.strategy)
             .unwrap_or_default()
     }
@@ -1280,7 +1287,7 @@ impl CredentialManager {
         let mut reset_count = 0;
 
         let targets: Vec<String> = if let Some(p) = provider {
-            vec![canonical_key(p)]
+            vec![pool_key_with_fallback(&state.providers, &canonical_key(p))]
         } else {
             state.providers.keys().cloned().collect()
         };
@@ -1683,6 +1690,42 @@ mod tests {
             .await
             .expect("the account key answers once the free token is retired");
         assert_eq!(secret.expose_secret(), "sk-account");
+    }
+
+    /// Setting a strategy (or a priority) on the free id before OpenCode has credentials writes an
+    /// empty pool entry for it. An empty entry is not a pool: it must not shadow the `opencode`
+    /// pool the route reads, or naming the free id once would leave the route reporting "no
+    /// credentials" for good.
+    #[tokio::test]
+    async fn an_empty_pool_under_the_free_id_does_not_strand_the_free_route() {
+        let mgr = CredentialManager::new(Some(temp_store_path())).expect("manager");
+        mgr.set_rotation_strategy("opencode-free", RotationStrategy::Never)
+            .await
+            .expect("strategy on the free id with no pool behind it");
+        mgr.add_credential("opencode", "opencode-free", "public", false)
+            .await
+            .expect("free token");
+        mgr.add_credential("opencode", "opencode-account", "sk-account", true)
+            .await
+            .expect("account");
+
+        assert_eq!(
+            mgr.get_rotation_strategy("opencode-free").await,
+            mgr.get_rotation_strategy("opencode").await,
+            "the free id reports the strategy of the pool its route reads"
+        );
+        assert!(
+            mgr.set_priority_credential("opencode-free", "opencode-free")
+                .await
+                .expect("priority by the free id"),
+            "the free id resolves to the pool that holds the credentials"
+        );
+
+        let secret = mgr
+            .acquire_credential("opencode-free")
+            .await
+            .expect("the free token is still reachable");
+        assert_eq!(secret.expose_secret(), "public");
     }
 
     fn temp_store_path() -> std::path::PathBuf {
