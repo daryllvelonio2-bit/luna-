@@ -250,30 +250,30 @@ pub fn from_agent_event(session_id: &str, event: AgentEvent) -> AppEvent {
             memories,
             notes,
         },
-        AgentEvent::SubagentStarted {
-            id,
-            goal,
-            agent_session,
-        } => AppEvent::SubagentStarted {
+        AgentEvent::SubagentStarted { id, goal, .. } => AppEvent::SubagentStarted {
             session_id: sid,
             id,
             goal,
-            agent_session,
         },
         AgentEvent::SubagentProgress {
             id,
             activity,
             detail,
-        } => AppEvent::SubagentProgress {
-            session_id: sid,
-            id,
-            activity,
-            detail,
-        },
+        } => {
+            let label = match detail {
+                Some(d) if !d.trim().is_empty() => format!("{activity} · {}", d.trim()),
+                _ => activity,
+            };
+            AppEvent::SubagentProgress {
+                session_id: sid,
+                id,
+                activity: label,
+            }
+        }
         AgentEvent::SubagentFinished { id, ok, summary } => AppEvent::SubagentFinished {
             session_id: sid,
             id,
-            ok,
+            success: ok,
             summary,
         },
         AgentEvent::Interrupted {
