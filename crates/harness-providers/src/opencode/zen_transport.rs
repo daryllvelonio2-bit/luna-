@@ -361,10 +361,8 @@ pub async fn collect_stream_to_message(
                 }
             }
             StreamEvent::Usage(u) => usage = Some(u),
-            StreamEvent::Completed { usage: u, .. } => {
-                if u.is_some() {
-                    usage = u;
-                }
+            StreamEvent::Completed { usage: u, .. } if u.is_some() => {
+                usage = u;
             }
             _ => {}
         }
@@ -374,8 +372,8 @@ pub async fn collect_stream_to_message(
         .into_iter()
         .filter(|c| !c.name.is_empty())
         .map(|c| {
-            let arguments = serde_json::from_str::<Value>(&c.arguments)
-                .unwrap_or_else(|_| Value::String(c.arguments));
+            let arguments =
+                serde_json::from_str::<Value>(&c.arguments).unwrap_or(Value::String(c.arguments));
             ToolCall {
                 id: c.id,
                 name: c.name,

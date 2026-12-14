@@ -262,9 +262,11 @@ mod tests {
         let cancel = CancellationToken::new();
 
         // Spawn a command that reads one line from stdin and echoes it back.
-        let job_id = queue
-            .spawn("read line; echo got:$line", temp.path())
-            .unwrap();
+        #[cfg(unix)]
+        let cmd = "read line; echo got:$line";
+        #[cfg(windows)]
+        let cmd = "set /p line= && call echo got:%line%";
+        let job_id = queue.spawn(cmd, temp.path()).unwrap();
 
         let send_res = tool
             .execute(
