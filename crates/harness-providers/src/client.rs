@@ -1029,9 +1029,10 @@ impl GenericProviderClient {
             let status = resp.status();
             if status.as_u16() == 429 {
                 let retry_after = retry_after_secs(&resp);
-                if self
-                    .fail_over_to_another_credential(&secret, failover_attempts)
-                    .await
+                if !is_zen_free
+                    && self
+                        .fail_over_to_another_credential(&secret, failover_attempts)
+                        .await
                 {
                     failover_attempts += 1;
                     warn!(

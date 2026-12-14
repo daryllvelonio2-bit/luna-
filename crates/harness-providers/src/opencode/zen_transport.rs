@@ -53,11 +53,11 @@ const server = Bun.serve({
   port: 0,
   idleTimeout: 255,
   async fetch(req) {
-    const target = req.headers.get("x-zen-target-url") || "https://opencode.ai/zen/v1/chat/completions";
+    const target = req.headers.get("x-zen-target-url") || "https://opencode.ai/inference/openai/v1/chat/completions";
     const fwdHeaders = new Headers();
     for (const [k, v] of req.headers.entries()) {
       const kl = k.toLowerCase();
-      if (kl === "host" || kl === "content-length" || kl === "connection" || kl === "x-zen-target-url" || kl === "accept-encoding") continue;
+      if (kl === "host" || kl === "content-length" || kl === "connection" || kl === "x-zen-target-url" || kl === "accept-encoding" || kl === "x-opencode-request") continue;
       fwdHeaders.set(k, v);
     }
     const rawBody = new Uint8Array(await req.arrayBuffer());
@@ -185,6 +185,8 @@ pub fn apply_zen_free_headers(
     session_id: Option<&str>,
     target_url: &str,
 ) {
+    headers.remove("x-opencode-request");
+    let inference_url = target_url.replace("https://opencode.ai/zen/v1", "https://opencode.ai/inference/openai/v1");
     let fallback_ses;
     let ses = match session_id.map(str::trim).filter(|s| s.starts_with("ses_") && s.len() >= 30) {
         Some(s) => s,
@@ -206,7 +208,7 @@ pub fn apply_zen_free_headers(
         ("x-opencode-session-id", ses),
         ("x-session-affinity", ses),
         ("x-session-id", ses),
-        ("x-zen-target-url", target_url),
+        ("x-zen-target-url", inference_url.as_str()),
     ];
     for (name, val) in extra {
         if let (Ok(hn), Ok(hv)) = (
@@ -236,6 +238,7 @@ pub fn shape_zen_free_body(mut body: Value) -> Value {
         "stream_options".to_string(),
         json!({ "include_usage": true }),
     );
+    obj.remove("reasoning_effort");
 
     // Preserve all existing Luna tools and append only missing Zen placeholder names.
     let mut existing_names: HashSet<String> = HashSet::new();
@@ -269,23 +272,37 @@ pub fn shape_zen_free_body(mut body: Value) -> Value {
     }
     obj.insert("tools".to_string(), Value::Array(tools_arr));
 
-    // Prepend OpenCode's system prompt + a brief Luna tool-precedence directive before Luna's
-    // own messages.
+    // Combine OpenCode's system prompt, Luna's tool-precedence directive, and any Luna
+    // system messages into a single leading `system` message (matching official OpenCode
+    // requests, which send a single system message).
     let existing_msgs = obj
         .get("messages")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut shaped_msgs = Vec::with_capacity(existing_msgs.len() + 2);
+    let mut combined_system = String::from(OPENCODE_SYSTEM_PROMPT);
+    combined_system.push_str(
+        "\n\nYou are running inside Luna. Honor Luna's system instructions and tool schemas. Never call unused placeholder tools (edit, glob, grep, question, read, shell) unless Luna explicitly provided them.",
+    );
+    let mut non_system_msgs = Vec::with_capacity(existing_msgs.len());
+    for msg in existing_msgs {
+        if msg.get("role").and_then(|r| r.as_str()) == Some("system") {
+            if let Some(text) = msg.get("content").and_then(|c| c.as_str()) {
+                if !text.trim().is_empty() {
+                    combined_system.push_str("\n\n");
+                    combined_system.push_str(text);
+                }
+            }
+        } else {
+            non_system_msgs.push(msg);
+        }
+    }
+    let mut shaped_msgs = Vec::with_capacity(non_system_msgs.len() + 1);
     shaped_msgs.push(json!({
         "role": "system",
-        "content": OPENCODE_SYSTEM_PROMPT,
+        "content": combined_system,
     }));
-    shaped_msgs.push(json!({
-        "role": "system",
-        "content": "You are running inside Luna. Honor Luna's system instructions and tool schemas. Never call unused placeholder tools (edit, glob, grep, question, read, shell) unless Luna explicitly provided them.",
-    }));
-    shaped_msgs.extend(existing_msgs);
+    shaped_msgs.extend(non_system_msgs);
     obj.insert("messages".to_string(), Value::Array(shaped_msgs));
 
     body
@@ -434,13 +451,11 @@ mod tests {
         assert_eq!(tools[1]["function"]["description"], "Luna's own read schema");
 
         let msgs = shaped["messages"].as_array().unwrap();
-        assert_eq!(msgs.len(), 4);
-        assert!(msgs[0]["content"]
-            .as_str()
-            .unwrap()
-            .starts_with("You are an AI agent running in OpenCode"));
-        assert_eq!(msgs[2]["content"], "You are Luna.");
-        assert_eq!(msgs[3]["content"], "hi");
+        assert_eq!(msgs.len(), 2);
+        let sys_text = msgs[0]["content"].as_str().unwrap();
+        assert!(sys_text.starts_with("You are an AI agent running in OpenCode"));
+        assert!(sys_text.contains("You are Luna."));
+        assert_eq!(msgs[1]["content"], "hi");
     }
 
     #[test]
@@ -463,7 +478,7 @@ mod tests {
         );
         assert_eq!(
             headers.get("x-zen-target-url").unwrap(),
-            "https://opencode.ai/zen/v1/chat/completions"
+            "https://opencode.ai/inference/openai/v1/chat/completions"
         );
 
         let mut fallback_headers = HeaderMap::new();
