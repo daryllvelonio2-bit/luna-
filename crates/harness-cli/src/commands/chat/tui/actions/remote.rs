@@ -415,6 +415,24 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 "Job {job_id} ({status}): {command}"
             )));
         }
+        AppEvent::SubagentStarted { id, goal, .. } => {
+            env.ui.start_delegate_task(&id, &goal);
+        }
+        AppEvent::SubagentProgress {
+            id,
+            activity,
+            detail,
+            ..
+        } => {
+            let label = match detail {
+                Some(d) if !d.trim().is_empty() => format!("{activity} · {}", d.trim()),
+                _ => activity,
+            };
+            env.ui.update_delegate_task(&id, &label);
+        }
+        AppEvent::SubagentFinished { id, .. } => {
+            env.ui.finish_delegate_task(&id);
+        }
         _ => {}
     }
 }

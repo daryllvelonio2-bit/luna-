@@ -136,6 +136,23 @@ impl ObserverState {
             // The TUI surfaces images through the tool rows that produced them; the
             // registry itself is for the web UI's artifact list.
             harness_core::AgentEvent::ArtifactRecorded { .. } => {}
+            harness_core::AgentEvent::SubagentStarted { id, goal, .. } => {
+                self.ui.start_delegate_task(&id, &goal);
+            }
+            harness_core::AgentEvent::SubagentProgress {
+                id,
+                activity,
+                detail,
+            } => {
+                let label = match detail {
+                    Some(d) if !d.trim().is_empty() => format!("{activity} · {}", d.trim()),
+                    _ => activity,
+                };
+                self.ui.update_delegate_task(&id, &label);
+            }
+            harness_core::AgentEvent::SubagentFinished { id, .. } => {
+                self.ui.finish_delegate_task(&id);
+            }
         }
     }
 

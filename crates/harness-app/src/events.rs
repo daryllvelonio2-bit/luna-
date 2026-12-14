@@ -250,6 +250,32 @@ pub fn from_agent_event(session_id: &str, event: AgentEvent) -> AppEvent {
             memories,
             notes,
         },
+        AgentEvent::SubagentStarted {
+            id,
+            goal,
+            agent_session,
+        } => AppEvent::SubagentStarted {
+            session_id: sid,
+            id,
+            goal,
+            agent_session,
+        },
+        AgentEvent::SubagentProgress {
+            id,
+            activity,
+            detail,
+        } => AppEvent::SubagentProgress {
+            session_id: sid,
+            id,
+            activity,
+            detail,
+        },
+        AgentEvent::SubagentFinished { id, ok, summary } => AppEvent::SubagentFinished {
+            session_id: sid,
+            id,
+            ok,
+            summary,
+        },
         AgentEvent::Interrupted {
             text,
             reasoning,

@@ -511,6 +511,24 @@ pub enum AgentEvent {
     MemoryPassStarted { model: String },
     /// A background memory distillation pass has completed.
     MemoryPassFinished { memories: usize, notes: usize },
+    /// A provider-native subagent session started.
+    SubagentStarted {
+        id: String,
+        goal: String,
+        agent_session: Option<String>,
+    },
+    /// Progress update from a running provider-native subagent session.
+    SubagentProgress {
+        id: String,
+        activity: String,
+        detail: Option<String>,
+    },
+    /// A provider-native subagent session finished.
+    SubagentFinished {
+        id: String,
+        ok: bool,
+        summary: String,
+    },
 }
 
 pub type AgentObserver = Arc<dyn Fn(AgentEvent) + Send + Sync>;

@@ -201,6 +201,37 @@ impl StreamAccumulator {
                     });
                 }
             }
+            StreamEvent::SubagentStarted {
+                id,
+                goal,
+                agent_session,
+            } => {
+                if let Some(observer) = observer {
+                    observer(AgentEvent::SubagentStarted {
+                        id,
+                        goal,
+                        agent_session,
+                    });
+                }
+            }
+            StreamEvent::SubagentProgress {
+                id,
+                activity,
+                detail,
+            } => {
+                if let Some(observer) = observer {
+                    observer(AgentEvent::SubagentProgress {
+                        id,
+                        activity,
+                        detail,
+                    });
+                }
+            }
+            StreamEvent::SubagentFinished { id, ok, summary } => {
+                if let Some(observer) = observer {
+                    observer(AgentEvent::SubagentFinished { id, ok, summary });
+                }
+            }
             StreamEvent::Completed {
                 usage: event_usage,
                 finish_reason: event_finish,

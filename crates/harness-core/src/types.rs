@@ -247,6 +247,24 @@ pub enum StreamEvent {
         finish_reason: Option<String>,
         usage: Option<TokenUsage>,
     },
+    /// A provider-native subagent session started (e.g., OpenCode child session).
+    SubagentStarted {
+        id: String,
+        goal: String,
+        agent_session: Option<String>,
+    },
+    /// Progress update from a running provider-native subagent session.
+    SubagentProgress {
+        id: String,
+        activity: String,
+        detail: Option<String>,
+    },
+    /// A provider-native subagent session finished.
+    SubagentFinished {
+        id: String,
+        ok: bool,
+        summary: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

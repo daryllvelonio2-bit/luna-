@@ -7,7 +7,7 @@ use harness_core::types::{CompletionOptions, Message, StreamEvent, TokenUsage, T
 use harness_core::{ClarifyRequest, HarnessError};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
@@ -179,6 +179,21 @@ struct NativeStreamContext {
     context_estimate: u32,
 }
 
+/// Active child (subagent) session tracked from OpenCode `session.created` events.
+#[derive(Debug, Default)]
+struct ChildSessionState {
+    id: String,
+    parent_id: String,
+    depth: usize,
+    title: Option<String>,
+    agent: Option<String>,
+    tool_names: HashMap<String, String>,
+    tool_inputs: HashMap<String, serde_json::Value>,
+    active_tools: usize,
+    last_text: String,
+    last_activity: String,
+}
+
 /// The running state of one native stream: usage, finish reason and tool-call assembly.
 struct NativeStreamState {
     last_usage: Option<TokenUsage>,
@@ -198,6 +213,11 @@ struct NativeStreamState {
     saw_deltas: bool,
     tool_names: HashMap<String, String>,
     tool_inputs: HashMap<String, serde_json::Value>,
+    /// OpenCode child sessions (subagents) rooted under this stream's session.
+    children: HashMap<String, ChildSessionState>,
+    /// Child sessions currently executing (`session.created` / `execution.started`
+    /// until `execution.succeeded` / `failed` / `interrupted`).
+    open_children: HashSet<String>,
 }
 
 impl NativeStreamState {
@@ -213,13 +233,16 @@ impl NativeStreamState {
             saw_deltas: false,
             tool_names: HashMap::new(),
             tool_inputs: HashMap::new(),
+            children: HashMap::new(),
+            open_children: HashSet::new(),
         }
     }
 
     /// Whether the pump must not apply its inactivity deadline right now: a prompt is
-    /// waiting on the user, or a tool OpenCode called is still running.
+    /// waiting on the user, a tool OpenCode called is still running, or a child
+    /// subagent session is currently active.
     fn deadline_suspended(&self) -> bool {
-        self.awaiting_user_input || self.active_tools > 0
+        self.awaiting_user_input || self.active_tools > 0 || !self.open_children.is_empty()
     }
 }
 
@@ -563,12 +586,29 @@ async fn run_native_event_pump(
                 };
                 let ev_type = parsed.get("type").and_then(|t| t.as_str()).unwrap_or("");
                 let data = parsed.get("data").unwrap_or(&serde_json::Value::Null);
-                if event_session_id(&parsed, data) != Some(&ctx.session_id) {
+                if matches!(ev_type, "session.created" | "session.next.created") {
+                    if handle_session_created(&parsed, data, &tx, &mut state, ctx).await
+                        == Flow::Stop
+                    {
+                        break;
+                    }
                     continue;
                 }
-
-                if handle_native_event(ev_type, data, &tx, &mut state, ctx).await == Flow::Stop {
-                    break;
+                let Some(ev_sid) = event_session_id(&parsed, data) else {
+                    continue;
+                };
+                if ev_sid == ctx.session_id {
+                    if handle_native_event(ev_type, data, &tx, &mut state, ctx).await == Flow::Stop
+                    {
+                        break;
+                    }
+                } else if state.children.contains_key(ev_sid) {
+                    let child_id = ev_sid.to_string();
+                    if handle_child_event(ev_type, data, &child_id, &tx, &mut state, ctx).await
+                        == Flow::Stop
+                    {
+                        break;
+                    }
                 }
             }
 
@@ -610,6 +650,340 @@ fn event_session_id<'a>(
         })
         .or_else(|| parsed.get("sessionID").or_else(|| parsed.get("sessionId")))
         .and_then(|s| s.as_str())
+}
+
+fn event_parent_id<'a>(
+    parsed: &'a serde_json::Value,
+    data: &'a serde_json::Value,
+) -> Option<&'a str> {
+    data.get("parentID")
+        .or_else(|| data.get("parentId"))
+        .or_else(|| data.get("parent_id"))
+        .or_else(|| {
+            data.get("info")
+                .and_then(|i| i.get("parentID").or_else(|| i.get("parentId")))
+        })
+        .or_else(|| {
+            data.get("session")
+                .and_then(|s| s.get("parentID").or_else(|| s.get("parentId")))
+        })
+        .or_else(|| parsed.get("parentID").or_else(|| parsed.get("parentId")))
+        .and_then(|s| s.as_str())
+}
+
+fn format_subagent_goal(agent: Option<&str>, title: Option<&str>, depth: usize) -> String {
+    let clean_title = title.map(str::trim).filter(|t| !t.is_empty());
+    let clean_agent = agent.map(str::trim).filter(|a| !a.is_empty());
+    let base = match (clean_agent, clean_title) {
+        (Some(a), Some(t)) => format!("[{a}] {t}"),
+        (None, Some(t)) => t.to_string(),
+        (Some(a), None) => format!("[{a}] Subagent"),
+        (None, None) => "Subagent".to_string(),
+    };
+    if depth > 1 {
+        format!("(depth {depth}) {base}")
+    } else {
+        base
+    }
+}
+
+async fn handle_session_created(
+    parsed: &serde_json::Value,
+    data: &serde_json::Value,
+    tx: &tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
+    state: &mut NativeStreamState,
+    ctx: &NativeStreamContext,
+) -> Flow {
+    let Some(child_id) = event_session_id(parsed, data)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Flow::Continue;
+    };
+    let Some(parent_id) = event_parent_id(parsed, data)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Flow::Continue;
+    };
+
+    let depth = if parent_id == ctx.session_id {
+        1
+    } else if let Some(parent_child) = state.children.get(parent_id) {
+        parent_child.depth + 1
+    } else {
+        return Flow::Continue;
+    };
+
+    let info = data.get("info").unwrap_or(data);
+    let title = info
+        .get("title")
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    let agent = info
+        .get("agent")
+        .and_then(|v| v.as_str())
+        .or_else(|| {
+            info.get("agent")
+                .and_then(|a| a.get("name"))
+                .and_then(|v| v.as_str())
+        })
+        .map(str::to_string);
+
+    let goal = format_subagent_goal(agent.as_deref(), title.as_deref(), depth);
+    let child = ChildSessionState {
+        id: child_id.to_string(),
+        parent_id: parent_id.to_string(),
+        depth,
+        title,
+        agent,
+        last_activity: "starting".to_string(),
+        ..Default::default()
+    };
+    state.children.insert(child.id.clone(), child);
+    state.open_children.insert(child_id.to_string());
+    state.saw_deltas = true;
+
+    if tx
+        .send(Ok(StreamEvent::SubagentStarted {
+            id: child_id.to_string(),
+            goal,
+            agent_session: Some(child_id.to_string()),
+        }))
+        .await
+        .is_err()
+    {
+        return Flow::Stop;
+    }
+    Flow::Continue
+}
+
+async fn emit_child_progress(
+    tx: &tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
+    child_id: &str,
+    activity: String,
+    detail: Option<String>,
+) -> Flow {
+    if tx
+        .send(Ok(StreamEvent::SubagentProgress {
+            id: child_id.to_string(),
+            activity,
+            detail,
+        }))
+        .await
+        .is_err()
+    {
+        return Flow::Stop;
+    }
+    Flow::Continue
+}
+
+async fn finish_child_session(
+    tx: &tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
+    state: &mut NativeStreamState,
+    child_id: &str,
+    ok: bool,
+    summary: String,
+) -> Flow {
+    state.open_children.remove(child_id);
+    if tx
+        .send(Ok(StreamEvent::SubagentFinished {
+            id: child_id.to_string(),
+            ok,
+            summary,
+        }))
+        .await
+        .is_err()
+    {
+        return Flow::Stop;
+    }
+    Flow::Continue
+}
+
+async fn handle_child_event(
+    ev_type: &str,
+    data: &serde_json::Value,
+    child_id: &str,
+    tx: &tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
+    state: &mut NativeStreamState,
+    ctx: &NativeStreamContext,
+) -> Flow {
+    state.awaiting_user_input = is_user_wait_event(ev_type);
+    match ev_type {
+        "form.created" | "session.form.created" | "session.next.form.created" => {
+            handle_form_created(data, child_id, ctx);
+            Flow::Continue
+        }
+        "permission.asked" | "session.permission.asked" | "session.next.permission.asked" => {
+            handle_permission_asked(data, child_id, ctx);
+            Flow::Continue
+        }
+        "session.execution.started" | "session.next.execution.started" => {
+            state.open_children.insert(child_id.to_string());
+            if let Some(child) = state.children.get_mut(child_id) {
+                child.last_activity = "running".to_string();
+            }
+            emit_child_progress(tx, child_id, "running".to_string(), None).await
+        }
+        "session.execution.succeeded"
+        | "session.next.execution.succeeded"
+        | "session.idle"
+        | "session.next.idle" => {
+            let summary = state
+                .children
+                .get(child_id)
+                .map(|c| c.last_text.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "completed".to_string());
+            finish_child_session(tx, state, child_id, true, summary).await
+        }
+        "session.execution.interrupted" | "session.next.execution.interrupted" => {
+            let msg = execution_interrupted_message(data);
+            finish_child_session(tx, state, child_id, false, msg).await
+        }
+        "session.execution.failed"
+        | "session.next.execution.failed"
+        | "session.error"
+        | "session.next.error" => {
+            let msg = execution_failed_message(data);
+            finish_child_session(tx, state, child_id, false, msg).await
+        }
+        "session.tool.input.started" | "session.next.tool.input.started" => {
+            if let (Some(child), Some(id)) = (state.children.get_mut(child_id), event_tool_id(data))
+            {
+                if let Some(name) = data
+                    .get("name")
+                    .or_else(|| data.get("tool"))
+                    .and_then(|v| v.as_str())
+                {
+                    child.tool_names.insert(id.to_string(), name.to_string());
+                }
+            }
+            Flow::Continue
+        }
+        "session.tool.input.ended" | "session.next.tool.input.ended" => {
+            if let (Some(child), Some(id)) = (state.children.get_mut(child_id), event_tool_id(data))
+            {
+                if let Some(text) = data
+                    .get("text")
+                    .or_else(|| data.get("arguments"))
+                    .and_then(|v| v.as_str())
+                {
+                    if let Ok(mut parsed_input) = serde_json::from_str::<serde_json::Value>(text) {
+                        normalize_tool_arguments(&mut parsed_input);
+                        child.tool_inputs.insert(id.to_string(), parsed_input);
+                    }
+                } else if let Some(mut input_obj) =
+                    data.get("input").or_else(|| data.get("arguments")).cloned()
+                {
+                    normalize_tool_arguments(&mut input_obj);
+                    child.tool_inputs.insert(id.to_string(), input_obj);
+                }
+            }
+            Flow::Continue
+        }
+        "session.tool.called" | "session.next.tool.called" => {
+            let id = event_tool_id(data).unwrap_or("");
+            let name = {
+                let Some(child) = state.children.get_mut(child_id) else {
+                    return Flow::Continue;
+                };
+                child.active_tools += 1;
+                let name = data
+                    .get("name")
+                    .or_else(|| data.get("tool"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| child.tool_names.get(id).cloned())
+                    .unwrap_or_else(|| "tool".to_string());
+                child.last_activity = format!("{name} running");
+                name
+            };
+            emit_child_progress(tx, child_id, format!("{name} running"), None).await
+        }
+        "session.tool.success" | "session.next.tool.success" => {
+            let id = event_tool_id(data).unwrap_or("");
+            let name = {
+                let Some(child) = state.children.get_mut(child_id) else {
+                    return Flow::Continue;
+                };
+                child.active_tools = child.active_tools.saturating_sub(1);
+                let name = data
+                    .get("name")
+                    .or_else(|| data.get("tool"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| child.tool_names.get(id).cloned())
+                    .unwrap_or_else(|| "tool".to_string());
+                child.last_activity = format!("{name} done");
+                name
+            };
+            emit_child_progress(tx, child_id, format!("{name} done"), None).await
+        }
+        "session.tool.failed" | "session.next.tool.failed" => {
+            let id = event_tool_id(data).unwrap_or("");
+            let name = {
+                let Some(child) = state.children.get_mut(child_id) else {
+                    return Flow::Continue;
+                };
+                child.active_tools = child.active_tools.saturating_sub(1);
+                let name = data
+                    .get("name")
+                    .or_else(|| data.get("tool"))
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| child.tool_names.get(id).cloned())
+                    .unwrap_or_else(|| "tool".to_string());
+                child.last_activity = format!("{name} failed");
+                name
+            };
+            emit_child_progress(tx, child_id, format!("{name} failed"), None).await
+        }
+        "session.text.delta" | "session.next.text.delta" => {
+            let Some(delta) = data.get("delta").and_then(|d| d.as_str()) else {
+                return Flow::Continue;
+            };
+            if delta.is_empty() {
+                return Flow::Continue;
+            }
+            let detail = {
+                let Some(child) = state.children.get_mut(child_id) else {
+                    return Flow::Continue;
+                };
+                child.last_text.push_str(delta);
+                let newest = child
+                    .last_text
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .map(|l| l.trim().chars().take(60).collect::<String>());
+                let next_activity = match &newest {
+                    Some(line) => format!("streaming:{line}"),
+                    None => "streaming".to_string(),
+                };
+                if child.last_activity == next_activity {
+                    return Flow::Continue;
+                }
+                child.last_activity = next_activity;
+                newest
+            };
+            emit_child_progress(tx, child_id, "streaming".to_string(), detail).await
+        }
+        "session.reasoning.delta" | "session.next.reasoning.delta" => {
+            let Some(child) = state.children.get_mut(child_id) else {
+                return Flow::Continue;
+            };
+            if child.last_activity == "thinking" {
+                return Flow::Continue;
+            }
+            child.last_activity = "thinking".to_string();
+            emit_child_progress(tx, child_id, "thinking".to_string(), None).await
+        }
+        _ => Flow::Continue,
+    }
 }
 
 /// Whether this event leaves the turn waiting on the user (a permission or form prompt).
@@ -707,11 +1081,11 @@ async fn handle_native_event(
         "session.error" | "session.next.error" => emit_execution_failed(tx, data, state).await,
         "session.status" | "session.next.status" => handle_session_status(tx, data, state).await,
         "form.created" | "session.form.created" | "session.next.form.created" => {
-            handle_form_created(data, ctx);
+            handle_form_created(data, &ctx.session_id, ctx);
             Flow::Continue
         }
         "permission.asked" | "session.permission.asked" | "session.next.permission.asked" => {
-            handle_permission_asked(data, ctx);
+            handle_permission_asked(data, &ctx.session_id, ctx);
             Flow::Continue
         }
         _ => Flow::Continue,
@@ -1013,7 +1387,7 @@ async fn handle_session_status(
     Flow::Continue
 }
 
-fn handle_form_created(data: &serde_json::Value, ctx: &NativeStreamContext) {
+fn handle_form_created(data: &serde_json::Value, session_id: &str, ctx: &NativeStreamContext) {
     let form = data.get("form").unwrap_or(data);
     let form_id = form
         .get("id")
@@ -1029,11 +1403,11 @@ fn handle_form_created(data: &serde_json::Value, ctx: &NativeStreamContext) {
     let client = ctx.client.clone();
     let reply_url = format!(
         "{}/api/session/{}/form/{}/reply",
-        ctx.service_url, ctx.session_id, form_id
+        ctx.service_url, session_id, form_id
     );
     let cancel_url = format!(
         "{}/api/session/{}/form/{}",
-        ctx.service_url, ctx.session_id, form_id
+        ctx.service_url, session_id, form_id
     );
     let post_headers = ctx.headers.clone();
 
@@ -1157,7 +1531,7 @@ async fn submit_form_reply(
     }
 }
 
-fn handle_permission_asked(data: &serde_json::Value, ctx: &NativeStreamContext) {
+fn handle_permission_asked(data: &serde_json::Value, session_id: &str, ctx: &NativeStreamContext) {
     let request_id = data
         .get("id")
         .and_then(|v| v.as_str())
@@ -1199,7 +1573,7 @@ fn handle_permission_asked(data: &serde_json::Value, ctx: &NativeStreamContext) 
     let client = ctx.client.clone();
     let reply_url = format!(
         "{}/api/session/{}/permission/{}/reply",
-        ctx.service_url, ctx.session_id, request_id
+        ctx.service_url, session_id, request_id
     );
     let post_headers = ctx.headers.clone();
 
@@ -1487,5 +1861,104 @@ mod tests {
             execution_interrupted_message(&json!({ "reason": "inactivity" })),
             "OpenCode execution interrupted: inactivity"
         );
+    }
+
+    #[tokio::test]
+    async fn child_session_events_emit_subagent_lifecycle_without_stopping_parent() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let mut state = NativeStreamState::new();
+        let ctx = NativeStreamContext {
+            client: reqwest::Client::new(),
+            service_url: "http://127.0.0.1:0".to_string(),
+            session_id: "ses_parent".to_string(),
+            luna_session_id: None,
+            headers: HeaderMap::new(),
+            context_window: 200_000,
+        };
+
+        let created = json!({
+            "type": "session.created",
+            "data": {
+                "sessionID": "ses_child_1",
+                "parentID": "ses_parent",
+                "title": "Explore repo",
+                "agent": "explore"
+            }
+        });
+        assert_eq!(
+            handle_session_created(&created, &created["data"], &tx, &mut state, &ctx).await,
+            Flow::Continue
+        );
+        assert!(state.deadline_suspended());
+        match rx.recv().await {
+            Some(Ok(StreamEvent::SubagentStarted {
+                id,
+                goal,
+                agent_session,
+            })) => {
+                assert_eq!(id, "ses_child_1");
+                assert_eq!(goal, "[explore] Explore repo");
+                assert_eq!(agent_session.as_deref(), Some("ses_child_1"));
+            }
+            other => panic!("expected SubagentStarted, got {other:?}"),
+        }
+
+        let tool_call = json!({ "id": "tc1", "name": "read" });
+        assert_eq!(
+            handle_child_event(
+                "session.tool.called",
+                &tool_call,
+                "ses_child_1",
+                &tx,
+                &mut state,
+                &ctx
+            )
+            .await,
+            Flow::Continue
+        );
+        match rx.recv().await {
+            Some(Ok(StreamEvent::SubagentProgress { id, activity, .. })) => {
+                assert_eq!(id, "ses_child_1");
+                assert_eq!(activity, "read running");
+            }
+            other => panic!("expected SubagentProgress, got {other:?}"),
+        }
+
+        assert_eq!(
+            handle_child_event(
+                "session.execution.succeeded",
+                &json!({}),
+                "ses_child_1",
+                &tx,
+                &mut state,
+                &ctx
+            )
+            .await,
+            Flow::Continue
+        );
+        assert!(!state.deadline_suspended());
+        assert!(!state.ended_successfully);
+        match rx.recv().await {
+            Some(Ok(StreamEvent::SubagentFinished { id, ok, .. })) => {
+                assert_eq!(id, "ses_child_1");
+                assert!(ok);
+            }
+            other => panic!("expected SubagentFinished, got {other:?}"),
+        }
+
+        // Unrelated session is ignored.
+        let unrelated = json!({
+            "type": "session.created",
+            "data": {
+                "sessionID": "ses_other_child",
+                "parentID": "ses_someone_else",
+                "title": "Other"
+            }
+        });
+        assert_eq!(
+            handle_session_created(&unrelated, &unrelated["data"], &tx, &mut state, &ctx).await,
+            Flow::Continue
+        );
+        assert!(!state.children.contains_key("ses_other_child"));
     }
 }
