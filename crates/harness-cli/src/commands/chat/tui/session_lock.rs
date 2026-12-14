@@ -4,7 +4,7 @@
 //! while allowing `luna web` and mobile/browser clients to view and interact
 //! with that same session simultaneously.
 
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -68,28 +68,23 @@ impl TuiSessionLock {
                 ))
             })?;
 
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
-            if rc != 0 {
-                let err = std::io::Error::last_os_error();
-                if err.raw_os_error() == Some(libc::EWOULDBLOCK)
-                    || err.raw_os_error() == Some(libc::EAGAIN)
-                {
-                    let mut pid_str = String::new();
-                    let _ = file.seek(SeekFrom::Start(0));
-                    let _ = file.read_to_string(&mut pid_str);
-                    let pid_trim = pid_str.trim();
-                    let pid_hint = if pid_trim.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" (pid {pid_trim})")
-                    };
-                    return Err(HarnessError::SessionError(format!(
-                        "Session '{session_id}' is already open in another terminal TUI{pid_hint}. Only one terminal TUI can open a session at a time (you can still open it in the Luna app simultaneously)."
-                    )));
-                }
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(TryLockError::WouldBlock) => {
+                let mut pid_str = String::new();
+                let _ = file.seek(SeekFrom::Start(0));
+                let _ = file.read_to_string(&mut pid_str);
+                let pid_trim = pid_str.trim();
+                let pid_hint = if pid_trim.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (pid {pid_trim})")
+                };
+                return Err(HarnessError::SessionError(format!(
+                    "Session '{session_id}' is already open in another terminal TUI{pid_hint}. Only one terminal TUI can open a session at a time (you can still open it in the Luna app simultaneously)."
+                )));
+            }
+            Err(TryLockError::Error(err)) => {
                 return Err(HarnessError::Io(format!(
                     "failed to lock TUI session {}: {err}",
                     path.display()
@@ -116,13 +111,7 @@ impl TuiSessionLock {
 
 impl Drop for TuiSessionLock {
     fn drop(&mut self) {
-        #[cfg(unix)]
-        {
-            use std::os::unix::io::AsRawFd;
-            unsafe {
-                libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
-            }
-        }
+        let _ = self.file.unlock();
     }
 }
 

@@ -449,8 +449,8 @@ fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
         return None;
     }
     let mut out = Vec::with_capacity(embed::DIM);
-    for chunk in bytes.chunks_exact(4) {
-        out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
+    for chunk in bytes.as_chunks::<4>().0 {
+        out.push(f32::from_le_bytes(*chunk));
     }
     Some(out)
 }
@@ -877,7 +877,8 @@ impl MemoryStore {
 
         let mut docs = Vec::with_capacity(paths.len());
         let mut invalid = Vec::new();
-        let mut to_upsert: Vec<(String, i64, i64, String, String, Vec<u8>, bool)> = Vec::new();
+        type CacheUpsertRow = (String, i64, i64, String, String, Vec<u8>, bool);
+        let mut to_upsert: Vec<CacheUpsertRow> = Vec::new();
         let mut seen_keys: std::collections::HashSet<String> =
             std::collections::HashSet::with_capacity(paths.len());
 
