@@ -314,7 +314,10 @@ pub async fn handle_mobile_connector_command(
         }
     }
 
-    let explicit_luna_url = args.luna_url.clone().or_else(|| env_non_empty("LUNA_WEB_URL"));
+    let explicit_luna_url = args
+        .luna_url
+        .clone()
+        .or_else(|| env_non_empty("LUNA_WEB_URL"));
     let pin_luna_base = explicit_luna_url.is_some();
     let luna_base = explicit_luna_url.unwrap_or_else(|| "http://127.0.0.1:3080".to_string());
     let operator_token = args

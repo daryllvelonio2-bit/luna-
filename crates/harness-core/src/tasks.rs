@@ -522,10 +522,11 @@ impl BackgroundTaskQueue {
                 reason: format!("Background job '{}' is no longer running", id),
             });
         };
-        tx.send(input.to_string()).map_err(|_| HarnessError::ToolExecutionFailed {
-            tool: "process".to_string(),
-            reason: format!("Background job '{}' stdin pipe is closed", id),
-        })
+        tx.send(input.to_string())
+            .map_err(|_| HarnessError::ToolExecutionFailed {
+                tool: "process".to_string(),
+                reason: format!("Background job '{}' stdin pipe is closed", id),
+            })
     }
 
     /// Wait for a specific job (or any running job in this session if `id` is `None`) to finish,

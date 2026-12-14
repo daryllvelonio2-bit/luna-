@@ -740,6 +740,7 @@ mod tests {
             status: status.to_string(),
             elapsed_secs: 485,
             log_path: ".luna/jobs/s41253240.log".to_string(),
+            is_daemon: false,
         }
     }
 

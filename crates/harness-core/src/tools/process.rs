@@ -181,7 +181,11 @@ impl Tool for ProcessTool {
                 match self.queue.send_input(job_id, input) {
                     Ok(()) => Ok(ToolResult::success(
                         call_id,
-                        format!("Sent input ({} bytes) to process '{}'.", input.len(), job_id),
+                        format!(
+                            "Sent input ({} bytes) to process '{}'.",
+                            input.len(),
+                            job_id
+                        ),
                     )),
                     Err(e) => Ok(ToolResult::error(call_id, e.to_string())),
                 }

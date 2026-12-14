@@ -712,10 +712,7 @@ impl Tool for TerminalTool {
             }
         }
 
-        if let Some(wait_ms) = args
-            .get("wait_ms_before_async")
-            .and_then(|v| v.as_u64())
-        {
+        if let Some(wait_ms) = args.get("wait_ms_before_async").and_then(|v| v.as_u64()) {
             if let Some(queue) = self.queue.as_ref() {
                 let clamped_ms = wait_ms.clamp(500, 30_000);
                 let job_id = match queue.spawn_with_options(
