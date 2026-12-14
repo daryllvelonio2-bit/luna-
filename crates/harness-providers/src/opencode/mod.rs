@@ -16,6 +16,7 @@ mod service;
 mod tools;
 mod ui;
 mod usage;
+mod zen_transport;
 
 #[cfg(test)]
 mod tests;
@@ -44,3 +45,7 @@ pub use service::{
 };
 pub use tools::{ensure_compat_tools, normalize_tool_arguments};
 pub use ui::{get_ui_bridge, set_ui_bridge, OpencodeUiBridge};
+pub use zen_transport::{
+    apply_zen_free_headers, collect_stream_to_message, get_or_start_zen_transport,
+    loopback_chat_url, shape_zen_free_body,
+};

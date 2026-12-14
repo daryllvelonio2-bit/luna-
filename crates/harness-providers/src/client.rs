@@ -992,10 +992,24 @@ impl GenericProviderClient {
         &self,
         mut body: serde_json::Value,
     ) -> Result<reqwest::Response, HarnessError> {
+        let is_zen_free = self.provider_id.eq_ignore_ascii_case("opencode-free");
+        if is_zen_free {
+            body = crate::opencode::shape_zen_free_body(body);
+        }
+
         let mut failover_attempts = 0usize;
         let resp = loop {
-            let (headers, query_param, secret) = self.build_auth_headers().await?;
-            let url = request_url(&self.base_url, query_param);
+            let (mut headers, query_param, secret) = self.build_auth_headers().await?;
+            let mut url = request_url(&self.base_url, query_param);
+            if is_zen_free {
+                let port = crate::opencode::get_or_start_zen_transport().await?;
+                crate::opencode::apply_zen_free_headers(
+                    &mut headers,
+                    self.session_id.as_deref(),
+                    &url,
+                );
+                url = crate::opencode::loopback_chat_url(port);
+            }
 
             let mut resp = self
                 .http_client
@@ -1408,9 +1422,13 @@ impl GenericProviderClient {
 
         // `opencode-free` only looks like an agent route: it is a direct Zen API route and falls
         // through to the generic `/chat/completions` path below (Luna's tools, pool credential).
-        if !self.provider_id.eq_ignore_ascii_case("opencode-free")
-            && (self.provider_id.starts_with("opencode") || self.base_url.contains("opencode.ai"))
-        {
+        // Zen rejects `stream: false` on the free tier, so non-streaming `complete` collects the
+        // streaming response over the official client transport.
+        if self.provider_id.eq_ignore_ascii_case("opencode-free") {
+            let stream = self.stream_inner(messages, tools, options).await?;
+            return crate::opencode::collect_stream_to_message(stream).await;
+        }
+        if self.provider_id.starts_with("opencode") || self.base_url.contains("opencode.ai") {
             return crate::opencode::execute_opencode_completion(
                 &model,
                 messages,
