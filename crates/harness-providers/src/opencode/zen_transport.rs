@@ -180,15 +180,17 @@ pub async fn get_or_start_zen_transport() -> Result<u16, HarnessError> {
 }
 
 /// Build the OpenCode client headers expected by Zen's free-tier gateway.
-pub fn apply_zen_free_headers(
-    headers: &mut HeaderMap,
-    session_id: Option<&str>,
-    target_url: &str,
-) {
+pub fn apply_zen_free_headers(headers: &mut HeaderMap, session_id: Option<&str>, target_url: &str) {
     headers.remove("x-opencode-request");
-    let inference_url = target_url.replace("https://opencode.ai/zen/v1", "https://opencode.ai/inference/openai/v1");
+    let inference_url = target_url.replace(
+        "https://opencode.ai/zen/v1",
+        "https://opencode.ai/inference/openai/v1",
+    );
     let fallback_ses;
-    let ses = match session_id.map(str::trim).filter(|s| s.starts_with("ses_") && s.len() >= 30) {
+    let ses = match session_id
+        .map(str::trim)
+        .filter(|s| s.starts_with("ses_") && s.len() >= 30)
+    {
         Some(s) => s,
         None => {
             fallback_ses = super::ids::get_or_create_opencode_session_id();
@@ -448,7 +450,10 @@ mod tests {
         assert_eq!(tools.len(), 7);
         assert_eq!(tools[0]["function"]["name"], "luna_custom_tool");
         assert_eq!(tools[1]["function"]["name"], "read");
-        assert_eq!(tools[1]["function"]["description"], "Luna's own read schema");
+        assert_eq!(
+            tools[1]["function"]["description"],
+            "Luna's own read schema"
+        );
 
         let msgs = shaped["messages"].as_array().unwrap();
         assert_eq!(msgs.len(), 2);

@@ -827,7 +827,8 @@ impl WebState {
                                         *target_handle
                                             .active_cancel
                                             .lock()
-                                            .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+                                            .unwrap_or_else(|e| e.into_inner()) =
+                                            Some(cancel.clone());
                                         target_handle.turn_running.store(true, Ordering::SeqCst);
                                         let _ = wake_tx.send(AppEvent::TurnStarted {
                                             session_id: wake_sid.clone(),

@@ -632,7 +632,10 @@ async fn try_ensure_local_web(state: &Arc<AppState>) -> bool {
         Err(_) => return false,
     };
     let port = parsed.port_or_known_default().unwrap_or(3080);
-    let host = parsed.host_str().unwrap_or("127.0.0.1").trim_matches(['[', ']']);
+    let host = parsed
+        .host_str()
+        .unwrap_or("127.0.0.1")
+        .trim_matches(['[', ']']);
     let addr = format!("{host}:{port}");
     if tokio::net::TcpStream::connect(&addr).await.is_ok() {
         if let Some(tok) = discovered_tok {
