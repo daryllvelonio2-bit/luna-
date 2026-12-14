@@ -1873,16 +1873,10 @@ mod tests {
 
     #[tokio::test]
     async fn child_session_events_emit_subagent_lifecycle_without_stopping_parent() {
-        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let (tx, mut rx) = test_channel();
         let mut state = NativeStreamState::new();
-        let ctx = NativeStreamContext {
-            client: reqwest::Client::new(),
-            service_url: "http://127.0.0.1:0".to_string(),
-            session_id: "ses_parent".to_string(),
-            luna_session_id: None,
-            headers: HeaderMap::new(),
-            context_window: 200_000,
-        };
+        let mut ctx = test_ctx();
+        ctx.session_id = "ses_parent".to_string();
 
         let created = json!({
             "type": "session.created",
