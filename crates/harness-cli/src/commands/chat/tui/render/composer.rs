@@ -419,7 +419,7 @@ pub(crate) fn render_composer_card(
     st.composer_scroll_off = scroll_off;
 
     if st.composer.text.is_empty() && rect.height >= 2 {
-        let (placeholder, placeholder_color) = if st.active_turn.is_some() {
+        let (placeholder, placeholder_color) = if st.is_turn_active() {
             (
                 "Type to queue or steer next message...".to_string(),
                 text_muted(),
@@ -649,7 +649,7 @@ pub(crate) fn render_composer_hint_row(
     let mut left_spans: Vec<Span<'static>> = Vec::new();
     let mut right_spans: Vec<Span<'static>> = Vec::new();
 
-    if st.active_turn.is_some() {
+    if st.is_turn_active() {
         // Animated OpenCode-style coral scanner bar (`▪▪▪▪▪▪▪▪ esc interrupt`)
         const SCANNER_LEN: usize = 8;
         let cycle = (SCANNER_LEN - 1) * 2;
@@ -734,7 +734,7 @@ pub(crate) fn render_composer_hint_row(
     }
 
     if let Some(s) = snap {
-        if st.active_turn.is_some() {
+        if st.is_turn_active() {
             if let Some(ref tool_name) = s.activity_tool_name {
                 let kind_label = if matches!(tool_name.as_str(), "terminal" | "shell" | "bash") {
                     "shell"
@@ -755,7 +755,7 @@ pub(crate) fn render_composer_hint_row(
             Style::default().fg(text_muted()).bg(bg_canvas()),
         ));
     }
-    if is_landing && st.active_turn.is_none() {
+    if is_landing && !st.is_turn_active() {
         right_spans.push(Span::styled(
             "shift+tab",
             Style::default().fg(text_primary()).bg(bg_canvas()),
@@ -775,7 +775,7 @@ pub(crate) fn render_composer_hint_row(
     ));
 
     let right_w: usize = right_spans.iter().map(|s| s.content.width()).sum();
-    if st.active_turn.is_none() {
+    if !st.is_turn_active() {
         let max_left = (rect.width as usize).saturating_sub(right_w + 2);
         let left_text = truncate_str(&st.cwd_label, max_left);
         left_spans.push(Span::styled(

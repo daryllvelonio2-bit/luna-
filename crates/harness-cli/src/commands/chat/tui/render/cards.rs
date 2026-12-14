@@ -403,7 +403,7 @@ pub(crate) fn build_active_and_notice_lines(
 ) {
     let now = std::time::Instant::now();
     let queue_empty = st.queue.is_empty();
-    let turn_active = st.active_turn.is_some();
+    let turn_active = st.is_turn_active();
     let mut notice_lines: Vec<Line<'static>> = Vec::new();
     for notice in &st.system_notices {
         if notice.is_stale(now, queue_empty, turn_active) {
@@ -423,7 +423,7 @@ pub(crate) fn build_active_and_notice_lines(
     let mut active_lines: Vec<Line<'static>> = Vec::new();
     let mut active_hit_targets: Vec<(usize, TranscriptClickTarget)> = Vec::new();
 
-    if st.active_turn.is_some() {
+    if turn_active {
         if !st.current_query.trim().is_empty() {
             push_user_card(&mut active_lines, &st.current_query, width, card_inner_w);
             active_lines.push(Line::default());

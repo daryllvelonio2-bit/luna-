@@ -146,14 +146,14 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
 
     let now = std::time::Instant::now();
     let queue_empty = st.queue.is_empty();
-    let turn_active = st.active_turn.is_some();
+    let turn_active = st.is_turn_active();
     let has_visible_notices = st
         .system_notices
         .iter()
         .any(|n| !n.is_stale(now, queue_empty, turn_active));
 
     let show_landing = st.turns.is_empty()
-        && st.active_turn.is_none()
+        && !turn_active
         && !has_visible_notices
         && snap.transient_error.is_none();
 
@@ -413,7 +413,7 @@ pub(crate) fn render_tab_bar(
             ) || st.pending_modals.iter().any(|m| !m.is_closed());
             if active_popup {
                 TabIndicator::NeedsAttention
-            } else if st.active_turn.is_some() {
+            } else if st.is_turn_active() {
                 TabIndicator::Busy
             } else {
                 TabIndicator::None

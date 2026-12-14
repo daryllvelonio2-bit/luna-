@@ -467,7 +467,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
             }
 
-            _ = animation.tick(), if st.active_turn.is_some()
+            _ = animation.tick(), if st.is_turn_active()
                 || has_bg_active
                 || env.compacting.load(Ordering::SeqCst)
                 || env.ui.is_compacting()
@@ -810,7 +810,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     }
 
     // Clean up current active session if it was never used (no conversation).
-    if st.turns.is_empty() && st.active_turn.is_none() {
+    if st.turns.is_empty() && !st.is_turn_active() {
         if let Ok(record) = env.store.get(env.session_id).await {
             if record.message_count == 0 {
                 let _ = env.store.delete_session(env.session_id).await;

@@ -1506,3 +1506,50 @@ fn esc_dismisses_trailing_command_output_and_leaves_model_turns() {
     assert!(!dismiss_command_output(&mut st));
     assert_eq!(st.turns.len(), 1);
 }
+
+#[test]
+fn remote_active_turn_renders_user_message_before_completion() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let mut st = test_dummy_tui_state();
+    st.remote_turn_active = true;
+    st.current_query = "hello from remote turn".to_string();
+
+    let backend = TestBackend::new(90, 24);
+    let mut terminal = Terminal::new(backend).unwrap();
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot::default();
+
+    terminal
+        .draw(|f| {
+            draw(f, &mut st, &snap, &info);
+        })
+        .unwrap();
+
+    let buf = terminal.backend().buffer();
+    let mut text = String::new();
+    for y in 0..24 {
+        for x in 0..90 {
+            text.push_str(buf[(x, y)].symbol());
+        }
+        text.push('\n');
+    }
+    assert!(
+        text.contains("hello from remote turn"),
+        "expected user message while remote turn is active, got:\n{text}"
+    );
+    assert!(
+        text.contains("esc interrupt"),
+        "expected active turn footer while remote turn is active, got:\n{text}"
+    );
+}

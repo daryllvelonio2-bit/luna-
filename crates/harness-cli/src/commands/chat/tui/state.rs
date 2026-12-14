@@ -1465,10 +1465,14 @@ impl TuiState {
         }
     }
 
+    pub(crate) fn is_turn_active(&self) -> bool {
+        self.active_turn.is_some() || self.remote_turn_active
+    }
+
     pub fn prune_stale_notices(&mut self) {
         let now = std::time::Instant::now();
         let queue_empty = self.queue.is_empty();
-        let turn_active = self.active_turn.is_some();
+        let turn_active = self.is_turn_active();
         self.system_notices
             .retain(|n| !n.is_stale(now, queue_empty, turn_active));
         if self.system_notices.len() > 20 {
