@@ -183,10 +183,7 @@ struct NativeStreamContext {
 #[derive(Debug, Default)]
 struct ChildSessionState {
     id: String,
-    parent_id: String,
     depth: usize,
-    title: Option<String>,
-    agent: Option<String>,
     tool_names: HashMap<String, String>,
     tool_inputs: HashMap<String, serde_json::Value>,
     active_tools: usize,
@@ -733,10 +730,7 @@ async fn handle_session_created(
     let goal = format_subagent_goal(agent.as_deref(), title.as_deref(), depth);
     let child = ChildSessionState {
         id: child_id.to_string(),
-        parent_id: parent_id.to_string(),
         depth,
-        title,
-        agent,
         last_activity: "starting".to_string(),
         ..Default::default()
     };
