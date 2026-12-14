@@ -7,7 +7,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{mpsc, oneshot, Notify};
+use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::error::HarnessError;
@@ -25,6 +27,8 @@ pub struct JobSummary {
     pub status: String,
     pub elapsed_secs: u64,
     pub log_path: String,
+    #[serde(default)]
+    pub is_daemon: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +39,18 @@ pub struct JobPollResult {
     pub elapsed_secs: u64,
     pub log_path: String,
     pub output_tail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobWaitResult {
+    pub completed: bool,
+    pub timed_out: bool,
+    pub job: JobPollResult,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SpawnOptions {
+    pub is_daemon: bool,
 }
 
 /// A background job that has stopped, pushed to the host instead of waiting to be polled.
@@ -65,9 +81,12 @@ struct InternalJob {
     status: Arc<Mutex<String>>,
     started_at: Instant,
     log_path: PathBuf,
+    is_daemon: bool,
     /// Shared with the spawned task: whoever finishes first (a kill or the process itself) takes
     /// the sender, so a job that already stopped can never be reported as killed afterwards.
     kill_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    stdin_tx: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>,
+    done_notify: Arc<Notify>,
     session_id: Option<String>,
 }
 
@@ -78,6 +97,9 @@ struct JobRun {
     network: crate::tools::netguard::NetworkPolicy,
     status: Arc<Mutex<String>>,
     kill_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+    stdin_tx: Arc<Mutex<Option<mpsc::UnboundedSender<String>>>>,
+    done_notify: Arc<Notify>,
+    any_done_notify: Arc<Notify>,
     notifier: Arc<Mutex<Option<JobCompletionNotifier>>>,
     notify_id: String,
     notify_command: String,
@@ -94,12 +116,19 @@ impl JobRun {
             let mut st = self.status.lock().unwrap_or_else(|e| e.into_inner());
             *st = new_status.clone();
         }
-        // The job has stopped: a later `kill` is a no-op rather than a lie.
+        // The job has stopped: a later `kill` or `send_input` is a no-op / closed.
         let _ = self
             .kill_tx
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
+        let _ = self
+            .stdin_tx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.done_notify.notify_waiters();
+        self.any_done_notify.notify_waiters();
         let callback = self
             .notifier
             .lock()
@@ -118,7 +147,12 @@ impl JobRun {
         }
     }
 
-    async fn run(self, kill_rx: oneshot::Receiver<()>, log_file: File) {
+    async fn run(
+        self,
+        kill_rx: oneshot::Receiver<()>,
+        mut stdin_rx: mpsc::UnboundedReceiver<String>,
+        log_file: File,
+    ) {
         // Every exit path — a refused spawn, a kill, a natural exit — lands here exactly once.
         // Setting the status and announcing the completion together is what keeps `process
         // poll` and the host's notification from disagreeing about whether a job is done.
@@ -128,6 +162,7 @@ impl JobRun {
             .unwrap_or_else(|_| std::process::Stdio::null());
         let mut cmd = crate::tools::shell::shell_command(&self.cmd_str);
         cmd.current_dir(&self.workdir)
+            .stdin(std::process::Stdio::piped())
             .stdout(stdout)
             .stderr(log_file)
             // Never leak the cached sudo password into a background child.
@@ -152,6 +187,17 @@ impl JobRun {
                 return;
             }
         };
+
+        if let Some(mut child_stdin) = child.stdin.take() {
+            tokio::spawn(async move {
+                while let Some(chunk) = stdin_rx.recv().await {
+                    if child_stdin.write_all(chunk.as_bytes()).await.is_err() {
+                        break;
+                    }
+                    let _ = child_stdin.flush().await;
+                }
+            });
+        }
 
         tokio::select! {
             _ = kill_rx => {
@@ -185,6 +231,7 @@ pub struct BackgroundTaskQueue {
     /// Optional sink for completion events. `None` keeps the queue poll-only, which is what
     /// subagents and tests get.
     completion_notifier: Arc<Mutex<Option<JobCompletionNotifier>>>,
+    any_done_notify: Arc<Notify>,
     /// `tools.network`: a backgrounded command is still a command the agent started, so it gets
     /// the same boundary rather than escaping it by adding `&`.
     network: crate::tools::netguard::NetworkPolicy,
@@ -201,6 +248,7 @@ impl BackgroundTaskQueue {
             jobs_dir,
             jobs: Arc::new(Mutex::new(HashMap::new())),
             completion_notifier: Arc::new(Mutex::new(None)),
+            any_done_notify: Arc::new(Notify::new()),
             network: crate::tools::netguard::NetworkPolicy::Allow,
             session_id: None,
         }
@@ -293,6 +341,15 @@ impl BackgroundTaskQueue {
     }
 
     pub fn spawn(&self, command: &str, workdir: &Path) -> Result<String, HarnessError> {
+        self.spawn_with_options(command, workdir, SpawnOptions::default())
+    }
+
+    pub fn spawn_with_options(
+        &self,
+        command: &str,
+        workdir: &Path,
+        options: SpawnOptions,
+    ) -> Result<String, HarnessError> {
         let num = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
         let id = format!("job_{:06x}", num);
         let log_path = self.jobs_dir.join(format!("{}.log", id));
@@ -301,9 +358,12 @@ impl BackgroundTaskQueue {
         let log_file = self.open_log(&log_path)?;
 
         let (kill_tx, kill_rx) = oneshot::channel();
+        let (stdin_tx, stdin_rx) = mpsc::unbounded_channel();
         let status = Arc::new(Mutex::new("running".to_string()));
         let started_at = Instant::now();
         let kill_tx = Arc::new(Mutex::new(Some(kill_tx)));
+        let stdin_tx = Arc::new(Mutex::new(Some(stdin_tx)));
+        let done_notify = Arc::new(Notify::new());
 
         // Register before spawning: a command that exits instantly must be findable by `process`
         // the moment its completion event reaches the host, not a scheduler tick later.
@@ -319,7 +379,10 @@ impl BackgroundTaskQueue {
             status: status.clone(),
             started_at,
             log_path: log_path.clone(),
+            is_daemon: options.is_daemon,
             kill_tx: kill_tx.clone(),
+            stdin_tx: stdin_tx.clone(),
+            done_notify: done_notify.clone(),
             session_id: session_id.clone(),
         };
         self.jobs
@@ -333,6 +396,9 @@ impl BackgroundTaskQueue {
             network: self.network,
             status,
             kill_tx,
+            stdin_tx,
+            done_notify,
+            any_done_notify: self.any_done_notify.clone(),
             notifier: self.completion_notifier.clone(),
             notify_id: id.clone(),
             notify_command: command.to_string(),
@@ -341,9 +407,9 @@ impl BackgroundTaskQueue {
             started_at,
         };
 
-        tokio::spawn(run.run(kill_rx, log_file));
+        tokio::spawn(run.run(kill_rx, stdin_rx, log_file));
 
-        info!(id = %id, command = %command, "Spawned background task");
+        info!(id = %id, command = %command, is_daemon = options.is_daemon, "Spawned background task");
         Ok(id)
     }
 
@@ -363,6 +429,7 @@ impl BackgroundTaskQueue {
                 status: j.status.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                 elapsed_secs: j.started_at.elapsed().as_secs(),
                 log_path: j.log_path.to_string_lossy().to_string(),
+                is_daemon: j.is_daemon,
             })
             .collect();
 
@@ -425,6 +492,175 @@ impl BackgroundTaskQueue {
             }
         }
         Ok(false)
+    }
+
+    /// Send input to a running background job's stdin.
+    pub fn send_input(&self, id: &str, input: &str) -> Result<(), HarnessError> {
+        let sender = {
+            let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            let job = jobs
+                .get(id)
+                .filter(|j| match (&self.session_id, &j.session_id) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                })
+                .ok_or_else(|| HarnessError::ToolExecutionFailed {
+                    tool: "process".to_string(),
+                    reason: format!("Background job '{}' not found", id),
+                })?;
+            let tx = job
+                .stdin_tx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            tx
+        };
+        let Some(tx) = sender else {
+            return Err(HarnessError::ToolExecutionFailed {
+                tool: "process".to_string(),
+                reason: format!("Background job '{}' is no longer running", id),
+            });
+        };
+        tx.send(input.to_string()).map_err(|_| HarnessError::ToolExecutionFailed {
+            tool: "process".to_string(),
+            reason: format!("Background job '{}' stdin pipe is closed", id),
+        })
+    }
+
+    /// Wait for a specific job (or any running job in this session if `id` is `None`) to finish,
+    /// bounded by `timeout` and `cancel_token`.
+    pub async fn wait(
+        &self,
+        id: Option<&str>,
+        timeout: Option<std::time::Duration>,
+        tail_lines: usize,
+        cancel_token: &CancellationToken,
+    ) -> Result<JobWaitResult, HarnessError> {
+        let deadline = timeout.map(|d| tokio::time::Instant::now() + d);
+
+        if let Some(target_id) = id {
+            let (done_notify, initial_status) = {
+                let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                let job = jobs
+                    .get(target_id)
+                    .filter(|j| match (&self.session_id, &j.session_id) {
+                        (Some(expected), Some(actual)) => expected == actual,
+                        (Some(_), None) => false,
+                        (None, _) => true,
+                    })
+                    .ok_or_else(|| HarnessError::ToolExecutionFailed {
+                        tool: "process".to_string(),
+                        reason: format!("Background job '{}' not found", target_id),
+                    })?;
+                let st = job.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                (job.done_notify.clone(), st)
+            };
+
+            if initial_status != "running" {
+                return Ok(JobWaitResult {
+                    completed: true,
+                    timed_out: false,
+                    job: self.poll(target_id, tail_lines)?,
+                });
+            }
+
+            loop {
+                // Register the Notified future BEFORE re-checking status to avoid missing a
+                // wakeup that lands between the status check and `.await`.
+                let notified = done_notify.notified();
+                let current_status = {
+                    let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+                    jobs.get(target_id)
+                        .map(|j| j.status.lock().unwrap_or_else(|e| e.into_inner()).clone())
+                        .unwrap_or_else(|| "unknown".to_string())
+                };
+                if current_status != "running" {
+                    return Ok(JobWaitResult {
+                        completed: true,
+                        timed_out: false,
+                        job: self.poll(target_id, tail_lines)?,
+                    });
+                }
+
+                let sleep_fut = async {
+                    match deadline {
+                        Some(d) => tokio::time::sleep_until(d).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                };
+
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        return Err(HarnessError::Cancelled);
+                    }
+                    _ = notified => {}
+                    _ = sleep_fut => {
+                        let job = self.poll(target_id, tail_lines)?;
+                        let completed = job.status != "running";
+                        return Ok(JobWaitResult {
+                            completed,
+                            timed_out: !completed,
+                            job,
+                        });
+                    }
+                }
+            }
+        } else {
+            // Wait for any running job in this session to complete.
+            let mut watched_running: Vec<String> = self
+                .list()
+                .into_iter()
+                .filter(|j| j.status == "running")
+                .map(|j| j.id)
+                .collect();
+            if watched_running.is_empty() {
+                return Err(HarnessError::ToolExecutionFailed {
+                    tool: "process".to_string(),
+                    reason: "No running background jobs to wait for".to_string(),
+                });
+            }
+            watched_running.sort();
+
+            loop {
+                let notified = self.any_done_notify.notified();
+                let current_jobs = self.list();
+                if let Some(finished) = current_jobs
+                    .iter()
+                    .find(|j| watched_running.contains(&j.id) && j.status != "running")
+                {
+                    return Ok(JobWaitResult {
+                        completed: true,
+                        timed_out: false,
+                        job: self.poll(&finished.id, tail_lines)?,
+                    });
+                }
+
+                let sleep_fut = async {
+                    match deadline {
+                        Some(d) => tokio::time::sleep_until(d).await,
+                        None => std::future::pending::<()>().await,
+                    }
+                };
+
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        return Err(HarnessError::Cancelled);
+                    }
+                    _ = notified => {}
+                    _ = sleep_fut => {
+                        let target = watched_running.first().cloned().unwrap_or_default();
+                        let job = self.poll(&target, tail_lines)?;
+                        let completed = job.status != "running";
+                        return Ok(JobWaitResult {
+                            completed,
+                            timed_out: !completed,
+                            job,
+                        });
+                    }
+                }
+            }
+        }
     }
 }
 

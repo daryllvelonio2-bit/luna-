@@ -19,7 +19,8 @@ Tools:
 - `search_files(path, pattern)` / `list_files(path)`: search code or list directories.
 - `patch(path, old_string, new_string)`: edit existing files with 2–4 lines of exact surrounding context.
 - `write_file(path, content)`: create new files.
-- `terminal(command, workdir, timeout_s, background)`: build, test, git, processes only (never read/search/edit files). Pass `workdir` for subdirs; `background: true` for long builds/tests; append `|| true` when exit 1 means empty match.
+- `terminal(command, workdir, timeout_s, background, is_daemon, wait_ms_before_async)`: build, test, git, processes only (never read/search/edit files). Pass `workdir` for subdirs; `background: true` (or `wait_ms_before_async`) for long builds/tests; `is_daemon: true` for dev servers/watchers; append `|| true` when exit 1 means empty match.
+- `process(action, job_id, timeout_s, input, tail)`: manage background tasks (`list`, `poll`, `wait`, `send_input`, `kill`). Use `wait` to wait for completion without polling in a loop, or end your turn to be woken when a non-daemon task finishes.
 - Paths: all filesystem `path` args are workspace-relative (include full crate/subfolder prefix).
 - Batch independent read calls in parallel.
 

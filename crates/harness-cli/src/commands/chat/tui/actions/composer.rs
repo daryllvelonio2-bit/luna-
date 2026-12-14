@@ -709,7 +709,10 @@ pub async fn run_slash_command(
             // Idempotent alias: set the yolo approval level — /yolo never
             // changes the working mode (use Shift+Tab or /work for that).
             match set_approval_level(env, harness_core::ApprovalLevel::Yolo) {
-                Ok(msg) => st.system_notices.push(SystemNotice::new(msg)),
+                Ok(msg) => {
+                    super::sync_approval_level_remote(env, st);
+                    st.system_notices.push(SystemNotice::new(msg));
+                }
                 Err(e) => env.ui.set_transient_error(Some(e)),
             }
             return Ok(Flow::Continue);
@@ -741,7 +744,12 @@ pub async fn run_slash_command(
                 },
             };
             match result {
-                Ok(msg) => st.system_notices.push(SystemNotice::new(msg)),
+                Ok(msg) => {
+                    if lower != "status" {
+                        super::sync_approval_level_remote(env, st);
+                    }
+                    st.system_notices.push(SystemNotice::new(msg));
+                }
                 Err(e) => env.ui.set_transient_error(Some(e)),
             }
             return Ok(Flow::Continue);

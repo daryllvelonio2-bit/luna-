@@ -10,7 +10,7 @@ use ratatui::Terminal;
 use super::super::super::interactive::state::{Env, Flow};
 use super::super::actions::{
     apply_agent_mode, create_new_session, cycle_approvals, interrupt_turn, run_slash_command,
-    set_all_process_expanded, submit_composer, sync_slash_popup,
+    set_all_process_expanded, submit_composer, sync_approval_level_remote, sync_slash_popup,
 };
 use super::super::state::{ActiveModal, SystemNotice, TuiState};
 use super::modals::{close_modal_with_cancel, handle_modal_key};
@@ -221,7 +221,10 @@ pub async fn handle_key(
     // still cycles the working mode.
     if key.code == KeyCode::Tab {
         match cycle_approvals(env) {
-            Ok(msg) => st.system_notices.push(SystemNotice::new(msg)),
+            Ok(msg) => {
+                sync_approval_level_remote(env, st);
+                st.system_notices.push(SystemNotice::new(msg));
+            }
             Err(e) => env.ui.set_transient_error(Some(e)),
         }
         return Ok(Flow::Continue);

@@ -1004,6 +1004,7 @@ pub async fn handle_modal_key(
                     }
                     KeyCode::Char('a') | KeyCode::Char('A') | KeyCode::Char('2') => {
                         let _ = set_approvals(env, false);
+                        actions::sync_approval_level_remote(env, st);
                         let _ = resp_tx.send(ApprovalDecision::Run);
                     }
                     KeyCode::Char('3') => {
@@ -1178,6 +1179,7 @@ pub async fn handle_modal_key(
                         }
                         1 => {
                             let _ = set_approvals(env, false);
+                            actions::sync_approval_level_remote(env, st);
                             let _ = resp_tx.send(ApprovalDecision::Run);
                         }
                         2 => {

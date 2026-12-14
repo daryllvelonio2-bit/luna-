@@ -584,7 +584,9 @@ impl Tool for TerminalTool {
                 "command": { "type": "string", "description": "The shell command to execute" },
                 "timeout_s": { "type": "integer", "description": timeout_hint },
                 "workdir": { "type": "string", "description": "Working directory relative to workspace root" },
-                "background": { "type": "boolean", "description": "Run asynchronously in the background task queue" }
+                "background": { "type": "boolean", "description": "Run asynchronously in the background task queue" },
+                "is_daemon": { "type": "boolean", "description": "Set true for long-running background daemons (dev servers, watchers) not expected to exit on their own; implies background=true" },
+                "wait_ms_before_async": { "type": "integer", "description": "Optional milliseconds (500-30000) to wait synchronously before automatically moving a still-running command to the background task queue" }
             },
             "required": ["command"]
         })
@@ -690,15 +692,89 @@ impl Tool for TerminalTool {
             ));
         }
 
+        let is_daemon = args
+            .get("is_daemon")
+            .and_then(|b| b.as_bool())
+            .unwrap_or(false);
         let background = args
             .get("background")
             .and_then(|b| b.as_bool())
-            .unwrap_or(false);
+            .unwrap_or(false)
+            || is_daemon;
         if background {
-            if let Some(result) =
-                self.spawn_background_task(call_id, &effective_command, &resolved_workdir)
-            {
+            if let Some(result) = self.spawn_background_task(
+                call_id,
+                &effective_command,
+                &resolved_workdir,
+                is_daemon,
+            ) {
                 return Ok(result);
+            }
+        }
+
+        if let Some(wait_ms) = args
+            .get("wait_ms_before_async")
+            .and_then(|v| v.as_u64())
+        {
+            if let Some(queue) = self.queue.as_ref() {
+                let clamped_ms = wait_ms.clamp(500, 30_000);
+                let job_id = match queue.spawn_with_options(
+                    &effective_command,
+                    &resolved_workdir,
+                    crate::tasks::SpawnOptions { is_daemon: false },
+                ) {
+                    Ok(id) => id,
+                    Err(e) => {
+                        return Ok(ToolResult::error(
+                            call_id,
+                            format!("Failed to queue background task: {}", e),
+                        ))
+                    }
+                };
+                match queue
+                    .wait(
+                        Some(&job_id),
+                        Some(Duration::from_millis(clamped_ms)),
+                        400,
+                        cancel_token,
+                    )
+                    .await
+                {
+                    Ok(wait_res) if wait_res.completed => {
+                        let out = serde_json::to_string_pretty(&wait_res.job).unwrap_or_default();
+                        let is_err = !wait_res.job.status.starts_with("completed");
+                        return Ok(if is_err {
+                            ToolResult::error(call_id, out)
+                        } else {
+                            ToolResult::success(call_id, out)
+                        });
+                    }
+                    Ok(wait_res) => {
+                        let msg = json!({
+                            "job_id": wait_res.job.id,
+                            "command": wait_res.job.command,
+                            "status": wait_res.job.status,
+                            "backgrounded": true,
+                            "log_path": wait_res.job.log_path,
+                            "output_tail": wait_res.job.output_tail,
+                            "message": format!(
+                                "Command still running after {}ms and moved to background. Use process(action='wait'|'poll'|'send_input'|'kill', job_id='{}') or finish your turn to be notified on completion.",
+                                clamped_ms, wait_res.job.id
+                            ),
+                        });
+                        return Ok(ToolResult::success(
+                            call_id,
+                            serde_json::to_string_pretty(&msg).unwrap_or_default(),
+                        ));
+                    }
+                    Err(HarnessError::Cancelled) => {
+                        let _ = queue.kill(&job_id);
+                        return Ok(ToolResult::error(call_id, "Command cancelled"));
+                    }
+                    Err(e) => {
+                        return Ok(ToolResult::error(call_id, e.to_string()));
+                    }
+                }
             }
         }
 
@@ -833,23 +909,33 @@ impl TerminalTool {
         call_id: &str,
         effective_command: &str,
         workdir: &Path,
+        is_daemon: bool,
     ) -> Option<ToolResult> {
         let queue = self.queue.as_ref()?;
-        Some(match queue.spawn(effective_command, workdir) {
-            Ok(job_id) => {
-                let msg = json!({
-                    "job_id": job_id,
-                    "command": effective_command,
-                    "status": "running",
-                    "message": format!("Task running in background. Use process(action='poll', job_id='{}') to check progress.", job_id),
-                });
-                ToolResult::success(
-                    call_id,
-                    serde_json::to_string_pretty(&msg).unwrap_or_default(),
-                )
-            }
-            Err(e) => ToolResult::error(call_id, format!("Failed to queue background task: {}", e)),
-        })
+        Some(
+            match queue.spawn_with_options(
+                effective_command,
+                workdir,
+                crate::tasks::SpawnOptions { is_daemon },
+            ) {
+                Ok(job_id) => {
+                    let msg = json!({
+                        "job_id": job_id,
+                        "command": effective_command,
+                        "status": "running",
+                        "is_daemon": is_daemon,
+                        "message": format!("Task running in background. Use process(action='wait'|'poll'|'send_input'|'kill', job_id='{}') or end your turn to be notified on completion.", job_id),
+                    });
+                    ToolResult::success(
+                        call_id,
+                        serde_json::to_string_pretty(&msg).unwrap_or_default(),
+                    )
+                }
+                Err(e) => {
+                    ToolResult::error(call_id, format!("Failed to queue background task: {}", e))
+                }
+            },
+        )
     }
 
     /// Resolve the command to actually execute and, when sudo needs a password on stdin, the

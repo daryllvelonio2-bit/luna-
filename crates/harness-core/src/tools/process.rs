@@ -26,7 +26,7 @@ impl Tool for ProcessTool {
     }
 
     fn description(&self) -> &str {
-        "Manage background tasks: 'list' running and recent jobs, 'poll' status and output logs, or 'kill' a running process."
+        "Manage background tasks: 'list' running and recent jobs, 'poll' status and output logs, 'wait' for a job (or any running job) to finish without busy-polling, 'send_input' to write to a running job's stdin, or 'kill' a running process."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -35,16 +35,24 @@ impl Tool for ProcessTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "poll", "kill"],
-                    "description": "The action to perform: 'list', 'poll', or 'kill'"
+                    "enum": ["list", "poll", "wait", "send_input", "kill"],
+                    "description": "The action to perform: 'list', 'poll', 'wait', 'send_input', or 'kill'"
                 },
                 "job_id": {
                     "type": "string",
-                    "description": "Target job ID (required for 'poll' and 'kill')"
+                    "description": "Target job ID (required for 'poll', 'send_input', and 'kill'; optional for 'wait' to wait for any running job)"
+                },
+                "timeout_s": {
+                    "type": "integer",
+                    "description": "Max seconds to wait for 'wait' action before returning current status (default 300, max 3600)"
+                },
+                "input": {
+                    "type": "string",
+                    "description": "Text to write to the job's stdin (required for 'send_input'; include '\\n' if a newline is needed)"
                 },
                 "tail": {
                     "type": "integer",
-                    "description": "Number of log lines to read from the tail when polling (default 40)"
+                    "description": "Number of log lines to read from the tail when polling or waiting (default 40)"
                 }
             },
             "required": ["action"]
@@ -57,7 +65,7 @@ impl Tool for ProcessTool {
 
     fn is_mutating_call(&self, args: &serde_json::Value) -> bool {
         let action = args.get("action").and_then(|a| a.as_str()).unwrap_or("");
-        action == "kill"
+        action == "kill" || action == "send_input"
     }
 
     async fn preview(&self, args: &serde_json::Value) -> Option<ToolPreview> {
@@ -66,6 +74,12 @@ impl Tool for ProcessTool {
             let job_id = args.get("job_id").and_then(|j| j.as_str())?;
             Some(ToolPreview {
                 target: Some(format!("kill background task {job_id}")),
+                diff: None,
+            })
+        } else if action == "send_input" {
+            let job_id = args.get("job_id").and_then(|j| j.as_str())?;
+            Some(ToolPreview {
+                target: Some(format!("send_input to background task {job_id}")),
                 diff: None,
             })
         } else {
@@ -77,7 +91,7 @@ impl Tool for ProcessTool {
         &self,
         call_id: &str,
         args: &serde_json::Value,
-        _cancel_token: &CancellationToken,
+        cancel_token: &CancellationToken,
     ) -> Result<ToolResult, HarnessError> {
         let action = match args.get("action").and_then(|a| a.as_str()) {
             Some(a) => a,
@@ -117,6 +131,61 @@ impl Tool for ProcessTool {
                     Err(e) => Ok(ToolResult::error(call_id, e.to_string())),
                 }
             }
+            "wait" => {
+                let job_id = args.get("job_id").and_then(|j| j.as_str());
+                let timeout_s = args
+                    .get("timeout_s")
+                    .and_then(|t| t.as_u64())
+                    .unwrap_or(300)
+                    .clamp(1, 3600);
+                let tail = args.get("tail").and_then(|t| t.as_u64()).unwrap_or(40) as usize;
+                match self
+                    .queue
+                    .wait(
+                        job_id,
+                        Some(std::time::Duration::from_secs(timeout_s)),
+                        tail,
+                        cancel_token,
+                    )
+                    .await
+                {
+                    Ok(res) => {
+                        let out = serde_json::to_string_pretty(&res).unwrap_or_default();
+                        Ok(ToolResult::success(call_id, out))
+                    }
+                    Err(HarnessError::Cancelled) => {
+                        Ok(ToolResult::error(call_id, "Wait cancelled"))
+                    }
+                    Err(e) => Ok(ToolResult::error(call_id, e.to_string())),
+                }
+            }
+            "send_input" => {
+                let job_id = match args.get("job_id").and_then(|j| j.as_str()) {
+                    Some(j) => j,
+                    None => {
+                        return Ok(ToolResult::error(
+                            call_id,
+                            "Missing argument 'job_id' for send_input action",
+                        ))
+                    }
+                };
+                let input = match args.get("input").and_then(|i| i.as_str()) {
+                    Some(i) => i,
+                    None => {
+                        return Ok(ToolResult::error(
+                            call_id,
+                            "Missing argument 'input' for send_input action",
+                        ))
+                    }
+                };
+                match self.queue.send_input(job_id, input) {
+                    Ok(()) => Ok(ToolResult::success(
+                        call_id,
+                        format!("Sent input ({} bytes) to process '{}'.", input.len(), job_id),
+                    )),
+                    Err(e) => Ok(ToolResult::error(call_id, e.to_string())),
+                }
+            }
             "kill" => {
                 let job_id = match args.get("job_id").and_then(|j| j.as_str()) {
                     Some(j) => j,
@@ -142,7 +211,7 @@ impl Tool for ProcessTool {
             other => Ok(ToolResult::error(
                 call_id,
                 format!(
-                    "Unknown action '{}'. Valid actions: list, poll, kill",
+                    "Unknown action '{}'. Valid actions: list, poll, wait, send_input, kill",
                     other
                 ),
             )),
@@ -176,5 +245,52 @@ mod tests {
 
         let preview_list = tool.preview(&json!({"action": "list"})).await;
         assert!(preview_list.is_none());
+
+        assert!(!tool.is_mutating_call(&json!({"action": "wait"})));
+        assert!(tool.is_mutating_call(&json!({"action": "send_input", "job_id": "job_123"})));
+    }
+
+    #[tokio::test]
+    async fn test_process_tool_wait_and_send_input() {
+        let temp = tempfile::tempdir().unwrap();
+        let queue = Arc::new(BackgroundTaskQueue::new(temp.path().to_path_buf()));
+        let tool = ProcessTool::new(queue.clone());
+        let cancel = CancellationToken::new();
+
+        // Spawn a command that reads one line from stdin and echoes it back.
+        let job_id = queue
+            .spawn("read line; echo got:$line", temp.path())
+            .unwrap();
+
+        let send_res = tool
+            .execute(
+                "c1",
+                &json!({"action": "send_input", "job_id": job_id, "input": "hello\n"}),
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert!(!send_res.is_error, "{:?}", send_res);
+
+        let wait_res = tool
+            .execute(
+                "c2",
+                &json!({"action": "wait", "job_id": job_id, "timeout_s": 5}),
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert!(!wait_res.is_error, "{:?}", wait_res);
+        let parsed: serde_json::Value = serde_json::from_str(&wait_res.content).unwrap();
+        assert_eq!(parsed["completed"], true);
+        assert_eq!(parsed["timed_out"], false);
+        assert!(
+            parsed["job"]["output_tail"]
+                .as_str()
+                .unwrap_or("")
+                .contains("got:hello"),
+            "unexpected output_tail: {:?}",
+            parsed
+        );
     }
 }

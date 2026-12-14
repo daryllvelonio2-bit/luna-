@@ -661,29 +661,12 @@ impl WebState {
                 }));
         }
 
-        // Forward background job completions onto the WebSocket stream
+        // Extract `job_rx` here before `runtime` is moved into `handle`, then spawn the listener
+        // right after `handle` is constructed so it can hold a `Weak<ActiveSessionHandle>`.
         let mut job_rx = std::mem::replace(
             &mut runtime.channels.job_rx,
             tokio::sync::mpsc::unbounded_channel().1,
         );
-        {
-            let job_tx = self.event_tx.clone();
-            let job_sid = session_id.to_string();
-            tokio::spawn(async move {
-                while let Some(comp) = job_rx.recv().await {
-                    // The event belongs to the session that started the job, which is not
-                    // necessarily the one this runtime was opened for.
-                    let owner = comp.session_id.clone().unwrap_or_else(|| job_sid.clone());
-                    let _ = job_tx.send(AppEvent::JobCompleted {
-                        session_id: owner,
-                        job_id: comp.id,
-                        command: comp.command,
-                        status: comp.status,
-                        elapsed_secs: comp.elapsed_secs,
-                    });
-                }
-            });
-        }
 
         let pending_approvals = Arc::new(Mutex::new(HashMap::new()));
         let pending_clarifies = Arc::new(Mutex::new(HashMap::new()));
@@ -768,6 +751,145 @@ impl WebState {
                 return Ok(existing.clone());
             }
             map.insert(session_id.to_string(), handle.clone());
+        }
+
+        // Forward background job completions onto the WebSocket stream and wake the owning session.
+        {
+            let job_tx = self.event_tx.clone();
+            let job_sid = session_id.to_string();
+            let job_store = self.store.clone();
+            let job_handle = Arc::downgrade(&handle);
+            tokio::spawn(async move {
+                while let Some(comp) = job_rx.recv().await {
+                    let owner = comp.session_id.clone().unwrap_or_else(|| job_sid.clone());
+
+                    let tail = comp.output_tail.trim_end();
+                    let tail_display = if tail.is_empty() {
+                        "(no output)".to_string()
+                    } else {
+                        tail.to_string()
+                    };
+                    let sys_text = format!(
+                        "[background job finished]\n\
+                         Background job {} stopped: {}\n\
+                         Command: {}\n\
+                         Duration: {}s\n\
+                         Log: {}\n\
+                         \n\
+                         Output tail:\n{}",
+                        comp.id,
+                        comp.status,
+                        comp.command,
+                        comp.elapsed_secs,
+                        comp.log_path,
+                        tail_display,
+                    );
+                    if let Err(err) = job_store
+                        .append(&owner, &harness_core::Message::system(sys_text), false)
+                        .await
+                    {
+                        tracing::warn!("failed to record background job completion: {err}");
+                    }
+
+                    let _ = job_tx.send(AppEvent::JobCompleted {
+                        session_id: owner.clone(),
+                        job_id: comp.id.clone(),
+                        command: comp.command.clone(),
+                        status: comp.status.clone(),
+                        elapsed_secs: comp.elapsed_secs,
+                    });
+
+                    if owner == job_sid {
+                        if let Some(target_handle) = job_handle.upgrade() {
+                            let is_daemon = {
+                                let rt = target_handle.runtime.lock().await;
+                                rt.bg_queue
+                                    .list()
+                                    .into_iter()
+                                    .find(|j| j.id == comp.id)
+                                    .is_some_and(|j| j.is_daemon)
+                            };
+                            if !is_daemon && comp.status != "killed" {
+                                let resume_prompt = "[background job finished]\n\
+                                    A background shell job you started has just stopped. Read its result above, then continue \
+                                    the task: report what happened, or take the next step the result calls for. Do not repeat \
+                                    work that already finished.".to_string();
+                                if target_handle.turn_running.load(Ordering::SeqCst) {
+                                    let mut q = target_handle.queued_messages.lock().await;
+                                    if q.len() < 20 {
+                                        q.push_back(resume_prompt);
+                                    }
+                                } else {
+                                    let wake_tx = job_tx.clone();
+                                    let wake_sid = owner.clone();
+                                    tokio::spawn(async move {
+                                        let cancel = CancellationToken::new();
+                                        *target_handle
+                                            .active_cancel
+                                            .lock()
+                                            .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
+                                        target_handle.turn_running.store(true, Ordering::SeqCst);
+                                        let _ = wake_tx.send(AppEvent::TurnStarted {
+                                            session_id: wake_sid.clone(),
+                                            query: resume_prompt.clone(),
+                                        });
+                                        let started = std::time::Instant::now();
+                                        let (agent, provider, model) = {
+                                            let rt = target_handle.runtime.lock().await;
+                                            (
+                                                rt.agent.clone(),
+                                                rt.current_provider.clone(),
+                                                rt.current_model.clone(),
+                                            )
+                                        };
+                                        let res = {
+                                            let ag = agent.lock().await;
+                                            ag.run_turn(&resume_prompt, cancel).await
+                                        };
+                                        target_handle.turn_running.store(false, Ordering::SeqCst);
+                                        let elapsed = started.elapsed().as_millis() as u64;
+                                        match res {
+                                            Ok(turn_outcome) => {
+                                                {
+                                                    let rt = target_handle.runtime.lock().await;
+                                                    rt.usage
+                                                        .record_chat(
+                                                            &provider,
+                                                            &model,
+                                                            Some(&wake_sid),
+                                                            &turn_outcome,
+                                                        )
+                                                        .await;
+                                                }
+                                                let usage = turn_outcome.usage;
+                                                let _ = wake_tx.send(AppEvent::TurnFinished {
+                                                    session_id: wake_sid,
+                                                    reply: turn_outcome.reply,
+                                                    duration_ms: elapsed,
+                                                    prompt_tokens: usage
+                                                        .as_ref()
+                                                        .map(|u| u.prompt_tokens)
+                                                        .unwrap_or(0),
+                                                    completion_tokens: usage
+                                                        .as_ref()
+                                                        .map(|u| u.completion_tokens)
+                                                        .unwrap_or(0),
+                                                });
+                                            }
+                                            Err(err) => {
+                                                let _ = wake_tx.send(AppEvent::TurnFailed {
+                                                    session_id: wake_sid,
+                                                    error: err.to_string(),
+                                                });
+                                            }
+                                        }
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            });
         }
         if let Some(agent_id) = plugin_agent_id {
             self.session_agents

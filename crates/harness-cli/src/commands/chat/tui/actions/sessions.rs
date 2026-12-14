@@ -156,6 +156,21 @@ pub fn set_approval_level(
     })
 }
 
+/// Sync the current local approval level to `luna web` when a remote bridge is attached.
+pub(crate) fn sync_approval_level_remote(env: &Env<'_>, st: &TuiState) {
+    let Some(bridge) = st.web_bridge.clone() else {
+        return;
+    };
+    let sid = env.session_id.clone();
+    let level = env.approval_level();
+    let ui = env.ui.clone();
+    tokio::spawn(async move {
+        if let Err(err) = bridge.set_session_approvals(&sid, level).await {
+            ui.set_transient_error(Some(err));
+        }
+    });
+}
+
 /// Turn approvals on/off for this session (`/approvals on|off`, popup `[a]`).
 /// `on` maps to `ask`, `off` maps to `yolo` (back-compat).
 pub fn set_approvals(env: &Env<'_>, enabled: bool) -> Result<String, String> {

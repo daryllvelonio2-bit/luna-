@@ -371,6 +371,30 @@ impl WebBridge {
         Ok(())
     }
 
+    pub async fn set_session_approvals(
+        &self,
+        session_id: &str,
+        level: harness_core::ApprovalLevel,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/approvals");
+        let body = serde_json::json!({
+            "level": level.as_str(),
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("set approvals failed: {}", resp.status()));
+        }
+        Ok(())
+    }
+
     pub async fn resolve_approval(
         &self,
         session_id: &str,

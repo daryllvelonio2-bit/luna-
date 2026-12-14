@@ -234,6 +234,7 @@ pub(crate) fn launch_remote_or_local_turn(
 
     let bridge = st.web_bridge.clone().expect("checked above");
     let session_id = env.session_id.clone();
+    let approval_level = env.approval_level();
     let mode = if env.plan_mode.load(Ordering::SeqCst) {
         "plan"
     } else {
@@ -241,6 +242,12 @@ pub(crate) fn launch_remote_or_local_turn(
     };
     let ui = env.ui.clone();
     tokio::spawn(async move {
+        if let Err(err) = bridge
+            .set_session_approvals(&session_id, approval_level)
+            .await
+        {
+            ui.set_transient_error(Some(err));
+        }
         if let Err(err) = bridge
             .send_message(&session_id, inlined_query, images, mode)
             .await
@@ -397,6 +404,16 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                     }
                 });
             }
+        }
+        AppEvent::JobCompleted {
+            job_id,
+            command,
+            status,
+            ..
+        } => {
+            st.system_notices.push(SystemNotice::new(format!(
+                "Job {job_id} ({status}): {command}"
+            )));
         }
         _ => {}
     }

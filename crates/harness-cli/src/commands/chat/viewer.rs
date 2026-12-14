@@ -630,6 +630,7 @@ pub(crate) async fn collect_tasks(
                 status,
                 elapsed_secs,
                 log_path: sub.log_path.unwrap_or_else(|| format!("{}.log", sub.id)),
+                is_daemon: false,
             });
         }
     }
