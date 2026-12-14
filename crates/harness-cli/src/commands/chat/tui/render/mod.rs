@@ -403,6 +403,7 @@ pub(crate) fn render_tab_bar(
         Done,
     }
 
+    let active_turn_busy = st.is_turn_active();
     let tab_indicator = |tab_id: &str| -> TabIndicator {
         if tab_id == active_session_id {
             let active_popup = matches!(
@@ -413,7 +414,7 @@ pub(crate) fn render_tab_bar(
             ) || st.pending_modals.iter().any(|m| !m.is_closed());
             if active_popup {
                 TabIndicator::NeedsAttention
-            } else if st.is_turn_active() {
+            } else if active_turn_busy {
                 TabIndicator::Busy
             } else {
                 TabIndicator::None
