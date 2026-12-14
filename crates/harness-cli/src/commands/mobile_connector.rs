@@ -203,13 +203,6 @@ pub(crate) fn spawn_detached_connector(
         .map_err(|e| format!("spawning the built-in connector failed: {e}"))
 }
 
-fn read_token_file(path: &Path) -> Option<String> {
-    std::fs::read_to_string(path)
-        .ok()
-        .map(|raw| raw.trim().to_string())
-        .filter(|token| token.len() >= 16)
-}
-
 /// Ensure a local `luna web` upstream is running when needed, without
 /// consuming its single-use browser launch token when `web-local-token` is
 /// available:
