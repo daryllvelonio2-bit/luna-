@@ -1241,7 +1241,7 @@ fn extract_subagent_session_id(
     None
 }
 
-fn subagent_click_target(
+pub(crate) fn subagent_click_target(
     tool_name: &str,
     arguments: Option<&serde_json::Value>,
     output: &str,

@@ -1574,28 +1574,13 @@ fn opencode_subagent_tool_card_hides_prompt_and_routes_click_to_inspector() {
 
     let mut out = Vec::new();
     let mut hits = Vec::new();
-    let turn = TurnRecord {
-        user_query: "go".to_string(),
-        reasoning: None,
-        tools: Vec::new(),
-        tool_items: vec![item],
-        duration: std::time::Duration::from_secs(1),
-        reply: String::new(),
-        command_output: false,
-    };
-    push_turn_items(
-        &mut out,
-        &mut hits,
-        0,
-        &turn,
-        true,
-        false,
-        None,
-        &std::collections::HashSet::new(),
-        &std::collections::HashSet::new(),
-        80,
-        76,
+    let click_target = subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
+        .expect("subagent click target");
+    assert_eq!(
+        click_target,
+        TranscriptClickTarget::OpenSubagent("ses_abc123".to_string())
     );
+    push_completed_tool_card(&mut out, &mut hits, &item, false, click_target, 80, 76);
 
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
