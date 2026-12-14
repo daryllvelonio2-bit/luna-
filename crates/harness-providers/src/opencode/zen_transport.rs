@@ -37,7 +37,6 @@ const ZEN_PLACEHOLDER_TOOLS: [&str; 6] = ["edit", "glob", "grep", "question", "r
 const OPENCODE_USER_AGENT: &str = "opencode/latest/2.5.0/cli";
 const OPENCODE_CLIENT_NAME: &str = "cli";
 const OPENCODE_PROJECT_HASH: &str = "cdaf74b581a9027e75a6c79fccdc4e53911e0318";
-const DEFAULT_ZEN_SESSION_ID: &str = "ses_00000000000000000000000000000000";
 const TRANSPORT_STARTUP_TIMEOUT_SECS: u64 = 10;
 
 /// Inline Bun script run under `BUN_BE_BUN=1 <opencode_bin> -e ...`.
@@ -186,10 +185,14 @@ pub fn apply_zen_free_headers(
     session_id: Option<&str>,
     target_url: &str,
 ) {
-    let ses = session_id
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_ZEN_SESSION_ID);
+    let fallback_ses;
+    let ses = match session_id.map(str::trim).filter(|s| s.starts_with("ses_") && s.len() >= 30) {
+        Some(s) => s,
+        None => {
+            fallback_ses = super::ids::get_or_create_opencode_session_id();
+            &fallback_ses
+        }
+    };
 
     if let Ok(ua) = HeaderValue::from_str(OPENCODE_USER_AGENT) {
         headers.insert(USER_AGENT, ua);
@@ -445,17 +448,37 @@ mod tests {
         let mut headers = HeaderMap::new();
         apply_zen_free_headers(
             &mut headers,
-            Some("ses_abc123"),
+            Some("ses_274f892e0002zxcbL6ZQ1LPqIo"),
             "https://opencode.ai/zen/v1/chat/completions",
         );
         assert_eq!(headers.get(USER_AGENT).unwrap(), OPENCODE_USER_AGENT);
         assert_eq!(headers.get("x-opencode-client").unwrap(), "cli");
-        assert_eq!(headers.get("x-opencode-session").unwrap(), "ses_abc123");
-        assert_eq!(headers.get("x-session-affinity").unwrap(), "ses_abc123");
+        assert_eq!(
+            headers.get("x-opencode-session").unwrap(),
+            "ses_274f892e0002zxcbL6ZQ1LPqIo"
+        );
+        assert_eq!(
+            headers.get("x-session-affinity").unwrap(),
+            "ses_274f892e0002zxcbL6ZQ1LPqIo"
+        );
         assert_eq!(
             headers.get("x-zen-target-url").unwrap(),
             "https://opencode.ai/zen/v1/chat/completions"
         );
+
+        let mut fallback_headers = HeaderMap::new();
+        apply_zen_free_headers(
+            &mut fallback_headers,
+            Some("not-a-zen-session-uuid"),
+            "https://opencode.ai/zen/v1/chat/completions",
+        );
+        let generated = fallback_headers
+            .get("x-opencode-session")
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(generated.starts_with("ses_"));
+        assert!(generated.len() >= 30);
     }
 
     #[tokio::test]
