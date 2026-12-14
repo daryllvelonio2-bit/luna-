@@ -132,6 +132,26 @@ fn write_state(path: &Path, state: &WebServerState) -> Result<(), HarnessError> 
     Ok(())
 }
 
+pub(crate) fn write_state_public(
+    path: &Path,
+    pid: u32,
+    host: &str,
+    port: u16,
+    launch_url: &str,
+    log_path: &Path,
+) -> Result<(), HarnessError> {
+    write_state(
+        path,
+        &WebServerState {
+            pid,
+            host: host.to_string(),
+            port,
+            launch_url: launch_url.to_string(),
+            log_path: log_path.to_path_buf(),
+        },
+    )
+}
+
 fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;

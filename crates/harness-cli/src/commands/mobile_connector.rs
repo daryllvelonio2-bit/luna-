@@ -92,6 +92,10 @@ impl Default for MobileConnectorServeArgs {
 #[derive(Debug, Deserialize)]
 struct ReadyPayload {
     ok: bool,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    port: Option<u16>,
 }
 
 /// Whether `base` names this machine (loopback host literal or `localhost`).
@@ -241,6 +245,20 @@ fn ensure_upstream_token(config: &Config, luna_base: &str) -> Option<String> {
         .and_then(|url| url.port())
         .unwrap_or(3080);
 
+    // If web-local-token already exists and something is already listening on
+    // 127.0.0.1:<port>, reuse it rather than spawning a doomed duplicate daemon
+    // when web-server.json has a stale PID.
+    if local_token_path.is_file()
+        && std::fs::read_to_string(&local_token_path)
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
+        if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(250)).is_ok() {
+            return None;
+        }
+    }
+
     let ready_path = std::env::temp_dir().join(format!(
         "luna-mobile-web-ready-{}.json",
         uuid::Uuid::new_v4().simple()
@@ -271,6 +289,16 @@ fn ensure_upstream_token(config: &Config, luna_base: &str) -> Option<String> {
             if let Ok(ready) = serde_json::from_str::<ReadyPayload>(&raw) {
                 let _ = std::fs::remove_file(&ready_path);
                 if ready.ok {
+                    let bound_port = ready.port.unwrap_or(port);
+                    let fallback_url = format!("http://127.0.0.1:{bound_port}");
+                    let _ = web::write_state_public(
+                        &web::state_file_path(config),
+                        child.id(),
+                        "127.0.0.1",
+                        bound_port,
+                        ready.url.as_deref().unwrap_or(&fallback_url),
+                        &runtime.join("web.log"),
+                    );
                     return None;
                 }
                 tracing::warn!("mobile connector: spawned luna web reported not-ready");

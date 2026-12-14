@@ -47,6 +47,10 @@ pub(crate) struct WebBridge {
 #[derive(Debug, Deserialize)]
 struct ReadyFilePayload {
     ok: bool,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    port: Option<u16>,
 }
 
 fn read_local_token(runtime_dir: &Path) -> Option<String> {
@@ -82,8 +86,45 @@ fn discover_running_web(config: &Config) -> Option<(String, String)> {
     Some((base_url_from_state(&st), token))
 }
 
-async fn ensure_web_running(config: &Config) -> Option<(String, String)> {
+async fn probe_running_web(base_url: &str, token: &str) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_millis(600))
+        .build()
+    else {
+        return false;
+    };
+    let url = format!("{}/api/auth/status", base_url.trim_end_matches('/'));
+    client
+        .get(url)
+        .header("X-Luna-Local-Token", token)
+        .send()
+        .await
+        .map(|r| r.status().is_success())
+        .unwrap_or(false)
+}
+
+async fn discover_or_probe_web(config: &Config) -> Option<(String, String)> {
     if let Some(found) = discover_running_web(config) {
+        return Some(found);
+    }
+    let runtime = web::runtime_dir(config);
+    let token = read_local_token(&runtime)?;
+    let candidate_base = web::read_state(&web::state_file_path(config))
+        .map(|st| base_url_from_state(&st))
+        .unwrap_or_else(|| "http://127.0.0.1:3080".to_string());
+    if probe_running_web(&candidate_base, &token).await {
+        return Some((candidate_base, token));
+    }
+    if candidate_base != "http://127.0.0.1:3080"
+        && probe_running_web("http://127.0.0.1:3080", &token).await
+    {
+        return Some(("http://127.0.0.1:3080".to_string(), token));
+    }
+    None
+}
+
+async fn ensure_web_running(config: &Config) -> Option<(String, String)> {
+    if let Some(found) = discover_or_probe_web(config).await {
         return Some(found);
     }
 
@@ -128,19 +169,33 @@ async fn ensure_web_running(config: &Config) -> Option<(String, String)> {
             let _ = std::fs::remove_file(&ready_path);
             if let Ok(payload) = serde_json::from_str::<ReadyFilePayload>(&raw) {
                 if payload.ok {
-                    return discover_running_web(config);
+                    let runtime = web::runtime_dir(config);
+                    if let Some(token) = read_local_token(&runtime) {
+                        let port = payload.port.unwrap_or(3080);
+                        let base = format!("http://127.0.0.1:{port}");
+                        let _ = web::write_state_public(
+                            &web::state_file_path(config),
+                            child.id(),
+                            "127.0.0.1",
+                            port,
+                            payload.url.as_deref().unwrap_or(&base),
+                            &runtime.join("web.log"),
+                        );
+                        return Some((base, token));
+                    }
+                    return discover_or_probe_web(config).await;
                 }
             }
-            return None;
+            return discover_or_probe_web(config).await;
         }
         if let Ok(Some(_)) = child.try_wait() {
             let _ = std::fs::remove_file(&ready_path);
-            return discover_running_web(config);
+            return discover_or_probe_web(config).await;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let _ = std::fs::remove_file(&ready_path);
-    discover_running_web(config)
+    discover_or_probe_web(config).await
 }
 
 impl WebBridge {
