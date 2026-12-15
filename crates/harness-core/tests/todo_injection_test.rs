@@ -235,20 +235,52 @@ async fn todo_block_is_re_read_live_so_a_mid_turn_update_lands_in_the_next_round
         round_one.contains("[2] pending: Second step"),
         "{round_one}"
     );
-    // The authoritative block is re-read after the tool ran: item 1 is gone,
-    // item 2 remains. (The tool *result* also mentions item 1, so only the
-    // block lines are asserted.)
-    assert!(
-        !round_two.contains("[1] in_progress: First step"),
-        "{round_two}"
+    // The authoritative block is re-read after the tool ran: item 1 is gone
+    // from the *trailing* note, item 2 remains. The system prompt built at
+    // turn-open still carries round one's snapshot text (it is the static
+    // prompt for this turn), so liveness is proven by the trailing blocks,
+    // not by the absence of item 1 anywhere in the request.
+    let trailing_one: Vec<&Message> = received[0]
+        .iter()
+        .filter(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|c| c.contains("CURRENT TODO LIST"))
+        })
+        .collect();
+    let trailing_two: Vec<&Message> = received[1]
+        .iter()
+        .filter(|m| {
+            m.content
+                .as_deref()
+                .is_some_and(|c| c.contains("CURRENT TODO LIST"))
+        })
+        .collect();
+    assert_eq!(
+        trailing_one.len(),
+        2,
+        "round one: turn-open system prompt + live trailing note"
     );
-    assert!(
-        round_two.contains("[2] pending: Second step"),
-        "{round_two}"
+    assert_eq!(
+        trailing_two.len(),
+        2,
+        "round two must carry a fresh live trailing note"
     );
+    let live_two = trailing_two.last().unwrap().content.as_deref().unwrap();
     assert!(
-        round_two.matches("CURRENT TODO LIST").count() >= 1,
-        "round two must carry its own fresh block:\n{round_two}"
+        !live_two.contains("[1] in_progress: First step"),
+        "the live block must drop the finished item:\n{live_two}"
+    );
+    assert!(live_two.contains("[2] pending: Second step"), "{live_two}");
+    assert!(
+        trailing_one
+            .last()
+            .unwrap()
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("[1] in_progress: First step"),
+        "round one's live block had item 1 in progress"
     );
 }
 
