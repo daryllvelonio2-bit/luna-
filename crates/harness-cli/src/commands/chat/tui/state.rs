@@ -857,7 +857,7 @@ pub struct TabHitBox {
 }
 
 /// Clickable target inside the rendered transcript viewport.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[allow(clippy::enum_variant_names)]
 pub enum TranscriptClickTarget {
     ToggleTurnThinking(usize, usize),
