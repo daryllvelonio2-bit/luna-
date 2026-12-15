@@ -132,6 +132,14 @@ fn app_event_to_agent_event(evt: &AppEvent) -> Option<AgentEvent> {
 /// Hydrate any turn already running on `luna web` for `env.session_id` so a TUI
 /// attaching mid-turn immediately renders in-flight reasoning, text, and tools.
 pub(crate) async fn hydrate_remote_active_turn(env: &Env<'_>, st: &mut TuiState) {
+    // A locally running turn already has its live rows in this session's
+    // `ChatUi`/in-flight vec (the observer kept writing while parked).
+    // Hydrating from the web snapshot would clear them and replay an
+    // empty snapshot, leaving a bare "thinking" card — so only hydrate
+    // when there is no local turn in flight.
+    if st.active_turn.is_some() {
+        return;
+    }
     let Some(ref bridge) = st.web_bridge else {
         return;
     };
@@ -207,6 +215,12 @@ pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) 
     let Some(snap) = bridge.fetch_active_turn(env.session_id.as_str()).await else {
         return;
     };
+    if st.active_turn.is_some() {
+        // Local turn in flight: the web snapshot knows nothing about it.
+        // Hydrating (or clearing on a server-inactive snapshot) would wipe
+        // the live rows the observer is still writing.
+        return;
+    }
     if snap.active {
         hydrate_remote_active_turn(env, st).await;
     } else if st.remote_turn_active {
