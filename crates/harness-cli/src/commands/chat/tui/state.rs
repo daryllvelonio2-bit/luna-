@@ -1105,6 +1105,9 @@ pub struct TuiState {
     pub quota_refreshed_at: std::time::Instant,
     pub idle_pass: IdleMemoryPass,
     pub pending_job_turn: Option<(String, std::time::Instant)>,
+    /// The delegate twin of `pending_job_turn`: a subagent finished while this session was
+    /// busy (or parked in another tab), so its reacting turn waits for an idle moment here.
+    pub pending_delegate_turn: Option<(String, std::time::Instant)>,
     pub pending_images: Arc<Mutex<Vec<String>>>,
     pub history_path: Option<std::path::PathBuf>,
     pub ctrl_c_armed: Option<std::time::Instant>,

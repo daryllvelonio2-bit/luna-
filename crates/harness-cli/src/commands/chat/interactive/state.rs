@@ -78,6 +78,11 @@ pub(in crate::commands::chat) struct Env<'a> {
     )>,
     pub(in crate::commands::chat) job_rx:
         &'a mut mpsc::UnboundedReceiver<harness_core::tasks::JobCompletion>,
+    pub(in crate::commands::chat) delegate_rx:
+        &'a mut mpsc::UnboundedReceiver<harness_core::tools::delegate::SubagentTaskRecord>,
+    /// Retained so a session switch can rewire the delegate notifier onto this channel.
+    pub(in crate::commands::chat) delegate_tx:
+        mpsc::UnboundedSender<harness_core::tools::delegate::SubagentTaskRecord>,
     pub(in crate::commands::chat) config: &'a mut Config,
     pub(in crate::commands::chat) session_id: &'a mut String,
     pub(in crate::commands::chat) current_provider: &'a mut String,
@@ -182,6 +187,8 @@ impl<'a> Env<'a> {
             sudo_rx: &mut rt.sudo_rx,
             clarify_rx: &mut rt.clarify_rx,
             job_rx: &mut rt.job_rx,
+            delegate_rx: &mut rt.delegate_rx,
+            delegate_tx: rt.delegate_tx.clone(),
             config: &mut rt.config,
             session_id: &mut rt.session_id,
             current_provider: &mut rt.current_provider,
@@ -213,6 +220,9 @@ pub(super) struct ReplState {
     pub(super) quota_refreshed_at: std::time::Instant,
     pub(super) idle_pass: IdleMemoryPass,
     pub(super) pending_job_turn: Option<(String, std::time::Instant)>,
+    /// The delegate twin of `pending_job_turn`: a subagent finished while the composer was
+    /// busy, so the reacting turn waits for the same idle moment.
+    pub(super) pending_delegate_turn: Option<(String, std::time::Instant)>,
     pub(super) pending_images: Arc<Mutex<Vec<String>>>,
     /// Where typed lines are remembered between sessions.
     pub(super) history_path: Option<std::path::PathBuf>,

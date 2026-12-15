@@ -318,6 +318,8 @@ fn build_repl_state(
     // part of the key: the completion was stored in *that* session, and resuming after a switch
     // would start a turn with no job context.
     let pending_job_turn: Option<(String, std::time::Instant)> = None;
+    // Same deferred-wake flag for a finished subagent (see `tick::subagent`).
+    let pending_delegate_turn: Option<(String, std::time::Instant)> = None;
 
     let active_orchestrator =
         crate::commands::chat::tui::actions::orchestrator::load_session_orchestrator(
@@ -341,6 +343,7 @@ fn build_repl_state(
         quota_refreshed_at,
         idle_pass,
         pending_job_turn,
+        pending_delegate_turn,
         pending_images,
         history_path,
         active_orchestrator,

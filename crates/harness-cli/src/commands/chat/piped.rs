@@ -19,7 +19,10 @@ use super::commands::{
     handle_summarize_and_new_command, handle_thinking_switch, handle_usage_command,
     is_bare_feature_command, looks_like_path, Feature,
 };
-use super::render::{reply_for_display, TurnRecord, LUNA_LABEL, PROMPT};
+use super::render::{
+    background_subagent_resume_prompt, format_subagent_system_message, reply_for_display,
+    TurnRecord, LUNA_LABEL, PROMPT,
+};
 use super::setup::ChatRuntime;
 use super::todo;
 use super::viewer;
@@ -66,11 +69,50 @@ pub(super) async fn run(rt: &mut ChatRuntime) -> Result<(), HarnessError> {
             continue;
         }
         if handle_goal_command_piped(rt, &query, &cancel_token).await? {
+            drain_delegate_completions(rt, &cancel_token, true).await?;
             continue;
         }
         run_piped_turn(rt, query, &cancel_token).await?;
+        drain_delegate_completions(rt, &cancel_token, true).await?;
     }
+    // EOF: no reader left to report to, but the results still belong in the transcript so
+    // the next session replays them instead of losing the children's work.
+    drain_delegate_completions(rt, &cancel_token, false).await?;
     Ok(())
+}
+
+/// Store finished subagents' results and, while `wake` holds, run the turn that reports them.
+///
+/// Piped mode has no event loop to wake while it sits in `read_line`, so completions are
+/// collected here — after every turn — instead: each result is stored in its parent
+/// session, and one resume turn per batch lets the parent report back. Completions for
+/// other sessions are stored only; their next turn replays them.
+async fn drain_delegate_completions(
+    rt: &mut ChatRuntime,
+    cancel_token: &CancellationToken,
+    wake: bool,
+) -> Result<(), HarnessError> {
+    loop {
+        let mut wake_parent = false;
+        while let Ok(record) = rt.delegate_rx.try_recv() {
+            let owner = record
+                .parent_session
+                .clone()
+                .unwrap_or_else(|| rt.session_id.clone());
+            let message = harness_core::Message::system(format_subagent_system_message(&record));
+            if let Err(error) = rt.store.append(&owner, &message, false).await {
+                tracing::warn!("failed to store subagent completion: {}", error);
+                continue;
+            }
+            if wake && owner == rt.session_id {
+                wake_parent = true;
+            }
+        }
+        if !wake_parent {
+            return Ok(());
+        }
+        run_piped_turn(rt, background_subagent_resume_prompt(), cancel_token).await?;
+    }
 }
 
 /// Print the prompt and read one line. `None` means EOF or an explicit exit.

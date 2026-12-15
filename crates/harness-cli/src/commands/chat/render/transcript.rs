@@ -5,7 +5,7 @@ use harness_core::{Message, Role, StoredMessage, ToolCall, TurnToolCall};
 
 use super::blocks::{reasoning_rows, right_aligned_user_message, truncate_to_cells, LUNA_LABEL};
 use super::diff::{extract_tool_diff, is_diff_or_write_tool};
-use super::notices::BACKGROUND_JOB_RESUME_PREFIX;
+use super::notices::{BACKGROUND_JOB_RESUME_PREFIX, BACKGROUND_SUBAGENT_RESUME_PREFIX};
 use super::results::{format_process_header, format_tool_result_for};
 use super::tools::format_tool_call;
 
@@ -275,6 +275,7 @@ pub fn clean_user_query_for_transcript(raw: &str) -> String {
     // only to carry the completion to the model; the transcript already has the notification.
     let trimmed_start = raw.trim_start();
     if trimmed_start.starts_with(BACKGROUND_JOB_RESUME_PREFIX)
+        || trimmed_start.starts_with(BACKGROUND_SUBAGENT_RESUME_PREFIX)
         || trimmed_start.starts_with(harness_core::GOAL_ITERATION_PREFIX)
     {
         return String::new();

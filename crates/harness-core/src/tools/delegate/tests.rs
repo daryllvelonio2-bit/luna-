@@ -370,6 +370,93 @@ async fn a_background_child_reports_start_progress_and_finish() {
     assert!(seen.contains(&"finished".to_string()), "{seen:?}");
 }
 
+/// Delivery ownership: a registered completion notifier means the host delivers the result
+/// itself (store + wake/steer), so the core must not ALSO push its steer notice — that
+/// produced a duplicate when the parent was busy and a stranded, late duplicate when it was
+/// idle. With no notifier, the steer notice remains the fallback delivery.
+#[tokio::test]
+async fn a_registered_notifier_suppresses_the_steer_notice_and_absence_keeps_it() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let mut config = Config::default();
+    config.paths.workspace_root = tmp.path().to_path_buf();
+    config.paths.todos_dir = tmp.path().join("todos");
+    config.paths.jobs_dir = tmp.path().join("jobs");
+
+    let queue = Arc::new(Mutex::new(VecDeque::new()));
+    let notified = Arc::new(Mutex::new(Vec::<String>::new()));
+    let delegate = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        config.clone(),
+    );
+    delegate.set_steer_handle(queue.clone());
+    let notified_by_callback = notified.clone();
+    delegate.set_notifier(Arc::new(move |record| {
+        notified_by_callback.lock().unwrap().push(record.id.clone());
+    }));
+
+    let cancel = CancellationToken::new();
+    delegate
+        .execute(
+            "call_notified",
+            &json!({ "tasks": [{ "goal": "Report back through the notifier" }] }),
+            &cancel,
+        )
+        .await
+        .expect("background spawn succeeds");
+    for _ in 0..200 {
+        if !notified.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        notified.lock().unwrap().len(),
+        1,
+        "the host notifier ran once"
+    );
+    // The notifier runs before the steer fallback in the same finish path, so by the time
+    // it has fired the fallback decision is already made: the queue must stay empty.
+    assert!(
+        queue.lock().unwrap().is_empty(),
+        "no duplicate steer notice beside a host notifier: {:?}",
+        queue.lock().unwrap()
+    );
+
+    // Without a notifier the steer queue is the only delivery channel left.
+    let fallback = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        config,
+    );
+    fallback.set_steer_handle(queue.clone());
+    fallback
+        .execute(
+            "call_fallback",
+            &json!({ "tasks": [{ "goal": "Report back through the steer queue" }] }),
+            &cancel,
+        )
+        .await
+        .expect("background spawn succeeds");
+    for _ in 0..200 {
+        if !queue.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let queued: Vec<String> = queue.lock().unwrap().iter().cloned().collect();
+    assert_eq!(
+        queued.len(),
+        1,
+        "the fallback notice arrived exactly once: {queued:?}"
+    );
+    assert!(queued[0].contains("[SUBAGENT NOTIFICATION]"), "{queued:?}");
+}
+
 /// A child belongs to the session that started it: its notice must not land in another
 /// session's conversation.
 #[tokio::test]

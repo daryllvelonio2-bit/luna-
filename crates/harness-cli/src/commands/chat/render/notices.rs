@@ -1,10 +1,14 @@
 use harness_core::tasks::JobCompletion;
+use harness_core::tools::delegate::{SubagentStatus, SubagentTaskRecord};
 
 /// The first line of the prompt the harness sends itself when a background job finishes.
 ///
 /// It is a sentinel, not prose: [`clean_user_query_for_transcript`] drops a stored prompt that
 /// starts with it, so replaying a session does not show a user message nobody typed.
 pub const BACKGROUND_JOB_RESUME_PREFIX: &str = "[background job finished]";
+
+/// The same sentinel for the prompt sent when a delegated subagent finishes.
+pub const BACKGROUND_SUBAGENT_RESUME_PREFIX: &str = "[background subagent finished]";
 
 /// How much of a finished job's output the stored system message carries. The log keeps the
 /// rest; this is enough to see what happened without pinning a huge line in every replay.
@@ -116,6 +120,60 @@ pub fn background_job_resume_prompt() -> String {
         "{BACKGROUND_JOB_RESUME_PREFIX}\n\
          A background shell job you started has just stopped. Read its result above, then continue \
          the task: report what happened, or take the next step the result calls for. Do not repeat \
+         work that already finished."
+    )
+}
+
+/// The stored system message a finished subagent leaves for the model.
+///
+/// Carries the child's full result (bounded like a job's output tail; the child's job log
+/// keeps the rest), so the turn that wakes on it — or the next user turn that replays it —
+/// actually receives the output instead of a one-line "finished" notice. The first line is
+/// the resume sentinel so replay can recognise the harness-owned turn it started.
+pub fn format_subagent_system_message(record: &SubagentTaskRecord) -> String {
+    let (status_label, body) = match &record.status {
+        SubagentStatus::Completed { reply, .. } => ("completed", reply.trim()),
+        SubagentStatus::Failed { error, .. } => ("failed", error.trim()),
+        SubagentStatus::Running => ("finished", ""),
+    };
+    let body = if body.is_empty() {
+        "(no output)".to_string()
+    } else {
+        let chars: Vec<char> = body.chars().collect();
+        if chars.len() > MAX_JOB_TAIL_CHARS {
+            let kept: String = chars[chars.len() - MAX_JOB_TAIL_CHARS..].iter().collect();
+            format!(
+                "… ({} earlier characters trimmed; see the subagent log)\n{}",
+                chars.len() - MAX_JOB_TAIL_CHARS,
+                kept
+            )
+        } else {
+            body.to_string()
+        }
+    };
+    let log = record
+        .log_path
+        .as_deref()
+        .map(|path| format!("\nLog: {path}"))
+        .unwrap_or_default();
+    format!(
+        "{BACKGROUND_SUBAGENT_RESUME_PREFIX}\n\
+         Subagent {} {}: {}{}\n\
+         \n\
+         Result:\n{}",
+        record.id, status_label, record.goal, log, body,
+    )
+}
+
+/// The prompt that starts the harness-owned turn reacting to a finished subagent.
+///
+/// The system message carries the data; this only tells the model what to do with it. It is
+/// hidden from replay by the sentinel prefix.
+pub fn background_subagent_resume_prompt() -> String {
+    format!(
+        "{BACKGROUND_SUBAGENT_RESUME_PREFIX}\n\
+         A subagent you started in the background has just finished. Read its result above, \
+         then report back to the user or take the next step the result calls for. Do not repeat \
          work that already finished."
     )
 }

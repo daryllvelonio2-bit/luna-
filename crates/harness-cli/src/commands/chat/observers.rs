@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex};
 
 use colored::Colorize;
 use harness_core::tools::delegate::SubagentTaskEventNotifier;
-use harness_core::{SessionStore, SqliteSessionStore};
 
 use super::render::{
     bounded_tool_output_for, clean_user_query_for_transcript, compaction_report, extract_tool_diff,
@@ -481,10 +480,17 @@ fn session_matches(owner: &Option<String>, session_id: &str) -> bool {
 }
 
 /// The completion notice a finished subagent leaves above the composer.
+///
+/// The drawing happens here, synchronously. Everything else is handed to the chat loop on
+/// `tx`: the loop stores the child's full result in the parent session's transcript and then
+/// either wakes an idle parent with a new turn or defers that turn until the composer is
+/// quiet — the same path a finished background shell job takes. (Previously this closure
+/// stored only its own one-line notice and told no loop, so an idle parent was never woken
+/// and the result body never reached the model at all.)
 pub(super) fn delegate_completion_notifier(
     ui: Arc<ChatUi>,
     trackers: Arc<Mutex<HashMap<String, (std::time::Instant, String)>>>,
-    store: Arc<SqliteSessionStore>,
+    tx: tokio::sync::mpsc::UnboundedSender<harness_core::tools::delegate::SubagentTaskRecord>,
     session_id: String,
 ) -> harness_core::tools::delegate::SubagentCompletionNotifier {
     Arc::new(move |record| {
@@ -532,14 +538,10 @@ pub(super) fn delegate_completion_notifier(
                 ui.emit_above(&format!("   {}", summary.dimmed()));
             }
         }
-        // The transcript row goes to the session that started the child, so the result is
-        // replayed there and not in the conversation the user happens to be reading.
-        let s_id = owner;
-        let s_store = store.clone();
-        tokio::spawn(async move {
-            let _ = s_store
-                .append(&s_id, &harness_core::Message::system(&notice), false)
-                .await;
-        });
+        // The loop owns the transcript write and the wake: it stores the full result in the
+        // owning session before any turn can replay it (see `tick::subagent` / the TUI's
+        // delegate arm / the piped drain). A failed send means the loop is gone, and the
+        // child remains pollable through `delegate_task`.
+        let _ = tx.send(record.clone());
     })
 }

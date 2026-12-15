@@ -597,7 +597,7 @@ pub(crate) async fn sync_delegate_wiring(env: &Env<'_>) {
     crate::commands::chat::setup::wire_delegate_notifications(
         &env.delegate_tool,
         &env.ui,
-        &env.store,
+        &env.delegate_tx,
         env.session_id.as_str(),
     );
     env.delegate_tool.set_steer_handle(env.steer_handle.clone());

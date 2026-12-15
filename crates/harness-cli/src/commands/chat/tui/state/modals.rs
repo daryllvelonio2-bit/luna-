@@ -126,6 +126,8 @@ pub struct BackgroundSession {
     pub idle_pass: IdleMemoryPass,
     pub pending_images: Arc<Mutex<Vec<String>>>,
     pub pending_job_turn: Option<(String, std::time::Instant)>,
+    /// The delegate twin of `pending_job_turn` for a parked session.
+    pub pending_delegate_turn: Option<(String, std::time::Instant)>,
     pub memory_project_filter: Option<String>,
     pub feature_toggles: (bool, bool, bool, bool),
     pub compacted_added: usize,

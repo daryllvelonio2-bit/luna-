@@ -706,6 +706,7 @@ fn make_bg_slot(
         idle_pass: crate::commands::chat::helpers::IdleMemoryPass::new(0),
         pending_images: Arc::new(Mutex::new(Vec::new())),
         pending_job_turn: None,
+        pending_delegate_turn: None,
         memory_project_filter: None,
         feature_toggles: (true, true, true, true),
         compacted_added: 0,

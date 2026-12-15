@@ -449,8 +449,16 @@ fn subagent_tool_command(name: &str, arguments: &serde_json::Value) -> String {
     }
 }
 
-/// Publish a finished child: store the record, emit the lifecycle event, call the completion
-/// notifier, and drop a notice into the main conversation's steer queue.
+/// Publish a finished child: store the record, emit the lifecycle event, and report the finish.
+///
+/// Delivery ownership splits on whether a completion notifier is registered. A host that
+/// registers one (the CLI chat, the web server) owns delivery itself — it stores the result in
+/// the parent's transcript and either steers a running turn or wakes an idle one — so this
+/// function must NOT also push a steer notice: the notice would be delivered a second time,
+/// and when the parent was idle it would sit in the steer queue until the user's next turn,
+/// arriving late and misframed as an out-of-band user message. With no notifier registered
+/// (headless hosts that only run turns sequentially), the steer notice is the fallback and
+/// the next turn that drains the queue still receives the result.
 ///
 /// Shared by delegated children and workers so both show up in the existing subagent UI and both
 /// report their result back the same way.
@@ -479,13 +487,17 @@ async fn record_subagent_finish(
         },
     );
 
-    if let Some(ref cb) = *notifier.read().await {
+    let host_notifier = notifier.read().await.clone();
+    if let Some(ref cb) = host_notifier {
         cb(&record);
     }
 
-    if let Some(ref steer) = *steer_handle.read().await {
-        if let Ok(mut steer_q) = steer.lock() {
-            steer_q.push_back(subagent_steer_notice(&id, &goal, &status, notice));
+    // No host notifier: fall back to the steer queue (see the doc comment above).
+    if host_notifier.is_none() {
+        if let Some(ref steer) = *steer_handle.read().await {
+            if let Ok(mut steer_q) = steer.lock() {
+                steer_q.push_back(subagent_steer_notice(&id, &goal, &status, notice));
+            }
         }
     }
 }

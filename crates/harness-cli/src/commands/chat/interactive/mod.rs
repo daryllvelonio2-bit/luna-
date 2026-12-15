@@ -93,6 +93,10 @@ pub(super) async fn run(runtime: &mut ChatRuntime) -> Result<(), HarnessError> {
                 tick::job(&mut env, &mut st, maybe_job).await;
             }
 
+            maybe_delegate = env.delegate_rx.recv() => {
+                tick::subagent(&mut env, &mut st, maybe_delegate).await;
+            }
+
             maybe_key = key_rx.recv() => {
                 let key = match maybe_key {
                     Some(k) => k,

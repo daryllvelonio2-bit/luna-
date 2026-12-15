@@ -7,13 +7,14 @@ use std::sync::Arc;
 
 use harness_core::{
     Agent, GoalOutcome, GoalRunState, GoalVerdict, HarnessError, MemoryEngine, ModelProvider,
-    NotesEngine, ToolRegistry,
+    NotesEngine, SessionStore, ToolRegistry,
 };
 use harness_providers::{CredentialManager, ModelDiscovery};
 use tokio_util::sync::CancellationToken;
 
 use super::exec::{
-    build_headless_agent, emit, install_exec_observer, read_prompt, resolve_exec_session,
+    build_headless_agent, collect_delegate_completions, emit, install_exec_observer,
+    install_headless_delegate_notifier, read_prompt, resolve_exec_session,
 };
 use super::sessions::SessionSelection;
 use super::usage::UsageRecorder;
@@ -48,7 +49,7 @@ pub async fn run_goal(
     let (store, session_id, provider_id, model_id) =
         resolve_exec_session(&config, options.selection).await?;
 
-    let mut agent = build_headless_agent(
+    let (mut agent, delegate_tool) = build_headless_agent(
         &config,
         &cred_manager,
         &discovery,
@@ -61,6 +62,7 @@ pub async fn run_goal(
     .await?;
 
     install_exec_observer(&mut agent, options.json);
+    let mut delegate_rx = install_headless_delegate_notifier(&delegate_tool, options.json);
     let usage = Arc::new(UsageRecorder::from_config(&config));
 
     let cancel = CancellationToken::new();
@@ -100,6 +102,28 @@ pub async fn run_goal(
     .await;
 
     signal_task.abort();
+
+    // Children a goal iteration spawned in the background must not be abandoned at exit:
+    // wait for each to finish and store its result in this session, where the next turn
+    // (this session's next prompt) replays and reports it. No extra turn runs here — the
+    // goal's verdict above already stands on the iterations that happened.
+    if loop_result.is_ok() {
+        while delegate_tool.has_running_tasks() {
+            match delegate_rx.recv().await {
+                Some(record) => {
+                    let owner = record.parent_session.as_deref().unwrap_or(&session_id);
+                    let message = harness_core::Message::system(
+                        super::chat::render::format_subagent_system_message(&record),
+                    );
+                    if let Err(error) = store.append(owner, &message, false).await {
+                        tracing::warn!("failed to store subagent completion: {}", error);
+                    }
+                }
+                None => break,
+            }
+        }
+        let _ = collect_delegate_completions(&mut delegate_rx, &store, &session_id).await;
+    }
 
     match loop_result {
         Ok(stats) => report_goal_outcome(&stats, options.json, options.strict, &session_id),

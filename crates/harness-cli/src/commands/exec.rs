@@ -63,6 +63,9 @@ pub(crate) struct ExecTools {
     pub(crate) notes: Arc<FileNotesEngine>,
     pub(crate) registry: Arc<DefaultToolRegistry>,
     pub(crate) checkpoints: Arc<harness_core::CheckpointController>,
+    /// The session's `delegate_task` tool, retained so the headless driver can wait for
+    /// background children it spawned instead of abandoning them at process exit.
+    pub(crate) delegate_tool: Arc<harness_core::tools::DelegateTaskTool>,
 }
 
 pub(crate) async fn resolve_exec_session(
@@ -103,6 +106,8 @@ pub(crate) async fn resolve_exec_session(
 pub(crate) async fn build_exec_tools(
     config: &Config,
     session_id: &str,
+    provider: &Arc<GenericProviderClient>,
+    store: &Arc<harness_core::SqliteSessionStore>,
 ) -> Result<ExecTools, HarnessError> {
     let memory = build_memory_engine(config)?;
     let notes = Arc::new(FileNotesEngine::new(
@@ -116,13 +121,17 @@ pub(crate) async fn build_exec_tools(
     register_exec_read_tools(&registry, &memory, &notes).await?;
     register_exec_skills(&registry, config).await?;
     crate::commands::desktop::tools::register(registry.as_ref()).await?;
-    let checkpoints = register_exec_core_tools(&registry, config, session_id).await?;
+    let (checkpoints, delegate_tool) = register_exec_core_tools(
+        &registry, config, session_id, provider, &memory, &notes, store,
+    )
+    .await?;
 
     Ok(ExecTools {
         memory,
         notes,
         registry,
         checkpoints,
+        delegate_tool,
     })
 }
 
@@ -210,11 +219,33 @@ async fn register_exec_skills(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn register_exec_core_tools(
     registry: &Arc<DefaultToolRegistry>,
     config: &Config,
     session_id: &str,
-) -> Result<Arc<harness_core::CheckpointController>, HarnessError> {
+    provider: &Arc<GenericProviderClient>,
+    memory: &Arc<harness_memory::MemoryEngineKind>,
+    notes: &Arc<FileNotesEngine>,
+    store: &Arc<harness_core::SqliteSessionStore>,
+) -> Result<
+    (
+        Arc<harness_core::CheckpointController>,
+        Arc<harness_core::tools::DelegateTaskTool>,
+    ),
+    HarnessError,
+> {
+    // `delegate_task` used to be missing here entirely, so a headless run could not spawn
+    // subagents at all. It registers like chat's does; the driver (`run_exec`) owns waiting
+    // for its background children and reporting their results before exit.
+    let delegate_tool = Arc::new(harness_core::tools::DelegateTaskTool::new(
+        provider.clone(),
+        memory.clone(),
+        notes.clone(),
+        Some(store.clone()),
+        config.clone(),
+    ));
+    registry.register(delegate_tool.clone()).await?;
     let reg_dyn: Arc<dyn ToolRegistry> = registry.clone();
     let bg_queue = Arc::new(
         harness_core::tasks::BackgroundTaskQueue::new(config.paths.jobs_dir.clone())
@@ -246,7 +277,7 @@ async fn register_exec_core_tools(
             checkpoints.clone(),
         )))
         .await;
-    Ok(checkpoints)
+    Ok((checkpoints, delegate_tool))
 }
 
 pub(crate) fn install_exec_observer(agent: &mut ChatAgent, json: bool) {
@@ -302,6 +333,9 @@ pub(crate) fn install_exec_observer(agent: &mut ChatAgent, json: bool) {
     }
 }
 
+/// One headless turn plus its usage record. Session hooks are the caller's job: a run may
+/// take several turns (the initial prompt plus delegate follow-ups), and `session_start` /
+/// `session_end` must fire once around all of them, not around each.
 async fn run_exec_turn(
     agent: &mut ChatAgent,
     prompt: &str,
@@ -310,24 +344,12 @@ async fn run_exec_turn(
     model_id: &str,
     session_id: &str,
 ) -> Result<harness_core::TurnOutcome, HarnessError> {
-    // `session_start` before the turn and `session_end` after it, mirroring the REPL.
-    agent
-        .emit_hook_event(harness_core::HookEvent::SessionStart, None)
-        .await?;
     let outcome = agent
         .run_turn(
             &crate::commands::prompt_images::inline_image_paths(prompt),
             tokio_util::sync::CancellationToken::new(),
         )
         .await;
-    // `session_end` fires even when the turn failed: a hook that tears down a container or
-    // flushes a log must not be skipped because the model errored.
-    if let Err(error) = agent
-        .emit_hook_event(harness_core::HookEvent::SessionEnd, None)
-        .await
-    {
-        tracing::warn!("session_end hook refused: {}", error);
-    }
 
     if let Ok(outcome) = &outcome {
         usage
@@ -342,6 +364,76 @@ async fn run_exec_turn(
     }
 
     outcome
+}
+
+/// Bound on delegate follow-up rounds in one headless run.
+///
+/// Each round reports one batch of finished children. The cap exists so a model that keeps
+/// spawning children from its own report-backs cannot keep a scripted run alive forever;
+/// children themselves still finish (or idle out) regardless, and anything left running at
+/// the cap is named in the warning the drain emits.
+const MAX_DELEGATE_DRAIN_ROUNDS: usize = 8;
+
+/// Route finished subagents to the headless driver on a channel (the chat loop's `job_rx`
+/// pattern): registering a completion notifier makes the driver own delivery, per the core
+/// contract — the result is stored in the transcript and reported by a follow-up turn
+/// instead of being stranded in a steer queue no headless turn drains.
+pub(crate) fn install_headless_delegate_notifier(
+    delegate_tool: &Arc<harness_core::tools::DelegateTaskTool>,
+    json: bool,
+) -> tokio::sync::mpsc::UnboundedReceiver<harness_core::tools::delegate::SubagentTaskRecord> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    delegate_tool.set_notifier(Arc::new(move |record| {
+        let status = match &record.status {
+            harness_core::tools::delegate::SubagentStatus::Completed { .. } => "completed",
+            harness_core::tools::delegate::SubagentStatus::Failed { .. } => "failed",
+            harness_core::tools::delegate::SubagentStatus::Running => "running",
+        };
+        if json {
+            emit(&serde_json::json!({
+                "type": "subagent_finished",
+                "id": record.id,
+                "goal": record.goal,
+                "status": status,
+                "session": record.parent_session,
+            }));
+        } else {
+            eprintln!("✔ subagent {} {}: {}", record.id, status, record.goal);
+        }
+        let _ = tx.send(record.clone());
+    }));
+    rx
+}
+
+/// Store every finished child already queued on `rx`, returning this session's records.
+///
+/// Anything for another session is stored in that session too (its next turn replays it);
+/// only this session's records drive a follow-up turn, so ownership is part of the filter.
+pub(crate) async fn collect_delegate_completions(
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<
+        harness_core::tools::delegate::SubagentTaskRecord,
+    >,
+    store: &Arc<harness_core::SqliteSessionStore>,
+    session_id: &str,
+) -> Vec<harness_core::tools::delegate::SubagentTaskRecord> {
+    let mut own = Vec::new();
+    while let Ok(record) = rx.try_recv() {
+        let owner = record.parent_session.as_deref().unwrap_or(session_id);
+        let message = harness_core::Message::system(
+            super::chat::render::format_subagent_system_message(&record),
+        );
+        match store.append(owner, &message, false).await {
+            Ok(_) => {
+                if owner == session_id {
+                    own.push(record);
+                }
+            }
+            Err(error) => {
+                tracing::warn!("failed to store subagent completion: {}", error);
+            }
+        }
+    }
+    own
 }
 
 fn report_exec_outcome(
@@ -432,7 +524,7 @@ pub(crate) async fn build_headless_agent(
     provider_id: &str,
     model_id: &str,
     yes: bool,
-) -> Result<ChatAgent, HarnessError> {
+) -> Result<(ChatAgent, Arc<harness_core::tools::DelegateTaskTool>), HarnessError> {
     let provider = Arc::new(GenericProviderClient::new(
         provider_id.to_string(),
         model_id.to_string(),
@@ -446,10 +538,14 @@ pub(crate) async fn build_headless_agent(
         notes,
         registry,
         checkpoints,
-    } = build_exec_tools(config, session_id).await?;
+        delegate_tool,
+    } = build_exec_tools(config, session_id, &provider, store).await?;
 
     let permissions = PermissionEngine::validate(config.tools.permissions.clone())?;
     let approver = headless_approver(config, yes);
+    // Children ask the same fail-closed headless gate as the parent turn; without this they
+    // would fall back to it implicitly, but stating it keeps one approver per run.
+    delegate_tool.set_worker_approver(approver.clone());
 
     let mut agent_cfg = AgentConfig {
         require_hitl_for_mutation: config.agent.require_hitl_for_mutation,
@@ -478,16 +574,19 @@ pub(crate) async fn build_headless_agent(
         &config.hooks,
     )?);
 
-    Ok(Agent::new(provider, memory, notes, registry, agent_cfg)
-        .with_permissions(permissions)
-        .with_hooks(hooks)
-        .with_checkpoints(checkpoints)
-        .with_approval(approver, approval_settings(config))
-        .with_session(SessionBinding {
-            store: store.clone(),
-            session_id: session_id.to_string(),
-            resume_max_messages: config.session.resume_max_messages,
-        }))
+    Ok((
+        Agent::new(provider, memory, notes, registry, agent_cfg)
+            .with_permissions(permissions)
+            .with_hooks(hooks)
+            .with_checkpoints(checkpoints)
+            .with_approval(approver, approval_settings(config))
+            .with_session(SessionBinding {
+                store: store.clone(),
+                session_id: session_id.to_string(),
+                resume_max_messages: config.session.resume_max_messages,
+            }),
+        delegate_tool,
+    ))
 }
 
 pub async fn run_exec(
@@ -506,7 +605,7 @@ pub async fn run_exec(
     let (store, session_id, provider_id, model_id) =
         resolve_exec_session(&config, options.selection).await?;
 
-    let mut agent = build_headless_agent(
+    let (mut agent, delegate_tool) = build_headless_agent(
         &config,
         &cred_manager,
         &discovery,
@@ -530,8 +629,14 @@ pub async fn run_exec(
     }
 
     install_exec_observer(&mut agent, options.json);
+    let mut delegate_rx = install_headless_delegate_notifier(&delegate_tool, options.json);
 
-    let outcome = run_exec_turn(
+    // `session_start` before the first turn and `session_end` after the last, mirroring the
+    // REPL: delegate follow-up turns below are part of this one session, not new sessions.
+    agent
+        .emit_hook_event(harness_core::HookEvent::SessionStart, None)
+        .await?;
+    let mut outcome = run_exec_turn(
         &mut agent,
         &prompt,
         &usage,
@@ -540,6 +645,74 @@ pub async fn run_exec(
         &session_id,
     )
     .await;
+
+    // A turn that ended while its background children are still running has not finished
+    // the work it promised to report back. Wait for each batch, store its result, and run
+    // the turn that reacts to it — the headless twin of the chat loop's idle wake. The
+    // reported outcome is the last turn's, so the answer a script reads includes the
+    // children's results. Only a successful turn drains: a failed one reports as-is.
+    let mut drain_rounds = 0usize;
+    while outcome.is_ok() {
+        let mut batch = collect_delegate_completions(&mut delegate_rx, &store, &session_id).await;
+        if batch.is_empty() {
+            if !delegate_tool.has_running_tasks() {
+                break;
+            }
+            // Children are still running and none has finished yet: wait for the next one.
+            // A closed channel means the notifier is gone, so nothing more can arrive.
+            match delegate_rx.recv().await {
+                Some(record) => {
+                    let owner = record.parent_session.as_deref().unwrap_or(&session_id);
+                    let message = harness_core::Message::system(
+                        super::chat::render::format_subagent_system_message(&record),
+                    );
+                    if store.append(owner, &message, false).await.is_ok() && owner == session_id {
+                        batch.push(record);
+                    }
+                }
+                None => break,
+            }
+            if batch.is_empty() {
+                continue;
+            }
+        }
+        if drain_rounds >= MAX_DELEGATE_DRAIN_ROUNDS {
+            eprintln!(
+                "luna exec: {} subagent(s) still running after {} report-back rounds; \
+                 exiting without their results",
+                delegate_tool
+                    .list_tasks()
+                    .await
+                    .iter()
+                    .filter(|t| matches!(
+                        t.status,
+                        harness_core::tools::delegate::SubagentStatus::Running
+                    ))
+                    .count(),
+                drain_rounds
+            );
+            break;
+        }
+        drain_rounds += 1;
+        outcome = run_exec_turn(
+            &mut agent,
+            &super::chat::render::background_subagent_resume_prompt(),
+            &usage,
+            &provider_id,
+            &model_id,
+            &session_id,
+        )
+        .await;
+    }
+
+    // `session_end` fires even when a turn failed: a hook that tears down a container or
+    // flushes a log must not be skipped because the model errored.
+    if let Err(error) = agent
+        .emit_hook_event(harness_core::HookEvent::SessionEnd, None)
+        .await
+    {
+        tracing::warn!("session_end hook refused: {}", error);
+    }
 
     report_exec_outcome(outcome, options.json, options.strict, &session_id)
 }

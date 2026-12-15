@@ -76,6 +76,13 @@ pub(super) struct ChatRuntime {
         oneshot::Sender<crate::commands::clarify::ClarifyResponse>,
     )>,
     pub(super) job_rx: mpsc::UnboundedReceiver<harness_core::tasks::JobCompletion>,
+    /// Finished delegated children, handed to the loop the way `job_rx` hands it shell jobs:
+    /// the loop stores each result in its parent session and wakes an idle parent.
+    pub(super) delegate_rx:
+        mpsc::UnboundedReceiver<harness_core::tools::delegate::SubagentTaskRecord>,
+    /// Retained so session switches can rewire the notifier onto the same channel.
+    pub(super) delegate_tx:
+        mpsc::UnboundedSender<harness_core::tools::delegate::SubagentTaskRecord>,
     pub(super) allow_all_session: Arc<AtomicBool>,
     pub(super) plan_mode: Arc<AtomicBool>,
     /// True exactly while the working mode is `WorkingMode::Work`.
@@ -686,10 +693,11 @@ fn assemble_agent(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn wire_delegate_notifications(
     delegate_tool: &Arc<harness_core::tools::DelegateTaskTool>,
     ui: &Arc<ChatUi>,
-    store: &Arc<SqliteSessionStore>,
+    tx: &mpsc::UnboundedSender<harness_core::tools::delegate::SubagentTaskRecord>,
     session_id: &str,
 ) {
     let delegate_trackers: Arc<
@@ -703,7 +711,7 @@ pub(super) fn wire_delegate_notifications(
     delegate_tool.set_notifier(delegate_completion_notifier(
         ui.clone(),
         delegate_trackers,
-        store.clone(),
+        tx.clone(),
         session_id.to_string(),
     ));
 }
@@ -774,10 +782,19 @@ pub(super) async fn prepare(
     )?;
 
     crate::startup_trace::mark("prepare_agent_done");
+    // The steer handle stays as the core's fallback for the (not expected) case where the
+    // completion notifier failed to register; with the notifier in place the core does not
+    // push steer notices, and the loop below wakes the parent itself.
     tool_setup
         .delegate_tool
         .set_steer_handle(handles.steer_handle.clone());
-    wire_delegate_notifications(&tool_setup.delegate_tool, &ui, &store, &session.session_id);
+    let (delegate_tx, delegate_rx) = mpsc::unbounded_channel();
+    wire_delegate_notifications(
+        &tool_setup.delegate_tool,
+        &ui,
+        &delegate_tx,
+        &session.session_id,
+    );
     emit_session_start_hook(&handles.agent).await;
 
     Ok(ChatRuntime {
@@ -804,6 +821,8 @@ pub(super) async fn prepare(
         sudo_rx: tool_setup.sudo_rx,
         clarify_rx,
         job_rx,
+        delegate_rx,
+        delegate_tx,
         allow_all_session: approval.allow_all_session,
         plan_mode: approval.plan_mode,
         work_mode: approval.work_mode,

@@ -48,7 +48,8 @@ use super::helpers::IdleMemoryPass;
 use super::history::load_prompt_history;
 use super::interactive::state::{Env, Flow};
 use super::render::{
-    background_job_resume_prompt, format_job_system_message, parse_turns_from_history,
+    background_job_resume_prompt, background_subagent_resume_prompt, format_job_system_message,
+    format_subagent_system_message, parse_turns_from_history,
 };
 use super::setup::ChatRuntime;
 use super::status::{
@@ -665,6 +666,40 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     }
                 }
 
+                // The delegate twin of the block above: a subagent that finished while this
+                // session was busy gets its reacting turn on the same idle conditions.
+                if let Some((pending_session, at)) = st.pending_delegate_turn.take() {
+                    if pending_session == env.session_id.as_str()
+                        && !(st.active_turn.is_some() && st.turn_start > at)
+                    {
+                        let images_len = st.pending_images.lock().unwrap_or_else(|e| e.into_inner()).len()
+                            + st.composer.image_count();
+                        let modal_up = !matches!(st.modal, ActiveModal::None);
+                        if can_auto_resume(
+                            st.active_turn.is_some() || st.remote_turn_active,
+                            env.compacting.load(Ordering::SeqCst),
+                            st.queue.len(),
+                            &st.composer.text,
+                            images_len,
+                            modal_up,
+                            env.plan_mode.load(Ordering::SeqCst),
+                        ) {
+                            launch_internal_turn(
+                                &background_subagent_resume_prompt(),
+                                &env.ui,
+                                &env.agent,
+                                &env.in_flight_tools,
+                                &mut st.current_cancel,
+                                &mut st.current_query,
+                                &mut st.turn_start,
+                                &mut st.active_turn,
+                            );
+                        } else {
+                            st.pending_delegate_turn = Some((pending_session, at));
+                        }
+                    }
+                }
+
                 // Work loop wake: a Sleeping run whose cooldown elapsed
                 // relaunches itself here (interruptible sleep — user
                 // messages drain above first, /work off clears the timer).
@@ -790,6 +825,53 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                             tracing::warn!("failed to record background job notice: {e}");
                         } else {
                             st.pending_job_turn =
+                                Some((env.session_id.clone(), std::time::Instant::now()));
+                        }
+                    }
+                }
+            }
+
+            maybe_delegate = env.delegate_rx.recv() => {
+                if let Some(record) = maybe_delegate {
+                    // The delegate twin of the job arm above: the result belongs to the
+                    // session that spawned the child. Store the full result there first —
+                    // a turn (this session's idle wake, a parked tab's restore, or the next
+                    // user turn) replays it from the transcript — then flag the owning
+                    // session so its idle tick starts the reacting turn.
+                    let owner = record
+                        .parent_session
+                        .clone()
+                        .unwrap_or_else(|| env.session_id.clone());
+                    let msg =
+                        harness_core::Message::system(format_subagent_system_message(&record));
+                    let status_label = match &record.status {
+                        harness_core::tools::delegate::SubagentStatus::Completed { .. } => {
+                            "completed"
+                        }
+                        harness_core::tools::delegate::SubagentStatus::Failed { .. } => "failed",
+                        harness_core::tools::delegate::SubagentStatus::Running => "finished",
+                    };
+                    if owner != *env.session_id {
+                        if let Err(e) = env.store.append(&owner, &msg, false).await {
+                            tracing::warn!("failed to record subagent completion: {e}");
+                        } else if let Some(slot) = st.background_sessions.get_mut(&owner) {
+                            slot.system_notices.push(state::SystemNotice::new(format!(
+                                "Subagent {} {}: {}",
+                                record.id, status_label, record.goal
+                            )));
+                            slot.pending_delegate_turn =
+                                Some((owner.clone(), std::time::Instant::now()));
+                        }
+                    } else {
+                        needs_redraw = true;
+                        st.system_notices.push(state::SystemNotice::new(format!(
+                            "Subagent {} {}: {}",
+                            record.id, status_label, record.goal
+                        )));
+                        if let Err(e) = env.store.append(env.session_id, &msg, false).await {
+                            tracing::warn!("failed to record subagent completion: {e}");
+                        } else {
+                            st.pending_delegate_turn =
                                 Some((env.session_id.clone(), std::time::Instant::now()));
                         }
                     }
@@ -999,6 +1081,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         quota_refreshed_at: std::time::Instant::now(),
         idle_pass: IdleMemoryPass::new(initial_turns_len),
         pending_job_turn: None,
+        pending_delegate_turn: None,
         pending_images: Arc::new(Mutex::new(Vec::new())),
         history_path,
         ctrl_c_armed: None,

@@ -155,6 +155,15 @@ pub async fn handle_turn_end(
     {
         st.pending_job_turn = None;
     }
+    if st
+        .pending_delegate_turn
+        .as_ref()
+        .is_some_and(|(pending_session, at)| {
+            pending_session == env.session_id.as_str() && st.turn_start > *at
+        })
+    {
+        st.pending_delegate_turn = None;
+    }
     env.ui.set_turn_active(false);
     env.ui.stop_activity();
     let trailing_reasoning = env.ui.take_live_reasoning_with_duration();
@@ -546,6 +555,15 @@ pub async fn handle_background_turn_end(
         })
     {
         slot.pending_job_turn = None;
+    }
+    if slot
+        .pending_delegate_turn
+        .as_ref()
+        .is_some_and(|(pending_session, at)| {
+            pending_session == bg_session_id && slot.turn_start > *at
+        })
+    {
+        slot.pending_delegate_turn = None;
     }
     slot.ui.set_turn_active(false);
     slot.ui.stop_activity();

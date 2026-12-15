@@ -8,9 +8,9 @@ use super::super::helpers::redraw_transcript;
 use super::super::prompts::prompt_approval_choice;
 use super::super::prompts::prompt_sudo_password_dialog;
 use super::super::render::{
-    background_job_resume_prompt, format_approval_verdict, format_elapsed_secs,
-    format_job_notification, format_job_system_message, format_tool_call,
-    right_aligned_user_message, TurnProcessItem,
+    background_job_resume_prompt, background_subagent_resume_prompt, format_approval_verdict,
+    format_elapsed_secs, format_job_notification, format_job_system_message,
+    format_subagent_system_message, format_tool_call, right_aligned_user_message, TurnProcessItem,
 };
 use super::super::status::{refresh_antigravity_quota_owned, QUOTA_REFRESH_INTERVAL};
 use super::super::turn::{can_auto_resume, drain_queue, launch_internal_turn};
@@ -91,6 +91,7 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
         quota_refreshed_at,
         idle_pass,
         pending_job_turn,
+        pending_delegate_turn,
         pending_images,
         ..
     } = st;
@@ -174,6 +175,51 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
             } else {
                 // Still busy: put it back unchanged so the next tick asks again.
                 *pending_job_turn = Some((pending_session, at));
+            }
+        }
+    }
+
+    // The delegate twin of the block above: a subagent that finished while the composer was
+    // busy gets its reacting turn here, on the same idle conditions.
+    if let Some((pending_session, at)) = pending_delegate_turn.take() {
+        if pending_session != session_id.as_str() {
+            // Stored in the session it belongs to; a switch means this loop's next turn
+            // would not replay it.
+        } else if active_turn.is_some() && *turn_start > at {
+            // A turn that started after the notification already replayed it.
+        } else {
+            let draft = ui
+                .input_buf
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            let images = pending_images
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len();
+            if active_goal.is_none()
+                && can_auto_resume(
+                    active_turn.is_some(),
+                    compacting.load(std::sync::atomic::Ordering::SeqCst),
+                    queue.len(),
+                    &draft,
+                    images,
+                    ui.modal_active(),
+                    plan_mode.load(std::sync::atomic::Ordering::SeqCst),
+                )
+            {
+                launch_internal_turn(
+                    &background_subagent_resume_prompt(),
+                    ui,
+                    agent,
+                    in_flight_tools,
+                    current_cancel,
+                    current_query,
+                    turn_start,
+                    active_turn,
+                );
+            } else {
+                *pending_delegate_turn = Some((pending_session, at));
             }
         }
     }
@@ -415,5 +461,94 @@ pub(super) async fn job(
             // message.
             pending_job_turn.get_or_insert_with(|| (session_id.clone(), std::time::Instant::now()));
         }
+    }
+}
+
+/// A delegated subagent finished: store its result, and start the turn that reacts to it.
+///
+/// The mirror of [`job`]. The one-line notice above the composer was already drawn by the
+/// completion notifier; what was missing — and what this adds — is storing the child's full
+/// result in the transcript and waking the parent session that spawned it when that session
+/// is idle, instead of leaving the notice stranded in a steer queue nobody drains.
+pub(super) async fn subagent(
+    env: &mut Env<'_>,
+    st: &mut ReplState,
+    maybe_record: Option<harness_core::tools::delegate::SubagentTaskRecord>,
+) {
+    let Env {
+        ui,
+        store,
+        agent,
+        plan_mode,
+        compacting,
+        in_flight_tools,
+        session_id,
+        ..
+    } = env;
+    let ReplState {
+        queue,
+        current_cancel,
+        active_turn,
+        active_goal,
+        current_query,
+        turn_start,
+        pending_delegate_turn,
+        pending_images,
+        ..
+    } = st;
+    let Some(record) = maybe_record else {
+        return;
+    };
+
+    let message = harness_core::Message::system(format_subagent_system_message(&record));
+    let owner = record
+        .parent_session
+        .clone()
+        .unwrap_or_else(|| (*session_id).clone());
+    let stored = match store.append(&owner, &message, false).await {
+        Ok(_) => true,
+        Err(error) => {
+            tracing::warn!("failed to store subagent completion: {}", error);
+            false
+        }
+    };
+    if owner != **session_id || !stored {
+        // Another session's child: stored in its own transcript, where its next turn
+        // replays it. An unstored completion stays pollable via `delegate_task`.
+        return;
+    }
+    let draft = ui
+        .input_buf
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let images = pending_images
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
+    if active_goal.is_none()
+        && can_auto_resume(
+            active_turn.is_some(),
+            compacting.load(std::sync::atomic::Ordering::SeqCst),
+            queue.len(),
+            &draft,
+            images,
+            ui.modal_active(),
+            plan_mode.load(std::sync::atomic::Ordering::SeqCst),
+        )
+    {
+        launch_internal_turn(
+            &background_subagent_resume_prompt(),
+            ui,
+            agent,
+            in_flight_tools,
+            current_cancel,
+            current_query,
+            turn_start,
+            active_turn,
+        );
+    } else {
+        pending_delegate_turn
+            .get_or_insert_with(|| (session_id.clone(), std::time::Instant::now()));
     }
 }

@@ -32,6 +32,17 @@ pub(super) async fn handle(
     {
         st.pending_job_turn = None;
     }
+    // The delegate twin: a turn that started after a subagent finished replayed its stored
+    // result, so the deferred wake is no longer needed.
+    if st
+        .pending_delegate_turn
+        .as_ref()
+        .is_some_and(|(pending_session, at)| {
+            pending_session == env.session_id.as_str() && st.turn_start > *at
+        })
+    {
+        st.pending_delegate_turn = None;
+    }
     // Nothing is in flight any more, whatever the turn did: the hint goes back to
     // the idle line before the transcript below is redrawn.
     env.ui.set_turn_active(false);

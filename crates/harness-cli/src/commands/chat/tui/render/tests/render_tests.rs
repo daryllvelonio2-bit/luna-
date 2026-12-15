@@ -853,6 +853,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         quota_refreshed_at: std::time::Instant::now(),
         idle_pass: crate::commands::chat::helpers::IdleMemoryPass::new(1),
         pending_job_turn: None,
+        pending_delegate_turn: None,
         pending_images: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         history_path: None,
         ctrl_c_armed: None,

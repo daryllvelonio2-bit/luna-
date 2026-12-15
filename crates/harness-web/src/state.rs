@@ -855,8 +855,10 @@ impl WebState {
 
         // Forward background delegated subagent completions into the owning session's store
         // and wake (or steer) the parent session so it can report back automatically.
-        // Clear `delegate_tool`'s direct steer_handle so it doesn't emit a duplicate
-        // `[SUBAGENT NOTIFICATION]` alongside this notifier.
+        // Registering this notifier is what stops the core's own steer notice: the core
+        // pushes `[SUBAGENT NOTIFICATION]` only when no completion notifier is registered,
+        // because a host notifier owns delivery (here: store + wake/steer exactly once).
+        // Clearing the fallback steer handle is kept as a second belt on the same braces.
         delegate_tool.clear_steer_handle();
         {
             let sub_tx = self.event_tx.clone();
