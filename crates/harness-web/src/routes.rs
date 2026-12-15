@@ -24,7 +24,7 @@ use harness_core::session::{
 };
 use harness_core::{
     ApprovalDecision, ClarifyAnswer, ClarifyResponse, CompactionSetup, MemoryEngine, Message,
-    ModelProvider, NotesEngine, Role, SessionRecord, SessionStore,
+    ModelProvider, NotesEngine, Role, SessionRecord, SessionStore, ToolDefinition, ToolResult,
 };
 use harness_plugins::{
     plugin_skill, PluginAgentEntry, PluginBuilderSpec, PluginSummary, SkillLoader,
@@ -117,6 +117,12 @@ pub fn create_router(state: Arc<WebState>) -> Router {
             get(get_session_active_turn),
         )
         .route("/api/sessions/{session_id}/send", post(send_message))
+        .route(
+            "/api/sessions/{session_id}/voice-companion",
+            post(voice_companion_turn),
+        )
+        .route("/api/voice/tts", post(voice_tts_handler))
+        .route("/api/voice/stt", post(voice_stt_handler))
         .route("/api/sessions/{session_id}/interrupt", post(interrupt_turn))
         .route("/api/sessions/{session_id}/rename", post(rename_session))
         .route("/api/sessions/{session_id}/fork", post(fork_session))
@@ -863,6 +869,7 @@ fn spawn_session_turn(
     handle: Arc<crate::state::ActiveSessionHandle>,
     initial_msg: String,
 ) {
+    handle.turn_running.store(true, Ordering::SeqCst);
     tokio::spawn(async move {
         let mut next_msg = Some(initial_msg);
         while let Some(msg) = next_msg.take() {
@@ -871,7 +878,6 @@ fn spawn_session_turn(
                 .active_cancel
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
-            handle.turn_running.store(true, Ordering::SeqCst);
 
             let full_msg = {
                 let rt = handle.runtime.lock().await;
@@ -923,10 +929,7 @@ fn spawn_session_turn(
                 (res, provider, model)
             };
 
-            handle.turn_running.store(false, Ordering::SeqCst);
-            if state.plugin_manager.generation() != plugin_gen_before {
-                state.sync_plugins_after_change().await;
-            }
+            let plugin_changed = state.plugin_manager.generation() != plugin_gen_before;
             let elapsed = started.elapsed().as_millis() as u64;
 
             match result {
@@ -968,14 +971,47 @@ fn spawn_session_turn(
                         error: err.to_string(),
                     });
                     handle.queued_messages.lock().await.clear();
+                    handle
+                        .steer_handle
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
+                    handle.turn_running.store(false, Ordering::SeqCst);
+                    if plugin_changed {
+                        state.sync_plugins_after_change().await;
+                    }
                     break;
                 }
             }
 
             if !cancel.is_cancelled() {
-                next_msg = handle.queued_messages.lock().await.pop_front();
+                next_msg = crate::state::pop_next_turn_prompt(&handle).await;
             } else {
                 handle.queued_messages.lock().await.clear();
+                handle
+                    .steer_handle
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+            }
+            if next_msg.is_none() {
+                handle.turn_running.store(false, Ordering::SeqCst);
+                if !cancel.is_cancelled() {
+                    if let Some(late) = crate::state::pop_next_turn_prompt(&handle).await {
+                        if handle
+                            .turn_running
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                        {
+                            next_msg = Some(late);
+                        } else {
+                            handle.queued_messages.lock().await.push_front(late);
+                        }
+                    }
+                }
+                if next_msg.is_none() && plugin_changed {
+                    state.sync_plugins_after_change().await;
+                }
             }
         }
     });
@@ -1794,6 +1830,765 @@ async fn delete_plugin(
         .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
     state.sync_plugins_after_change().await;
     Ok(StatusCode::OK)
+}
+
+#[derive(Deserialize)]
+struct VoiceCompanionHistoryItem {
+    role: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct VoiceCompanionReq {
+    message: String,
+    #[serde(default)]
+    history: Vec<VoiceCompanionHistoryItem>,
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Serialize)]
+struct VoiceCompanionResp {
+    reply: String,
+    dispatched_prompt: Option<String>,
+}
+
+fn build_voice_workspace_context(workspace_root: &std::path::Path) -> String {
+    let mut parts = Vec::new();
+    parts.push(format!("Workspace root: {}", workspace_root.display()));
+
+    if let Ok(entries) = std::fs::read_dir(workspace_root) {
+        let mut names: Vec<String> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    return None;
+                }
+                let suffix = if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    "/"
+                } else {
+                    ""
+                };
+                Some(format!("{name}{suffix}"))
+            })
+            .collect();
+        names.sort();
+        names.truncate(40);
+        if !names.is_empty() {
+            parts.push(format!("Top-level entries: {}", names.join(", ")));
+        }
+    }
+
+    for doc in ["AGENTS.md", "CLAUDE.md", "README.md"] {
+        let p = workspace_root.join(doc);
+        if let Ok(text) = std::fs::read_to_string(&p) {
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                let snippet: String = trimmed.chars().take(1500).collect();
+                parts.push(format!("{doc} snippet:\n{snippet}"));
+                break;
+            }
+        }
+    }
+
+    parts.join("\n")
+}
+
+fn read_workspace_snippet(
+    workspace_root: &std::path::Path,
+    rel_path: &str,
+    start_line: usize,
+    end_line: usize,
+) -> Result<String, String> {
+    let candidate = std::path::Path::new(rel_path);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        workspace_root.join(candidate)
+    };
+    let canonical_root = workspace_root
+        .canonicalize()
+        .map_err(|e| format!("workspace error: {e}"))?;
+    let canonical_target = joined
+        .canonicalize()
+        .map_err(|e| format!("cannot open '{rel_path}': {e}"))?;
+    if !canonical_target.starts_with(&canonical_root) {
+        return Err(format!("path '{rel_path}' is outside the workspace"));
+    }
+    let content =
+        std::fs::read_to_string(&canonical_target).map_err(|e| format!("read error: {e}"))?;
+    let start = start_line.max(1);
+    let end = end_line.max(start).min(start + 119);
+    let lines: Vec<String> = content
+        .lines()
+        .enumerate()
+        .filter_map(|(idx, line)| {
+            let ln = idx + 1;
+            if ln >= start && ln <= end {
+                Some(format!("{ln}: {line}"))
+            } else {
+                None
+            }
+        })
+        .collect();
+    if lines.is_empty() {
+        Ok("(empty range)".to_string())
+    } else {
+        Ok(lines.join("\n"))
+    }
+}
+
+async fn voice_companion_turn(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(payload): Json<VoiceCompanionReq>,
+) -> Result<Json<VoiceCompanionResp>, (StatusCode, String)> {
+    let user_msg = payload.message.trim();
+    if user_msg.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "empty voice message".to_string()));
+    }
+
+    let (provider, model, provider_override, workspace_root) = {
+        let cfg = state.config.read().await;
+        let provider = payload
+            .provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| cfg.memory.background_provider.clone())
+            .or_else(|| cfg.agent.compaction_provider.clone())
+            .unwrap_or_else(|| cfg.model.provider.clone());
+        let model = payload
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .or_else(|| cfg.memory.background_model.clone())
+            .or_else(|| cfg.agent.compaction_model.clone())
+            .unwrap_or_else(|| cfg.model.default.clone());
+        let pov = cfg.providers.get(&provider).cloned();
+        (provider, model, pov, cfg.paths.workspace_root.clone())
+    };
+
+    let client = GenericProviderClient::new(
+        provider,
+        model,
+        state.cred_manager.clone(),
+        state.discovery.clone(),
+        provider_override.as_ref(),
+    )
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // Main session digest (status + recent turns) so Luna Voice shares context.
+    let main_running = {
+        let map = state.sessions.lock().await;
+        map.get(&session_id)
+            .map(|h| h.turn_running.load(Ordering::SeqCst))
+            .unwrap_or(false)
+    };
+    let mut recent_digest = Vec::new();
+    if let Ok(outcome) = state.store.replay(&session_id, 24).await {
+        for sm in outcome.history.iter().rev() {
+            let msg = &sm.message;
+            if recent_digest.len() >= 8 {
+                break;
+            }
+            if !matches!(msg.role, Role::User | Role::Assistant) {
+                continue;
+            }
+            let text = msg.content.as_deref().unwrap_or("").trim();
+            if text.is_empty() {
+                continue;
+            }
+            let who = if msg.role == Role::User {
+                "User"
+            } else {
+                "Main Luna"
+            };
+            let short: String = text.chars().take(350).collect();
+            recent_digest.push(format!("{who}: {short}"));
+        }
+        recent_digest.reverse();
+    }
+
+    let ws_context = build_voice_workspace_context(&workspace_root);
+    let session_context = if recent_digest.is_empty() {
+        format!(
+            "Main session status: {}. No prior messages yet.",
+            if main_running { "running" } else { "idle" }
+        )
+    } else {
+        format!(
+            "Main session status: {}.\nRecent main session turns:\n{}",
+            if main_running { "running" } else { "idle" },
+            recent_digest.join("\n")
+        )
+    };
+
+    let system_prompt = format!(
+        "You are Luna, an interactive voice companion running alongside the user's main Luna agent.\n\
+         Your job is to talk naturally with the user, exchange ideas, brainstorm, inspect project context when helpful, \
+         and help shape clear tasks before sending them to the main agent.\n\n\
+         Rules for spoken replies:\n\
+         - Reply in 1 to 3 concise, conversational sentences suitable for text-to-speech.\n\
+         - Do NOT use markdown formatting, bullet lists, or code blocks.\n\
+         - Only call `dispatch_to_agent` when the user asks you to send/execute/apply/run the task or clearly agrees to proceed. \
+         When dispatching, write a clear, self-contained prompt for the main agent and briefly confirm to the user.\n\n\
+         Project Context:\n{ws_context}\n\n\
+         Active Main Session:\n{session_context}"
+    );
+
+    let mut messages = vec![Message::system(system_prompt)];
+    for h in payload.history.iter().rev().take(12).rev() {
+        let content = h.content.trim();
+        if content.is_empty() {
+            continue;
+        }
+        if h.role.eq_ignore_ascii_case("assistant") {
+            messages.push(Message::assistant(content));
+        } else {
+            messages.push(Message::user(content));
+        }
+    }
+    messages.push(Message::user(user_msg));
+
+    let tools = vec![
+        ToolDefinition {
+            name: "read_workspace_file".to_string(),
+            description: "Read lines from a file in the project workspace (read-only) to answer questions accurately.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Relative path from workspace root" },
+                    "start_line": { "type": "integer", "description": "1-based start line (default 1)" },
+                    "end_line": { "type": "integer", "description": "1-based end line (default start_line + 80)" }
+                },
+                "required": ["path"]
+            }),
+        },
+        ToolDefinition {
+            name: "dispatch_to_agent".to_string(),
+            description: "Send a clear, well-discussed prompt/command to the main Luna agent session for execution.".to_string(),
+            parameters: serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "prompt": { "type": "string", "description": "The complete, self-contained prompt for the main Luna agent" }
+                },
+                "required": ["prompt"]
+            }),
+        },
+    ];
+
+    let mut dispatched_prompt: Option<String> = None;
+    let mut final_reply = String::new();
+    let opts = harness_core::CompletionOptions::default();
+
+    for _step in 0..4 {
+        let resp = client
+            .complete(&messages, &tools, &opts)
+            .await
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+        if resp.tool_calls.is_empty() {
+            final_reply = resp.content.unwrap_or_default().trim().to_string();
+            break;
+        }
+
+        messages.push(Message::assistant_with_tools(resp.tool_calls.clone()));
+        for tc in resp.tool_calls {
+            let result = match tc.name.as_str() {
+                "read_workspace_file" => {
+                    let path = tc
+                        .arguments
+                        .get("path")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    let start = tc
+                        .arguments
+                        .get("start_line")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(1) as usize;
+                    let end = tc
+                        .arguments
+                        .get("end_line")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or((start + 80) as u64) as usize;
+                    match read_workspace_snippet(&workspace_root, path, start, end) {
+                        Ok(out) => ToolResult::success(tc.id, out),
+                        Err(err) => ToolResult::error(tc.id, err),
+                    }
+                }
+                "dispatch_to_agent" => {
+                    let prompt = tc
+                        .arguments
+                        .get("prompt")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    if prompt.is_empty() {
+                        ToolResult::error(tc.id, "prompt cannot be empty")
+                    } else {
+                        match state.get_or_open_session(&session_id, None).await {
+                            Ok(handle) => {
+                                if handle.turn_running.load(Ordering::SeqCst) {
+                                    let mut q = handle.queued_messages.lock().await;
+                                    if q.len() >= 20 {
+                                        ToolResult::error(tc.id, "main session queue is full")
+                                    } else {
+                                        q.push_back(prompt.clone());
+                                        dispatched_prompt = Some(prompt);
+                                        ToolResult::success(
+                                            tc.id,
+                                            "Queued prompt for the main Luna agent (currently busy).",
+                                        )
+                                    }
+                                } else {
+                                    spawn_session_turn(
+                                        state.clone(),
+                                        session_id.clone(),
+                                        handle,
+                                        prompt.clone(),
+                                    );
+                                    dispatched_prompt = Some(prompt);
+                                    ToolResult::success(
+                                        tc.id,
+                                        "Dispatched prompt to the main Luna agent.",
+                                    )
+                                }
+                            }
+                            Err(err) => ToolResult::error(tc.id, format!("session error: {err}")),
+                        }
+                    }
+                }
+                other => ToolResult::error(tc.id, format!("unknown tool '{other}'")),
+            };
+            messages.push(Message::tool(result));
+        }
+    }
+
+    if final_reply.is_empty() {
+        final_reply = if dispatched_prompt.is_some() {
+            "Got it, I've sent that over to Luna to handle.".to_string()
+        } else {
+            "I'm listening — what are you thinking?".to_string()
+        };
+    }
+
+    Ok(Json(VoiceCompanionResp {
+        reply: final_reply,
+        dispatched_prompt,
+    }))
+}
+
+#[derive(Deserialize)]
+struct VoiceTtsReq {
+    text: String,
+    provider: Option<String>,
+    voice_name: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Serialize)]
+struct VoiceTtsResp {
+    audio_base64: String,
+    sample_rate: u32,
+    channels: u16,
+    mime: String,
+}
+
+#[derive(Deserialize)]
+struct VoiceSttReq {
+    audio_base64: String,
+    mime: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+}
+
+#[derive(Serialize)]
+struct VoiceSttResp {
+    text: String,
+}
+
+async fn resolve_voice_api_key(
+    state: &WebState,
+    provider: &str,
+    env_names: &[&str],
+) -> Option<String> {
+    let creds = state.cred_manager.get_credentials(provider).await;
+    for priority_pass in [true, false] {
+        for c in &creds {
+            if c.is_priority != priority_pass {
+                continue;
+            }
+            let trimmed = c.api_key.trim();
+            if !trimmed.is_empty() && !trimmed.starts_with('{') {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    for env_name in env_names {
+        if let Ok(k) = std::env::var(env_name) {
+            let trimmed = k.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+async fn voice_tts_handler(
+    State(state): State<Arc<WebState>>,
+    Json(payload): Json<VoiceTtsReq>,
+) -> Result<Json<VoiceTtsResp>, (StatusCode, String)> {
+    use base64::Engine as _;
+
+    let text = payload.text.trim();
+    if text.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "empty tts text".to_string()));
+    }
+
+    let (cfg_provider, cfg_voice, cfg_model) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.voice.provider.clone(),
+            cfg.voice.voice_name.clone(),
+            cfg.voice.tts_model.clone(),
+        )
+    };
+
+    let provider = payload
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg_provider)
+        .to_lowercase();
+    let voice_name = payload
+        .voice_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg_voice)
+        .to_string();
+    let model_override = payload
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or(cfg_model);
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if provider == "openai" {
+        let key = resolve_voice_api_key(&state, "openai", &["OPENAI_API_KEY"])
+            .await
+            .ok_or_else(|| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    "No OpenAI API key configured. Add it in Settings -> Voice or Accounts."
+                        .to_string(),
+                )
+            })?;
+        let model = if model_override.is_empty() {
+            "tts-1".to_string()
+        } else {
+            model_override
+        };
+        let voice = match voice_name.to_lowercase().as_str() {
+            "alloy" | "ash" | "coral" | "echo" | "fable" | "onyx" | "nova" | "sage" | "shimmer" => {
+                voice_name.to_lowercase()
+            }
+            _ => "nova".to_string(),
+        };
+        let resp = client
+            .post("https://api.openai.com/v1/audio/speech")
+            .bearer_auth(key)
+            .json(&serde_json::json!({
+                "model": model,
+                "input": text,
+                "voice": voice,
+                "response_format": "pcm"
+            }))
+            .send()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("OpenAI TTS {status}: {body}"),
+            ));
+        }
+        let bytes = resp
+            .bytes()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+        return Ok(Json(VoiceTtsResp {
+            audio_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            sample_rate: 24_000,
+            channels: 1,
+            mime: "audio/pcm".to_string(),
+        }));
+    }
+
+    // Default API TTS: Google AI Studio (Gemini)
+    let key = resolve_voice_api_key(&state, "gemini", &["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+        .await
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "No Google AI Studio (Gemini) API key configured. Add it in Settings -> Voice or Accounts."
+                    .to_string(),
+            )
+        })?;
+    let model = if model_override.is_empty() {
+        "gemini-2.5-flash-preview-tts".to_string()
+    } else {
+        model_override
+    };
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+    );
+    let body = serde_json::json!({
+        "contents": [{
+            "role": "user",
+            "parts": [{ "text": text }]
+        }],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": voice_name
+                    }
+                }
+            }
+        }
+    });
+    let resp = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            format!("Gemini TTS {status}: {err_body}"),
+        ));
+    }
+    let json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let inline = json
+        .pointer("/candidates/0/content/parts/0/inlineData")
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_GATEWAY,
+                "Gemini TTS returned no audio".to_string(),
+            )
+        })?;
+    let data = inline
+        .get("data")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mime = inline
+        .get("mimeType")
+        .and_then(|v| v.as_str())
+        .unwrap_or("audio/pcm;rate=24000")
+        .to_string();
+    let sample_rate = mime
+        .split(';')
+        .find_map(|part| part.trim().strip_prefix("rate="))
+        .and_then(|r| r.parse::<u32>().ok())
+        .unwrap_or(24_000);
+
+    Ok(Json(VoiceTtsResp {
+        audio_base64: data,
+        sample_rate,
+        channels: 1,
+        mime,
+    }))
+}
+
+async fn voice_stt_handler(
+    State(state): State<Arc<WebState>>,
+    Json(payload): Json<VoiceSttReq>,
+) -> Result<Json<VoiceSttResp>, (StatusCode, String)> {
+    use base64::Engine as _;
+
+    let audio_bytes = base64::engine::general_purpose::STANDARD
+        .decode(payload.audio_base64.trim())
+        .map_err(|e| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("invalid audio base64: {e}"),
+            )
+        })?;
+    if audio_bytes.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "empty audio".to_string()));
+    }
+
+    let (cfg_provider, cfg_model) = {
+        let cfg = state.config.read().await;
+        (cfg.voice.provider.clone(), cfg.voice.stt_model.clone())
+    };
+    let provider = payload
+        .provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&cfg_provider)
+        .to_lowercase();
+    let model_override = payload
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or(cfg_model);
+    let mime = payload.mime.unwrap_or_else(|| "audio/wav".to_string());
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if provider == "groq" || provider == "openai" {
+        let (key, url, default_model) = if provider == "groq" {
+            (
+                resolve_voice_api_key(&state, "groq", &["GROQ_API_KEY"]).await,
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                "whisper-large-v3-turbo",
+            )
+        } else {
+            (
+                resolve_voice_api_key(&state, "openai", &["OPENAI_API_KEY"]).await,
+                "https://api.openai.com/v1/audio/transcriptions",
+                "whisper-1",
+            )
+        };
+        let key = key.ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "No {provider} API key configured. Add it in Settings -> Voice or Accounts."
+                ),
+            )
+        })?;
+        let model = if model_override.is_empty() {
+            default_model.to_string()
+        } else {
+            model_override
+        };
+        let part = reqwest::multipart::Part::bytes(audio_bytes)
+            .file_name("speech.wav")
+            .mime_str(&mime)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+        let form = reqwest::multipart::Form::new()
+            .part("file", part)
+            .text("model", model);
+        let resp = client
+            .post(url)
+            .bearer_auth(key)
+            .multipart(form)
+            .send()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let err_body = resp.text().await.unwrap_or_default();
+            return Err((
+                StatusCode::BAD_GATEWAY,
+                format!("{provider} STT {status}: {err_body}"),
+            ));
+        }
+        let json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+        let text = json
+            .get("text")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        return Ok(Json(VoiceSttResp { text }));
+    }
+
+    // Default API STT: Google AI Studio (Gemini)
+    let key = resolve_voice_api_key(&state, "gemini", &["GEMINI_API_KEY", "GOOGLE_API_KEY"])
+        .await
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                "No Google AI Studio (Gemini) API key configured. Add it in Settings -> Voice or Accounts."
+                    .to_string(),
+            )
+        })?;
+    let model = if model_override.is_empty() {
+        "gemini-2.5-flash".to_string()
+    } else {
+        model_override
+    };
+    let url = format!(
+        "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+    );
+    let body = serde_json::json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                {
+                    "inlineData": {
+                        "mimeType": mime,
+                        "data": base64::engine::general_purpose::STANDARD.encode(&audio_bytes)
+                    }
+                },
+                {
+                    "text": "Transcribe the user's speech verbatim. Output only the spoken words with no extra commentary."
+                }
+            ]
+        }]
+    });
+    let resp = client
+        .post(&url)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            format!("Gemini STT {status}: {err_body}"),
+        ));
+    }
+    let json: serde_json::Value = resp
+        .json()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
+    let text = json
+        .pointer("/candidates/0/content/parts/0/text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    Ok(Json(VoiceSttResp { text }))
 }
 
 #[cfg(test)]

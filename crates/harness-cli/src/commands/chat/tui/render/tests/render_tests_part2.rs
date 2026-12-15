@@ -1574,8 +1574,9 @@ fn opencode_subagent_tool_card_hides_prompt_and_routes_click_to_inspector() {
 
     let mut out = Vec::new();
     let mut hits = Vec::new();
-    let click_target = subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
-        .expect("subagent click target");
+    let click_target =
+        subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
+            .expect("subagent click target");
     assert_eq!(
         click_target,
         TranscriptClickTarget::OpenSubagent("ses_abc123".to_string())

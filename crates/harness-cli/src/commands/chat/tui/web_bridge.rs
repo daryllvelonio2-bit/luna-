@@ -5,6 +5,7 @@
 //! started in the TUI streams live in the web/mobile app and vice versa.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -42,6 +43,7 @@ pub(crate) struct WebBridge {
     base_url: Arc<RwLock<String>>,
     local_token: Arc<RwLock<String>>,
     active_session: Arc<RwLock<String>>,
+    needs_resync: Arc<AtomicBool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -223,10 +225,15 @@ impl WebBridge {
             base_url: Arc::new(RwLock::new(base_url)),
             local_token: Arc::new(RwLock::new(token)),
             active_session: Arc::new(RwLock::new(initial_session_id.to_string())),
+            needs_resync: Arc::new(AtomicBool::new(false)),
         };
 
         bridge.spawn_ws_listener(config.clone(), event_tx, notifier);
         Some(bridge)
+    }
+
+    pub fn take_resync(&self) -> bool {
+        self.needs_resync.swap(false, Ordering::SeqCst)
     }
 
     pub fn set_session(&self, session_id: &str) {
@@ -259,8 +266,10 @@ impl WebBridge {
         let local_token = self.local_token.clone();
         let active_session = self.active_session.clone();
         let runtime_dir = self.runtime_dir.clone();
+        let needs_resync = self.needs_resync.clone();
 
         tokio::spawn(async move {
+            let mut has_connected_once = false;
             loop {
                 let (base, tok) = {
                     let b = base_url.read().map(|g| g.clone()).unwrap_or_default();
@@ -294,6 +303,11 @@ impl WebBridge {
 
                 if let Some(req) = req {
                     if let Ok((mut stream, _)) = tokio_tungstenite::connect_async(req).await {
+                        if has_connected_once {
+                            needs_resync.store(true, Ordering::SeqCst);
+                            notifier.notify_one();
+                        }
+                        has_connected_once = true;
                         while let Some(msg) = stream.next().await {
                             let Ok(msg) = msg else {
                                 break;
@@ -310,6 +324,17 @@ impl WebBridge {
                                         }
                                         notifier.notify_one();
                                     }
+                                } else if serde_json::from_str::<serde_json::Value>(&txt)
+                                    .ok()
+                                    .and_then(|v| {
+                                        v.get("kind")
+                                            .and_then(|k| k.as_str())
+                                            .map(|s| s == "resync")
+                                    })
+                                    .unwrap_or(false)
+                                {
+                                    needs_resync.store(true, Ordering::SeqCst);
+                                    notifier.notify_one();
                                 }
                             }
                         }

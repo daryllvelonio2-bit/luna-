@@ -308,6 +308,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             }
         }
 
+        if st.web_bridge.as_ref().is_some_and(|b| b.take_resync()) {
+            actions::resync_remote_session(&mut env, &mut st).await;
+            needs_redraw = true;
+        }
+
         tokio::select! {
             biased;
 

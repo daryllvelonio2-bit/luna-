@@ -186,6 +186,41 @@ pub(crate) async fn hydrate_remote_active_turn(env: &Env<'_>, st: &mut TuiState)
     }
 }
 
+/// Resync transcript and active-turn state after a WebSocket lag (`resync`) or reconnect.
+pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) {
+    if let Ok(replayed) = env
+        .store
+        .replay_transcript(
+            env.session_id.as_str(),
+            env.config.session.resume_max_messages,
+        )
+        .await
+    {
+        st.turns = parse_turns_from_history(&replayed.history);
+        st.settled_cache.clear();
+        sync_turn_meta_len(env, st);
+    }
+
+    let Some(ref bridge) = st.web_bridge else {
+        return;
+    };
+    let Some(snap) = bridge.fetch_active_turn(env.session_id.as_str()).await else {
+        return;
+    };
+    if snap.active {
+        hydrate_remote_active_turn(env, st).await;
+    } else if st.remote_turn_active {
+        st.remote_turn_active = false;
+        env.ui.set_turn_active(false);
+        env.ui.clear_live_state();
+        env.in_flight_tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+    refresh_tabs(env, st).await;
+}
+
 /// Submit a user turn through `luna web` when connected (and no local-only
 /// orchestrator is active), otherwise fall back to local `launch_turn`.
 #[allow(clippy::too_many_arguments)]
@@ -226,6 +261,7 @@ pub(crate) fn launch_remote_or_local_turn(
     st.current_query = display_query;
     st.turn_start = std::time::Instant::now();
     st.remote_turn_active = true;
+    st.jump_to_latest();
     env.in_flight_tools
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -285,9 +321,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 st.jump_to_latest();
             }
         }
-        AppEvent::TurnFinished { .. }
-        | AppEvent::TurnFailed { .. }
-        | AppEvent::Interrupted { .. } => {
+        AppEvent::TurnFinished { .. } | AppEvent::TurnFailed { .. } => {
             let err_msg = match &evt {
                 AppEvent::TurnFailed { error, .. } => Some(error.clone()),
                 _ => None,

@@ -437,6 +437,21 @@ impl BackgroundTaskQueue {
         list
     }
 
+    /// Returns `true` if any non-daemon background job owned by this session is still running.
+    pub fn has_running_foreground_jobs(&self) -> bool {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.values().any(|j| {
+            let matches_session = match (&self.session_id, &j.session_id) {
+                (Some(expected), Some(actual)) => expected == actual,
+                (Some(_), None) => false,
+                (None, _) => true,
+            };
+            matches_session
+                && !j.is_daemon
+                && j.status.lock().unwrap_or_else(|e| e.into_inner()).as_str() == "running"
+        })
+    }
+
     pub fn poll(&self, id: &str, tail_lines: usize) -> Result<JobPollResult, HarnessError> {
         let (command, status, started_at, log_path) = {
             let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());

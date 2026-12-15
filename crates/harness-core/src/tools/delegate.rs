@@ -708,6 +708,25 @@ impl DelegateTaskTool {
         }
     }
 
+    /// Detach the direct steering queue when the host manages completion delivery itself.
+    pub fn clear_steer_handle(&self) {
+        if let Ok(mut lock) = self.steer_handle.try_write() {
+            *lock = None;
+        }
+    }
+
+    /// Returns `true` if any delegated subagent task in this session is still running.
+    pub fn has_running_tasks(&self) -> bool {
+        self.tasks_state
+            .try_read()
+            .map(|tasks| {
+                tasks
+                    .values()
+                    .any(|record| matches!(record.status, SubagentStatus::Running))
+            })
+            .unwrap_or(true)
+    }
+
     /// Give this session's children (workers and regular delegated subagents) the chat's approval
     /// gate. Without one, both fall back to fail-closed under `approval = ask`.
     ///

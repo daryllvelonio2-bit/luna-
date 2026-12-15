@@ -1419,6 +1419,15 @@ async fn get_settings(
             "approval_model": cfg.tools.approval_model,
         },
         "workers": cfg.workers,
+        "voice": {
+            "enabled": cfg.voice.enabled,
+            "provider": cfg.voice.provider,
+            "voice_name": cfg.voice.voice_name,
+            "stt_model": cfg.voice.stt_model,
+            "tts_model": cfg.voice.tts_model,
+            "enable_barge_in": cfg.voice.enable_barge_in,
+            "silence_threshold_ms": cfg.voice.silence_threshold_ms,
+        },
     })))
 }
 
@@ -1437,6 +1446,12 @@ struct UpdateSettingsReq {
     mcp_enabled: Option<bool>,
     memory_mode: Option<String>,
     session_id: Option<String>,
+    voice_enabled: Option<bool>,
+    voice_provider: Option<String>,
+    voice_name: Option<String>,
+    voice_stt_model: Option<String>,
+    voice_tts_model: Option<String>,
+    voice_enable_barge_in: Option<bool>,
 }
 
 async fn update_settings(
@@ -1494,6 +1509,30 @@ async fn update_settings(
             if let Ok(mode) = mode_str.parse::<MemoryMode>() {
                 cfg.memory.mode = mode;
             }
+        }
+        if let Some(v) = payload.voice_enabled {
+            cfg.voice.enabled = v;
+        }
+        if let Some(ref v) = payload.voice_provider {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                cfg.voice.provider = trimmed.to_string();
+            }
+        }
+        if let Some(ref v) = payload.voice_name {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                cfg.voice.voice_name = trimmed.to_string();
+            }
+        }
+        if let Some(ref v) = payload.voice_stt_model {
+            cfg.voice.stt_model = v.trim().to_string();
+        }
+        if let Some(ref v) = payload.voice_tts_model {
+            cfg.voice.tts_model = v.trim().to_string();
+        }
+        if let Some(v) = payload.voice_enable_barge_in {
+            cfg.voice.enable_barge_in = v;
         }
         persist_config(&cfg)?;
     }

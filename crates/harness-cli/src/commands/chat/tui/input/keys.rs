@@ -52,7 +52,7 @@ pub async fn handle_key(
     if key.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
     {
-        if st.active_turn.is_some() {
+        if st.active_turn.is_some() || st.remote_turn_active {
             interrupt_turn(env, st).await;
             st.ctrl_c_armed = None;
             return Ok(Flow::Continue);
@@ -237,7 +237,7 @@ pub async fn handle_key(
             clear_selection(st);
             return Ok(Flow::Continue);
         }
-        if st.active_turn.is_some() {
+        if st.active_turn.is_some() || st.remote_turn_active {
             // A single Esc only arms the interrupt: a turn is expensive to lose, so the
             // second Esc within two seconds is the one that stops it.
             if st.esc_armed.is_some_and(|at| at.elapsed().as_secs() < 2) {

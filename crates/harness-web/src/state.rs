@@ -71,6 +71,19 @@ pub struct ActiveSessionHandle {
     pub pending_sudos: Arc<Mutex<HashMap<String, oneshot::Sender<Option<String>>>>>,
     pub queued_messages: Arc<Mutex<VecDeque<String>>>,
     pub active_goal: Arc<Mutex<Option<ActiveGoalHandle>>>,
+    pub delegate_tool: Arc<harness_core::tools::DelegateTaskTool>,
+    pub bg_queue: Arc<harness_core::tasks::BackgroundTaskQueue>,
+    pub steer_handle: Arc<std::sync::Mutex<VecDeque<String>>>,
+}
+
+impl ActiveSessionHandle {
+    /// Returns `true` if a turn is running or the session still owns running
+    /// background subagents or non-daemon shell jobs that will wake it later.
+    pub fn is_busy(&self) -> bool {
+        self.turn_running.load(Ordering::SeqCst)
+            || self.delegate_tool.has_running_tasks()
+            || self.bg_queue.has_running_foreground_jobs()
+    }
 }
 
 pub struct WebState {
@@ -398,15 +411,12 @@ impl WebState {
         }
     }
 
-    /// Remove cached session runtimes that are not currently running a turn so they
-    /// pick up updated workspace root or default model configuration on next turn.
+    /// Remove cached session runtimes that are idle (no running turn and no running
+    /// background subagents or foreground jobs) so they pick up updated configuration
+    /// on next turn without stranding background wakeups.
     pub async fn invalidate_idle_sessions(&self) {
         let mut map = self.sessions.lock().await;
-        map.retain(|_, handle| {
-            handle
-                .turn_running
-                .load(std::sync::atomic::Ordering::SeqCst)
-        });
+        map.retain(|_, handle| handle.is_busy());
     }
 
     /// Return a shared `MemoryStore` instance for web routes, opening it once on demand
@@ -461,10 +471,7 @@ impl WebState {
     pub async fn drop_session_if_idle(&self, session_id: &str) {
         let mut map = self.sessions.lock().await;
         if let Some(handle) = map.get(session_id) {
-            if !handle
-                .turn_running
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
+            if !handle.is_busy() {
                 map.remove(session_id);
             }
         }
@@ -736,6 +743,9 @@ impl WebState {
             }
         });
 
+        let bg_queue_ref = runtime.bg_queue.clone();
+        let steer_handle_ref = runtime.steer_handle.clone();
+
         let handle = Arc::new(ActiveSessionHandle {
             runtime: Arc::new(Mutex::new(runtime)),
             turn_running: Arc::new(AtomicBool::new(false)),
@@ -745,6 +755,9 @@ impl WebState {
             pending_sudos,
             queued_messages: Arc::new(Mutex::new(VecDeque::new())),
             active_goal: Arc::new(Mutex::new(None)),
+            delegate_tool: delegate_tool.clone(),
+            bg_queue: bg_queue_ref,
+            steer_handle: steer_handle_ref,
         });
 
         {
@@ -812,16 +825,25 @@ impl WebState {
                                     .is_some_and(|j| j.is_daemon)
                             };
                             if !is_daemon && comp.status != "killed" {
-                                let resume_prompt = "[background job finished]\n\
-                                    A background shell job you started has just stopped. Read its result above, then continue \
-                                    the task: report what happened, or take the next step the result calls for. Do not repeat \
-                                    work that already finished."
-                                    .to_string();
+                                let resume_prompt = format!(
+                                    "[background job finished]\n\
+                                     Background shell job {} ({}) stopped with status: {}.\n\
+                                     Read its output above, then continue the task: report what happened, \
+                                     or take the next step the result calls for. Do not repeat work that already finished.",
+                                    comp.id, comp.command, comp.status
+                                );
+                                let steer_prompt = format!(
+                                    "[background job finished]\n\
+                                     Background shell job {} ({}) stopped with status: {} (duration: {}s, log: {}).\n\
+                                     Output tail:\n{}",
+                                    comp.id, comp.command, comp.status, comp.elapsed_secs, comp.log_path, tail_display
+                                );
                                 wake_session_from_background(
                                     job_tx.clone(),
                                     target_handle,
                                     owner,
                                     resume_prompt,
+                                    steer_prompt,
                                 )
                                 .await;
                             }
@@ -832,7 +854,10 @@ impl WebState {
         }
 
         // Forward background delegated subagent completions into the owning session's store
-        // and wake the parent session so it can report back to the user automatically.
+        // and wake (or steer) the parent session so it can report back automatically.
+        // Clear `delegate_tool`'s direct steer_handle so it doesn't emit a duplicate
+        // `[SUBAGENT NOTIFICATION]` alongside this notifier.
+        delegate_tool.clear_steer_handle();
         {
             let sub_tx = self.event_tx.clone();
             let sub_sid = session_id.to_string();
@@ -878,7 +903,7 @@ impl WebState {
                         record.id, status_label, record.goal, body
                     );
                     if let Err(err) = sub_store
-                        .append(&owner, &harness_core::Message::system(sys_text), false)
+                        .append(&owner, &harness_core::Message::system(&sys_text), false)
                         .await
                     {
                         tracing::warn!("failed to record background subagent completion: {err}");
@@ -886,15 +911,18 @@ impl WebState {
 
                     if owner == sub_sid {
                         if let Some(target_handle) = sub_handle.upgrade() {
-                            let resume_prompt = "[background subagent finished]\n\
-                                A background subagent you spawned has just finished. Read its result above, then report back \
-                                to the user or take the next step the result calls for. Do not repeat work that already finished."
-                                .to_string();
+                            let resume_prompt = format!(
+                                "[background subagent finished]\n\
+                                 Subagent {} {} ({}). Read its result above, then report back \
+                                 to the user or take the next step the result calls for. Do not repeat work that already finished.",
+                                record.id, status_label, record.goal
+                            );
                             wake_session_from_background(
                                 sub_tx,
                                 target_handle,
                                 owner,
                                 resume_prompt,
+                                sys_text,
                             )
                             .await;
                         }
@@ -1144,31 +1172,81 @@ fn build_schedule_execution_prompt(task: &ScheduleTask) -> String {
     lines.join("\n")
 }
 
-/// Wake an idle session with `resume_prompt` (or queue it if a turn is already
-/// running), draining any queued wakeups after each turn completes.
+/// Drain the next follow-up prompt from `queued_messages` or any leftover
+/// entries in `steer_handle` that arrived right as a turn was ending.
+pub(crate) async fn pop_next_turn_prompt(handle: &ActiveSessionHandle) -> Option<String> {
+    if let Some(msg) = handle.queued_messages.lock().await.pop_front() {
+        return Some(msg);
+    }
+    let steers: Vec<String> = {
+        let mut sq = handle
+            .steer_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        sq.drain(..).collect()
+    };
+    if steers.is_empty() {
+        None
+    } else {
+        Some(steers.join("\n\n"))
+    }
+}
+
+/// Wake an idle session with `resume_prompt`, or steer an already-running turn
+/// immediately with `steer_prompt` so completions arrive at the time they finish
+/// without queuing duplicate post-turn notifications.
 async fn wake_session_from_background(
     wake_tx: broadcast::Sender<AppEvent>,
     target_handle: Arc<ActiveSessionHandle>,
     wake_sid: String,
     resume_prompt: String,
+    steer_prompt: String,
 ) {
-    if target_handle.turn_running.load(Ordering::SeqCst) {
-        let mut q = target_handle.queued_messages.lock().await;
-        if q.len() < 20 {
-            q.push_back(resume_prompt);
+    if target_handle
+        .turn_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        {
+            let mut sq = target_handle
+                .steer_handle
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            sq.push_back(steer_prompt);
         }
-        return;
+        // If the active turn finished right before we pushed to `steer_handle`,
+        // try to claim the idle slot so the steering message is not stranded.
+        if target_handle
+            .turn_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
+        let Some(drained) = pop_next_turn_prompt(&target_handle).await else {
+            target_handle.turn_running.store(false, Ordering::SeqCst);
+            return;
+        };
+        return spawn_wakeup_turn(wake_tx, target_handle, wake_sid, drained);
     }
 
+    spawn_wakeup_turn(wake_tx, target_handle, wake_sid, resume_prompt);
+}
+
+fn spawn_wakeup_turn(
+    wake_tx: broadcast::Sender<AppEvent>,
+    target_handle: Arc<ActiveSessionHandle>,
+    wake_sid: String,
+    initial_prompt: String,
+) {
     tokio::spawn(async move {
-        let mut next_prompt = Some(resume_prompt);
+        let mut next_prompt = Some(initial_prompt);
         while let Some(prompt) = next_prompt {
             let cancel = CancellationToken::new();
             *target_handle
                 .active_cancel
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
-            target_handle.turn_running.store(true, Ordering::SeqCst);
             let _ = wake_tx.send(AppEvent::TurnStarted {
                 session_id: wake_sid.clone(),
                 query: prompt.clone(),
@@ -1184,9 +1262,8 @@ async fn wake_session_from_background(
             };
             let res = {
                 let ag = agent.lock().await;
-                ag.run_turn(&prompt, cancel).await
+                ag.run_turn(&prompt, cancel.clone()).await
             };
-            target_handle.turn_running.store(false, Ordering::SeqCst);
             let elapsed = started.elapsed().as_millis() as u64;
             match res {
                 Ok(turn_outcome) => {
@@ -1212,10 +1289,35 @@ async fn wake_session_from_background(
                     });
                 }
             }
-            next_prompt = {
-                let mut q = target_handle.queued_messages.lock().await;
-                q.pop_front()
+            next_prompt = if !cancel.is_cancelled() {
+                pop_next_turn_prompt(&target_handle).await
+            } else {
+                target_handle.queued_messages.lock().await.clear();
+                target_handle
+                    .steer_handle
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                None
             };
+            if next_prompt.is_none() {
+                target_handle.turn_running.store(false, Ordering::SeqCst);
+                if !cancel.is_cancelled() {
+                    if let Some(late) = pop_next_turn_prompt(&target_handle).await {
+                        if target_handle
+                            .turn_running
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                        {
+                            next_prompt = Some(late);
+                        } else {
+                            // Another runner claimed the turn and will drain it.
+                            let mut q = target_handle.queued_messages.lock().await;
+                            q.push_front(late);
+                        }
+                    }
+                }
+            }
         }
     });
 }
