@@ -420,7 +420,7 @@ pub async fn run_gateway(
                             None,
                             None,
                             bg_queue,
-                            todo_scope,
+                            todo_scope.clone(),
                         ).await;
 
                         let checkpoints = Arc::new(harness_core::CheckpointController::new(

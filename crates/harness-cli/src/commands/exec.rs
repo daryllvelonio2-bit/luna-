@@ -66,6 +66,9 @@ pub(crate) struct ExecTools {
     /// The session's `delegate_task` tool, retained so the headless driver can wait for
     /// background children it spawned instead of abandoning them at process exit.
     pub(crate) delegate_tool: Arc<harness_core::tools::DelegateTaskTool>,
+    /// The same scope the `todo_list` tool was registered with, so the agent
+    /// injects the unfinished list into every turn (see `Agent::with_todo_scope`).
+    pub(crate) todo_scope: harness_core::tools::TodoScope,
 }
 
 pub(crate) async fn resolve_exec_session(
@@ -121,7 +124,7 @@ pub(crate) async fn build_exec_tools(
     register_exec_read_tools(&registry, &memory, &notes).await?;
     register_exec_skills(&registry, config).await?;
     crate::commands::desktop::tools::register(registry.as_ref()).await?;
-    let (checkpoints, delegate_tool) = register_exec_core_tools(
+    let (checkpoints, delegate_tool, todo_scope) = register_exec_core_tools(
         &registry, config, session_id, provider, &memory, &notes, store,
     )
     .await?;
@@ -132,6 +135,7 @@ pub(crate) async fn build_exec_tools(
         registry,
         checkpoints,
         delegate_tool,
+        todo_scope,
     })
 }
 
@@ -232,6 +236,7 @@ async fn register_exec_core_tools(
     (
         Arc<harness_core::CheckpointController>,
         Arc<harness_core::tools::DelegateTaskTool>,
+        harness_core::tools::TodoScope,
     ),
     HarnessError,
 > {
@@ -261,7 +266,7 @@ async fn register_exec_core_tools(
         None,
         None,
         bg_queue,
-        todo_scope,
+        todo_scope.clone(),
     )
     .await?;
     harness_core::tools::register_profile_tools(&reg_dyn, config, true).await?;
@@ -277,7 +282,7 @@ async fn register_exec_core_tools(
             checkpoints.clone(),
         )))
         .await;
-    Ok((checkpoints, delegate_tool))
+    Ok((checkpoints, delegate_tool, todo_scope))
 }
 
 pub(crate) fn install_exec_observer(agent: &mut ChatAgent, json: bool) {
@@ -539,6 +544,7 @@ pub(crate) async fn build_headless_agent(
         registry,
         checkpoints,
         delegate_tool,
+        todo_scope,
     } = build_exec_tools(config, session_id, &provider, store).await?;
 
     let permissions = PermissionEngine::validate(config.tools.permissions.clone())?;
