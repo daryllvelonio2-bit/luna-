@@ -68,7 +68,10 @@ fn test_subagent_inspector_renders_live_worker_log_tail_and_worker_header() {
     assert!(text.contains("Task Goal:"));
     assert!(text.contains("Fix the failing tests"));
     assert!(text.contains("▶ Tool Call: terminal"));
-    assert!(text.contains("Subagent is running (terminal running)"));
+    // No trailing live-activity footer: the activity above (log tail here, the
+    // transcript turns when present) is the only copy shown.
+    assert!(!text.contains("Subagent is running"), "{text}");
+    assert!(!text.contains("Live Activity"), "{text}");
 
     let (_prefix, header) = format_opencode_tool_header(
         "delegate_task",

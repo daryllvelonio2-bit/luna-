@@ -777,6 +777,15 @@ impl WebState {
             tokio::spawn(async move {
                 while let Some(comp) = job_rx.recv().await {
                     let owner = comp.session_id.clone().unwrap_or_else(|| job_sid.clone());
+                    // Upgrade before the append await below: the finished job no longer
+                    // reads as busy, so an idle sweep can evict the session handle while
+                    // the append is in flight — upgrading afterwards would silently
+                    // skip the wake. Holding the Arc keeps the session resident.
+                    let job_target = if owner == job_sid {
+                        job_handle.upgrade()
+                    } else {
+                        None
+                    };
 
                     let tail = comp.output_tail.trim_end();
                     let tail_display = if tail.is_empty() {
@@ -815,7 +824,7 @@ impl WebState {
                     });
 
                     if owner == job_sid {
-                        if let Some(target_handle) = job_handle.upgrade() {
+                        if let Some(target_handle) = job_target {
                             let is_daemon = {
                                 let rt = target_handle.runtime.lock().await;
                                 rt.bg_queue
@@ -876,6 +885,17 @@ impl WebState {
                         .parent_session
                         .clone()
                         .unwrap_or_else(|| sub_sid.clone());
+                    // Upgrade before the append await below: this record is already
+                    // Completed, so the session no longer reads as busy and an idle
+                    // sweep can evict its handle while the append is in flight —
+                    // upgrading afterwards would silently skip the wake (the result
+                    // reached the transcript but no turn ever reacted to it). Holding
+                    // the Arc keeps the session resident until the wake below runs.
+                    let target_handle = if owner == sub_sid {
+                        sub_handle.upgrade()
+                    } else {
+                        None
+                    };
                     let (status_label, body) = match &record.status {
                         harness_core::tools::delegate::SubagentStatus::Completed {
                             reply, ..
@@ -912,7 +932,7 @@ impl WebState {
                     }
 
                     if owner == sub_sid {
-                        if let Some(target_handle) = sub_handle.upgrade() {
+                        if let Some(target_handle) = target_handle {
                             let resume_prompt = format!(
                                 "[background subagent finished]\n\
                                  Subagent {} {} ({}). Read its result above, then report back \

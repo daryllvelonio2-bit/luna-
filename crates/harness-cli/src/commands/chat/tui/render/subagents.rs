@@ -324,14 +324,6 @@ pub(crate) fn build_subagent_inspector_lines(
             )));
         }
 
-        if item.status == "running" {
-            lines.push(Line::from(Span::styled(
-                format!("  ⠋ Subagent is running ({})", item.activity),
-                Style::default()
-                    .fg(cyan_link())
-                    .add_modifier(Modifier::BOLD),
-            )));
-        }
         return lines;
     }
 
@@ -472,23 +464,6 @@ pub(crate) fn build_subagent_inspector_lines(
             }
             lines.push(Line::default());
         }
-    }
-
-    if item.status == "running" {
-        if !item.log_tail.is_empty() {
-            lines.push(Line::from(Span::styled(
-                "  ── Live Activity ──",
-                Style::default().fg(text_muted()),
-            )));
-            push_subagent_log_lines(&mut lines, &item.log_tail, card_inner_w);
-            lines.push(Line::default());
-        }
-        lines.push(Line::from(Span::styled(
-            format!("  ⠋ Subagent is running ({})", item.activity),
-            Style::default()
-                .fg(cyan_link())
-                .add_modifier(Modifier::BOLD),
-        )));
     }
 
     lines
