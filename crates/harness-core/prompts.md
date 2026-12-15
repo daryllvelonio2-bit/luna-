@@ -34,6 +34,8 @@ Integrations:
 
 {{ACTIVE_MEMORIES_BLOCK}}
 
+{{TODO_BLOCK}}
+
 {{RICH_OUTPUT_PROTOCOL}}
 
 ===== TUI_RENDER_PROMPT =====
@@ -79,6 +81,9 @@ One or two sentences: the user's goal and the constraints that bound it.
 - Work in progress: the exact file, symbol, branch, or step.
 ### Blocked
 - Blockers, failures, and open questions. Write `None` when nothing is blocked.
+
+## Todo State
+- The session's unfinished `todo_list` items, copied verbatim (id, status, text) from the authoritative snapshot given to you. Write `None` when the snapshot says there are no unfinished items. Never drop, rename, or invent an item here.
 
 ## Next Move
 1. The immediate next action, concrete enough to execute without re-reading the conversation.

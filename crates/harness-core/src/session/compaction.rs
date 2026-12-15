@@ -57,11 +57,12 @@ fn usable_summary(response: &Message) -> Option<String> {
 /// `COMPACTION_INSTRUCTION` in `prompts.md` names the same headings in the same order. Keeping
 /// the list here lets the prompt change be asserted instead of trusted, and gives a future
 /// reader of the persisted summary a fixed shape to look for.
-pub const CHECKPOINT_SECTIONS: [&str; 7] = [
+pub const CHECKPOINT_SECTIONS: [&str; 8] = [
     "Objective",
     "Requirements",
     "Decisions",
     "Work State",
+    "Todo State",
     "Next Move",
     "Relevant Files",
     "Important Context",
@@ -867,6 +868,22 @@ pub async fn compact(
     history: &[StoredMessage],
     keep_recent_turns: Option<usize>,
 ) -> Result<Option<CompactionOutcome>, HarnessError> {
+    compact_with_todo(provider, model, history, keep_recent_turns, None).await
+}
+
+/// [`compact`] with the session's authoritative unfinished-todo block appended
+/// to the summariser's input, under a heading the checkpoint's Todo State
+/// section copies verbatim. The transcript alone is not authoritative: the
+/// fold boundary may cut the `todo_list` calls that created an item, and the
+/// rendered transcript is newest-first capped, so an older unfinished item can
+/// be missing from what the summariser sees.
+pub async fn compact_with_todo(
+    provider: &dyn ModelProvider,
+    model: &str,
+    history: &[StoredMessage],
+    keep_recent_turns: Option<usize>,
+    todo_block: Option<&str>,
+) -> Result<Option<CompactionOutcome>, HarnessError> {
     let mut boundary = fold_boundary(history, keep_recent_turns);
     if boundary == 0 || history[..boundary].iter().all(|s| s.is_summary) {
         // The whole transcript is one user turn — an agentic turn that has been running tool
@@ -884,7 +901,7 @@ pub async fn compact(
             return Ok(None);
         }
     }
-    compact_at_boundary(provider, model, history, boundary).await
+    compact_at_boundary(provider, model, history, boundary, todo_block).await
 }
 
 /// Summarise approximately `percent`% of `history`'s tokens into one model call.
@@ -893,6 +910,18 @@ pub async fn compact_percent(
     model: &str,
     history: &[StoredMessage],
     percent: usize,
+) -> Result<Option<CompactionOutcome>, HarnessError> {
+    compact_percent_with_todo(provider, model, history, percent, None).await
+}
+
+/// [`compact_percent`] with the authoritative unfinished-todo block; see
+/// [`compact_with_todo`].
+pub async fn compact_percent_with_todo(
+    provider: &dyn ModelProvider,
+    model: &str,
+    history: &[StoredMessage],
+    percent: usize,
+    todo_block: Option<&str>,
 ) -> Result<Option<CompactionOutcome>, HarnessError> {
     let mut boundary = fold_boundary_percent(history, percent);
     if boundary == 0 || history[..boundary].iter().all(|s| s.is_summary) {
@@ -907,7 +936,7 @@ pub async fn compact_percent(
             return Ok(None);
         }
     }
-    compact_at_boundary(provider, model, history, boundary).await
+    compact_at_boundary(provider, model, history, boundary, todo_block).await
 }
 
 /// Summarise the oldest messages of `history` so the retained context lands at or below `target_keep_tokens`.
@@ -916,6 +945,18 @@ pub async fn compact_tokens(
     model: &str,
     history: &[StoredMessage],
     target_keep_tokens: usize,
+) -> Result<Option<CompactionOutcome>, HarnessError> {
+    compact_tokens_with_todo(provider, model, history, target_keep_tokens, None).await
+}
+
+/// [`compact_tokens`] with the authoritative unfinished-todo block; see
+/// [`compact_with_todo`].
+pub async fn compact_tokens_with_todo(
+    provider: &dyn ModelProvider,
+    model: &str,
+    history: &[StoredMessage],
+    target_keep_tokens: usize,
+    todo_block: Option<&str>,
 ) -> Result<Option<CompactionOutcome>, HarnessError> {
     let mut boundary = fold_boundary_tokens(history, target_keep_tokens);
     if boundary == 0 || history[..boundary].iter().all(|s| s.is_summary) {
@@ -933,7 +974,7 @@ pub async fn compact_tokens(
             return Ok(None);
         }
     }
-    compact_at_boundary(provider, model, history, boundary).await
+    compact_at_boundary(provider, model, history, boundary, todo_block).await
 }
 
 /// Summarise the entire live `history` into one model call, keeping nothing verbatim.
@@ -951,7 +992,18 @@ pub async fn compact_all(
     model: &str,
     history: &[StoredMessage],
 ) -> Result<Option<CompactionOutcome>, HarnessError> {
-    compact_at_boundary(provider, model, history, history.len()).await
+    compact_all_with_todo(provider, model, history, None).await
+}
+
+/// [`compact_all`] with the authoritative unfinished-todo block; see
+/// [`compact_with_todo`].
+pub async fn compact_all_with_todo(
+    provider: &dyn ModelProvider,
+    model: &str,
+    history: &[StoredMessage],
+    todo_block: Option<&str>,
+) -> Result<Option<CompactionOutcome>, HarnessError> {
+    compact_at_boundary(provider, model, history, history.len(), todo_block).await
 }
 
 async fn compact_at_boundary(
@@ -959,13 +1011,29 @@ async fn compact_at_boundary(
     model: &str,
     history: &[StoredMessage],
     boundary: usize,
+    todo_block: Option<&str>,
 ) -> Result<Option<CompactionOutcome>, HarnessError> {
     if boundary == 0 || history[..boundary].iter().all(|stored| stored.is_summary) {
         return Ok(None);
     }
     let folded = &history[..boundary];
     let kept = &history[boundary..];
-    let transcript = render_transcript(folded);
+    // The authoritative unfinished-todo snapshot rides at the *end* of the
+    // summariser's input, after the transcript: `render_transcript` is
+    // newest-first capped and the fold boundary can cut the `todo_list` calls
+    // that created an item, so the transcript alone may not contain every
+    // unfinished task. The snapshot is small and current, and the checkpoint's
+    // Todo State section copies it verbatim.
+    let transcript = match todo_block {
+        Some(block) if !block.trim().is_empty() => {
+            format!(
+                "{}\n\nAUTHORITATIVE UNFINISHED TODO STATE (copy verbatim into the Todo State section):\n{}",
+                render_transcript(folded),
+                block.trim()
+            )
+        }
+        _ => render_transcript(folded),
+    };
     debug!(
         "Compacting {} messages ({} turns) with model '{}'",
         folded.len(),
@@ -1038,13 +1106,31 @@ pub async fn summarize_session(
     model: &str,
     history: &[StoredMessage],
 ) -> Result<String, HarnessError> {
+    summarize_session_with_todo(provider, model, history, None).await
+}
+
+/// [`summarize_session`] with the authoritative unfinished-todo block appended
+/// to the summariser's input; see [`compact_with_todo`].
+pub async fn summarize_session_with_todo(
+    provider: &dyn ModelProvider,
+    model: &str,
+    history: &[StoredMessage],
+    todo_block: Option<&str>,
+) -> Result<String, HarnessError> {
     if history.is_empty() {
         return Err(HarnessError::SessionError(
             "cannot summarize an empty session".to_string(),
         ));
     }
 
-    let transcript = render_transcript(history);
+    let transcript = match todo_block {
+        Some(block) if !block.trim().is_empty() => format!(
+            "{}\n\nAUTHORITATIVE UNFINISHED TODO STATE (copy verbatim into the Todo State section):\n{}",
+            render_transcript(history),
+            block.trim()
+        ),
+        _ => render_transcript(history),
+    };
     debug!(
         "Summarizing session with {} messages using model '{}'",
         history.len(),

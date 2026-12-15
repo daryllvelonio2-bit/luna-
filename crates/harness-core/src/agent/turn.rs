@@ -1219,13 +1219,24 @@ where
     ) -> Result<ModelCall, HarnessError> {
         let max_retries = MODEL_RETRY_LIMIT;
         let tools_before_call = state.executed_tools.len();
+        // The unfinished todo list, re-read live and sent as a trailing system
+        // note on *this* call only. It is deliberately not appended to
+        // `state.messages`: a note baked into the transcript would be replayed
+        // (and persisted) forever, so the stale copy from round one would sit
+        // next to the fresh one from round five and the model could not tell
+        // which was current. Ephemeral per-call injection keeps exactly one —
+        // the newest — in front of the model, every round, including retries.
+        let mut request_messages: Vec<Message> = state.messages.clone();
+        if let Some(note) = self.todo_block() {
+            request_messages.push(Message::system(note));
+        }
         let mut response = None;
         let mut interrupted = false;
         let mut context_usage = None;
         for attempt in 0..=max_retries {
             match self
                 .stream_completion(
-                    &state.messages,
+                    &request_messages,
                     tools,
                     options,
                     &mut state.executed_tools,

@@ -51,6 +51,12 @@ where
         } else {
             String::new()
         };
+        // Snapshot of the unfinished todo list at turn-open, baked into the
+        // system prompt for this turn. `complete_with_retry` re-reads the file
+        // and appends a fresher copy before every model call, so mid-turn
+        // updates (your own `todo_list` calls included) still land; this copy
+        // is what a resumed session sees before its first round runs.
+        let todo_block = self.todo_block().unwrap_or_default();
         let memory_instruction = self.memory_instruction()?;
         let rich_output = if self.config.tui_output {
             crate::prompts::section(crate::prompts::TUI_RENDER_PROMPT)?
@@ -97,6 +103,7 @@ where
                     orch_prompt,
                     persistent_memory_tag,
                     &active_memories_block,
+                    &todo_block,
                     skills_protocol,
                     &mcp_protocol,
                     &memory_instruction,
@@ -115,6 +122,7 @@ where
             &behavior,
             persistent_memory_tag,
             &active_memories_block,
+            &todo_block,
             skills_protocol,
             &mcp_protocol,
             &memory_instruction,
@@ -234,6 +242,7 @@ where
         subagents_block: &str,
         persistent_memory_tag: &str,
         active_memories_block: &str,
+        todo_block: &str,
         skills_protocol: &str,
         mcp_protocol: &str,
         memory_instruction: &str,
@@ -243,6 +252,7 @@ where
             crate::prompts::section(crate::prompts::ORCHESTRATOR_PROMPT)?
                 .replace("{{PERSISTENT_MEMORY_TAG}}", persistent_memory_tag)
                 .replace("{{ACTIVE_MEMORIES_BLOCK}}", active_memories_block)
+                .replace("{{TODO_BLOCK}}", todo_block)
                 .replace("{{SKILLS_PROTOCOL}}", skills_protocol)
                 .replace("{{MCP_PROTOCOL}}", mcp_protocol)
                 .replace("{{RICH_OUTPUT_PROTOCOL}}", rich_output)
@@ -266,6 +276,7 @@ where
         behavior: &str,
         persistent_memory_tag: &str,
         active_memories_block: &str,
+        todo_block: &str,
         skills_protocol: &str,
         mcp_protocol: &str,
         memory_instruction: &str,
@@ -274,6 +285,7 @@ where
         Ok(crate::prompts::section(crate::prompts::SYSTEM_PROMPT)?
             .replace("{{PERSISTENT_MEMORY_TAG}}", persistent_memory_tag)
             .replace("{{ACTIVE_MEMORIES_BLOCK}}", active_memories_block)
+            .replace("{{TODO_BLOCK}}", todo_block)
             .replace("{{SKILLS_PROTOCOL}}", skills_protocol)
             .replace("{{MCP_PROTOCOL}}", mcp_protocol)
             .replace("{{RICH_OUTPUT_PROTOCOL}}", rich_output)

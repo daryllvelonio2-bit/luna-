@@ -472,6 +472,7 @@ pub async fn run_gateway(
                             registry,
                             agent_cfg,
                         )
+                        .with_todo_scope(todo_scope)
                         .with_permissions(permissions)
                         .with_hooks(hooks)
                         .with_checkpoints(checkpoints)

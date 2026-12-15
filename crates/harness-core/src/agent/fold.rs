@@ -7,8 +7,9 @@ use tracing::{debug, warn};
 use super::{Agent, AgentEvent, CompactionNotice, FoldInFlight, FoldPolicy, FoldTarget};
 use crate::error::HarnessError;
 use crate::session::{
-    compact, compact_all, compact_percent, compact_tokens, estimate_tokens, heuristic_tokens,
-    last_fold_seq, CompactionOutcome, SessionStore, StoredMessage,
+    compact_all_with_todo, compact_percent_with_todo, compact_tokens_with_todo, compact_with_todo,
+    estimate_tokens, heuristic_tokens, last_fold_seq, CompactionOutcome, SessionStore,
+    StoredMessage,
 };
 use crate::traits::*;
 use crate::types::Message;
@@ -219,6 +220,9 @@ where
         let model = setup.model.clone();
         let history = history.to_vec();
         let target = policy.target;
+        // Captured before spawn: the todo state as of fold start. A mid-fold
+        // `todo_list` mutation lands in the next fold's snapshot instead.
+        let todo_block = self.todo_block();
         let observer = self.observer.clone();
         let completed_fold = self.completed_fold.clone();
         let guard = FoldInFlight(self.fold_in_flight.clone());
@@ -234,6 +238,7 @@ where
                 &model,
                 &history,
                 target,
+                todo_block.as_deref(),
             )
             .await
             {
@@ -521,6 +526,7 @@ where
                 &setup.model,
                 &history,
                 policy.target,
+                self.todo_block().as_deref(),
             )
             .await
             {
@@ -694,6 +700,7 @@ where
             &setup.model,
             history,
             policy.target,
+            self.todo_block().as_deref(),
         )
         .await
         {
@@ -781,14 +788,19 @@ async fn run_fold(
     model: &str,
     history: &[StoredMessage],
     target: FoldTarget,
+    todo_block: Option<&str>,
 ) -> Result<Option<CompactionOutcome>, HarnessError> {
     let outcome = match target {
-        FoldTarget::Percent(pct) => compact_percent(provider, model, history, pct).await?,
-        FoldTarget::Turns(turns) => compact(provider, model, history, Some(turns)).await?,
-        FoldTarget::Tokens(target_tokens) => {
-            compact_tokens(provider, model, history, target_tokens).await?
+        FoldTarget::Percent(pct) => {
+            compact_percent_with_todo(provider, model, history, pct, todo_block).await?
         }
-        FoldTarget::All => compact_all(provider, model, history).await?,
+        FoldTarget::Turns(turns) => {
+            compact_with_todo(provider, model, history, Some(turns), todo_block).await?
+        }
+        FoldTarget::Tokens(target_tokens) => {
+            compact_tokens_with_todo(provider, model, history, target_tokens, todo_block).await?
+        }
+        FoldTarget::All => compact_all_with_todo(provider, model, history, todo_block).await?,
     };
     let Some(mut outcome) = outcome else {
         return Ok(None);

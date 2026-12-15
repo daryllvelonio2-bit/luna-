@@ -108,7 +108,7 @@ pub async fn run_voice_loop(
     let registry = Arc::new(DefaultToolRegistry::new());
 
     register_voice_memory_tools(&registry, &config, &memory, &notes).await?;
-    register_voice_core_tools(&registry, &config).await?;
+    let todo_scope = register_voice_core_tools(&registry, &config).await?;
     register_voice_skills(&registry, &config).await?;
     crate::commands::desktop::tools::register(registry.as_ref()).await?;
 
@@ -128,6 +128,7 @@ pub async fn run_voice_loop(
         ) as usize);
         agent_cfg
     })
+    .with_todo_scope(todo_scope)
     .with_permissions(harness_core::PermissionEngine::validate(
         config.tools.permissions.clone(),
     )?)
@@ -319,14 +320,16 @@ async fn register_voice_memory_tools(
 async fn register_voice_core_tools(
     registry: &Arc<DefaultToolRegistry>,
     config: &Config,
-) -> Result<(), HarnessError> {
+) -> Result<harness_core::tools::TodoScope, HarnessError> {
     let read_cache = harness_core::tools::ReadCache::new();
     let reg_dyn: Arc<dyn ToolRegistry> = registry.clone();
     let todo_scope = harness_core::tools::TodoScope::new(
         config.paths.todos_dir.clone(),
         format!("voice_{}", chrono::Utc::now().format("%Y%m%d_%H%M%S")),
     );
-    harness_core::tools::register_core_tools(&reg_dyn, config, read_cache, todo_scope).await
+    harness_core::tools::register_core_tools(&reg_dyn, config, read_cache, todo_scope.clone())
+        .await?;
+    Ok(todo_scope)
 }
 
 async fn register_voice_skills(

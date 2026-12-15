@@ -200,6 +200,39 @@ pub fn read_snapshot(path: &Path) -> TodoSnapshot {
     TodoSnapshot { items: file.items }
 }
 
+/// The todo block injected into the model context on every turn and tool-loop
+/// round, and handed to the compaction summariser as authoritative state.
+///
+/// `None` when there is nothing unfinished to track: an empty system turn must not
+/// pay for a checklist reminder, and a finished list is retired by the hosts
+/// anyway. Only unfinished (`pending`/`in_progress`) tasks are listed — done tasks
+/// are history, and carrying them forever would bloat every later request.
+pub fn unfinished_todo_block(snapshot: &TodoSnapshot) -> Option<String> {
+    let open: Vec<&TodoItem> = snapshot
+        .items
+        .iter()
+        .filter(|item| item.status != TodoStatus::Done)
+        .collect();
+    if open.is_empty() {
+        return None;
+    }
+    let mut on_block = String::from(
+        "CURRENT TODO LIST (authoritative — this harness re-sends it every round; do not rely on remembering earlier todo_list calls):\n",
+    );
+    for item in &open {
+        on_block.push_str(&format!(
+            "- [{}] {}: {}\n",
+            item.id,
+            item.status.as_str(),
+            item.text
+        ));
+    }
+    on_block.push_str(
+        "Keep this list current in real time: call `todo_list(action: \"update\", id: <id>, status: \"in_progress\")` when you start a step and `status: \"done\"` immediately when it is finished and verified. On compaction, copy these unfinished items verbatim into the checkpoint's Todo State section.",
+    );
+    Some(on_block)
+}
+
 pub struct TodoListTool {
     scope: TodoScope,
     /// Serializes read-modify-write cycles so two concurrent calls cannot lose an update.

@@ -64,11 +64,12 @@ pub use saver::{
     SaveStorage, SavedMemory, SavedNote, SaverHook,
 };
 pub use session::{
-    compact, compact_all, compact_percent, compact_tokens, estimate_tokens, fold_boundary,
+    compact, compact_all, compact_all_with_todo, compact_percent, compact_percent_with_todo,
+    compact_tokens, compact_tokens_with_todo, compact_with_todo, estimate_tokens, fold_boundary,
     fold_boundary_percent, fold_boundary_tokens, heuristic_tokens, summarize_session,
-    CompactionOutcome, Estimate, EstimateSource, ReplayOutcome, SessionRecord, SessionStore,
-    SqliteSessionStore, StoredMessage, CHARS_PER_TOKEN, CHECKPOINT_SECTIONS, HEURISTIC_IMAGE_CHARS,
-    HEURISTIC_TOLERANCE,
+    summarize_session_with_todo, CompactionOutcome, Estimate, EstimateSource, ReplayOutcome,
+    SessionRecord, SessionStore, SqliteSessionStore, StoredMessage, CHARS_PER_TOKEN,
+    CHECKPOINT_SECTIONS, HEURISTIC_IMAGE_CHARS, HEURISTIC_TOLERANCE,
 };
 pub use tasks::BackgroundTaskQueue;
 pub use traits::{

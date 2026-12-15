@@ -515,6 +515,7 @@ impl AppRuntime {
             registry.clone(),
             agent_config,
         )
+        .with_todo_scope(todo_scope.clone())
         .with_permissions(harness_core::PermissionEngine::validate(
             config.tools.permissions.clone(),
         )?)

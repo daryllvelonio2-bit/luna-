@@ -335,7 +335,13 @@ where
         } else {
             (self.provider.as_ref(), fallback_model)
         };
-        crate::session::summarize_session(provider, model, &replay.history).await
+        crate::session::summarize_session_with_todo(
+            provider,
+            model,
+            &replay.history,
+            self.todo_block().as_deref(),
+        )
+        .await
     }
 
     /// The replayed transcript as one request should carry it: sendable rows, bounded by the

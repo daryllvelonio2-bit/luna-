@@ -627,6 +627,7 @@ fn assemble_agent(
         crate::commands::chat::tui::active_instruction_bodies(config);
 
     let agent = Agent::new(provider, memory, notes, registry, agent_config.clone())
+        .with_todo_scope(session.todo_scope.clone())
         .with_permissions(harness_core::PermissionEngine::validate(
             config.tools.permissions.clone(),
         )?)

@@ -29,7 +29,10 @@ pub use shell::{
 };
 pub use sleep::SleepTool;
 use std::sync::{Arc, Mutex};
-pub use todo::{read_snapshot, TodoItem, TodoListTool, TodoScope, TodoSnapshot, TodoStatus};
+pub use todo::{
+    read_snapshot, unfinished_todo_block, TodoItem, TodoListTool, TodoScope, TodoSnapshot,
+    TodoStatus,
+};
 pub use web::{WebFetchTool, WebSearchTool};
 
 use crate::config::Config;

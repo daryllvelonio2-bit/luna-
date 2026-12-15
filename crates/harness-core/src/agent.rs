@@ -623,6 +623,13 @@ where
     fold_failure_latch: Arc<Mutex<Option<usize>>>,
     /// Completed fold outcome delivered asynchronously from background compaction task.
     completed_fold: Arc<Mutex<Option<CompactionOutcome>>>,
+    /// The session's todo scope, set by the host alongside the registered
+    /// `todo_list` tool. The agent re-reads it before every model call and
+    /// injects any unfinished tasks, so a task survives turns, tool rounds and
+    /// compaction without the model having to remember (or re-ask for) it.
+    /// `None` (tests, embedded callers that never wired a scope) disables only
+    /// the injection — the tool itself works from its own scope as before.
+    todo_scope: Option<crate::tools::TodoScope>,
 }
 
 /// Closes the turn's checkpoint on every exit path, including `?` and panics.
@@ -698,6 +705,7 @@ where
             fold_disabled_this_turn: Arc::new(AtomicBool::new(false)),
             fold_failure_latch: Arc::new(Mutex::new(None)),
             completed_fold: Arc::new(Mutex::new(None)),
+            todo_scope: None,
         }
     }
 
@@ -981,6 +989,35 @@ where
         self.checkpoints = controller;
     }
 
+    /// Point the per-round todo injection at the same scope the `todo_list`
+    /// tool was registered with. Hosts that register the tool but never call
+    /// this keep the old behaviour (schema only, no injection).
+    pub fn with_todo_scope(mut self, scope: crate::tools::TodoScope) -> Self {
+        self.todo_scope = Some(scope);
+        self
+    }
+
+    /// Replace (or clear) the todo scope at runtime — a session switch points
+    /// the injection at the new session's list, exactly as the tool's own
+    /// shared scope handle follows it.
+    pub fn set_todo_scope(&mut self, scope: Option<crate::tools::TodoScope>) {
+        self.todo_scope = scope;
+    }
+
+    /// The unfinished-todo block to inject before the next model call, read
+    /// live from the scope's file: `None` when no scope is wired, the tool is
+    /// disabled for this session, or nothing is unfinished. A missing,
+    /// unreadable or corrupt file reads as an empty list
+    /// ([`crate::tools::read_snapshot`]) — injection must never fail a turn.
+    pub(super) fn todo_block(&self) -> Option<String> {
+        let scope = self.todo_scope.as_ref()?;
+        if !self.config.tool_enabled("todo_list") {
+            return None;
+        }
+        let snapshot = crate::tools::read_snapshot(&scope.path());
+        crate::tools::unfinished_todo_block(&snapshot)
+    }
+
     /// The checkpoint controller this agent writes into, if any (used by `/rewind`).
     pub fn checkpoints(&self) -> Option<Arc<CheckpointController>> {
         self.checkpoints.clone()
@@ -1141,6 +1178,7 @@ where
             fold_disabled_this_turn: Arc::new(AtomicBool::new(false)),
             fold_failure_latch: Arc::new(Mutex::new(None)),
             completed_fold: Arc::new(Mutex::new(None)),
+            todo_scope: self.todo_scope.clone(),
         }
     }
 }

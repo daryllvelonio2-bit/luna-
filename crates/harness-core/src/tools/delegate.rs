@@ -1002,17 +1002,21 @@ async fn run_single_subagent(
         model,
     } = slot;
     let child_registry = Arc::new(DefaultToolRegistry::new());
-    if let Err(e) = register_child_tools(&config, &child_session_id, &child_registry).await {
-        warn!(
-            "Failed to register tools for subagent {}: {}",
-            child_session_id, e
-        );
-        return (
-            child_session_id,
-            task.goal,
-            Err(format!("failed to register child tools: {e}")),
-        );
-    }
+    let child_todo_scope =
+        match register_child_tools(&config, &child_session_id, &child_registry).await {
+            Ok(scope) => scope,
+            Err(e) => {
+                warn!(
+                    "Failed to register tools for subagent {}: {}",
+                    child_session_id, e
+                );
+                return (
+                    child_session_id,
+                    task.goal,
+                    Err(format!("failed to register child tools: {e}")),
+                );
+            }
+        };
 
     let mut child_cfg = config.agent.clone();
     child_cfg.max_consecutive_failures = 5;
@@ -1051,7 +1055,8 @@ async fn run_single_subagent(
         config.tools.permissions.clone(),
         approver,
         subagent_observer(tracker.clone(), logger.clone()),
-    );
+    )
+    .with_todo_scope(child_todo_scope);
 
     if let Some(effort) = effort {
         agent.set_reasoning_effort(Some(effort));
@@ -1116,12 +1121,12 @@ async fn run_single_subagent(
 }
 
 /// Register the child's tool surface, scoped to its own session so its todos and jobs do not mix
-/// with the parent's.
+/// with the parent's. Returns the scope so the child agent injects its own unfinished list.
 async fn register_child_tools(
     config: &Config,
     child_session_id: &str,
     child_registry: &Arc<DefaultToolRegistry>,
-) -> Result<(), HarnessError> {
+) -> Result<crate::tools::TodoScope, HarnessError> {
     let read_cache = crate::tools::ReadCache::new();
     let sudo_cache = Arc::new(std::sync::Mutex::new(None));
     let reg_dyn: Arc<dyn ToolRegistry> = child_registry.clone();
@@ -1132,7 +1137,7 @@ async fn register_child_tools(
         read_cache,
         Some(sudo_cache),
         None,
-        todo_scope,
+        todo_scope.clone(),
     )
     .await
     .map(|_queue| ())?;
@@ -1147,7 +1152,7 @@ async fn register_child_tools(
     child_registry
         .register_middleware(Arc::new(crate::CheckpointMiddleware::new(checkpoints)))
         .await;
-    Ok(())
+    Ok(todo_scope)
 }
 
 /// The delegate tool's actions, one method each.
