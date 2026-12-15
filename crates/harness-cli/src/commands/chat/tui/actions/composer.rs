@@ -875,7 +875,8 @@ pub async fn run_slash_command(
             // already sees them (apply_agent_mode's spawned arm is the
             // backstop for the busy path below).
             {
-                let controls = super::sessions::persistent_controls_for(&env.config.work, &objective);
+                let controls =
+                    super::sessions::persistent_controls_for(&env.config.work, &objective);
                 env.agent.lock().await.set_persistent(Some(controls));
             }
             st.system_notices.push(SystemNotice::new(format!(

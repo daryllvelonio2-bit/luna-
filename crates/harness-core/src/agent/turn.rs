@@ -848,7 +848,14 @@ where
         .await?;
 
         if interrupted {
-            self.deliver_interrupted_reply(state, response).await?;
+            // A hard cancel that landed alongside the soft interrupt wins:
+            // leave the message in the interrupt channel for the caller to
+            // requeue as the next turn instead of consuming it into this
+            // (about-to-die) turn, where no model call would ever act on it.
+            // The loop-top check turns this into `Err(Cancelled)` next round.
+            if !cancel_token.is_cancelled() {
+                self.deliver_interrupted_reply(state, response).await?;
+            }
             return Ok(None);
         }
 
@@ -865,6 +872,7 @@ where
                     fold_spawned_at_start,
                     turn_started,
                     replay_notice.clone(),
+                    cancel_token,
                 )
                 .await;
         }
@@ -959,8 +967,16 @@ where
                 successful_handoff(&round_calls, &state.executed_tools[executed_before..]);
         }
 
-        // Check for mid-turn steering queued while tools were executing
-        self.deliver_pending_steers(state).await?;
+        // Check for mid-turn steering queued while tools were executing —
+        // unless the hard cancel already landed (the batch was cut short).
+        // Consuming the steer now would append it to a turn that dies at the
+        // loop-top check before any model call reads it, and announcing
+        // "delivered" for a message nobody acts on is exactly the lost
+        // redirect users report. Left queued, the caller's turn-end drain
+        // requeues it as the next turn's prompt.
+        if !cancel_token.is_cancelled() {
+            self.deliver_pending_steers(state).await?;
+        }
         state.loop_rounds = state.loop_rounds.saturating_add(1);
         Ok(())
     }
@@ -1385,8 +1401,8 @@ where
             // call in an armed run counts against its token budget.
             if let Some(controls) = &self.persistent {
                 if controls.is_armed() {
-                    let call_tokens = (usage.prompt_tokens as u64)
-                        .saturating_add(usage.completion_tokens as u64);
+                    let call_tokens =
+                        (usage.prompt_tokens as u64).saturating_add(usage.completion_tokens as u64);
                     controls.record_tokens(call_tokens);
                 }
             }
@@ -1444,7 +1460,16 @@ where
         fold_spawned_at_start: bool,
         turn_started: std::time::Instant,
         replay_notice: Option<ReplayNotice>,
+        cancel_token: &CancellationToken,
     ) -> Result<Option<TurnOutcome>, HarnessError> {
+        // A hard cancel that landed while the call was finishing wins over
+        // delivery: draining the interrupt/steer channels below would append
+        // the user's message to a turn that is about to die unacted-on.
+        // Returning the cancel leaves both channels intact for the caller's
+        // turn-end drain, which requeues them as the next turn.
+        if cancel_token.is_cancelled() {
+            return Err(HarnessError::Cancelled);
+        }
         // A message can land in the instant between the last chunk and this branch. The answer is
         // complete, but the user has moved on: treat the answer as an interim one and ask again
         // with their message, exactly as an interrupted call does.
@@ -1510,10 +1535,7 @@ where
         // `PersistentControls::on_plain_reply` decides in one place.
         if let Some(controls) = &self.persistent {
             if controls.is_armed() {
-                let this_call_tools = state
-                    .executed_tools
-                    .len()
-                    .saturating_sub(tools_before_call);
+                let this_call_tools = state.executed_tools.len().saturating_sub(tools_before_call);
                 let reply_text = response.content.as_deref().unwrap_or("").trim().to_string();
                 match controls.on_plain_reply(&reply_text, this_call_tools) {
                     Ok(crate::work::PersistentYield::Complete)
@@ -1574,11 +1596,10 @@ where
                             &mut state.user_appended,
                         )
                         .await?;
-                        let mut parts = vec![
-                            "Persistent mode is still active: this answer does not \
+                        let mut parts =
+                            vec!["Persistent mode is still active: this answer does not \
                              end the turn while authorized work remains."
-                                .to_string(),
-                        ];
+                                .to_string()];
                         if let Some(remaining) = hint.tokens_remaining {
                             parts.push(format!("Token budget remaining: {remaining}."));
                         }
@@ -1606,7 +1627,7 @@ where
                                 text: "Persistent turn kept open (plain answer \
                                        intercepted)"
                                     .to_string(),
-                        });
+                            });
                         }
                         state.loop_rounds = state.loop_rounds.saturating_add(1);
                         return Ok(None);

@@ -180,6 +180,11 @@ pub async fn handle_turn_end(
     );
     let interruptions: Vec<InterruptNotice> =
         std::mem::take(&mut *env.interruptions.lock().unwrap_or_else(|e| e.into_inner()));
+    // A recorded interrupt notice means a mid-turn user message was delivered
+    // into this turn. If the turn then died by hard cancel before any model
+    // call acted on it, the drain below has nothing to requeue (it is already
+    // in the transcript) — this flag is how the cancel path knows to resume.
+    let had_interruptions = !interruptions.is_empty();
 
     let turn_dur = st.turn_start.elapsed();
     let mut goal_reply: Option<String> = None;
@@ -511,16 +516,14 @@ pub async fn handle_turn_end(
     st.live_reasoning_cache = Default::default();
     st.active_item_cache.clear();
 
-    if work_cancelled {
-        env.steer_handle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-    }
-
+    // On cancel the steer queue is drained into the session queue below like
+    // any other end — never cleared. A steer the cancelled turn did not act
+    // on (the core no longer consumes steers once the cancel lands) is a
+    // user redirect or a completion notice still owed a turn; clearing it
+    // here silently dropped exactly the message the user interrupted for.
     if st.active_turn.is_none() && !env.compacting.load(Ordering::SeqCst) {
-        let has_subagent_steer = !work_cancelled
-            && crate::commands::chat::turn::drain_leftover_steers(&env.steer_handle, &mut st.queue);
+        let has_subagent_steer =
+            crate::commands::chat::turn::drain_leftover_steers(&env.steer_handle, &mut st.queue);
         drain_queue(
             &mut st.queue,
             &env.ui,
@@ -535,6 +538,29 @@ pub async fn handle_turn_end(
             &mut st.turn_start,
             &mut st.active_turn,
         );
+        // The cancel landed after a mid-turn message was already delivered
+        // into the transcript (interrupt notice recorded) but before a model
+        // call acted on it, and nothing was left to requeue. Resume with a
+        // fresh internal turn so the redirect is answered instead of the
+        // session sitting stopped on it. Skipped when the queue drain above
+        // already launched a turn (that replay includes the message).
+        if work_cancelled
+            && had_interruptions
+            && st.active_turn.is_none()
+            && st.queue.is_empty()
+            && !st.remote_turn_active
+        {
+            launch_internal_turn(
+                &crate::commands::chat::render::interrupted_message_resume_prompt(),
+                &env.ui,
+                &env.agent,
+                &env.in_flight_tools,
+                &mut st.current_cancel,
+                &mut st.current_query,
+                &mut st.turn_start,
+                &mut st.active_turn,
+            );
+        }
         if st.active_turn.is_none() && has_subagent_steer {
             let images_len = st
                 .pending_images
@@ -1008,19 +1034,12 @@ pub async fn handle_background_turn_end(
         slot.ui.set_queue_depth(slot.queue.len());
     }
 
-    if bg_work_cancelled {
-        slot.steer_handle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-    }
-
+    // Same rule as the foreground path: a cancelled parked turn keeps its
+    // steers. They drain into the slot queue below and run on reselection
+    // instead of being cleared under the redirect they carried.
     if slot.active_turn.is_none() && !slot.compacting.load(Ordering::SeqCst) {
-        let has_subagent_steer = !bg_work_cancelled
-            && crate::commands::chat::turn::drain_leftover_steers(
-                &slot.steer_handle,
-                &mut slot.queue,
-            );
+        let has_subagent_steer =
+            crate::commands::chat::turn::drain_leftover_steers(&slot.steer_handle, &mut slot.queue);
         drain_queue(
             &mut slot.queue,
             &slot.ui,
@@ -1419,6 +1438,7 @@ pub async fn interrupt_turn(env: &Env<'_>, st: &mut TuiState) {
         &env.in_flight_tools,
         &env.interruptions,
         &env.interrupt_handle,
+        &env.steer_handle,
         &mut st.queue,
         st.turn_start,
         &st.current_query,

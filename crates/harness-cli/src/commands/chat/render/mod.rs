@@ -46,7 +46,8 @@ pub use notices::{
     background_job_resume_prompt, background_subagent_resume_prompt, format_delegate_duration,
     format_delegate_notification, format_delegate_title, format_elapsed_secs, format_job_command,
     format_job_notification, format_job_system_message, format_subagent_system_message,
-    BACKGROUND_JOB_RESUME_PREFIX, BACKGROUND_SUBAGENT_RESUME_PREFIX,
+    interrupted_message_resume_prompt, BACKGROUND_JOB_RESUME_PREFIX,
+    BACKGROUND_SUBAGENT_RESUME_PREFIX,
 };
 #[allow(unused_imports)]
 pub use paths::{shorten_path, shorten_paths_in_text};

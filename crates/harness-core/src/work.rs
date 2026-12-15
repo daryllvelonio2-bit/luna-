@@ -149,7 +149,11 @@ pub enum WorkVerdict {
     /// a plain answer inside an armed persistent turn never reaches here,
     /// because the agent loop keeps the turn open instead. `reason` says
     /// why the turn yielded, so the next fresh turn knows what happened.
-    Yielded { cooldown_secs: u64, iteration: u64, reason: String },
+    Yielded {
+        cooldown_secs: u64,
+        iteration: u64,
+        reason: String,
+    },
     /// Objective verified complete.
     Complete { summary: String },
     /// Model-reported blocker.
@@ -251,9 +255,7 @@ impl PersistentControls {
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, PersistentInner> {
-        self.inner
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether a persistent run is armed on these controls.
@@ -304,8 +306,7 @@ impl PersistentControls {
 
     /// Note one approval denial/timeout observed during the turn.
     pub fn record_denial(&self) {
-        self.lock().consecutive_denials =
-            self.lock().consecutive_denials.saturating_add(1);
+        self.lock().consecutive_denials = self.lock().consecutive_denials.saturating_add(1);
     }
 
     /// Note one approval granted during the turn (reset the streak).
@@ -374,9 +375,10 @@ impl PersistentControls {
             tokens_remaining: inner
                 .token_budget
                 .map(|b| b.saturating_sub(inner.tokens_used)),
-            deadline_remaining_secs: inner
-                .deadline
-                .map(|d| d.saturating_duration_since(std::time::Instant::now()).as_secs()),
+            deadline_remaining_secs: inner.deadline.map(|d| {
+                d.saturating_duration_since(std::time::Instant::now())
+                    .as_secs()
+            }),
             stalled_rounds: inner.consecutive_stalled,
         })
     }

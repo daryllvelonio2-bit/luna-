@@ -143,9 +143,13 @@ mod tests {
         let tool = SendMessageTool;
         let controls = PersistentControls::new("objective", None, 0, 3, 3);
         let res = session_context::scope_with_channels("s1", None, None, Some(controls), async {
-            tool.execute("c3", &json!({"message": "halfway"}), &CancellationToken::new())
-                .await
-                .unwrap()
+            tool.execute(
+                "c3",
+                &json!({"message": "halfway"}),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap()
         })
         .await;
         assert!(!res.is_error, "{}", res.content);
@@ -170,9 +174,13 @@ mod tests {
             Some(observer),
             Some(controls),
             async {
-                tool.execute("c4", &json!({"message": "halfway"}), &CancellationToken::new())
-                    .await
-                    .unwrap()
+                tool.execute(
+                    "c4",
+                    &json!({"message": "halfway"}),
+                    &CancellationToken::new(),
+                )
+                .await
+                .unwrap()
             },
         )
         .await;

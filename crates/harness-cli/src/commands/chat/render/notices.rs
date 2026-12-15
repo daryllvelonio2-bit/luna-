@@ -178,6 +178,21 @@ pub fn background_subagent_resume_prompt() -> String {
     )
 }
 
+/// The internal prompt that resumes after a hard cancel swallowed the turn a
+/// mid-turn user message was delivered into.
+///
+/// Delivery appends the message to the transcript and announces it, but the
+/// cancel can land before the next model call acts on it; without this the
+/// message sits in history unanswered while the session looks stopped. The
+/// fresh turn replays the transcript (message included) and this only tells
+/// the model to take it up without redoing finished work.
+pub fn interrupted_message_resume_prompt() -> String {
+    "The previous turn was interrupted after your latest message arrived \
+     (see above). Continue from that message: do what it asks now, without \
+     repeating work that already finished."
+        .to_string()
+}
+
 /// Render a delegated task notification line:
 /// "delegate: title > last tool call (total running time)"
 pub fn format_delegate_notification(

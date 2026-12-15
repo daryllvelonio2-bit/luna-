@@ -396,6 +396,145 @@ async fn a_message_during_a_tool_waits_for_the_tool_then_goes_out() {
     );
 }
 
+/// Build the slow-tool agent the steer tests share: first call asks for the
+/// tool, second call answers after it, observer collects every event.
+async fn tool_wait_setup(
+    started: Arc<Notify>,
+    release: Arc<Notify>,
+    events: Arc<Mutex<Vec<AgentEvent>>>,
+) -> (
+    Arc<Agent<ToolWaitProvider, MockMemory, MockNotes, DefaultToolRegistry>>,
+    Arc<ToolWaitProvider>,
+    Arc<Mutex<std::collections::VecDeque<String>>>,
+) {
+    let provider = Arc::new(ToolWaitProvider {
+        calls: AtomicUsize::new(0),
+        last_request: Mutex::new(Vec::new()),
+    });
+    let events_obs = events.clone();
+    let registry = Arc::new(DefaultToolRegistry::new());
+    registry
+        .register(Arc::new(SlowTool { started, release }))
+        .await
+        .unwrap();
+    let agent = Agent::new(
+        provider.clone(),
+        Arc::new(MockMemory),
+        Arc::new(MockNotes),
+        registry,
+        AgentConfig::default(),
+    )
+    .with_observer(Arc::new(move |event| {
+        events_obs.lock().unwrap().push(event);
+    }));
+    let steer_handle = agent.steer_handle();
+    (Arc::new(agent), provider, steer_handle)
+}
+
+#[tokio::test]
+async fn a_steer_during_a_tool_is_delivered_after_it() {
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let events: Arc<Mutex<Vec<AgentEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let (agent, provider, steer_handle) =
+        tool_wait_setup(started.clone(), release.clone(), events.clone()).await;
+
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        async move {
+            agent
+                .run_turn("run the slow tool", CancellationToken::new())
+                .await
+        }
+    });
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .expect("the tool never started");
+    assert!(agent.steer("redirect after the tool"));
+    release.notify_one();
+
+    let outcome = tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("the turn never finished")
+        .expect("the turn task panicked")
+        .expect("the turn failed");
+    assert_eq!(outcome.reply, "done after the tool");
+
+    let request = provider.last_request.lock().unwrap().clone();
+    assert!(
+        request.iter().any(|message| {
+            message.role == Role::User
+                && message
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| text.contains("redirect after the tool"))
+        }),
+        "the steer never reached the follow-up request: {request:?}"
+    );
+    let events = events.lock().unwrap();
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            AgentEvent::Steered { text } if text == "redirect after the tool"
+        )),
+        "the steer delivery was never announced: {events:?}"
+    );
+    assert!(
+        steer_handle.lock().unwrap().is_empty(),
+        "a delivered steer must not linger in the queue"
+    );
+}
+
+/// The reported lost-redirect shape: steer typed during a running tool, then
+/// Esc hard-cancels the turn. The steer must NOT be consumed into the dying
+/// turn (no "delivered" announcement, no appended row nobody acts on); it
+/// stays queued so the caller's turn-end drain runs it as the next turn.
+#[tokio::test]
+async fn a_steer_survives_a_hard_cancel_during_the_tool() {
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let events: Arc<Mutex<Vec<AgentEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let (agent, _provider, steer_handle) =
+        tool_wait_setup(started.clone(), release.clone(), events.clone()).await;
+
+    let cancel = CancellationToken::new();
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        let cancel = cancel.clone();
+        async move { agent.run_turn("run the slow tool", cancel).await }
+    });
+    tokio::time::timeout(Duration::from_secs(10), started.notified())
+        .await
+        .expect("the tool never started");
+    assert!(agent.steer("redirect instead"));
+    // Esc while the tool is still running, then let the tool unwind.
+    cancel.cancel();
+    release.notify_one();
+
+    let result = tokio::time::timeout(Duration::from_secs(10), run)
+        .await
+        .expect("the turn never finished")
+        .expect("the turn task panicked");
+    assert!(
+        matches!(result, Err(HarnessError::Cancelled)),
+        "the hard cancel must end the turn: {result:?}"
+    );
+    let events = events.lock().unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Steered { .. })),
+        "a steer consumed by a cancelled turn is lost: {events:?}"
+    );
+    drop(events);
+    let queued: Vec<String> = steer_handle.lock().unwrap().drain(..).collect();
+    assert_eq!(
+        queued,
+        vec!["redirect instead".to_string()],
+        "the steer must stay queued for the caller's next-turn drain"
+    );
+}
+
 struct HeldProvider {
     started: Arc<Notify>,
 }

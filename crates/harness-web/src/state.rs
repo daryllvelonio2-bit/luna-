@@ -1118,15 +1118,11 @@ impl WebState {
             // while work remains. The turn ends on completion tags, a
             // bound, or cancel; the scheduler then re-arms only after the
             // cooldown (a yield, not a bare continue). Cleared below.
-            let persistent_armed = task.execution_mode == harness_scheduler::ExecutionMode::Continuous;
+            let persistent_armed =
+                task.execution_mode == harness_scheduler::ExecutionMode::Continuous;
             if persistent_armed {
-                let controls = harness_core::PersistentControls::new(
-                    task.instruction.clone(),
-                    None,
-                    0,
-                    3,
-                    3,
-                );
+                let controls =
+                    harness_core::PersistentControls::new(task.instruction.clone(), None, 0, 3, 3);
                 agent.lock().await.set_persistent(Some(controls));
             }
             let res = {

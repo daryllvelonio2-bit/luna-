@@ -143,6 +143,10 @@ mod tests {
             body.contains("{{RICH_OUTPUT_PROTOCOL}}"),
             "rich output marker missing"
         );
+        assert!(
+            body.contains("always follow them"),
+            "system prompt must tell the model to always follow existing instructions"
+        );
     }
 
     #[test]

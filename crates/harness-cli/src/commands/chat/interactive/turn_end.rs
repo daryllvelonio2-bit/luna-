@@ -56,15 +56,16 @@ pub(super) async fn handle(
     );
     let interruptions =
         std::mem::take(&mut *env.interruptions.lock().unwrap_or_else(|e| e.into_inner()));
+    // A recorded interrupt notice means a mid-turn user message was delivered
+    // into this turn; if a hard cancel then killed the turn before a model
+    // call acted on it, the queue drains below have nothing to requeue (the
+    // message is already in the transcript) — this flag drives the resume.
+    let had_interruptions = !interruptions.is_empty();
     let turn_dur = st.turn_start.elapsed();
     let mut handoff: Option<harness_core::TurnHandoff> = None;
     let was_cancelled = matches!(turn_res, Ok(Err(HarnessError::Cancelled)));
-    if was_cancelled {
-        env.steer_handle
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-    }
+    // No steer clear on cancel (the TUI path learned this the hard way):
+    // steers the dead turn never acted on drain into the queue below.
     let goal_reply = match turn_res {
         Ok(Ok(outcome)) => {
             handoff = outcome.handoff.clone();
@@ -157,7 +158,6 @@ pub(super) async fn handle(
     }
 
     let has_subagent_steer = st.active_turn.is_none()
-        && !was_cancelled
         && super::super::turn::drain_leftover_steers(&env.steer_handle, &mut st.queue);
     drain_queue(
         &mut st.queue,
@@ -173,6 +173,21 @@ pub(super) async fn handle(
         &mut st.turn_start,
         &mut st.active_turn,
     );
+    // Cancelled after a mid-turn message was delivered into the transcript
+    // but before any model call acted on it, with nothing left to requeue:
+    // resume fresh so the redirect is answered instead of stranded.
+    if was_cancelled && had_interruptions && st.active_turn.is_none() && st.queue.is_empty() {
+        launch_internal_turn(
+            &super::super::render::interrupted_message_resume_prompt(),
+            &env.ui,
+            &env.agent,
+            &env.in_flight_tools,
+            &mut st.current_cancel,
+            &mut st.current_query,
+            &mut st.turn_start,
+            &mut st.active_turn,
+        );
+    }
     if st.active_turn.is_none() && has_subagent_steer {
         let draft = env
             .ui

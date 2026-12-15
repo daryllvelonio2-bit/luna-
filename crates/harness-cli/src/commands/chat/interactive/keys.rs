@@ -360,6 +360,7 @@ async fn cancel_turn(env: &mut Env<'_>, st: &mut ReplState) -> bool {
         &env.in_flight_tools,
         &env.interruptions,
         &env.interrupt_handle,
+        &env.steer_handle,
         &mut st.queue,
         st.turn_start,
         &st.current_query,

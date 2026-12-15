@@ -319,6 +319,7 @@ pub(super) async fn cancel_running_turn(
     in_flight_tools: &Arc<Mutex<Vec<TurnProcessItem>>>,
     interruptions: &Arc<Mutex<Vec<InterruptNotice>>>,
     interrupt_handle: &InterruptHandle,
+    steer_handle: &Arc<Mutex<VecDeque<String>>>,
     queue: &mut VecDeque<String>,
     turn_start: std::time::Instant,
     current_query: &str,
@@ -352,6 +353,16 @@ pub(super) async fn cancel_running_turn(
     if !held.is_empty() {
         ui.set_queue_depth(requeue_held(held, queue));
     }
+    // Steers the cancelled turn never consumed (the core stops consuming
+    // once the cancel lands) belong to the queue just like held lines: a
+    // user redirect must survive the Esc that was pressed to make room for
+    // it. Subagent notices are signal-only here — their completion path
+    // owns the wake, as in `drain_leftover_steers` at normal turn end.
+    let queue_before = queue.len();
+    let _ = drain_leftover_steers(steer_handle, queue);
+    if queue.len() != queue_before {
+        ui.set_queue_depth(queue.len());
+    }
     ui.set_turn_active(false);
     ui.stop_activity();
     ui.clear_live_state();
@@ -359,6 +370,11 @@ pub(super) async fn cancel_running_turn(
         std::mem::take(&mut *in_flight_tools.lock().unwrap_or_else(|e| e.into_inner()));
     let interruptions =
         std::mem::take(&mut *interruptions.lock().unwrap_or_else(|e| e.into_inner()));
+    // A recorded notice means a mid-turn message was delivered into this
+    // turn; if the cancel landed before a model call acted on it, nothing
+    // above requeued it (it is already in the transcript). Remembered here
+    // so the resume prompt below can close that gap exactly once.
+    let had_interruptions = !interruptions.is_empty();
     let turn_dur = turn_start.elapsed();
 
     turns.extend(turn_records(
@@ -371,6 +387,16 @@ pub(super) async fn cancel_running_turn(
         current_tools,
         "✖ Cancelled".to_string(),
     ));
+
+    // Delivered-but-unacted message + empty queue: queue one internal resume
+    // turn (the idle pump launches it next tick) so the redirect the user
+    // interrupted for actually gets answered. When the queue already holds
+    // a requeued line, that turn's replay includes the delivered message —
+    // no synthetic prompt needed.
+    if had_interruptions && queue.is_empty() {
+        queue.push_back(super::render::interrupted_message_resume_prompt());
+        ui.set_queue_depth(queue.len());
+    }
 
     if !ui.is_tui_mode() {
         if ui.is_attended {
@@ -576,6 +602,7 @@ pub(super) async fn handle_composer_command(
                 in_flight_tools,
                 interruptions,
                 interrupt_handle,
+                steer_handle,
                 queue,
                 turn_start,
                 current_query,
@@ -603,6 +630,7 @@ pub(super) async fn handle_composer_command(
                     in_flight_tools,
                     interruptions,
                     interrupt_handle,
+                    steer_handle,
                     queue,
                     turn_start,
                     current_query,
