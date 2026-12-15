@@ -150,7 +150,7 @@ pub fn persistent_controls_for(
         objective,
         None,
         settings.deadline_secs,
-        settings.max_stalled_rounds.max(1) as u64,
+        settings.max_stalled_rounds.max(1),
         settings.max_consecutive_approval_denials.max(1) as u64,
     )
 }
