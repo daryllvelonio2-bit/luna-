@@ -873,6 +873,7 @@ where
                     turn_started,
                     replay_notice.clone(),
                     cancel_token,
+                    tools_before_call,
                 )
                 .await;
         }
@@ -1461,6 +1462,7 @@ where
         turn_started: std::time::Instant,
         replay_notice: Option<ReplayNotice>,
         cancel_token: &CancellationToken,
+        tools_before_call: usize,
     ) -> Result<Option<TurnOutcome>, HarnessError> {
         // A hard cancel that landed while the call was finishing wins over
         // delivery: draining the interrupt/steer channels below would append
