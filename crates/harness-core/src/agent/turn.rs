@@ -621,12 +621,17 @@ where
     ) -> Result<TurnOutcome, HarnessError> {
         // Tool calls carry no session argument, so the turn's session rides in a task-local: a
         // background job started here belongs to this session and must be reported to it, not
-        // to whichever session the user happens to be looking at when the job stops.
+        // to whichever session the user happens to be looking at when the job stops. The
+        // observer rides along so a tool can speak to the user mid-turn (persistent
+        // `send_message`), and the persistent controls so such a tool can tell whether a
+        // Work run is armed for this turn.
         match self.session.as_ref() {
             Some(binding) => {
-                crate::session_context::scope(
+                crate::session_context::scope_with_channels(
                     binding.session_id.clone(),
                     Some(self.steer_queue.clone()),
+                    self.observer.clone(),
+                    self.persistent.clone(),
                     self.run_turn_inner(user_input, cancel_token),
                 )
                 .await
@@ -1051,6 +1056,19 @@ where
                     .iter()
                     .any(|skill| self.is_skill_activated(skill, messages))
         });
+        // Persistent tools are advertised only while a Work run is armed on
+        // this agent: `send_message` is meaningless in an ordinary turn (the
+        // reply ends it), and `sleep` — registered only when enabled in
+        // tools config — would otherwise advertise a way to stall a normal
+        // turn indefinitely. Persistent mode is their intended use.
+        let persistent_armed = self
+            .persistent
+            .as_ref()
+            .is_some_and(|controls| controls.is_armed());
+        tools.retain(|tool| match tool.name.as_str() {
+            crate::tools::SEND_MESSAGE_TOOL | "sleep" => persistent_armed,
+            _ => true,
+        });
         // Images are always offered: a model that cannot read one is handled by the provider's
         // image fallback, so withholding the tool would deny it the pixels twice.
         if !capabilities.tool_use {
@@ -1230,6 +1248,20 @@ where
         if let Some(note) = self.todo_block() {
             request_messages.push(Message::system(note));
         }
+        // Persistent Work runs get their contract the same ephemeral way:
+        // the instructions are re-rendered from the armed objective before
+        // every model call and never persisted, so mid-turn arming/disarming
+        // takes effect immediately and a resumed session never replays a
+        // stale copy. Failures to render fall back to no injection — a
+        // broken prompt section must not fail the turn (it is a build-time
+        // constant; `prompts::section` errors only on a missing section).
+        if let Some(controls) = &self.persistent {
+            if controls.is_armed() {
+                if let Ok(instructions) = controls.instructions() {
+                    request_messages.push(Message::system(instructions));
+                }
+            }
+        }
         let mut response = None;
         let mut interrupted = false;
         let mut context_usage = None;
@@ -1349,6 +1381,15 @@ where
             accumulated.cached_tokens = accumulated
                 .cached_tokens
                 .saturating_add(usage.cached_tokens);
+            // Persistent budget checks read this same ledger: every model
+            // call in an armed run counts against its token budget.
+            if let Some(controls) = &self.persistent {
+                if controls.is_armed() {
+                    let call_tokens = (usage.prompt_tokens as u64)
+                        .saturating_add(usage.completion_tokens as u64);
+                    controls.record_tokens(call_tokens);
+                }
+            }
         }
 
         if rebound {
@@ -1457,6 +1498,121 @@ where
                 observer(AgentEvent::Steered { text: joined_steer });
             }
             return Ok(None);
+        }
+
+        // Persistent Work: a plain answer does not end an armed turn while
+        // authorized work remains. The reply is kept as an interim row (so
+        // the transcript shows what was said), a hint tells the model to
+        // keep going inside this turn — with `sleep`/`send_message` — and
+        // the loop goes round again. The turn ends only when the model
+        // closes the objective (`<goal_complete>`/`<goal_blocked:>`) or a
+        // bound (deadline, budget, stall, approval cap) yields, which
+        // `PersistentControls::on_plain_reply` decides in one place.
+        if let Some(controls) = &self.persistent {
+            if controls.is_armed() {
+                let this_call_tools = state
+                    .executed_tools
+                    .len()
+                    .saturating_sub(tools_before_call);
+                let reply_text = response.content.as_deref().unwrap_or("").trim().to_string();
+                match controls.on_plain_reply(&reply_text, this_call_tools) {
+                    Ok(crate::work::PersistentYield::Complete)
+                    | Ok(crate::work::PersistentYield::Blocked) => {
+                        // Objective settled: fall through to the normal end.
+                    }
+                    Ok(yielded) => {
+                        // A bound was hit: keep the reply as the final word
+                        // and end the turn with a yield notice appended, so
+                        // the host relaunches fresh only after its cooldown.
+                        if !reply_text.is_empty() {
+                            let mut interim_resp = response.clone();
+                            interim_resp.content = Some(reply_text.clone());
+                            self.append(&interim_resp, false).await?;
+                            state.messages.push(interim_resp);
+                        }
+                        self.ensure_user_prompt(
+                            &mut state.messages,
+                            &state.user_message,
+                            &mut state.user_appended,
+                        )
+                        .await?;
+                        let notice = format!(
+                            "[persistent work yielded: {yielded:?}] The turn is \
+                             ending because its bound was reached; the harness \
+                             will resume in a fresh turn after a cooldown."
+                        );
+                        let notice_msg = Message::system(notice);
+                        self.append(&notice_msg, false).await?;
+                        state.messages.push(notice_msg);
+                        if let Some(ref observer) = self.observer {
+                            observer(AgentEvent::PersistentHint {
+                                text: format!("Persistent turn yielded ({yielded:?})"),
+                            });
+                        }
+                        state.loop_rounds = state.loop_rounds.saturating_add(1);
+                        self.spawn_background_saver(&state.messages);
+                        return Ok(Some(TurnOutcome {
+                            reply: reply_text,
+                            reasoning: state.last_reasoning.clone(),
+                            tool_calls: state.executed_tools.clone(),
+                            replayed: replay_notice.clone(),
+                            usage: state.turn_usage.clone(),
+                            duration_ms: turn_started.elapsed().as_millis() as u64,
+                            handoff: None,
+                        }));
+                    }
+                    Err(hint) => {
+                        if !reply_text.is_empty() {
+                            let mut interim_resp = response.clone();
+                            interim_resp.content = Some(reply_text);
+                            self.append(&interim_resp, false).await?;
+                            state.messages.push(interim_resp);
+                        }
+                        self.ensure_user_prompt(
+                            &mut state.messages,
+                            &state.user_message,
+                            &mut state.user_appended,
+                        )
+                        .await?;
+                        let mut parts = vec![
+                            "Persistent mode is still active: this answer does not \
+                             end the turn while authorized work remains."
+                                .to_string(),
+                        ];
+                        if let Some(remaining) = hint.tokens_remaining {
+                            parts.push(format!("Token budget remaining: {remaining}."));
+                        }
+                        if let Some(secs) = hint.deadline_remaining_secs {
+                            parts.push(format!("Deadline in {secs}s."));
+                        }
+                        if hint.stalled_rounds > 0 {
+                            parts.push(format!(
+                                "Round(s) without tool calls: {}. Use tools, \
+                                 `sleep` to wait, or `send_message` to report — \
+                                 do not just answer again.",
+                                hint.stalled_rounds
+                            ));
+                        }
+                        parts.push(
+                            "End only with <goal_complete> (verified) or \
+                             <goal_blocked: reason> (needs the user)."
+                                .to_string(),
+                        );
+                        let hint_msg = Message::system(parts.join(" "));
+                        self.append(&hint_msg, false).await?;
+                        state.messages.push(hint_msg);
+                        if let Some(ref observer) = self.observer {
+                            observer(AgentEvent::PersistentHint {
+                                text: "Persistent turn kept open (plain answer \
+                                       intercepted)"
+                                    .to_string(),
+                        });
+                        }
+                        state.loop_rounds = state.loop_rounds.saturating_add(1);
+                        return Ok(None);
+                    }
+                }
+            }
         }
 
         debug!("Task successfully completed without further tool calls");

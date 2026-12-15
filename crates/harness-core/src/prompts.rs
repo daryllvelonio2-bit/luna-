@@ -19,6 +19,7 @@ pub const MEMORY_BACKGROUND_PROMPT: &str = "MEMORY_BACKGROUND_PROMPT";
 pub const GOAL_START_PROMPT: &str = "GOAL_START_PROMPT";
 pub const GOAL_CONTINUE_PROMPT: &str = "GOAL_CONTINUE_PROMPT";
 pub const ORCHESTRATOR_PROMPT: &str = "ORCHESTRATOR_PROMPT";
+pub const WORK_PERSISTENT_PROMPT: &str = "WORK_PERSISTENT_PROMPT";
 
 /// The body of the `name` section, with surrounding blank lines trimmed.
 ///
@@ -60,6 +61,7 @@ mod tests {
             GOAL_START_PROMPT,
             GOAL_CONTINUE_PROMPT,
             ORCHESTRATOR_PROMPT,
+            WORK_PERSISTENT_PROMPT,
         ] {
             let body = section(name).expect("declared section is present");
             assert!(!body.is_empty(), "{name} loaded empty");

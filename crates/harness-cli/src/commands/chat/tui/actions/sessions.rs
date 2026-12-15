@@ -116,8 +116,43 @@ pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
                 mode.label(),
                 run.objective
             )));
+            // Disarm the in-turn persistent controls too: a running persistent
+            // turn then ends on its next plain answer instead of being kept
+            // open by a run the user just stopped. Try-lock only — this
+            // function is sync, and a contended agent is mid-turn, whose
+            // controls are shared anyway (`disarm` needs no agent lock).
+            if let Ok(agent) = env.agent.try_lock() {
+                agent.disarm_persistent();
+            }
         }
+    } else if let Some(run) = &st.active_work {
+        // Entering Work with an armed run (explicit /work <objective>):
+        // arm the agent's persistent controls so the turn stays open. The
+        // agent is behind a mutex, so arm from a spawned task; the launch
+        // that follows in the same command races it harmlessly (arming is
+        // read per model call, so a late arm still applies mid-turn).
+        let controls = persistent_controls_for(&env.config.work, &run.objective);
+        let agent = env.agent.clone();
+        tokio::spawn(async move {
+            agent.lock().await.set_persistent(Some(controls));
+        });
     }
+}
+
+/// Build the [`harness_core::PersistentControls`] for a Work objective from
+/// config knobs. Token budget has no config knob today (unbounded); the
+/// deadline and stall/denial caps come from `work:` settings.
+pub fn persistent_controls_for(
+    settings: &harness_core::WorkSettings,
+    objective: &str,
+) -> harness_core::PersistentControls {
+    harness_core::PersistentControls::new(
+        objective,
+        None,
+        settings.deadline_secs,
+        settings.max_stalled_rounds.max(1) as u64,
+        settings.max_consecutive_approval_denials.max(1) as u64,
+    )
 }
 
 /// Set the approval level for this session (`/approvals`, popup `[a]`,

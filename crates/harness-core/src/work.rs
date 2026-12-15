@@ -7,6 +7,13 @@
 //! interface is Work reacting to approval *outcomes* through
 //! [`WorkRunState::on_turn_reply`]'s denial count.
 //!
+//! Work is *persistent*: while a run is armed the agent stays inside its
+//! current turn (injected instructions plus in-turn `sleep`/`send_message`
+//! tools) instead of ending the turn and being relaunched by a timer. The
+//! harness only relaunches a fresh turn when the previous one was cut short
+//! by an error, a cancel, or a budget/deadline yield — and then only after
+//! the run's backoff, never on a bare unbounded `Continue`.
+//!
 //! Pure logic only — no terminal formatting lives here. The TUI turn-end
 //! handler and the web runtime share this state machine.
 
@@ -26,7 +33,8 @@ pub enum WorkingMode {
     #[default]
     #[serde(alias = "build", alias = "normal")]
     Default,
-    /// 24/7 autonomous worker: turn, evaluate, sleep interruptibly, relaunch.
+    /// 24/7 autonomous worker: one persistent turn (in-turn sleep/report),
+    /// relaunched fresh only after an error, cancel, or budget yield.
     Work,
     /// Read-only planning: mutating tools are gated off by the mode gate.
     Plan,
@@ -136,8 +144,12 @@ impl WorkPhase {
 /// What the loop does after a turn.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkVerdict {
-    /// Keep going: sleep for the cooldown, then relaunch.
-    Continue { cooldown_secs: u64, iteration: u64 },
+    /// The turn ended without the objective closing (deadline, budget,
+    /// stall, or an error backoff). This is the ONLY relaunch path now:
+    /// a plain answer inside an armed persistent turn never reaches here,
+    /// because the agent loop keeps the turn open instead. `reason` says
+    /// why the turn yielded, so the next fresh turn knows what happened.
+    Yielded { cooldown_secs: u64, iteration: u64, reason: String },
     /// Objective verified complete.
     Complete { summary: String },
     /// Model-reported blocker.
@@ -153,6 +165,221 @@ pub enum WorkVerdict {
 pub fn backoff_delay(consecutive_failures: usize) -> Duration {
     let shift = consecutive_failures.saturating_sub(1).min(5);
     Duration::from_secs((3u64 << shift).min(60))
+}
+
+/// Why a persistent turn was allowed to end (yield) instead of staying open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PersistentYield {
+    /// The model emitted `<goal_complete>` with evidence.
+    Complete,
+    /// The model emitted `<goal_blocked: reason>`.
+    Blocked,
+    /// Wall-clock deadline reached while the objective was still open.
+    Deadline,
+    /// Token budget spent.
+    Budget,
+    /// Too many consecutive rounds with no new tool calls (no progress).
+    Stalled,
+    /// Too many consecutive approval denials/timeouts.
+    Paused,
+}
+
+/// What the harness should tell the model when it tries to end a persistent
+/// turn while authorized work remains. Pure data; the agent loop renders it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PersistentHint {
+    /// Remaining budget, when the run has one.
+    pub tokens_remaining: Option<u64>,
+    /// Seconds until the wall-clock deadline, when the run has one.
+    pub deadline_remaining_secs: Option<u64>,
+    /// Consecutive no-tool rounds so far (including this one).
+    pub stalled_rounds: u64,
+}
+
+/// Shared, in-turn persistent controls for one armed Work run.
+///
+/// Lives on the agent (cloned into forks) so a sleeper inside the turn and a
+/// `send_message` call share the counters with the loop that decides whether
+/// a plain answer may end the turn. All mutation goes through one lock so
+/// the decision in `conclude_turn` and the tool executions cannot race.
+#[derive(Debug, Clone)]
+pub struct PersistentControls {
+    inner: std::sync::Arc<std::sync::Mutex<PersistentInner>>,
+}
+
+#[derive(Debug, Clone)]
+struct PersistentInner {
+    objective: String,
+    armed: bool,
+    deadline: Option<std::time::Instant>,
+    token_budget: Option<u64>,
+    tokens_used: u64,
+    max_stalled_rounds: u64,
+    max_approval_denials: u64,
+    consecutive_stalled: u64,
+    consecutive_denials: u64,
+}
+
+impl PersistentControls {
+    /// Arm controls for `objective`. `None`/zero budgets mean unbounded; a
+    /// zero deadline means no wall-clock deadline.
+    pub fn new(
+        objective: impl Into<String>,
+        token_budget: Option<u64>,
+        deadline_secs: u64,
+        max_stalled_rounds: u64,
+        max_approval_denials: u64,
+    ) -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            inner: std::sync::Arc::new(std::sync::Mutex::new(PersistentInner {
+                objective: objective.into(),
+                armed: true,
+                deadline: if deadline_secs == 0 {
+                    None
+                } else {
+                    Some(now + Duration::from_secs(deadline_secs))
+                },
+                token_budget: token_budget.filter(|b| *b > 0),
+                tokens_used: 0,
+                max_stalled_rounds: max_stalled_rounds.max(1),
+                max_approval_denials: max_approval_denials.max(1),
+                consecutive_stalled: 0,
+                consecutive_denials: 0,
+            })),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PersistentInner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether a persistent run is armed on these controls.
+    pub fn is_armed(&self) -> bool {
+        self.lock().armed
+    }
+
+    /// Disarm: the next plain answer ends the turn normally. Used when the
+    /// user stops Work mid-turn (`/work off`) without cancelling the turn.
+    pub fn disarm(&self) {
+        self.lock().armed = false;
+    }
+
+    /// Re-arm after a pause/resume, keeping usage and stall history but
+    /// clearing the denial counter a human just acted on.
+    pub fn rearm(&self) {
+        let mut inner = self.lock();
+        inner.armed = true;
+        inner.consecutive_denials = 0;
+        inner.consecutive_stalled = 0;
+    }
+
+    /// The armed objective, if any.
+    pub fn objective(&self) -> String {
+        self.lock().objective.clone()
+    }
+
+    /// The persistent instructions block for the current objective, rendered
+    /// from `prompts.md` (`WORK_PERSISTENT_PROMPT`). `Err` only when the
+    /// bundled prompt section is missing, which is a build error.
+    pub fn instructions(&self) -> Result<String, HarnessError> {
+        let objective = self.objective();
+        let body = crate::prompts::section(crate::prompts::WORK_PERSISTENT_PROMPT)?;
+        Ok(body
+            .replace("{{WORK_OBJECTIVE}}", &objective)
+            .replace("{{GOAL_COMPLETE_TAG}}", crate::goal::GOAL_COMPLETE_TAG)
+            .replace(
+                "{{GOAL_BLOCKED_EXAMPLE}}",
+                crate::goal::GOAL_BLOCKED_EXAMPLE,
+            ))
+    }
+
+    /// Record one finished round's token usage (prompt-completion delta is
+    /// the caller's job; here whole-turn usage accumulates).
+    pub fn record_tokens(&self, used: u64) {
+        self.lock().tokens_used = self.lock().tokens_used.saturating_add(used);
+    }
+
+    /// Note one approval denial/timeout observed during the turn.
+    pub fn record_denial(&self) {
+        self.lock().consecutive_denials =
+            self.lock().consecutive_denials.saturating_add(1);
+    }
+
+    /// Note one approval granted during the turn (reset the streak).
+    pub fn record_approval(&self) {
+        self.lock().consecutive_denials = 0;
+    }
+
+    /// Decide whether a tool-free reply may end the turn.
+    ///
+    /// - `Complete`/`Blocked` tags always end, with the matching yield.
+    /// - Open work yields only on deadline/budget/stall/pause caps; caps
+    ///   disarm so the *next* turn is a plain turn.
+    /// - Otherwise returns `Err(hint)`: keep going inside this turn.
+    pub fn on_plain_reply(
+        &self,
+        reply: &str,
+        executed_tools_this_round: usize,
+    ) -> Result<PersistentYield, PersistentHint> {
+        // Completion/blocker detection is shared with the goal loop so both
+        // agree on what "done" means (fences ignored, tag at the tail).
+        match crate::goal::evaluate_reply(reply) {
+            GoalVerdict::Complete(_) => {
+                self.lock().armed = false;
+                return Ok(PersistentYield::Complete);
+            }
+            GoalVerdict::Blocked(_) => {
+                self.lock().armed = false;
+                return Ok(PersistentYield::Blocked);
+            }
+            GoalVerdict::Continue => {}
+        }
+
+        let mut inner = self.lock();
+        if !inner.armed {
+            // Disarmed mid-turn (user stopped Work): let the answer stand.
+            // Report Complete so the caller treats it as a normal end.
+            return Ok(PersistentYield::Complete);
+        }
+        if inner
+            .deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+        {
+            inner.armed = false;
+            return Ok(PersistentYield::Deadline);
+        }
+        if let Some(budget) = inner.token_budget {
+            if inner.tokens_used >= budget {
+                inner.armed = false;
+                return Ok(PersistentYield::Budget);
+            }
+        }
+        if inner.consecutive_denials >= inner.max_approval_denials {
+            inner.armed = false;
+            return Ok(PersistentYield::Paused);
+        }
+        if executed_tools_this_round == 0 {
+            inner.consecutive_stalled = inner.consecutive_stalled.saturating_add(1);
+            if inner.consecutive_stalled >= inner.max_stalled_rounds {
+                inner.armed = false;
+                return Ok(PersistentYield::Stalled);
+            }
+        } else {
+            inner.consecutive_stalled = 0;
+        }
+        Err(PersistentHint {
+            tokens_remaining: inner
+                .token_budget
+                .map(|b| b.saturating_sub(inner.tokens_used)),
+            deadline_remaining_secs: inner
+                .deadline
+                .map(|d| d.saturating_duration_since(std::time::Instant::now()).as_secs()),
+            stalled_rounds: inner.consecutive_stalled,
+        })
+    }
 }
 
 /// One armed Work run: an objective pursued turn after turn until the model
@@ -207,7 +434,13 @@ impl WorkRunState {
     /// Apply a finished turn's reply plus the number of consecutive approval
     /// denials observed (from the approver's stats) and decide what is next.
     ///
-    /// Precedence: complete > blocked > approval-denial cap > continue.
+    /// Precedence: complete > blocked > approval-denial cap > yielded.
+    /// A plain reply with no tags reaches `Continue` here only when the turn
+    /// was cut short outside the persistent loop (error/cancel paths feed
+    /// `on_turn_error` instead); an armed persistent turn intercepts plain
+    /// replies in the agent loop and never ends on them, so a `Continue`
+    /// verdict always carries an explicit yield reason and a cooldown —
+    /// there is no bare-Continue relaunch anymore.
     pub fn on_turn_reply(
         &mut self,
         reply: &str,
@@ -243,9 +476,14 @@ impl WorkRunState {
                 }
                 self.iteration += 1;
                 self.phase = WorkPhase::Sleeping;
-                WorkVerdict::Continue {
+                let reason = "turn ended without completing the objective; \
+                              resuming in a fresh turn"
+                    .to_string();
+                self.last_reason = Some(reason.clone());
+                WorkVerdict::Yielded {
                     cooldown_secs: settings.cooldown_secs,
                     iteration: self.iteration,
+                    reason,
                 }
             }
         }
@@ -267,9 +505,10 @@ impl WorkRunState {
         }
         self.phase = WorkPhase::Sleeping;
         self.last_reason = Some(error.to_string());
-        WorkVerdict::Continue {
+        WorkVerdict::Yielded {
             cooldown_secs: backoff_delay(self.consecutive_failures).as_secs(),
             iteration: self.iteration,
+            reason: format!("turn failed ({error}); backing off before a fresh turn"),
         }
     }
 
@@ -337,9 +576,12 @@ mod tests {
         let verdict = run.on_turn_reply("still working", 0, &settings);
         assert_eq!(
             verdict,
-            WorkVerdict::Continue {
+            WorkVerdict::Yielded {
                 cooldown_secs: settings.cooldown_secs,
-                iteration: 2
+                iteration: 2,
+                reason: "turn ended without completing the objective; \
+                         resuming in a fresh turn"
+                    .to_string(),
             }
         );
         assert_eq!(run.phase, WorkPhase::Sleeping);
@@ -388,9 +630,11 @@ mod tests {
         let verdict = run.on_turn_error("provider timeout", &settings);
         assert_eq!(
             verdict,
-            WorkVerdict::Continue {
+            WorkVerdict::Yielded {
                 cooldown_secs: 3,
-                iteration: 1
+                iteration: 1,
+                reason: "turn failed (provider timeout); backing off before a fresh turn"
+                    .to_string(),
             }
         );
         assert_eq!(run.phase, WorkPhase::Sleeping);
@@ -407,5 +651,80 @@ mod tests {
         assert_eq!(backoff_delay(2), Duration::from_secs(6));
         assert_eq!(backoff_delay(3), Duration::from_secs(12));
         assert_eq!(backoff_delay(50), Duration::from_secs(60));
+    }
+
+    #[test]
+    fn persistent_plain_reply_hints_until_stall_cap() {
+        let controls = PersistentControls::new("ship it", None, 0, 2, 3);
+        // First plain answer with no tools this round: keep the turn open.
+        let hint = controls.on_plain_reply("halfway there", 0).unwrap_err();
+        assert_eq!(hint.stalled_rounds, 1);
+        assert!(controls.is_armed());
+        // A round with tool calls resets the stall streak.
+        let hint = controls.on_plain_reply("progress", 1).unwrap_err();
+        assert_eq!(hint.stalled_rounds, 0);
+        // Two consecutive tool-free rounds hit the cap and yield.
+        let _ = controls.on_plain_reply("x", 0).unwrap_err();
+        let yielded = controls.on_plain_reply("y", 0).unwrap();
+        assert_eq!(yielded, PersistentYield::Stalled);
+        assert!(!controls.is_armed());
+    }
+
+    #[test]
+    fn persistent_completion_and_blocked_always_end() {
+        let controls = PersistentControls::new("ship it", None, 0, 3, 3);
+        assert_eq!(
+            controls.on_plain_reply("done\n<goal_complete>", 0),
+            Ok(PersistentYield::Complete)
+        );
+        assert!(!controls.is_armed());
+
+        let controls = PersistentControls::new("ship it", None, 0, 3, 3);
+        assert_eq!(
+            controls.on_plain_reply("stuck\n<goal_blocked: need token>", 0),
+            Ok(PersistentYield::Blocked)
+        );
+        assert!(!controls.is_armed());
+    }
+
+    #[test]
+    fn persistent_budget_and_denial_caps_yield() {
+        let controls = PersistentControls::new("ship it", Some(100), 0, 3, 2);
+        controls.record_tokens(60);
+        let hint = controls.on_plain_reply("working", 1).unwrap_err();
+        assert_eq!(hint.tokens_remaining, Some(40));
+        controls.record_tokens(40);
+        assert_eq!(
+            controls.on_plain_reply("working", 1),
+            Ok(PersistentYield::Budget)
+        );
+
+        let controls = PersistentControls::new("ship it", None, 0, 3, 2);
+        controls.record_denial();
+        controls.record_denial();
+        assert_eq!(
+            controls.on_plain_reply("working", 1),
+            Ok(PersistentYield::Paused)
+        );
+    }
+
+    #[test]
+    fn persistent_disarm_lets_plain_reply_end() {
+        let controls = PersistentControls::new("ship it", None, 0, 3, 3);
+        controls.disarm();
+        assert_eq!(
+            controls.on_plain_reply("final answer", 0),
+            Ok(PersistentYield::Complete)
+        );
+    }
+
+    #[test]
+    fn persistent_instructions_render_objective_and_tags() {
+        let controls = PersistentControls::new("ship the thing", None, 0, 3, 3);
+        let text = controls.instructions().unwrap();
+        assert!(text.contains("ship the thing"), "{text}");
+        assert!(text.contains("<goal_complete>"), "{text}");
+        assert!(text.contains("<goal_blocked:"), "{text}");
+        assert!(!text.contains("{{"), "unrendered placeholder in: {text}");
     }
 }

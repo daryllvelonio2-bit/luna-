@@ -398,6 +398,19 @@ where
             state.consecutive_failures,
         )?;
 
+        // Persistent stall/pause accounting: denied calls advance the
+        // approval streak the plain-reply gate reads; runs that were
+        // allowed reset it. Errors that are not denials are neither.
+        if let Some(controls) = &self.persistent {
+            if controls.is_armed() {
+                if is_denial {
+                    controls.record_denial();
+                } else if !execution_result.is_error {
+                    controls.record_approval();
+                }
+            }
+        }
+
         self.bridge_note_pointer(tool_call, &mut execution_result)
             .await;
 

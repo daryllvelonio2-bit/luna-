@@ -98,6 +98,18 @@ pub enum AppEvent {
         session_id: String,
         text: String,
     },
+    /// Interim progress report from a persistent Work turn's `send_message`
+    /// tool. The turn continues; this is not a final reply.
+    PersistentMessage {
+        session_id: String,
+        text: String,
+    },
+    /// Harness notice that a persistent turn was kept open (plain answer
+    /// intercepted) or yielded on a bound.
+    PersistentHint {
+        session_id: String,
+        text: String,
+    },
     SubagentStarted {
         session_id: String,
         id: String,
@@ -181,6 +193,8 @@ impl AppEvent {
             | Self::MemoryPassFinished { session_id, .. }
             | Self::Interrupted { session_id, .. }
             | Self::Steered { session_id, .. }
+            | Self::PersistentMessage { session_id, .. }
+            | Self::PersistentHint { session_id, .. }
             | Self::SubagentStarted { session_id, .. }
             | Self::SubagentProgress { session_id, .. }
             | Self::SubagentFinished { session_id, .. }
@@ -302,6 +316,14 @@ pub fn from_agent_event(session_id: &str, event: AgentEvent) -> AppEvent {
             partial,
         },
         AgentEvent::Steered { text } => AppEvent::Steered {
+            session_id: sid,
+            text,
+        },
+        AgentEvent::PersistentMessage { text } => AppEvent::PersistentMessage {
+            session_id: sid,
+            text,
+        },
+        AgentEvent::PersistentHint { text } => AppEvent::PersistentHint {
             session_id: sid,
             text,
         },

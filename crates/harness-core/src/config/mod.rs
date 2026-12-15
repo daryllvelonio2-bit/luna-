@@ -336,6 +336,11 @@ impl Config {
                 "work.max_consecutive_approval_denials must be positive, got 0".to_string(),
             ));
         }
+        if self.work.max_stalled_rounds == 0 {
+            return Err(HarnessError::ConfigurationError(
+                "work.max_stalled_rounds must be positive, got 0".to_string(),
+            ));
+        }
         self.voice.validate()?;
         Ok(())
     }

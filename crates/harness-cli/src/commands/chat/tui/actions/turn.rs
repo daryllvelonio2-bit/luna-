@@ -504,7 +504,7 @@ pub async fn handle_turn_end(
     // goal and hand-off handling, and only in Work mode / with an armed run.
     // A queued user message still drains first below; the wake timer then
     // relaunches only when the agent is free again.
-    advance_work_tui(env, st, work_reply, work_error, work_cancelled);
+    advance_work_tui(env, st, work_reply, work_error, work_cancelled).await;
 
     st.current_query.clear();
     st.live_content_cache = Default::default();
@@ -985,15 +985,17 @@ pub async fn handle_background_turn_end(
                     slot.system_notices
                         .push(SystemNotice::new(format!("⏸ Work paused: {reason}")));
                 }
-                harness_core::WorkVerdict::Continue {
+                harness_core::WorkVerdict::Yielded {
                     cooldown_secs,
                     iteration,
+                    reason,
                 } => {
                     slot.work_wake_at = Some(
                         std::time::Instant::now() + std::time::Duration::from_secs(cooldown_secs),
                     );
                     slot.system_notices.push(SystemNotice::new(format!(
-                        "▶ Work sleeping {cooldown_secs}s — iteration {iteration} next (reselect this session to wake it)"
+                        "▶ Work yielded ({reason}) — sleeping {cooldown_secs}s, \
+                         iteration {iteration} next (reselect this session to wake it)"
                     )));
                 }
             }
@@ -1112,7 +1114,15 @@ pub(crate) fn advance_goal_tui(env: &Env<'_>, st: &mut TuiState, reply: &str) {
 ///
 /// Precedence: cancellation pauses; an explicit run beats implicit arming;
 /// complete > blocked > approval-denial cap > failure backoff > sleep.
-pub(crate) fn advance_work_tui(
+/// Advances an armed Work run after a turn ends.
+///
+/// Persistent mode keeps the turn open while work remains, so this runs
+/// only when the turn actually ended: completion/blocked tags, a budget/
+/// deadline/stall yield, an error, or a cancel. A plain answer with work
+/// left never reaches here — the agent loop intercepts it in-turn. Yields
+/// record the wake time; the idle tick (`maybe_wake_work`) relaunches a
+/// fresh persistent turn then, and only then.
+pub(crate) async fn advance_work_tui(
     env: &Env<'_>,
     st: &mut TuiState,
     reply: Option<String>,
@@ -1129,6 +1139,9 @@ pub(crate) fn advance_work_tui(
             run.last_reason = Some("turn cancelled by user".to_string());
         }
         st.work_wake_at = None;
+        // A cancelled persistent turn must not stay armed; `/work resume`
+        // re-arms it explicitly.
+        env.agent.lock().await.set_persistent(None);
         st.system_notices.push(SystemNotice::new(
             "⏸ Work turn cancelled — loop paused. /work resume to continue, /work off to stop.",
         ));
@@ -1157,6 +1170,15 @@ pub(crate) fn advance_work_tui(
                     "▶ Work armed from submitted prompt: {}",
                     run.objective
                 )));
+                // Implicit arming (Tabbed into Work, then prompted): the
+                // turn that just ended was ordinary; arm persistent
+                // controls now so the *next* turn stays open. The wake time
+                // below relaunches it immediately when the reply was plain.
+                let controls = super::sessions::persistent_controls_for(
+                    &env.config.work.clone(),
+                    &run.objective,
+                );
+                env.agent.lock().await.set_persistent(Some(controls));
                 st.active_work = Some(run);
             }
             None => return,
@@ -1186,6 +1208,9 @@ pub(crate) fn advance_work_tui(
                 .map(|r| r.objective)
                 .unwrap_or_default();
             st.work_wake_at = None;
+            // The persistent controls self-disarm on completion; clear them
+            // so the next ordinary turn is not gated by a finished run.
+            env.agent.lock().await.set_persistent(None);
             st.system_notices.push(SystemNotice::new(format!(
                 "✔ Work complete: {objective} — {summary}"
             )));
@@ -1207,15 +1232,16 @@ pub(crate) fn advance_work_tui(
             st.system_notices
                 .push(SystemNotice::new(format!("⏸ Work paused: {reason}")));
         }
-        harness_core::WorkVerdict::Continue {
+        harness_core::WorkVerdict::Yielded {
             cooldown_secs,
             iteration,
+            reason,
         } => {
             st.work_wake_at =
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(cooldown_secs));
             st.system_notices.push(SystemNotice::new(format!(
-                "▶ Work sleeping {cooldown_secs}s — iteration {iteration} next \
-                 (/work off to stop; a message wakes it early)"
+                "▶ Work yielded ({reason}) — sleeping {cooldown_secs}s, \
+                 iteration {iteration} next (/work off to stop; a message wakes it early)"
             )));
         }
     }
@@ -1250,6 +1276,15 @@ pub(crate) fn maybe_wake_work(env: &Env<'_>, st: &mut TuiState) -> bool {
     }
     run.phase = harness_core::WorkPhase::Running;
     let prompt = run.continuation_prompt();
+    // Relaunch means a *fresh* persistent turn: re-arm the controls so the
+    // new turn also stays open instead of ending on its first plain answer.
+    // `maybe_wake_work` is sync (idle tick); arming spawns like
+    // `apply_agent_mode` does — read per model call, so a late arm applies.
+    let controls = super::sessions::persistent_controls_for(&env.config.work, &run.objective);
+    let agent = env.agent.clone();
+    tokio::spawn(async move {
+        agent.lock().await.set_persistent(Some(controls));
+    });
     st.work_wake_at = None;
     launch_internal_turn(
         &prompt,

@@ -80,4 +80,7 @@ pub use usage::{
     GroupBy, ModelPrice, PriceTable, UsageBucket, UsageFilter, UsageLedger, UsageRecord,
     UsageTotals,
 };
-pub use work::{backoff_delay, WorkPhase, WorkRunState, WorkVerdict, WorkingMode};
+pub use work::{
+    backoff_delay, PersistentControls, PersistentHint, PersistentYield, WorkPhase, WorkRunState,
+    WorkVerdict, WorkingMode,
+};

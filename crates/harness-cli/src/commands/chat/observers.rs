@@ -117,6 +117,14 @@ impl ObserverState {
             harness_core::AgentEvent::Steered { text } => {
                 self.handle_steered(&text);
             }
+            // Persistent Work interim reports: shown as progress notices
+            // while the turn stays open (they are not final replies).
+            harness_core::AgentEvent::PersistentMessage { text } => {
+                self.ui.emit_above(&format!("💬 {text}"));
+            }
+            harness_core::AgentEvent::PersistentHint { text } => {
+                self.ui.emit_above(&format!("∞ {text}"));
+            }
             harness_core::AgentEvent::CompactionStarted { forced } => {
                 // Keep compacting flag live for TUI animation and composer queueing.
                 self.compacting

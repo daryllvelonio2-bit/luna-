@@ -529,6 +529,14 @@ pub enum AgentEvent {
         ok: bool,
         summary: String,
     },
+    /// The model sent an interim message with the `send_message` tool while
+    /// a persistent Work run is armed. Unlike a final reply this does not
+    /// end the turn; the UI shows it as progress and keeps the turn open.
+    PersistentMessage { text: String },
+    /// A persistent Work turn tried to end on a plain answer while authorized
+    /// work remained, so the harness kept it open with a hint instead. The
+    /// UI can show why the turn is still running.
+    PersistentHint { text: String },
 }
 
 pub type AgentObserver = Arc<dyn Fn(AgentEvent) + Send + Sync>;
@@ -630,6 +638,12 @@ where
     /// `None` (tests, embedded callers that never wired a scope) disables only
     /// the injection — the tool itself works from its own scope as before.
     todo_scope: Option<crate::tools::TodoScope>,
+    /// Persistent Work controls for this agent's session, when a Work run is
+    /// armed here. Shared with the turn loop, the `send_message` tool, and
+    /// forks, so an in-turn sleeper and the loop that decides whether a plain
+    /// answer may end the turn read the same counters. `None` = no persistent
+    /// run (ordinary turns end on the first tool-free reply, as always).
+    persistent: Option<crate::work::PersistentControls>,
 }
 
 /// Closes the turn's checkpoint on every exit path, including `?` and panics.
@@ -706,6 +720,7 @@ where
             fold_failure_latch: Arc::new(Mutex::new(None)),
             completed_fold: Arc::new(Mutex::new(None)),
             todo_scope: None,
+            persistent: None,
         }
     }
 
@@ -1004,6 +1019,31 @@ where
         self.todo_scope = scope;
     }
 
+    /// Arm (or clear) persistent Work mode for this agent's session.
+    ///
+    /// While armed, the turn loop injects the persistent instructions on
+    /// every model call and refuses to end the turn on a plain answer while
+    /// authorized work remains — the model waits with `sleep` and reports
+    /// with `send_message` inside the same turn instead. Clearing
+    /// (`None`) restores ordinary turn ending immediately.
+    pub fn set_persistent(&mut self, controls: Option<crate::work::PersistentControls>) {
+        self.persistent = controls;
+    }
+
+    /// The persistent controls currently armed on this agent, if any.
+    pub fn persistent_controls(&self) -> Option<crate::work::PersistentControls> {
+        self.persistent.clone()
+    }
+
+    /// Disarm an armed persistent run without clearing the controls: the
+    /// in-flight turn ends on its next plain answer. Used by `/work off`
+    /// while a persistent turn is running.
+    pub fn disarm_persistent(&self) {
+        if let Some(controls) = &self.persistent {
+            controls.disarm();
+        }
+    }
+
     /// The unfinished-todo block to inject before the next model call, read
     /// live from the scope's file: `None` when no scope is wired, the tool is
     /// disabled for this session, or nothing is unfinished. A missing,
@@ -1179,6 +1219,7 @@ where
             fold_failure_latch: Arc::new(Mutex::new(None)),
             completed_fold: Arc::new(Mutex::new(None)),
             todo_scope: self.todo_scope.clone(),
+            persistent: self.persistent.clone(),
         }
     }
 }

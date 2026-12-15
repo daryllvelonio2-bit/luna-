@@ -6,6 +6,7 @@ pub mod netguard;
 pub mod process;
 pub mod profiles;
 pub mod sandbox;
+pub mod send_message;
 pub mod shell;
 pub mod sleep;
 pub mod todo;
@@ -23,6 +24,7 @@ pub use profiles::{
     register_profile_tools, ProfileCreateTool, ProfileDeleteTool, ProfileEditTool, ProfileListTool,
     ProfileToolContext, ProfileViewTool,
 };
+pub use send_message::{SendMessageTool, SEND_MESSAGE_TOOL};
 pub use shell::{
     check_sudo_nopasswd, contains_sudo, is_sudo_auth_failure, rewrite_sudo_command, SudoPrompter,
     TerminalTool,
@@ -189,6 +191,13 @@ pub async fn register_core_tools_shared_queue(
             }
             "sleep" => {
                 registry.register(Arc::new(SleepTool)).await?;
+            }
+            "send_message" => {
+                // Registered whenever enabled in config (registration is
+                // cheap and stateless); whether it is *advertised* to the
+                // model is a per-turn decision in `Agent::turn_tools`
+                // (persistent runs only).
+                registry.register(Arc::new(SendMessageTool)).await?;
             }
             _ => {}
         }

@@ -628,6 +628,7 @@ impl Default for ToolsSettings {
                 "todo_list".to_string(),
                 "terminal".to_string(),
                 "sleep".to_string(),
+                "send_message".to_string(),
                 "web_search".to_string(),
                 "web_fetch".to_string(),
             ],
@@ -840,11 +841,13 @@ impl Default for GoalSettings {
 
 /// Autonomous Work-mode loop defaults (`work:` in config).
 ///
-/// Work mode is the 24/7 principle: it relaunches itself after each turn
-/// until the objective completes or blocks. These knobs bound it: a cooldown
-/// between turns (also the sleep after a successful turn), a cap on
-/// consecutive turn failures, and a cap on consecutive approval denials
-/// before the loop pauses for a human instead of spinning.
+/// Work mode is the 24/7 principle: one persistent turn runs until the
+/// objective completes, blocks, or yields on a bound (deadline, token
+/// budget, stall cap, approval cap). A yielded turn relaunches fresh only
+/// after an error/backoff cooldown — never on a bare "continue". These
+/// knobs bound it: the cooldown after a yielded/failed turn, caps on
+/// consecutive turn failures and approval denials, a cap on rounds with no
+/// tool calls (stall), and an optional wall-clock deadline per turn.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkSettings {
@@ -854,6 +857,12 @@ pub struct WorkSettings {
     pub max_consecutive_failures: usize,
     /// Consecutive approval denials/timeouts before the run pauses.
     pub max_consecutive_approval_denials: usize,
+    /// Consecutive rounds with no tool calls before the persistent turn
+    /// yields as stalled (the model is answering without doing).
+    pub max_stalled_rounds: u64,
+    /// Wall-clock deadline for one persistent turn, in seconds. `0` = no
+    /// deadline (the turn runs until complete/blocked/budget/stall).
+    pub deadline_secs: u64,
     /// Optional working-time window, same syntax as scheduler automations
     /// (e.g. `"Mon-Fri 09:00-17:00"`). Reserved for parity; `None` = always.
     pub active_window: Option<String>,
@@ -865,6 +874,8 @@ impl Default for WorkSettings {
             cooldown_secs: 30,
             max_consecutive_failures: 5,
             max_consecutive_approval_denials: 3,
+            max_stalled_rounds: 3,
+            deadline_secs: 0,
             active_window: None,
         }
     }

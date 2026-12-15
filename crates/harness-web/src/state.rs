@@ -1113,10 +1113,29 @@ impl WebState {
                 config_approval,
                 task.require_approval,
             );
+            // Continuous automations run as one persistent turn: arm the
+            // agent's controls so a plain answer does not end the cycle
+            // while work remains. The turn ends on completion tags, a
+            // bound, or cancel; the scheduler then re-arms only after the
+            // cooldown (a yield, not a bare continue). Cleared below.
+            let persistent_armed = task.execution_mode == harness_scheduler::ExecutionMode::Continuous;
+            if persistent_armed {
+                let controls = harness_core::PersistentControls::new(
+                    task.instruction.clone(),
+                    None,
+                    0,
+                    3,
+                    3,
+                );
+                agent.lock().await.set_persistent(Some(controls));
+            }
             let res = {
                 let ag = agent.lock().await;
                 ag.run_turn(&effective_prompt, cancel).await
             };
+            if persistent_armed {
+                agent.lock().await.set_persistent(None);
+            }
             if is_existing_target {
                 *approval_policy.lock().unwrap_or_else(|e| e.into_inner()) = prev_policy;
                 allow_all.store(prev_policy.is_allow_all(config_approval), Ordering::SeqCst);
@@ -1220,7 +1239,7 @@ fn build_schedule_execution_prompt(task: &ScheduleTask) -> String {
     }
     if task.execution_mode == ExecutionMode::Continuous {
         lines.push(
-            "- Execution Mode: CONTINUOUS (never-stop worker). You may loop across work cycles and call `sleep(seconds, reason)` between checks/cooldowns instead of ending the turn. If you finish a cycle and yield, the scheduler will automatically resume you after the cooldown unless paused or outside active_window. You may also call `schedule_edit` to pause or tune this task if stopping criteria are met.".to_string(),
+            "- Execution Mode: CONTINUOUS (persistent worker). Stay inside this turn: call `sleep(seconds, reason)` to wait and `send_message` to report progress — a plain answer does not end the turn while authorized work remains. The turn ends only when the objective is verified (`<goal_complete>`), blocked (`<goal_blocked: reason>`), a bound is reached, or the task is paused/cancelled; only then does the scheduler resume you after the cooldown. You may also call `schedule_edit` to pause or tune this task if stopping criteria are met.".to_string(),
         );
     }
     if let Some(ref win) = task.active_window {

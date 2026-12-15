@@ -804,8 +804,38 @@ pub async fn run_slash_command(
                     .consecutive_denials
                     .store(0, std::sync::atomic::Ordering::SeqCst);
                 st.work_wake_at = Some(std::time::Instant::now());
+                // Re-arm the persistent controls and relaunch a fresh turn
+                // now: resume is an explicit user action, not a timer wake,
+                // so it does not wait for the idle tick.
+                let objective = run.objective.clone();
+                {
+                    let controls =
+                        super::sessions::persistent_controls_for(&env.config.work, &objective);
+                    env.agent.lock().await.set_persistent(Some(controls));
+                }
+                if st.active_turn.is_none() && agent_is_free(&env.agent) {
+                    if let Some(r) = st.active_work.as_mut() {
+                        r.phase = harness_core::WorkPhase::Running;
+                    }
+                    let prompt = st
+                        .active_work
+                        .as_ref()
+                        .map(|r| r.continuation_prompt())
+                        .unwrap_or_else(|| objective.clone());
+                    st.work_wake_at = None;
+                    launch_internal_turn(
+                        &prompt,
+                        &env.ui,
+                        &env.agent,
+                        &env.in_flight_tools,
+                        &mut st.current_cancel,
+                        &mut st.current_query,
+                        &mut st.turn_start,
+                        &mut st.active_turn,
+                    );
+                }
                 st.system_notices.push(SystemNotice::new(
-                    "▶ Work resumed — next turn launches on the next tick",
+                    "▶ Work resumed — fresh persistent turn launched (/work off to stop)",
                 ));
                 return Ok(Flow::Continue);
             }
@@ -840,7 +870,14 @@ pub async fn run_slash_command(
             st.work_wake_at = None;
             apply_agent_mode(env, st, AgentMode::Work);
             // apply_agent_mode only stops a run when *leaving* Work; the run
-            // armed above must survive entering Work mode.
+            // armed above must survive entering Work mode. Arm the agent's
+            // persistent controls before launching so the first model call
+            // already sees them (apply_agent_mode's spawned arm is the
+            // backstop for the busy path below).
+            {
+                let controls = super::sessions::persistent_controls_for(&env.config.work, &objective);
+                env.agent.lock().await.set_persistent(Some(controls));
+            }
             st.system_notices.push(SystemNotice::new(format!(
                 "▶ Work armed: {objective} (approvals {}; /work off to stop)",
                 env.approval_level(),
