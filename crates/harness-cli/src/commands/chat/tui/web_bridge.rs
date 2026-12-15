@@ -134,7 +134,7 @@ async fn is_daemon_idle(base_url: &str, token: &str) -> bool {
     else {
         return false;
     };
-    let url = format!("{}/api/system/status", base_url.trim_end_matches('/'));
+    let url = format!("{}/api/heartbeat", base_url.trim_end_matches('/'));
     let Ok(resp) = client
         .get(url)
         .header("X-Luna-Local-Token", token)
