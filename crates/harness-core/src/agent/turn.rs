@@ -1454,6 +1454,7 @@ where
 
     /// The reply-side of the loop: a tool-free answer concludes the turn unless a message or a
     /// steer arrived first. `Ok(None)` asks the loop to go round again.
+    #[allow(clippy::too_many_arguments)]
     async fn conclude_turn(
         &self,
         state: &mut TurnState,
