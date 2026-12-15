@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use colored::Colorize;
 use tokio_util::sync::CancellationToken;
 
-use harness_core::HarnessError;
+use harness_core::{HarnessError, SessionStore};
 
 use super::commands::{
     command_entries, handle_auto_compact_command, handle_compact_command,
