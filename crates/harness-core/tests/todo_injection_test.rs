@@ -226,7 +226,6 @@ async fn todo_block_is_re_read_live_so_a_mid_turn_update_lands_in_the_next_round
         "expected the tool round and the follow-up call"
     );
     let round_one = request_text(&received[0]);
-    let round_two = request_text(&received[1]);
     assert!(
         round_one.contains("[1] in_progress: First step"),
         "{round_one}"
