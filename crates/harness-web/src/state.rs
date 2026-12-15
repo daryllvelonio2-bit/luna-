@@ -480,423 +480,435 @@ impl WebState {
         }
     }
 
-    pub async fn get_or_open_session(
-        self: &Arc<Self>,
-        session_id: &str,
+    pub fn get_or_open_session<'a>(
+        self: &'a Arc<Self>,
+        session_id: &'a str,
         plugin_agent_id: Option<String>,
-    ) -> Result<Arc<ActiveSessionHandle>, HarnessError> {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Arc<ActiveSessionHandle>, HarnessError>>
+                + Send
+                + 'a,
+        >,
+    > {
         self.get_or_open_session_with_approval(session_id, plugin_agent_id, None)
-            .await
     }
 
-    pub async fn get_or_open_session_with_approval(
-        self: &Arc<Self>,
-        session_id: &str,
+    pub fn get_or_open_session_with_approval<'a>(
+        self: &'a Arc<Self>,
+        session_id: &'a str,
         plugin_agent_id: Option<String>,
         approval_mode_override: Option<harness_core::ApprovalMode>,
-    ) -> Result<Arc<ActiveSessionHandle>, HarnessError> {
-        let map = self.sessions.lock().await;
-        if let Some(handle) = map.get(session_id) {
-            return Ok(handle.clone());
-        }
-        // Release the sessions map before the (seconds-long) runtime preparation below:
-        // holding it across `prepare` blocked every other session open, interrupt, and
-        // eviction in the process. The insert at the end re-checks under the lock, so a
-        // racing opener wins and this prepared runtime is simply dropped.
-        drop(map);
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Arc<ActiveSessionHandle>, HarnessError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            let map = self.sessions.lock().await;
+            if let Some(handle) = map.get(session_id) {
+                return Ok(handle.clone());
+            }
+            // Release the sessions map before the (seconds-long) runtime preparation below:
+            // holding it across `prepare` blocked every other session open, interrupt, and
+            // eviction in the process. The insert at the end re-checks under the lock, so a
+            // racing opener wins and this prepared runtime is simply dropped.
+            drop(map);
 
-        let resolved_agent_id = match &plugin_agent_id {
-            Some(id) => Some(id.clone()),
-            None => self.session_agents.read().await.get(session_id).cloned(),
-        };
-        let agent_entry = if let Some(agent_id) = &resolved_agent_id {
-            self.plugin_manager
-                .sidebar_agents()
-                .into_iter()
-                .find(|a| a.id == *agent_id)
-        } else {
-            None
-        };
+            let resolved_agent_id = match &plugin_agent_id {
+                Some(id) => Some(id.clone()),
+                None => self.session_agents.read().await.get(session_id).cloned(),
+            };
+            let agent_entry = if let Some(agent_id) = &resolved_agent_id {
+                self.plugin_manager
+                    .sidebar_agents()
+                    .into_iter()
+                    .find(|a| a.id == *agent_id)
+            } else {
+                None
+            };
 
-        let mut cfg_snapshot = self.config.read().await.clone();
-        let mut explicit_model = false;
-        let active_profile_name = self.session_profiles.read().await.get(session_id).cloned();
-        if let Some(ref pname) = active_profile_name {
-            if pname != DEFAULT_PROFILE {
-                let prev_provider = cfg_snapshot.model.provider.clone();
-                let prev_model = cfg_snapshot.model.default.clone();
-                match load_profile(pname, &cfg_snapshot.paths.profiles_dir) {
-                    Ok(prof) => {
-                        if let Err(err) =
-                            apply_profile_prompt_and_overrides(&mut cfg_snapshot, &prof)
-                        {
-                            tracing::warn!("failed to apply profile '{}': {}", pname, err);
-                        } else if cfg_snapshot.model.provider != prev_provider
-                            || cfg_snapshot.model.default != prev_model
-                        {
-                            explicit_model = true;
+            let mut cfg_snapshot = self.config.read().await.clone();
+            let mut explicit_model = false;
+            let active_profile_name = self.session_profiles.read().await.get(session_id).cloned();
+            if let Some(ref pname) = active_profile_name {
+                if pname != DEFAULT_PROFILE {
+                    let prev_provider = cfg_snapshot.model.provider.clone();
+                    let prev_model = cfg_snapshot.model.default.clone();
+                    match load_profile(pname, &cfg_snapshot.paths.profiles_dir) {
+                        Ok(prof) => {
+                            if let Err(err) =
+                                apply_profile_prompt_and_overrides(&mut cfg_snapshot, &prof)
+                            {
+                                tracing::warn!("failed to apply profile '{}': {}", pname, err);
+                            } else if cfg_snapshot.model.provider != prev_provider
+                                || cfg_snapshot.model.default != prev_model
+                            {
+                                explicit_model = true;
+                            }
                         }
-                    }
-                    Err(err) => {
-                        tracing::warn!("automation profile '{}' not found: {}", pname, err);
+                        Err(err) => {
+                            tracing::warn!("automation profile '{}' not found: {}", pname, err);
+                        }
                     }
                 }
             }
-        }
 
-        let skills_dir = cfg_snapshot.paths.skills_dir.clone();
-        let ws_skills_dir = cfg_snapshot.paths.workspace_root.join(".harness/skills");
-        let scheduler_svc = self.scheduler.clone();
-        let plugin_mgr = self.plugin_manager.clone();
-        let cfg_for_profiles = cfg_snapshot.clone();
-        let sid_for_tools = session_id.to_string();
-        let agent_tool_filter: Option<Vec<String>> = agent_entry
-            .as_ref()
-            .filter(|a| !a.registered_tools.is_empty())
-            .map(|a| a.registered_tools.clone());
-        let extra_tools: Option<ExtraToolRegistrar> = Some(Arc::new(move |registry| {
-            let skills_dir = skills_dir.clone();
-            let ws_skills_dir = ws_skills_dir.clone();
-            let scheduler_svc = scheduler_svc.clone();
-            let plugin_mgr = plugin_mgr.clone();
-            let cfg_for_profiles = cfg_for_profiles.clone();
-            let sid_for_tools = sid_for_tools.clone();
-            let agent_tool_filter = agent_tool_filter.clone();
-            Box::pin(async move {
-                let mut all_skills = Vec::new();
-                if let Ok(skills) = SkillLoader::load_skills_from_dir(&skills_dir) {
-                    all_skills.extend(skills);
-                }
-                if ws_skills_dir.exists() {
-                    if let Ok(skills) = SkillLoader::load_skills_from_dir(&ws_skills_dir) {
+            let skills_dir = cfg_snapshot.paths.skills_dir.clone();
+            let ws_skills_dir = cfg_snapshot.paths.workspace_root.join(".harness/skills");
+            let scheduler_svc = self.scheduler.clone();
+            let plugin_mgr = self.plugin_manager.clone();
+            let cfg_for_profiles = cfg_snapshot.clone();
+            let sid_for_tools = session_id.to_string();
+            let agent_tool_filter: Option<Vec<String>> = agent_entry
+                .as_ref()
+                .filter(|a| !a.registered_tools.is_empty())
+                .map(|a| a.registered_tools.clone());
+            let extra_tools: Option<ExtraToolRegistrar> = Some(Arc::new(move |registry| {
+                let skills_dir = skills_dir.clone();
+                let ws_skills_dir = ws_skills_dir.clone();
+                let scheduler_svc = scheduler_svc.clone();
+                let plugin_mgr = plugin_mgr.clone();
+                let cfg_for_profiles = cfg_for_profiles.clone();
+                let sid_for_tools = sid_for_tools.clone();
+                let agent_tool_filter = agent_tool_filter.clone();
+                Box::pin(async move {
+                    let mut all_skills = Vec::new();
+                    if let Ok(skills) = SkillLoader::load_skills_from_dir(&skills_dir) {
                         all_skills.extend(skills);
                     }
-                }
-                if !all_skills
-                    .iter()
-                    .any(|s| harness_plugins::names_match(&s.name, AUTOMATION_SKILL_NAME))
-                {
-                    all_skills.push(automation_skill());
-                }
-                if !all_skills
-                    .iter()
-                    .any(|s| harness_plugins::names_match(&s.name, PLUGIN_SKILL_NAME))
-                {
-                    all_skills.push(plugin_skill());
-                }
-                if !all_skills.is_empty() {
-                    let skills_arc = Arc::new(all_skills);
-                    registry
-                        .register(Arc::new(SkillViewTool::new(skills_arc.clone())))
-                        .await?;
-                    registry
-                        .register(Arc::new(SkillsListTool::new(skills_arc)))
-                        .await?;
-                }
-                let reg_dyn: Arc<dyn ToolRegistry> = registry.clone();
-                register_schedule_tools_with_service(
-                    &reg_dyn,
-                    scheduler_svc,
-                    Some(sid_for_tools),
-                    true,
-                )
-                .await?;
-                register_profile_tools(&reg_dyn, &cfg_for_profiles, true).await?;
-                register_plugin_tools(&reg_dyn, plugin_mgr.clone()).await?;
-                for tool in plugin_mgr.registered_tools() {
-                    if let Some(allowed) = &agent_tool_filter {
-                        if !allowed.iter().any(|n| n == tool.name()) {
-                            continue;
+                    if ws_skills_dir.exists() {
+                        if let Ok(skills) = SkillLoader::load_skills_from_dir(&ws_skills_dir) {
+                            all_skills.extend(skills);
                         }
                     }
-                    if registry.get(tool.name()).await.is_none() {
-                        registry.register(tool).await?;
+                    if !all_skills
+                        .iter()
+                        .any(|s| harness_plugins::names_match(&s.name, AUTOMATION_SKILL_NAME))
+                    {
+                        all_skills.push(automation_skill());
                     }
+                    if !all_skills
+                        .iter()
+                        .any(|s| harness_plugins::names_match(&s.name, PLUGIN_SKILL_NAME))
+                    {
+                        all_skills.push(plugin_skill());
+                    }
+                    if !all_skills.is_empty() {
+                        let skills_arc = Arc::new(all_skills);
+                        registry
+                            .register(Arc::new(SkillViewTool::new(skills_arc.clone())))
+                            .await?;
+                        registry
+                            .register(Arc::new(SkillsListTool::new(skills_arc)))
+                            .await?;
+                    }
+                    let reg_dyn: Arc<dyn ToolRegistry> = registry.clone();
+                    register_schedule_tools_with_service(
+                        &reg_dyn,
+                        scheduler_svc,
+                        Some(sid_for_tools),
+                        true,
+                    )
+                    .await?;
+                    register_profile_tools(&reg_dyn, &cfg_for_profiles, true).await?;
+                    register_plugin_tools(&reg_dyn, plugin_mgr.clone()).await?;
+                    for tool in plugin_mgr.registered_tools() {
+                        if let Some(allowed) = &agent_tool_filter {
+                            if !allowed.iter().any(|n| n == tool.name()) {
+                                continue;
+                            }
+                        }
+                        if registry.get(tool.name()).await.is_none() {
+                            registry.register(tool).await?;
+                        }
+                    }
+                    Ok(())
+                })
+            }));
+
+            let shared_subagent_registry = {
+                let mut sub_map = self
+                    .session_subagents
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                sub_map.entry(session_id.to_string()).or_default().clone()
+            };
+
+            let options = AppSessionOptions {
+                interactive: true,
+                explicit_model,
+                system_prompt_prefix: agent_entry.as_ref().map(|a| a.system_prompt.clone()),
+                extra_tools,
+                approval_mode_override,
+                shared_subagent_registry: Some(shared_subagent_registry),
+            };
+
+            let event_tx = self.event_tx.clone();
+            let sid = session_id.to_string();
+            let plugin_mgr_for_obs = self.plugin_manager.clone();
+            let observer: harness_core::AgentObserver = Arc::new(move |event| {
+                let app_evt = from_agent_event(&sid, event);
+                if let AppEvent::ToolExecuted {
+                    session_id: ref esid,
+                    ref name,
+                    ref output,
+                    ..
+                } = app_evt
+                {
+                    let pm = plugin_mgr_for_obs.clone();
+                    let payload = serde_json::json!({
+                        "sessionId": esid,
+                        "name": name,
+                        "output": output,
+                    });
+                    tokio::spawn(async move {
+                        pm.dispatch_event("tool_executed", payload).await;
+                    });
                 }
-                Ok(())
-            })
-        }));
+                let _ = event_tx.send(app_evt);
+            });
 
-        let shared_subagent_registry = {
-            let mut sub_map = self
-                .session_subagents
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            sub_map.entry(session_id.to_string()).or_default().clone()
-        };
+            let mut runtime = AppRuntime::prepare(
+                cfg_snapshot,
+                self.cred_manager.clone(),
+                self.discovery.clone(),
+                SessionSelection::Resume(session_id.to_string()),
+                options,
+                Some(observer),
+            )
+            .await?;
 
-        let options = AppSessionOptions {
-            interactive: true,
-            explicit_model,
-            system_prompt_prefix: agent_entry.as_ref().map(|a| a.system_prompt.clone()),
-            extra_tools,
-            approval_mode_override,
-            shared_subagent_registry: Some(shared_subagent_registry),
-        };
-
-        let event_tx = self.event_tx.clone();
-        let sid = session_id.to_string();
-        let plugin_mgr_for_obs = self.plugin_manager.clone();
-        let observer: harness_core::AgentObserver = Arc::new(move |event| {
-            let app_evt = from_agent_event(&sid, event);
-            if let AppEvent::ToolExecuted {
-                session_id: ref esid,
-                ref name,
-                ref output,
-                ..
-            } = app_evt
+            // Forward delegated subagent events onto the WebSocket stream
             {
-                let pm = plugin_mgr_for_obs.clone();
-                let payload = serde_json::json!({
-                    "sessionId": esid,
-                    "name": name,
-                    "output": output,
-                });
-                tokio::spawn(async move {
-                    pm.dispatch_event("tool_executed", payload).await;
-                });
+                let sub_tx = self.event_tx.clone();
+                let sub_sid = session_id.to_string();
+                runtime
+                    .delegate_tool
+                    .set_event_notifier(Arc::new(move |evt| {
+                        let _ = sub_tx.send(from_subagent_event(&sub_sid, evt));
+                    }));
             }
-            let _ = event_tx.send(app_evt);
-        });
 
-        let mut runtime = AppRuntime::prepare(
-            cfg_snapshot,
-            self.cred_manager.clone(),
-            self.discovery.clone(),
-            SessionSelection::Resume(session_id.to_string()),
-            options,
-            Some(observer),
-        )
-        .await?;
+            // Extract `job_rx` and `delegate_tool` here before `runtime` is moved into `handle`,
+            // then wire both completion listeners right after `handle` is constructed so they
+            // hold a `Weak<ActiveSessionHandle>`.
+            let mut job_rx = std::mem::replace(
+                &mut runtime.channels.job_rx,
+                tokio::sync::mpsc::unbounded_channel().1,
+            );
+            let delegate_tool = runtime.delegate_tool.clone();
 
-        // Forward delegated subagent events onto the WebSocket stream
-        {
-            let sub_tx = self.event_tx.clone();
-            let sub_sid = session_id.to_string();
-            runtime
-                .delegate_tool
-                .set_event_notifier(Arc::new(move |evt| {
-                    let _ = sub_tx.send(from_subagent_event(&sub_sid, evt));
-                }));
-        }
+            let pending_approvals = Arc::new(Mutex::new(HashMap::new()));
+            let pending_clarifies = Arc::new(Mutex::new(HashMap::new()));
+            let pending_sudos = Arc::new(Mutex::new(HashMap::new()));
 
-        // Extract `job_rx` and `delegate_tool` here before `runtime` is moved into `handle`,
-        // then wire both completion listeners right after `handle` is constructed so they
-        // hold a `Weak<ActiveSessionHandle>`.
-        let mut job_rx = std::mem::replace(
-            &mut runtime.channels.job_rx,
-            tokio::sync::mpsc::unbounded_channel().1,
-        );
-        let delegate_tool = runtime.delegate_tool.clone();
-
-        let pending_approvals = Arc::new(Mutex::new(HashMap::new()));
-        let pending_clarifies = Arc::new(Mutex::new(HashMap::new()));
-        let pending_sudos = Arc::new(Mutex::new(HashMap::new()));
-
-        // Spawn background task for approval requests
-        let mut approval_rx = std::mem::replace(
-            &mut runtime.channels.approval_rx,
-            tokio::sync::mpsc::unbounded_channel().1,
-        );
-        let app_map = pending_approvals.clone();
-        let evt_tx = self.event_tx.clone();
-        let s_id = session_id.to_string();
-        tokio::spawn(async move {
-            while let Some((req, reply_tx)) = approval_rx.recv().await {
-                let req_id = uuid::Uuid::new_v4().to_string();
-                app_map.lock().await.insert(req_id.clone(), reply_tx);
-                let _ = evt_tx.send(AppEvent::ApprovalRequested {
-                    request_id: req_id,
-                    session_id: s_id.clone(),
-                    request: req,
-                });
-            }
-        });
-
-        // Spawn background task for clarify requests
-        let mut clarify_rx = std::mem::replace(
-            &mut runtime.channels.clarify_rx,
-            tokio::sync::mpsc::unbounded_channel().1,
-        );
-        let clar_map = pending_clarifies.clone();
-        let evt_tx = self.event_tx.clone();
-        let s_id = session_id.to_string();
-        tokio::spawn(async move {
-            while let Some((req, reply_tx)) = clarify_rx.recv().await {
-                let req_id = uuid::Uuid::new_v4().to_string();
-                clar_map.lock().await.insert(req_id.clone(), reply_tx);
-                let _ = evt_tx.send(AppEvent::ClarifyRequested {
-                    request_id: req_id,
-                    session_id: s_id.clone(),
-                    request: req,
-                });
-            }
-        });
-
-        // Spawn background task for sudo password requests. Without this drain the
-        // runtime's oneshot is never answered and a `sudo` command in a web session
-        // hangs until the turn is interrupted.
-        let mut sudo_rx = std::mem::replace(
-            &mut runtime.channels.sudo_rx,
-            tokio::sync::mpsc::unbounded_channel().1,
-        );
-        let sudo_map = pending_sudos.clone();
-        let evt_tx = self.event_tx.clone();
-        let s_id = session_id.to_string();
-        tokio::spawn(async move {
-            while let Some((command, reply_tx)) = sudo_rx.recv().await {
-                let req_id = uuid::Uuid::new_v4().to_string();
-                sudo_map.lock().await.insert(req_id.clone(), reply_tx);
-                let _ = evt_tx.send(AppEvent::SudoRequested {
-                    request_id: req_id,
-                    session_id: s_id.clone(),
-                    command,
-                });
-            }
-        });
-
-        let bg_queue_ref = runtime.bg_queue.clone();
-        let steer_handle_ref = runtime.steer_handle.clone();
-
-        let handle = Arc::new(ActiveSessionHandle {
-            runtime: Arc::new(Mutex::new(runtime)),
-            turn_running: Arc::new(AtomicBool::new(false)),
-            active_cancel: std::sync::Mutex::new(None),
-            pending_approvals,
-            pending_clarifies,
-            pending_sudos,
-            queued_messages: Arc::new(Mutex::new(VecDeque::new())),
-            active_goal: Arc::new(Mutex::new(None)),
-            delegate_tool: delegate_tool.clone(),
-            bg_queue: bg_queue_ref,
-            steer_handle: steer_handle_ref,
-        });
-
-        {
-            let mut map = self.sessions.lock().await;
-            if let Some(existing) = map.get(session_id) {
-                return Ok(existing.clone());
-            }
-            map.insert(session_id.to_string(), handle.clone());
-        }
-
-        // Forward background job completions onto the WebSocket stream and wake the owning session.
-        {
-            let job_state = Arc::downgrade(self);
-            let job_tx = self.event_tx.clone();
-            let job_sid = session_id.to_string();
-            let job_store = self.store.clone();
-            let job_handle = Arc::downgrade(&handle);
+            // Spawn background task for approval requests
+            let mut approval_rx = std::mem::replace(
+                &mut runtime.channels.approval_rx,
+                tokio::sync::mpsc::unbounded_channel().1,
+            );
+            let app_map = pending_approvals.clone();
+            let evt_tx = self.event_tx.clone();
+            let s_id = session_id.to_string();
             tokio::spawn(async move {
-                while let Some(comp) = job_rx.recv().await {
-                    let owner = comp.session_id.clone().unwrap_or_else(|| job_sid.clone());
-                    // Upgrade before the append await below: the finished job no longer
-                    // reads as busy, so an idle sweep can evict the session handle while
-                    // the append is in flight — upgrading afterwards would silently
-                    // skip the wake. Holding the Arc keeps the session resident.
-                    let job_target = if owner == job_sid {
-                        job_handle.upgrade()
-                    } else {
-                        None
-                    };
+                while let Some((req, reply_tx)) = approval_rx.recv().await {
+                    let req_id = uuid::Uuid::new_v4().to_string();
+                    app_map.lock().await.insert(req_id.clone(), reply_tx);
+                    let _ = evt_tx.send(AppEvent::ApprovalRequested {
+                        request_id: req_id,
+                        session_id: s_id.clone(),
+                        request: req,
+                    });
+                }
+            });
 
-                    let tail = comp.output_tail.trim_end();
-                    let tail_display = if tail.is_empty() {
-                        "(no output)".to_string()
-                    } else {
-                        tail.to_string()
-                    };
-                    let sys_text = format!(
-                        "[background job finished]\n\
+            // Spawn background task for clarify requests
+            let mut clarify_rx = std::mem::replace(
+                &mut runtime.channels.clarify_rx,
+                tokio::sync::mpsc::unbounded_channel().1,
+            );
+            let clar_map = pending_clarifies.clone();
+            let evt_tx = self.event_tx.clone();
+            let s_id = session_id.to_string();
+            tokio::spawn(async move {
+                while let Some((req, reply_tx)) = clarify_rx.recv().await {
+                    let req_id = uuid::Uuid::new_v4().to_string();
+                    clar_map.lock().await.insert(req_id.clone(), reply_tx);
+                    let _ = evt_tx.send(AppEvent::ClarifyRequested {
+                        request_id: req_id,
+                        session_id: s_id.clone(),
+                        request: req,
+                    });
+                }
+            });
+
+            // Spawn background task for sudo password requests. Without this drain the
+            // runtime's oneshot is never answered and a `sudo` command in a web session
+            // hangs until the turn is interrupted.
+            let mut sudo_rx = std::mem::replace(
+                &mut runtime.channels.sudo_rx,
+                tokio::sync::mpsc::unbounded_channel().1,
+            );
+            let sudo_map = pending_sudos.clone();
+            let evt_tx = self.event_tx.clone();
+            let s_id = session_id.to_string();
+            tokio::spawn(async move {
+                while let Some((command, reply_tx)) = sudo_rx.recv().await {
+                    let req_id = uuid::Uuid::new_v4().to_string();
+                    sudo_map.lock().await.insert(req_id.clone(), reply_tx);
+                    let _ = evt_tx.send(AppEvent::SudoRequested {
+                        request_id: req_id,
+                        session_id: s_id.clone(),
+                        command,
+                    });
+                }
+            });
+
+            let bg_queue_ref = runtime.bg_queue.clone();
+            let steer_handle_ref = runtime.steer_handle.clone();
+
+            let handle = Arc::new(ActiveSessionHandle {
+                runtime: Arc::new(Mutex::new(runtime)),
+                turn_running: Arc::new(AtomicBool::new(false)),
+                active_cancel: std::sync::Mutex::new(None),
+                pending_approvals,
+                pending_clarifies,
+                pending_sudos,
+                queued_messages: Arc::new(Mutex::new(VecDeque::new())),
+                active_goal: Arc::new(Mutex::new(None)),
+                delegate_tool: delegate_tool.clone(),
+                bg_queue: bg_queue_ref,
+                steer_handle: steer_handle_ref,
+            });
+
+            {
+                let mut map = self.sessions.lock().await;
+                if let Some(existing) = map.get(session_id) {
+                    return Ok(existing.clone());
+                }
+                map.insert(session_id.to_string(), handle.clone());
+            }
+
+            // Forward background job completions onto the WebSocket stream and wake the owning session.
+            {
+                let job_state = Arc::downgrade(self);
+                let job_tx = self.event_tx.clone();
+                let job_sid = session_id.to_string();
+                let job_store = self.store.clone();
+                let job_handle = Arc::downgrade(&handle);
+                tokio::spawn(async move {
+                    while let Some(comp) = job_rx.recv().await {
+                        let owner = comp.session_id.clone().unwrap_or_else(|| job_sid.clone());
+                        // Upgrade before the append await below: the finished job no longer
+                        // reads as busy, so an idle sweep can evict the session handle while
+                        // the append is in flight — upgrading afterwards would silently
+                        // skip the wake. Holding the Arc keeps the session resident.
+                        let job_target = if owner == job_sid {
+                            job_handle.upgrade()
+                        } else {
+                            None
+                        };
+
+                        let tail = comp.output_tail.trim_end();
+                        let tail_display = if tail.is_empty() {
+                            "(no output)".to_string()
+                        } else {
+                            tail.to_string()
+                        };
+                        let sys_text = format!(
+                            "[background job finished]\n\
                          Background job {} stopped: {}\n\
                          Command: {}\n\
                          Duration: {}s\n\
                          Log: {}\n\
                          \n\
                          Output tail:\n{}",
-                        comp.id,
-                        comp.status,
-                        comp.command,
-                        comp.elapsed_secs,
-                        comp.log_path,
-                        tail_display,
-                    );
-                    if let Err(err) = job_store
-                        .append(&owner, &harness_core::Message::system(sys_text), false)
-                        .await
-                    {
-                        tracing::warn!("failed to record background job completion: {err}");
-                    }
+                            comp.id,
+                            comp.status,
+                            comp.command,
+                            comp.elapsed_secs,
+                            comp.log_path,
+                            tail_display,
+                        );
+                        if let Err(err) = job_store
+                            .append(&owner, &harness_core::Message::system(sys_text), false)
+                            .await
+                        {
+                            tracing::warn!("failed to record background job completion: {err}");
+                        }
 
-                    let _ = job_tx.send(AppEvent::JobCompleted {
-                        session_id: owner.clone(),
-                        job_id: comp.id.clone(),
-                        command: comp.command.clone(),
-                        status: comp.status.clone(),
-                        elapsed_secs: comp.elapsed_secs,
-                    });
+                        let _ = job_tx.send(AppEvent::JobCompleted {
+                            session_id: owner.clone(),
+                            job_id: comp.id.clone(),
+                            command: comp.command.clone(),
+                            status: comp.status.clone(),
+                            elapsed_secs: comp.elapsed_secs,
+                        });
 
-                    // Reopen if an idle sweep evicted the handle before `job_rx.recv()` ran
-                    // or if the job belonged to another session.
-                    let resolved_target = if let Some(h) = job_target {
-                        Some(h)
-                    } else if let Some(ws) = job_state.upgrade() {
-                        ws.get_or_open_session(&owner, None).await.ok()
-                    } else {
-                        None
-                    };
-                    if let Some(target_handle) = resolved_target {
-                        let is_daemon = {
-                            let rt = target_handle.runtime.lock().await;
-                            rt.bg_queue
-                                .list()
-                                .into_iter()
-                                .find(|j| j.id == comp.id)
-                                .is_some_and(|j| j.is_daemon)
+                        // Reopen if an idle sweep evicted the handle before `job_rx.recv()` ran
+                        // or if the job belonged to another session.
+                        let resolved_target = if let Some(h) = job_target {
+                            Some(h)
+                        } else if let Some(ws) = job_state.upgrade() {
+                            ws.get_or_open_session(&owner, None).await.ok()
+                        } else {
+                            None
                         };
-                        if !is_daemon && comp.status != "killed" {
-                            let resume_prompt = format!(
+                        if let Some(target_handle) = resolved_target {
+                            let is_daemon = {
+                                let rt = target_handle.runtime.lock().await;
+                                rt.bg_queue
+                                    .list()
+                                    .into_iter()
+                                    .find(|j| j.id == comp.id)
+                                    .is_some_and(|j| j.is_daemon)
+                            };
+                            if !is_daemon && comp.status != "killed" {
+                                let resume_prompt = format!(
                                 "[background job finished]\n\
                                  Background shell job {} ({}) stopped with status: {}.\n\
                                  Read its output above, then continue the task: report what happened, \
                                  or take the next step the result calls for. Do not repeat work that already finished.",
                                 comp.id, comp.command, comp.status
                             );
-                            let steer_prompt = format!(
+                                let steer_prompt = format!(
                                 "[background job finished]\n\
                                  Background shell job {} ({}) stopped with status: {} (duration: {}s, log: {}).\n\
                                  Output tail:\n{}",
                                 comp.id, comp.command, comp.status, comp.elapsed_secs, comp.log_path, tail_display
                             );
-                            wake_session_from_background(
-                                Some(job_state.clone()),
-                                job_tx.clone(),
-                                target_handle,
-                                owner,
-                                resume_prompt,
-                                steer_prompt,
-                            )
-                            .await;
+                                wake_session_from_background(
+                                    Some(job_state.clone()),
+                                    job_tx.clone(),
+                                    target_handle,
+                                    owner,
+                                    resume_prompt,
+                                    steer_prompt,
+                                )
+                                .await;
+                            }
                         }
                     }
-                }
-            });
-        }
+                });
+            }
 
-        // Forward background delegated subagent completions into the owning session's store
-        // and wake (or steer) the parent session so it can report back automatically.
-        // Registering this notifier is what stops the core's own steer notice: the core
-        // pushes `[SUBAGENT NOTIFICATION]` only when no completion notifier is registered,
-        // because a host notifier owns delivery (here: store + wake/steer exactly once).
-        // Clearing the fallback steer handle is kept as a second belt on the same braces.
-        delegate_tool.clear_steer_handle();
-        {
-            let sub_state = Arc::downgrade(self);
-            let sub_tx = self.event_tx.clone();
-            let sub_sid = session_id.to_string();
-            let sub_store = self.store.clone();
-            let sub_handle = Arc::downgrade(&handle);
-            delegate_tool.set_notifier(Arc::new(move |record| {
+            // Forward background delegated subagent completions into the owning session's store
+            // and wake (or steer) the parent session so it can report back automatically.
+            // Registering this notifier is what stops the core's own steer notice: the core
+            // pushes `[SUBAGENT NOTIFICATION]` only when no completion notifier is registered,
+            // because a host notifier owns delivery (here: store + wake/steer exactly once).
+            // Clearing the fallback steer handle is kept as a second belt on the same braces.
+            delegate_tool.clear_steer_handle();
+            {
+                let sub_state = Arc::downgrade(self);
+                let sub_tx = self.event_tx.clone();
+                let sub_sid = session_id.to_string();
+                let sub_store = self.store.clone();
+                let sub_handle = Arc::downgrade(&handle);
+                delegate_tool.set_notifier(Arc::new(move |record| {
                 let record = record.clone();
                 let sub_state = sub_state.clone();
                 let sub_tx = sub_tx.clone();
@@ -980,25 +992,26 @@ impl WebState {
                     }
                 });
             }));
-        }
-        if let Some(agent_id) = plugin_agent_id {
-            self.session_agents
-                .write()
-                .await
-                .insert(session_id.to_string(), agent_id);
-        }
+            }
+            if let Some(agent_id) = plugin_agent_id {
+                self.session_agents
+                    .write()
+                    .await
+                    .insert(session_id.to_string(), agent_id);
+            }
 
-        let pm = self.plugin_manager.clone();
-        let sid_evt = session_id.to_string();
-        tokio::spawn(async move {
-            pm.dispatch_event(
-                "session_started",
-                serde_json::json!({ "sessionId": sid_evt }),
-            )
-            .await;
-        });
+            let pm = self.plugin_manager.clone();
+            let sid_evt = session_id.to_string();
+            tokio::spawn(async move {
+                pm.dispatch_event(
+                    "session_started",
+                    serde_json::json!({ "sessionId": sid_evt }),
+                )
+                .await;
+            });
 
-        Ok(handle)
+            Ok(handle)
+        })
     }
 
     /// Resolve or create the target session ID for a scheduled automation run.
