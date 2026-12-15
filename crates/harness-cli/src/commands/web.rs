@@ -88,6 +88,10 @@ pub(crate) struct WebServerState {
     pub(crate) port: u16,
     pub(crate) launch_url: String,
     pub(crate) log_path: PathBuf,
+    #[serde(default)]
+    pub(crate) exe_path: Option<String>,
+    #[serde(default)]
+    pub(crate) exe_mtime_ns: Option<u128>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,6 +136,41 @@ fn write_state(path: &Path, state: &WebServerState) -> Result<(), HarnessError> 
     Ok(())
 }
 
+pub(crate) fn current_exe_stamp() -> (Option<String>, Option<u128>) {
+    let Ok(exe) = std::env::current_exe() else {
+        return (None, None);
+    };
+    let canonical = exe.canonicalize().unwrap_or(exe);
+    let mtime_ns = std::fs::metadata(&canonical)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos());
+    (Some(canonical.to_string_lossy().into_owned()), mtime_ns)
+}
+
+/// Whether the running `luna web` daemon was launched from an older/replaced binary.
+pub(crate) fn is_daemon_stale(st: &WebServerState) -> bool {
+    let (cur_path, cur_mtime) = current_exe_stamp();
+    #[cfg(target_os = "linux")]
+    if let Ok(proc_exe) = std::fs::read_link(format!("/proc/{}/exe", st.pid)) {
+        let proc_str = proc_exe.to_string_lossy();
+        if proc_str.ends_with(" (deleted)") {
+            return true;
+        }
+        if let Some(ref cur) = cur_path {
+            if proc_str != cur.as_str() {
+                return true;
+            }
+        }
+    }
+    match (st.exe_mtime_ns, cur_mtime) {
+        (None, _) => true,
+        (Some(saved), Some(cur)) => saved != cur,
+        _ => false,
+    }
+}
+
 pub(crate) fn write_state_public(
     path: &Path,
     pid: u32,
@@ -140,6 +179,7 @@ pub(crate) fn write_state_public(
     launch_url: &str,
     log_path: &Path,
 ) -> Result<(), HarnessError> {
+    let (exe_path, exe_mtime_ns) = current_exe_stamp();
     write_state(
         path,
         &WebServerState {
@@ -148,6 +188,8 @@ pub(crate) fn write_state_public(
             port,
             launch_url: launch_url.to_string(),
             log_path: log_path.to_path_buf(),
+            exe_path,
+            exe_mtime_ns,
         },
     )
 }
@@ -230,7 +272,7 @@ pub(crate) fn pid_is_luna_web(pid: u32) -> bool {
     }
 }
 
-fn stop_pid(pid: u32) -> bool {
+pub(crate) fn stop_pid(pid: u32) -> bool {
     if !is_pid_alive(pid) {
         return false;
     }
@@ -407,6 +449,7 @@ fn spawn_detached_web(cmd: &WebCommand, config: &Config) -> Result<(), HarnessEr
                     let launch_url = ready.url.unwrap_or_default();
                     let bound_port = ready.port.unwrap_or(cmd.port);
                     let pid = child.id();
+                    let (exe_path, exe_mtime_ns) = current_exe_stamp();
                     let _ = write_state(
                         &state_path,
                         &WebServerState {
@@ -415,6 +458,8 @@ fn spawn_detached_web(cmd: &WebCommand, config: &Config) -> Result<(), HarnessEr
                             port: bound_port,
                             launch_url: launch_url.clone(),
                             log_path: log_path.clone(),
+                            exe_path,
+                            exe_mtime_ns,
                         },
                     );
                     println!("{} {}", "luna web:".green().bold(), launch_url);
@@ -530,4 +575,46 @@ pub async fn handle_web_command(cmd: WebCommand, config: Config) -> Result<(), H
     };
 
     run_web_server(config, options).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn daemon_state_without_exe_stamp_or_with_mismatched_mtime_is_stale() {
+        let missing_stamp = WebServerState {
+            pid: 0,
+            host: "127.0.0.1".to_string(),
+            port: 3080,
+            launch_url: "http://127.0.0.1:3080".to_string(),
+            log_path: PathBuf::from("web.log"),
+            exe_path: None,
+            exe_mtime_ns: None,
+        };
+        assert!(is_daemon_stale(&missing_stamp));
+
+        let (cur_path, cur_mtime) = current_exe_stamp();
+        let matching = WebServerState {
+            pid: 0,
+            host: "127.0.0.1".to_string(),
+            port: 3080,
+            launch_url: "http://127.0.0.1:3080".to_string(),
+            log_path: PathBuf::from("web.log"),
+            exe_path: cur_path.clone(),
+            exe_mtime_ns: cur_mtime,
+        };
+        assert!(!is_daemon_stale(&matching));
+
+        let mismatched = WebServerState {
+            pid: 0,
+            host: "127.0.0.1".to_string(),
+            port: 3080,
+            launch_url: "http://127.0.0.1:3080".to_string(),
+            log_path: PathBuf::from("web.log"),
+            exe_path: cur_path,
+            exe_mtime_ns: cur_mtime.map(|m| m.saturating_sub(1)),
+        };
+        assert!(is_daemon_stale(&mismatched));
+    }
 }

@@ -511,7 +511,16 @@ pub async fn handle_turn_end(
     st.live_reasoning_cache = Default::default();
     st.active_item_cache.clear();
 
+    if work_cancelled {
+        env.steer_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
     if st.active_turn.is_none() && !env.compacting.load(Ordering::SeqCst) {
+        let has_subagent_steer = !work_cancelled
+            && crate::commands::chat::turn::drain_leftover_steers(&env.steer_handle, &mut st.queue);
         drain_queue(
             &mut st.queue,
             &env.ui,
@@ -526,6 +535,42 @@ pub async fn handle_turn_end(
             &mut st.turn_start,
             &mut st.active_turn,
         );
+        if st.active_turn.is_none() && has_subagent_steer {
+            let images_len = st
+                .pending_images
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len()
+                + st.composer.image_count();
+            let modal_up = !matches!(st.modal, ActiveModal::None);
+            if !st.remote_turn_active
+                && st.active_goal.is_none()
+                && st.active_work.is_none()
+                && crate::commands::chat::turn::can_auto_resume(
+                    false,
+                    false,
+                    st.queue.len(),
+                    &st.composer.text,
+                    images_len,
+                    modal_up,
+                    env.plan_mode.load(Ordering::SeqCst),
+                )
+            {
+                launch_internal_turn(
+                    &crate::commands::chat::render::background_subagent_resume_prompt(),
+                    &env.ui,
+                    &env.agent,
+                    &env.in_flight_tools,
+                    &mut st.current_cancel,
+                    &mut st.current_query,
+                    &mut st.turn_start,
+                    &mut st.active_turn,
+                );
+            } else {
+                st.pending_delegate_turn =
+                    Some((env.session_id.clone(), std::time::Instant::now()));
+            }
+        }
         st.prune_stale_notices();
     }
 
@@ -961,7 +1006,19 @@ pub async fn handle_background_turn_end(
         slot.ui.set_queue_depth(slot.queue.len());
     }
 
+    if bg_work_cancelled {
+        slot.steer_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
     if slot.active_turn.is_none() && !slot.compacting.load(Ordering::SeqCst) {
+        let has_subagent_steer = !bg_work_cancelled
+            && crate::commands::chat::turn::drain_leftover_steers(
+                &slot.steer_handle,
+                &mut slot.queue,
+            );
         drain_queue(
             &mut slot.queue,
             &slot.ui,
@@ -976,6 +1033,26 @@ pub async fn handle_background_turn_end(
             &mut slot.turn_start,
             &mut slot.active_turn,
         );
+        if slot.active_turn.is_none() && has_subagent_steer {
+            if slot.active_goal.is_none()
+                && slot.active_work.is_none()
+                && !env.plan_mode.load(Ordering::SeqCst)
+            {
+                launch_internal_turn(
+                    &crate::commands::chat::render::background_subagent_resume_prompt(),
+                    &slot.ui,
+                    &slot.agent,
+                    &slot.in_flight_tools,
+                    &mut slot.current_cancel,
+                    &mut slot.current_query,
+                    &mut slot.turn_start,
+                    &mut slot.active_turn,
+                );
+            } else {
+                slot.pending_delegate_turn =
+                    Some((bg_session_id.to_string(), std::time::Instant::now()));
+            }
+        }
         slot.prune_stale_notices();
     }
 

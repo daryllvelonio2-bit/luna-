@@ -641,3 +641,33 @@ pub(super) async fn handle_composer_command(
     }
     true
 }
+
+/// Partition any steering entries left un-drained when a turn finished: user `/steer`
+/// entries are pushed onto `queue` (so `drain_queue` runs them), while subagent completion
+/// notices (already persisted in the session store) signal the caller to wake or defer.
+pub(super) fn drain_leftover_steers(
+    steer_handle: &Arc<Mutex<VecDeque<String>>>,
+    queue: &mut VecDeque<String>,
+) -> bool {
+    let leftover: Vec<String> = steer_handle
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain(..)
+        .collect();
+    if leftover.is_empty() {
+        return false;
+    }
+    let mut has_subagent = false;
+    let mut user_steers = Vec::new();
+    for entry in leftover {
+        if entry.starts_with(super::render::BACKGROUND_SUBAGENT_RESUME_PREFIX) {
+            has_subagent = true;
+        } else {
+            user_steers.push(entry);
+        }
+    }
+    if !user_steers.is_empty() {
+        queue.push_back(user_steers.join("\n\n"));
+    }
+    has_subagent
+}

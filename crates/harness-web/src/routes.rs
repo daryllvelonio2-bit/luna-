@@ -863,13 +863,13 @@ struct SendMessageReq {
     plugin_agent_id: Option<String>,
 }
 
+/// Caller must already have claimed `handle.turn_running` via `compare_exchange(false, true, ...)`.
 fn spawn_session_turn(
     state: Arc<WebState>,
     session_id: String,
     handle: Arc<crate::state::ActiveSessionHandle>,
     initial_msg: String,
 ) {
-    handle.turn_running.store(true, Ordering::SeqCst);
     tokio::spawn(async move {
         let mut next_msg = Some(initial_msg);
         while let Some(msg) = next_msg.take() {
@@ -1036,7 +1036,11 @@ async fn send_message(
         }
     }
 
-    if handle.turn_running.load(Ordering::SeqCst) {
+    if handle
+        .turn_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
         if payload.mode.as_deref() == Some("queue") {
             let mut queue = handle.queued_messages.lock().await;
             if queue.len() >= 20 {
@@ -1045,13 +1049,27 @@ async fn send_message(
                     "queued messages full for this session".into(),
                 ));
             }
-            queue.push_back(composed);
+            queue.push_back(composed.clone());
+            drop(queue);
         } else {
             let rt = handle.runtime.lock().await;
             if let Ok(mut q) = rt.steer_handle.lock() {
                 q.push_back(composed.clone());
             }
             rt.interrupt_handle.interrupt(&composed);
+        }
+        // If the active turn ended right before we queued/steered, claim the idle slot so
+        // the message is not stranded.
+        if handle
+            .turn_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            if let Some(next) = crate::state::pop_next_turn_prompt(&handle).await {
+                spawn_session_turn(state, session_id, handle, next);
+            } else {
+                handle.turn_running.store(false, Ordering::SeqCst);
+            }
         }
         return Ok(StatusCode::OK);
     }
@@ -1138,6 +1156,11 @@ async fn delete_session(
     state.sessions.lock().await.remove(&session_id);
     state.session_agents.write().await.remove(&session_id);
     state.session_profiles.write().await.remove(&session_id);
+    state
+        .session_subagents
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&session_id);
     Ok(StatusCode::OK)
 }
 
@@ -2134,12 +2157,45 @@ async fn voice_companion_turn(
                     } else {
                         match state.get_or_open_session(&session_id, None).await {
                             Ok(handle) => {
-                                if handle.turn_running.load(Ordering::SeqCst) {
+                                if handle
+                                    .turn_running
+                                    .compare_exchange(
+                                        false,
+                                        true,
+                                        Ordering::SeqCst,
+                                        Ordering::SeqCst,
+                                    )
+                                    .is_err()
+                                {
                                     let mut q = handle.queued_messages.lock().await;
                                     if q.len() >= 20 {
                                         ToolResult::error(tc.id, "main session queue is full")
                                     } else {
                                         q.push_back(prompt.clone());
+                                        drop(q);
+                                        if handle
+                                            .turn_running
+                                            .compare_exchange(
+                                                false,
+                                                true,
+                                                Ordering::SeqCst,
+                                                Ordering::SeqCst,
+                                            )
+                                            .is_ok()
+                                        {
+                                            if let Some(next) =
+                                                crate::state::pop_next_turn_prompt(&handle).await
+                                            {
+                                                spawn_session_turn(
+                                                    state.clone(),
+                                                    session_id.clone(),
+                                                    handle,
+                                                    next,
+                                                );
+                                            } else {
+                                                handle.turn_running.store(false, Ordering::SeqCst);
+                                            }
+                                        }
                                         dispatched_prompt = Some(prompt);
                                         ToolResult::success(
                                             tc.id,

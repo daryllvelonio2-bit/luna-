@@ -151,6 +151,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     )
     .await
     {
+        if let Some(warning) = bridge.take_startup_warning() {
+            st.system_notices.push(state::SystemNotice::new(warning));
+        }
         st.web_bridge = Some(bridge);
         st.remote_event_rx = Some(remote_rx);
         actions::hydrate_remote_active_turn(&env, &mut st).await;
@@ -600,26 +603,45 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
                 for slot in st.background_sessions.values_mut() {
                     slot.prune_stale_notices();
-                    if slot.active_turn.is_none()
-                        && !slot.compacting.load(Ordering::SeqCst)
-                        && !slot.queue.is_empty()
-                    {
-                        slot.has_unread_done = false;
-                        drain_queue(
-                            &mut slot.queue,
-                            &slot.ui,
-                            &slot.turns,
-                            slot.process_expanded,
-                            &slot.pending_images,
-                            &env.plan_mode,
-                            &slot.agent,
-                            &slot.in_flight_tools,
-                            &mut slot.current_cancel,
-                            &mut slot.current_query,
-                            &mut slot.turn_start,
-                            &mut slot.active_turn,
-                        );
-                        slot.prune_stale_notices();
+                    if slot.active_turn.is_none() && !slot.compacting.load(Ordering::SeqCst) {
+                        if !slot.queue.is_empty() {
+                            slot.has_unread_done = false;
+                            drain_queue(
+                                &mut slot.queue,
+                                &slot.ui,
+                                &slot.turns,
+                                slot.process_expanded,
+                                &slot.pending_images,
+                                &env.plan_mode,
+                                &slot.agent,
+                                &slot.in_flight_tools,
+                                &mut slot.current_cancel,
+                                &mut slot.current_query,
+                                &mut slot.turn_start,
+                                &mut slot.active_turn,
+                            );
+                            slot.prune_stale_notices();
+                        } else if let Some((pending_session, at)) = slot.pending_delegate_turn.take() {
+                            if pending_session == slot.session_id
+                                && slot.active_goal.is_none()
+                                && slot.active_work.is_none()
+                                && !env.plan_mode.load(Ordering::SeqCst)
+                            {
+                                slot.has_unread_done = false;
+                                launch_internal_turn(
+                                    &background_subagent_resume_prompt(),
+                                    &slot.ui,
+                                    &slot.agent,
+                                    &slot.in_flight_tools,
+                                    &mut slot.current_cancel,
+                                    &mut slot.current_query,
+                                    &mut slot.turn_start,
+                                    &mut slot.active_turn,
+                                );
+                            } else if pending_session == slot.session_id {
+                                slot.pending_delegate_turn = Some((pending_session, at));
+                            }
+                        }
                     }
                 }
 
@@ -834,16 +856,15 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             maybe_delegate = env.delegate_rx.recv() => {
                 if let Some(record) = maybe_delegate {
                     // The delegate twin of the job arm above: the result belongs to the
-                    // session that spawned the child. Store the full result there first —
-                    // a turn (this session's idle wake, a parked tab's restore, or the next
-                    // user turn) replays it from the transcript — then flag the owning
-                    // session so its idle tick starts the reacting turn.
+                    // session that spawned the child. Store the full result there first,
+                    // then steer the active turn immediately or wake the idle session right
+                    // away (falling back to `pending_delegate_turn` if the composer is busy).
                     let owner = record
                         .parent_session
                         .clone()
                         .unwrap_or_else(|| env.session_id.clone());
-                    let msg =
-                        harness_core::Message::system(format_subagent_system_message(&record));
+                    let steer_text = format_subagent_system_message(&record);
+                    let msg = harness_core::Message::system(&steer_text);
                     let status_label = match &record.status {
                         harness_core::tools::delegate::SubagentStatus::Completed { .. } => {
                             "completed"
@@ -859,8 +880,32 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                                 "Subagent {} {}: {}",
                                 record.id, status_label, record.goal
                             )));
-                            slot.pending_delegate_turn =
-                                Some((owner.clone(), std::time::Instant::now()));
+                            if slot.active_turn.is_some() {
+                                slot.steer_handle
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .push_back(steer_text);
+                            } else if !slot.compacting.load(Ordering::SeqCst)
+                                && slot.queue.is_empty()
+                                && slot.active_goal.is_none()
+                                && slot.active_work.is_none()
+                                && !env.plan_mode.load(Ordering::SeqCst)
+                            {
+                                slot.has_unread_done = false;
+                                launch_internal_turn(
+                                    &background_subagent_resume_prompt(),
+                                    &slot.ui,
+                                    &slot.agent,
+                                    &slot.in_flight_tools,
+                                    &mut slot.current_cancel,
+                                    &mut slot.current_query,
+                                    &mut slot.turn_start,
+                                    &mut slot.active_turn,
+                                );
+                            } else {
+                                slot.pending_delegate_turn =
+                                    Some((owner.clone(), std::time::Instant::now()));
+                            }
                         }
                     } else {
                         needs_redraw = true;
@@ -870,9 +915,45 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                         )));
                         if let Err(e) = env.store.append(env.session_id, &msg, false).await {
                             tracing::warn!("failed to record subagent completion: {e}");
-                        } else {
-                            st.pending_delegate_turn =
-                                Some((env.session_id.clone(), std::time::Instant::now()));
+                        } else if st.active_turn.is_some() {
+                            env.steer_handle
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push_back(steer_text);
+                        } else if !st.remote_turn_active {
+                            let images_len = st
+                                .pending_images
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .len()
+                                + st.composer.image_count();
+                            let modal_up = !matches!(st.modal, ActiveModal::None);
+                            if st.active_goal.is_none()
+                                && st.active_work.is_none()
+                                && can_auto_resume(
+                                    false,
+                                    env.compacting.load(Ordering::SeqCst),
+                                    st.queue.len(),
+                                    &st.composer.text,
+                                    images_len,
+                                    modal_up,
+                                    env.plan_mode.load(Ordering::SeqCst),
+                                )
+                            {
+                                launch_internal_turn(
+                                    &background_subagent_resume_prompt(),
+                                    &env.ui,
+                                    &env.agent,
+                                    &env.in_flight_tools,
+                                    &mut st.current_cancel,
+                                    &mut st.current_query,
+                                    &mut st.turn_start,
+                                    &mut st.active_turn,
+                                );
+                            } else {
+                                st.pending_delegate_turn =
+                                    Some((env.session_id.clone(), std::time::Instant::now()));
+                            }
                         }
                     }
                 }

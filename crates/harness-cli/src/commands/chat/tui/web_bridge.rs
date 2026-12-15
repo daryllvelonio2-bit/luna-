@@ -44,6 +44,7 @@ pub(crate) struct WebBridge {
     local_token: Arc<RwLock<String>>,
     active_session: Arc<RwLock<String>>,
     needs_resync: Arc<AtomicBool>,
+    startup_warning: Arc<RwLock<Option<String>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,9 +126,60 @@ async fn discover_or_probe_web(config: &Config) -> Option<(String, String)> {
     None
 }
 
-async fn ensure_web_running(config: &Config) -> Option<(String, String)> {
-    if let Some(found) = discover_or_probe_web(config).await {
-        return Some(found);
+/// Whether a running `luna web` daemon has zero busy sessions (turns, subagents, or jobs).
+async fn is_daemon_idle(base_url: &str, token: &str) -> bool {
+    let Ok(client) = reqwest::Client::builder()
+        .timeout(Duration::from_millis(600))
+        .build()
+    else {
+        return false;
+    };
+    let url = format!("{}/api/system/status", base_url.trim_end_matches('/'));
+    let Ok(resp) = client
+        .get(url)
+        .header("X-Luna-Local-Token", token)
+        .send()
+        .await
+    else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(json) = resp.json::<serde_json::Value>().await else {
+        return false;
+    };
+    if let Some(busy) = json.get("busy_sessions").and_then(|v| v.as_u64()) {
+        return busy == 0;
+    }
+    json.get("active_sessions").and_then(|v| v.as_u64()) == Some(0)
+}
+
+async fn ensure_web_running(config: &Config) -> Option<(String, String, Option<String>)> {
+    if let Some((base_url, token)) = discover_or_probe_web(config).await {
+        let state_path = web::state_file_path(config);
+        if let Some(st) = web::read_state(&state_path) {
+            if web::pid_is_luna_web(st.pid) && web::is_daemon_stale(&st) {
+                if is_daemon_idle(&base_url, &token).await {
+                    if web::stop_pid(st.pid) {
+                        let _ = std::fs::remove_file(&state_path);
+                    }
+                } else {
+                    return Some((
+                        base_url,
+                        token,
+                        Some(
+                            "Connected to an older luna web daemon (active sessions in flight); restart with `luna web --stop` when idle."
+                                .to_string(),
+                        ),
+                    ));
+                }
+            } else {
+                return Some((base_url, token, None));
+            }
+        } else {
+            return Some((base_url, token, None));
+        }
     }
 
     let exe = std::env::current_exe().ok()?;
@@ -183,21 +235,29 @@ async fn ensure_web_running(config: &Config) -> Option<(String, String)> {
                             payload.url.as_deref().unwrap_or(&base),
                             &runtime.join("web.log"),
                         );
-                        return Some((base, token));
+                        return Some((base, token, None));
                     }
-                    return discover_or_probe_web(config).await;
+                    return discover_or_probe_web(config)
+                        .await
+                        .map(|(b, t)| (b, t, None));
                 }
             }
-            return discover_or_probe_web(config).await;
+            return discover_or_probe_web(config)
+                .await
+                .map(|(b, t)| (b, t, None));
         }
         if let Ok(Some(_)) = child.try_wait() {
             let _ = std::fs::remove_file(&ready_path);
-            return discover_or_probe_web(config).await;
+            return discover_or_probe_web(config)
+                .await
+                .map(|(b, t)| (b, t, None));
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let _ = std::fs::remove_file(&ready_path);
-    discover_or_probe_web(config).await
+    discover_or_probe_web(config)
+        .await
+        .map(|(b, t)| (b, t, None))
 }
 
 impl WebBridge {
@@ -213,7 +273,7 @@ impl WebBridge {
         if std::env::var_os("LUNA_NO_WEB_DAEMON").is_some() {
             return None;
         }
-        let (base_url, token) = ensure_web_running(config).await?;
+        let (base_url, token, warning) = ensure_web_running(config).await?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
             .build()
@@ -226,10 +286,15 @@ impl WebBridge {
             local_token: Arc::new(RwLock::new(token)),
             active_session: Arc::new(RwLock::new(initial_session_id.to_string())),
             needs_resync: Arc::new(AtomicBool::new(false)),
+            startup_warning: Arc::new(RwLock::new(warning)),
         };
 
         bridge.spawn_ws_listener(config.clone(), event_tx, notifier);
         Some(bridge)
+    }
+
+    pub fn take_startup_warning(&self) -> Option<String> {
+        self.startup_warning.write().ok().and_then(|mut g| g.take())
     }
 
     pub fn take_resync(&self) -> bool {

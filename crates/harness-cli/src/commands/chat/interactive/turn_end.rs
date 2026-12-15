@@ -58,6 +58,13 @@ pub(super) async fn handle(
         std::mem::take(&mut *env.interruptions.lock().unwrap_or_else(|e| e.into_inner()));
     let turn_dur = st.turn_start.elapsed();
     let mut handoff: Option<harness_core::TurnHandoff> = None;
+    let was_cancelled = matches!(turn_res, Ok(Err(HarnessError::Cancelled)));
+    if was_cancelled {
+        env.steer_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
     let goal_reply = match turn_res {
         Ok(Ok(outcome)) => {
             handoff = outcome.handoff.clone();
@@ -149,6 +156,9 @@ pub(super) async fn handle(
         advance_goal_if_active(env, st, &reply);
     }
 
+    let has_subagent_steer = st.active_turn.is_none()
+        && !was_cancelled
+        && super::super::turn::drain_leftover_steers(&env.steer_handle, &mut st.queue);
     drain_queue(
         &mut st.queue,
         &env.ui,
@@ -163,6 +173,44 @@ pub(super) async fn handle(
         &mut st.turn_start,
         &mut st.active_turn,
     );
+    if st.active_turn.is_none() && has_subagent_steer {
+        let draft = env
+            .ui
+            .input_buf
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let images = st
+            .pending_images
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .len();
+        if st.active_goal.is_none()
+            && super::super::turn::can_auto_resume(
+                false,
+                env.compacting.load(std::sync::atomic::Ordering::SeqCst),
+                st.queue.len(),
+                &draft,
+                images,
+                env.ui.modal_active(),
+                env.plan_mode.load(std::sync::atomic::Ordering::SeqCst),
+            )
+        {
+            launch_internal_turn(
+                &super::super::render::background_subagent_resume_prompt(),
+                &env.ui,
+                &env.agent,
+                &env.in_flight_tools,
+                &mut st.current_cancel,
+                &mut st.current_query,
+                &mut st.turn_start,
+                &mut st.active_turn,
+            );
+        } else {
+            st.pending_delegate_turn
+                .get_or_insert_with(|| (env.session_id.clone(), std::time::Instant::now()));
+        }
+    }
 }
 
 /// Switch the session agent to the phase a hand-off targets and mirror the new model into the

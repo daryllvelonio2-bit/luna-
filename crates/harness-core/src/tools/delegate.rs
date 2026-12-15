@@ -597,6 +597,14 @@ pub struct SubagentPoolEntry {
     pub model: String,
 }
 
+/// Shared task and cancel tables so a session reopened after idle eviction
+/// retains visibility into its delegated subagents (`list`, `poll`, `wait`, `kill`).
+#[derive(Clone, Default)]
+pub struct SharedSubagentRegistry {
+    pub tasks_state: Arc<RwLock<HashMap<String, SubagentTaskRecord>>>,
+    pub cancels: Arc<RwLock<HashMap<String, CancellationToken>>>,
+}
+
 pub struct DelegateTaskTool {
     /// The provider a child runs on. Swappable: the session's model can change after the tool is
     /// built, and a child must use the model the user selected, not the startup one.
@@ -897,6 +905,12 @@ impl DelegateTaskTool {
         });
 
         Ok(child_id)
+    }
+
+    pub fn with_shared_registry(mut self, shared: &SharedSubagentRegistry) -> Self {
+        self.tasks_state = shared.tasks_state.clone();
+        self.cancels = shared.cancels.clone();
+        self
     }
 
     pub fn with_notifier(self, notifier: SubagentCompletionNotifier) -> Self {

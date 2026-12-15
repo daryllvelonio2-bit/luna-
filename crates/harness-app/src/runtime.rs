@@ -57,6 +57,8 @@ pub struct AppSessionOptions {
     pub extra_tools: Option<ExtraToolRegistrar>,
     /// Optional per-session approval mode override (e.g. autonomous automations).
     pub approval_mode_override: Option<harness_core::ApprovalMode>,
+    /// Optional shared subagent registry so reopened sessions keep task visibility.
+    pub shared_subagent_registry: Option<harness_core::tools::SharedSubagentRegistry>,
 }
 
 pub struct AppSessionChannels {
@@ -351,13 +353,17 @@ impl AppRuntime {
             harness_core::tasks::BackgroundTaskQueue::new(config.paths.jobs_dir.clone())
                 .with_network_policy(config.tools.network),
         );
-        let delegate_tool = Arc::new(harness_core::tools::DelegateTaskTool::new(
+        let mut delegate_tool = harness_core::tools::DelegateTaskTool::new(
             provider.clone(),
             memory.clone(),
             notes.clone(),
             Some(store.clone()),
             config.clone(),
-        ));
+        );
+        if let Some(ref shared) = options.shared_subagent_registry {
+            delegate_tool = delegate_tool.with_shared_registry(shared);
+        }
+        let delegate_tool = Arc::new(delegate_tool);
         registry.register(delegate_tool.clone()).await?;
 
         let sudo_cache = Arc::new(Mutex::new(std::env::var("SUDO_PASSWORD").ok()));

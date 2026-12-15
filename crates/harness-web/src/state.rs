@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use chrono::Utc;
 use tokio::sync::{broadcast, oneshot, Mutex, RwLock};
@@ -101,6 +101,8 @@ pub struct WebState {
     pub active_turns: std::sync::Mutex<HashMap<String, ActiveTurnSnapshot>>,
     pub session_agents: RwLock<BTreeMap<String, String>>,
     pub session_profiles: RwLock<BTreeMap<String, String>>,
+    pub session_subagents:
+        std::sync::Mutex<HashMap<String, harness_core::tools::SharedSubagentRegistry>>,
     pub memory_store: Mutex<Option<(Arc<harness_memory::MemoryStore>, std::time::Instant)>>,
     pub event_tx: broadcast::Sender<AppEvent>,
     pub shutdown_token: CancellationToken,
@@ -171,6 +173,7 @@ impl WebState {
             active_turns: std::sync::Mutex::new(HashMap::new()),
             session_agents: RwLock::new(BTreeMap::new()),
             session_profiles: RwLock::new(BTreeMap::new()),
+            session_subagents: std::sync::Mutex::new(HashMap::new()),
             memory_store: Mutex::new(None),
             event_tx,
             shutdown_token: CancellationToken::new(),
@@ -478,7 +481,7 @@ impl WebState {
     }
 
     pub async fn get_or_open_session(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         plugin_agent_id: Option<String>,
     ) -> Result<Arc<ActiveSessionHandle>, HarnessError> {
@@ -487,7 +490,7 @@ impl WebState {
     }
 
     pub async fn get_or_open_session_with_approval(
-        &self,
+        self: &Arc<Self>,
         session_id: &str,
         plugin_agent_id: Option<String>,
         approval_mode_override: Option<harness_core::ApprovalMode>,
@@ -614,12 +617,21 @@ impl WebState {
             })
         }));
 
+        let shared_subagent_registry = {
+            let mut sub_map = self
+                .session_subagents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            sub_map.entry(session_id.to_string()).or_default().clone()
+        };
+
         let options = AppSessionOptions {
             interactive: true,
             explicit_model,
             system_prompt_prefix: agent_entry.as_ref().map(|a| a.system_prompt.clone()),
             extra_tools,
             approval_mode_override,
+            shared_subagent_registry: Some(shared_subagent_registry),
         };
 
         let event_tx = self.event_tx.clone();
@@ -770,6 +782,7 @@ impl WebState {
 
         // Forward background job completions onto the WebSocket stream and wake the owning session.
         {
+            let job_state = Arc::downgrade(self);
             let job_tx = self.event_tx.clone();
             let job_sid = session_id.to_string();
             let job_store = self.store.clone();
@@ -823,39 +836,47 @@ impl WebState {
                         elapsed_secs: comp.elapsed_secs,
                     });
 
-                    if owner == job_sid {
-                        if let Some(target_handle) = job_target {
-                            let is_daemon = {
-                                let rt = target_handle.runtime.lock().await;
-                                rt.bg_queue
-                                    .list()
-                                    .into_iter()
-                                    .find(|j| j.id == comp.id)
-                                    .is_some_and(|j| j.is_daemon)
-                            };
-                            if !is_daemon && comp.status != "killed" {
-                                let resume_prompt = format!(
-                                    "[background job finished]\n\
-                                     Background shell job {} ({}) stopped with status: {}.\n\
-                                     Read its output above, then continue the task: report what happened, \
-                                     or take the next step the result calls for. Do not repeat work that already finished.",
-                                    comp.id, comp.command, comp.status
-                                );
-                                let steer_prompt = format!(
-                                    "[background job finished]\n\
-                                     Background shell job {} ({}) stopped with status: {} (duration: {}s, log: {}).\n\
-                                     Output tail:\n{}",
-                                    comp.id, comp.command, comp.status, comp.elapsed_secs, comp.log_path, tail_display
-                                );
-                                wake_session_from_background(
-                                    job_tx.clone(),
-                                    target_handle,
-                                    owner,
-                                    resume_prompt,
-                                    steer_prompt,
-                                )
-                                .await;
-                            }
+                    // Reopen if an idle sweep evicted the handle before `job_rx.recv()` ran
+                    // or if the job belonged to another session.
+                    let resolved_target = if let Some(h) = job_target {
+                        Some(h)
+                    } else if let Some(ws) = job_state.upgrade() {
+                        ws.get_or_open_session(&owner, None).await.ok()
+                    } else {
+                        None
+                    };
+                    if let Some(target_handle) = resolved_target {
+                        let is_daemon = {
+                            let rt = target_handle.runtime.lock().await;
+                            rt.bg_queue
+                                .list()
+                                .into_iter()
+                                .find(|j| j.id == comp.id)
+                                .is_some_and(|j| j.is_daemon)
+                        };
+                        if !is_daemon && comp.status != "killed" {
+                            let resume_prompt = format!(
+                                "[background job finished]\n\
+                                 Background shell job {} ({}) stopped with status: {}.\n\
+                                 Read its output above, then continue the task: report what happened, \
+                                 or take the next step the result calls for. Do not repeat work that already finished.",
+                                comp.id, comp.command, comp.status
+                            );
+                            let steer_prompt = format!(
+                                "[background job finished]\n\
+                                 Background shell job {} ({}) stopped with status: {} (duration: {}s, log: {}).\n\
+                                 Output tail:\n{}",
+                                comp.id, comp.command, comp.status, comp.elapsed_secs, comp.log_path, tail_display
+                            );
+                            wake_session_from_background(
+                                Some(job_state.clone()),
+                                job_tx.clone(),
+                                target_handle,
+                                owner,
+                                resume_prompt,
+                                steer_prompt,
+                            )
+                            .await;
                         }
                     }
                 }
@@ -870,32 +891,30 @@ impl WebState {
         // Clearing the fallback steer handle is kept as a second belt on the same braces.
         delegate_tool.clear_steer_handle();
         {
+            let sub_state = Arc::downgrade(self);
             let sub_tx = self.event_tx.clone();
             let sub_sid = session_id.to_string();
             let sub_store = self.store.clone();
             let sub_handle = Arc::downgrade(&handle);
             delegate_tool.set_notifier(Arc::new(move |record| {
                 let record = record.clone();
+                let sub_state = sub_state.clone();
                 let sub_tx = sub_tx.clone();
                 let sub_sid = sub_sid.clone();
                 let sub_store = sub_store.clone();
-                let sub_handle = sub_handle.clone();
+                let owner = record
+                    .parent_session
+                    .clone()
+                    .unwrap_or_else(|| sub_sid.clone());
+                // Upgrade synchronously before `tokio::spawn`: the last subagent is already
+                // marked Completed, so an idle sweep before the spawned task's first poll
+                // would otherwise drop the handle and silently strand the wakeup.
+                let sync_target = if owner == sub_sid {
+                    sub_handle.upgrade()
+                } else {
+                    None
+                };
                 tokio::spawn(async move {
-                    let owner = record
-                        .parent_session
-                        .clone()
-                        .unwrap_or_else(|| sub_sid.clone());
-                    // Upgrade before the append await below: this record is already
-                    // Completed, so the session no longer reads as busy and an idle
-                    // sweep can evict its handle while the append is in flight —
-                    // upgrading afterwards would silently skip the wake (the result
-                    // reached the transcript but no turn ever reacted to it). Holding
-                    // the Arc keeps the session resident until the wake below runs.
-                    let target_handle = if owner == sub_sid {
-                        sub_handle.upgrade()
-                    } else {
-                        None
-                    };
                     let (status_label, body) = match &record.status {
                         harness_core::tools::delegate::SubagentStatus::Completed {
                             reply, ..
@@ -931,23 +950,33 @@ impl WebState {
                         tracing::warn!("failed to record background subagent completion: {err}");
                     }
 
-                    if owner == sub_sid {
-                        if let Some(target_handle) = target_handle {
-                            let resume_prompt = format!(
-                                "[background subagent finished]\n\
-                                 Subagent {} {} ({}). Read its result above, then report back \
-                                 to the user or take the next step the result calls for. Do not repeat work that already finished.",
-                                record.id, status_label, record.goal
-                            );
-                            wake_session_from_background(
-                                sub_tx,
-                                target_handle,
-                                owner,
-                                resume_prompt,
-                                sys_text,
-                            )
-                            .await;
-                        }
+                    // If an idle sweep evicted the handle in the narrow window between
+                    // `tasks.insert` and `cb(&record)` (or `owner` is another session),
+                    // re-open the owning session so the completion still wakes it.
+                    let resolved_target = if let Some(h) = sync_target {
+                        Some(h)
+                    } else if let Some(ws) = sub_state.upgrade() {
+                        ws.get_or_open_session(&owner, None).await.ok()
+                    } else {
+                        None
+                    };
+
+                    if let Some(target_handle) = resolved_target {
+                        let resume_prompt = format!(
+                            "[background subagent finished]\n\
+                             Subagent {} {} ({}). Read its result above, then report back \
+                             to the user or take the next step the result calls for. Do not repeat work that already finished.",
+                            record.id, status_label, record.goal
+                        );
+                        wake_session_from_background(
+                            Some(sub_state),
+                            sub_tx,
+                            target_handle,
+                            owner,
+                            resume_prompt,
+                            sys_text,
+                        )
+                        .await;
                     }
                 });
             }));
@@ -1218,6 +1247,7 @@ pub(crate) async fn pop_next_turn_prompt(handle: &ActiveSessionHandle) -> Option
 /// immediately with `steer_prompt` so completions arrive at the time they finish
 /// without queuing duplicate post-turn notifications.
 async fn wake_session_from_background(
+    web_state: Option<Weak<WebState>>,
     wake_tx: broadcast::Sender<AppEvent>,
     target_handle: Arc<ActiveSessionHandle>,
     wake_sid: String,
@@ -1249,13 +1279,26 @@ async fn wake_session_from_background(
             target_handle.turn_running.store(false, Ordering::SeqCst);
             return;
         };
-        return spawn_wakeup_turn(wake_tx, target_handle, wake_sid, drained);
+        return spawn_wakeup_turn(web_state, wake_tx, target_handle, wake_sid, drained);
     }
 
-    spawn_wakeup_turn(wake_tx, target_handle, wake_sid, resume_prompt);
+    spawn_wakeup_turn(web_state, wake_tx, target_handle, wake_sid, resume_prompt);
+}
+
+fn emit_wakeup_event(
+    web_state: Option<&Weak<WebState>>,
+    wake_tx: &broadcast::Sender<AppEvent>,
+    event: AppEvent,
+) {
+    if let Some(ws) = web_state.and_then(|w| w.upgrade()) {
+        ws.emit_event(event);
+    } else {
+        let _ = wake_tx.send(event);
+    }
 }
 
 fn spawn_wakeup_turn(
+    web_state: Option<Weak<WebState>>,
     wake_tx: broadcast::Sender<AppEvent>,
     target_handle: Arc<ActiveSessionHandle>,
     wake_sid: String,
@@ -1269,10 +1312,14 @@ fn spawn_wakeup_turn(
                 .active_cancel
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
-            let _ = wake_tx.send(AppEvent::TurnStarted {
-                session_id: wake_sid.clone(),
-                query: prompt.clone(),
-            });
+            emit_wakeup_event(
+                web_state.as_ref(),
+                &wake_tx,
+                AppEvent::TurnStarted {
+                    session_id: wake_sid.clone(),
+                    query: prompt.clone(),
+                },
+            );
             let started = std::time::Instant::now();
             let (agent, provider, model) = {
                 let rt = target_handle.runtime.lock().await;
@@ -1296,19 +1343,30 @@ fn spawn_wakeup_turn(
                             .await;
                     }
                     let usage = turn_outcome.usage;
-                    let _ = wake_tx.send(AppEvent::TurnFinished {
-                        session_id: wake_sid.clone(),
-                        reply: turn_outcome.reply,
-                        duration_ms: elapsed,
-                        prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
-                        completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
-                    });
+                    emit_wakeup_event(
+                        web_state.as_ref(),
+                        &wake_tx,
+                        AppEvent::TurnFinished {
+                            session_id: wake_sid.clone(),
+                            reply: turn_outcome.reply,
+                            duration_ms: elapsed,
+                            prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
+                            completion_tokens: usage
+                                .as_ref()
+                                .map(|u| u.completion_tokens)
+                                .unwrap_or(0),
+                        },
+                    );
                 }
                 Err(err) => {
-                    let _ = wake_tx.send(AppEvent::TurnFailed {
-                        session_id: wake_sid.clone(),
-                        error: err.to_string(),
-                    });
+                    emit_wakeup_event(
+                        web_state.as_ref(),
+                        &wake_tx,
+                        AppEvent::TurnFailed {
+                            session_id: wake_sid.clone(),
+                            error: err.to_string(),
+                        },
+                    );
                 }
             }
             next_prompt = if !cancel.is_cancelled() {
@@ -1342,4 +1400,61 @@ fn spawn_wakeup_turn(
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn emit_wakeup_event_records_active_turn_snapshot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("luna");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.paths.workspace_root = ws_dir;
+        cfg.paths.sessions_db = data_dir.join("sessions.db");
+        cfg.paths.credentials = data_dir.join("credentials.json");
+        cfg.paths.models_cache = data_dir.join("models_cache.json");
+        cfg.paths.skills_dir = data_dir.join("skills");
+        cfg.paths.todos_dir = data_dir.join("todos");
+
+        let state = WebState::new(
+            cfg,
+            "127.0.0.1".to_string(),
+            Vec::new(),
+            Some("tok".into()),
+            false,
+        )
+        .await
+        .unwrap();
+        let weak = Arc::downgrade(&state);
+        emit_wakeup_event(
+            Some(&weak),
+            &state.event_tx,
+            AppEvent::TurnStarted {
+                session_id: "s_wake".to_string(),
+                query: "[background subagent finished]".to_string(),
+            },
+        );
+        let snap = state.active_turn_snapshot("s_wake");
+        assert!(snap.active);
+        assert_eq!(snap.query, "[background subagent finished]");
+
+        emit_wakeup_event(
+            Some(&weak),
+            &state.event_tx,
+            AppEvent::TurnFinished {
+                session_id: "s_wake".to_string(),
+                reply: "done".to_string(),
+                duration_ms: 10,
+                prompt_tokens: 1,
+                completion_tokens: 1,
+            },
+        );
+        assert!(!state.active_turn_snapshot("s_wake").active);
+    }
 }

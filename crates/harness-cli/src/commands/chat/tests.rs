@@ -1045,3 +1045,43 @@ fn goal_internal_iterations_are_hidden_and_start_prompt_collapses_on_replay() {
     let second = state.prompt_for_current_iteration().unwrap();
     assert_eq!(super::render::clean_user_query_for_transcript(&second), "");
 }
+
+#[test]
+fn drain_leftover_steers_separates_subagent_notices_from_user_steers() {
+    use super::render::BACKGROUND_SUBAGENT_RESUME_PREFIX;
+    use super::turn::drain_leftover_steers;
+    use std::sync::{Arc, Mutex};
+
+    let steer_handle = Arc::new(Mutex::new(VecDeque::from(vec![
+        format!("{BACKGROUND_SUBAGENT_RESUME_PREFIX}\nSubagent sub_1 completed: audit"),
+        "keep changes minimal".to_string(),
+    ])));
+    let mut queue = VecDeque::new();
+
+    assert!(drain_leftover_steers(&steer_handle, &mut queue));
+    assert!(steer_handle.lock().unwrap().is_empty());
+    assert_eq!(
+        queue.into_iter().collect::<Vec<_>>(),
+        vec!["keep changes minimal".to_string()]
+    );
+
+    // Subagent-only leftover leaves the visible user queue empty.
+    steer_handle.lock().unwrap().push_back(format!(
+        "{BACKGROUND_SUBAGENT_RESUME_PREFIX}\nSubagent sub_2 completed"
+    ));
+    let mut queue2 = VecDeque::new();
+    assert!(drain_leftover_steers(&steer_handle, &mut queue2));
+    assert!(queue2.is_empty());
+
+    // User-only leftover returns false for subagent wakeup and queues the steer.
+    steer_handle
+        .lock()
+        .unwrap()
+        .push_back("focus on tests".to_string());
+    let mut queue3 = VecDeque::new();
+    assert!(!drain_leftover_steers(&steer_handle, &mut queue3));
+    assert_eq!(
+        queue3.into_iter().collect::<Vec<_>>(),
+        vec!["focus on tests".to_string()]
+    );
+}

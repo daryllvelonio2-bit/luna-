@@ -1221,8 +1221,21 @@ async fn list_tasks(
             "goal": goal,
         })));
     }
+    let shared_reg = state
+        .session_subagents
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&session_id)
+        .cloned();
+    let subagents = if let Some(reg) = shared_reg {
+        let mut list: Vec<_> = reg.tasks_state.read().await.values().cloned().collect();
+        list.sort_by_key(|r| r.started_at);
+        list
+    } else {
+        Vec::new()
+    };
     Ok(Json(serde_json::json!({
-        "subagents": [],
+        "subagents": subagents,
         "jobs": [],
         "goal": null,
     })))
@@ -1889,7 +1902,10 @@ async fn get_heartbeat(
     #[cfg(not(target_os = "linux"))]
     let rss_mb: Option<f64> = None;
 
-    let active_sessions = state.sessions.lock().await.len();
+    let (active_sessions, busy_sessions) = {
+        let map = state.sessions.lock().await;
+        (map.len(), map.values().filter(|h| h.is_busy()).count())
+    };
     let mut skills_count = 0usize;
     if let Ok(skills) = SkillLoader::load_skills_from_dir(&cfg.paths.skills_dir) {
         skills_count += skills.len();
@@ -1924,6 +1940,7 @@ async fn get_heartbeat(
         "workspace_root": ws.display().to_string(),
         "git": git_status,
         "active_sessions": active_sessions,
+        "busy_sessions": busy_sessions,
         "session_busy": session_busy,
         "tools_count": tools_list.len(),
         "tools": tools_list,

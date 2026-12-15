@@ -479,6 +479,7 @@ pub(super) async fn subagent(
         ui,
         store,
         agent,
+        steer_handle,
         plan_mode,
         compacting,
         in_flight_tools,
@@ -500,7 +501,8 @@ pub(super) async fn subagent(
         return;
     };
 
-    let message = harness_core::Message::system(format_subagent_system_message(&record));
+    let steer_text = format_subagent_system_message(&record);
+    let message = harness_core::Message::system(&steer_text);
     let owner = record
         .parent_session
         .clone()
@@ -517,6 +519,13 @@ pub(super) async fn subagent(
         // replays it. An unstored completion stays pollable via `delegate_task`.
         return;
     }
+    if active_turn.is_some() {
+        steer_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(steer_text);
+        return;
+    }
     let draft = ui
         .input_buf
         .lock()
@@ -528,7 +537,7 @@ pub(super) async fn subagent(
         .len();
     if active_goal.is_none()
         && can_auto_resume(
-            active_turn.is_some(),
+            false,
             compacting.load(std::sync::atomic::Ordering::SeqCst),
             queue.len(),
             &draft,
