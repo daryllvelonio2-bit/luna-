@@ -322,7 +322,7 @@ pub(crate) async fn sync_remote_compaction(
         return;
     };
     if let Err(error) = bridge
-        .set_session_compaction_model(&env.session_id, provider, model, is_global)
+        .set_session_compaction_model(env.session_id, provider, model, is_global)
         .await
     {
         env.ui.set_transient_error(Some(format!(
