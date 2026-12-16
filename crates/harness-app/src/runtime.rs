@@ -372,7 +372,7 @@ impl AppRuntime {
                 config.providers.get(&selection.provider),
             ) {
                 fallback_entries.push(harness_core::tools::SubagentPoolEntry {
-                    client: Arc::new(client.with_session_id(session_id)),
+                    client: Arc::new(client.with_session_id(session_id.as_str())),
                     effort: selection.thinking,
                     provider_id: selection.provider.clone(),
                     model: selection.model.clone(),
