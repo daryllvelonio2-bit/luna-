@@ -565,7 +565,7 @@ pub async fn run_select_action(
         SelectAction::SubagentList
         | SelectAction::SubagentSlotMenu { .. }
         | SelectAction::SubagentMoveTarget { .. } => {
-            super::subagent_fallbacks::run_subagent_select_action(env, st, action, choice);
+            super::subagent_fallbacks::run_subagent_select_action(env, st, action, choice).await;
         }
         SelectAction::ProfileDeleteConfirm { name } => {
             if choice == 0 {

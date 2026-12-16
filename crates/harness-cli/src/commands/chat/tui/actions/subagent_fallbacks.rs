@@ -112,7 +112,7 @@ fn save_and_reopen(
 }
 
 /// Handle a selection from the `/subagent` list or slot menus.
-pub(crate) fn run_subagent_select_action(
+pub(crate) async fn run_subagent_select_action(
     env: &mut Env<'_>,
     st: &mut TuiState,
     action: SelectAction,
@@ -132,7 +132,7 @@ pub(crate) fn run_subagent_select_action(
                     )));
                     open_subagent_list(env, st);
                 } else {
-                    open_provider_picker_for(env, st, ModelTarget::SubagentSlot(None));
+                    open_provider_picker_for(env, st, ModelTarget::SubagentSlot(None)).await;
                 }
             } else {
                 // "Clear all slots".
@@ -146,7 +146,7 @@ pub(crate) fn run_subagent_select_action(
         }
         SelectAction::SubagentSlotMenu { index } => match choice {
             0 => {
-                open_provider_picker_for(env, st, ModelTarget::SubagentSlot(Some(index)));
+                open_provider_picker_for(env, st, ModelTarget::SubagentSlot(Some(index))).await;
             }
             1 => open_subagent_move_targets(env, st, index),
             _ => {

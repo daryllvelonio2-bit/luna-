@@ -403,8 +403,8 @@ async fn build_tooling(
         store,
         &session.todo_scope,
         &session.session_id,
-        &cred_manager,
-        &discovery,
+        cred_manager,
+        discovery,
     )
     .await?;
 

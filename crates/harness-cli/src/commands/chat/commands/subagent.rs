@@ -327,7 +327,7 @@ pub(crate) async fn handle_subagent_command(
                 ui.draw_initial_box();
                 return Ok(());
             };
-            let thinking = match key_rx.as_deref_mut() {
+            let thinking = match key_rx.as_mut() {
                 Some(rx) => {
                     match select_from_rx(
                         rx,
