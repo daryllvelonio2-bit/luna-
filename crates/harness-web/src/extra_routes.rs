@@ -22,9 +22,8 @@ use harness_core::tools::todo::{read_snapshot as read_todo_snapshot, TodoListToo
 use harness_core::usage::{GroupBy, UsageFilter, UsageLedger};
 use harness_core::{
     GoalRunState, GoalVerdict, MemoryEngine, ModelProvider, NotesEngine, ReasoningEffort,
-    SessionStore, Tool, ToolRegistry,
+    SessionStore, Tool,
 };
-use harness_plugins::SkillLoader;
 use harness_providers::{
     build_http_client, detect_antigravity_credentials, detect_codex_credentials,
     detect_opencode_credentials_detailed, fetch_tokenharbor_pool_usage, get_provider_catalog,

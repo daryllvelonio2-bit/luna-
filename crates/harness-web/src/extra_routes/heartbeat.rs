@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
 
+use harness_core::ToolRegistry;
 use harness_plugins::SkillLoader;
 
 use crate::state::WebState;
