@@ -100,7 +100,7 @@ where
                         tool_call.name
                     ),
                 );
-                self.finish_call(&tool_call, &tool_call.arguments, result, true, state)
+                self.finish_call(&tool_call, &tool_call.arguments, result, true, 0.0, state)
                     .await?;
                 continue;
             }
