@@ -424,7 +424,7 @@ fn sync_remote_delegate_tasks_reconciles_running_and_finished_children() {
     ];
 
     ui.sync_remote_delegate_tasks(&records);
-    let snap = ui.tui_snapshot();
+    let snap = ui.tui_snapshot(80);
     assert_eq!(snap.delegate_count, 2);
     let live_ids: Vec<&str> = ui
         .delegate_tasks

@@ -1484,24 +1484,6 @@ impl TuiState {
         self.active_turn.is_some() || self.remote_turn_active
     }
 
-    pub(crate) fn remote_tab_is_busy(&self, session_id: &str) -> bool {
-        self.web_bridge
-            .as_ref()
-            .is_some_and(|b| b.is_session_busy(session_id))
-    }
-
-    pub(crate) fn remote_tab_has_done(&self, session_id: &str) -> bool {
-        self.web_bridge
-            .as_ref()
-            .is_some_and(|b| b.has_unread_done(session_id))
-    }
-
-    pub(crate) fn remote_tab_needs_attention(&self, session_id: &str) -> bool {
-        self.web_bridge
-            .as_ref()
-            .is_some_and(|b| b.needs_attention(session_id))
-    }
-
     pub(crate) fn has_any_remote_busy(&self) -> bool {
         self.web_bridge.as_ref().is_some_and(|b| b.has_any_busy())
     }

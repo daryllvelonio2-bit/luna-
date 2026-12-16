@@ -404,14 +404,27 @@ pub(crate) fn render_tab_bar(
     }
 
     let active_turn_busy = st.is_turn_active();
+    let modal = &st.modal;
+    let pending_modals = &st.pending_modals;
+    let background_sessions = &st.background_sessions;
+    let web_bridge = &st.web_bridge;
     let tab_indicator = |tab_id: &str| -> TabIndicator {
+        let remote_attention = web_bridge
+            .as_ref()
+            .is_some_and(|b| b.needs_attention(tab_id));
+        let remote_busy = web_bridge
+            .as_ref()
+            .is_some_and(|b| b.is_session_busy(tab_id));
+        let remote_done = web_bridge
+            .as_ref()
+            .is_some_and(|b| b.has_unread_done(tab_id));
         if tab_id == active_session_id {
             let active_popup = matches!(
-                st.modal,
+                modal,
                 ActiveModal::Approval { .. }
                     | ActiveModal::Clarify { .. }
                     | ActiveModal::Sudo { .. }
-            ) || st.pending_modals.iter().any(|m| !m.is_closed());
+            ) || pending_modals.iter().any(|m| !m.is_closed());
             if active_popup {
                 TabIndicator::NeedsAttention
             } else if active_turn_busy {
@@ -419,21 +432,21 @@ pub(crate) fn render_tab_bar(
             } else {
                 TabIndicator::None
             }
-        } else if let Some(slot) = st.background_sessions.get(tab_id) {
-            if slot.has_pending_popup() || st.remote_tab_needs_attention(tab_id) {
+        } else if let Some(slot) = background_sessions.get(tab_id) {
+            if slot.has_pending_popup() || remote_attention {
                 TabIndicator::NeedsAttention
-            } else if slot.active_turn.is_some() || st.remote_tab_is_busy(tab_id) {
+            } else if slot.active_turn.is_some() || remote_busy {
                 TabIndicator::Busy
-            } else if slot.has_unread_done || st.remote_tab_has_done(tab_id) {
+            } else if slot.has_unread_done || remote_done {
                 TabIndicator::Done
             } else {
                 TabIndicator::None
             }
-        } else if st.remote_tab_needs_attention(tab_id) {
+        } else if remote_attention {
             TabIndicator::NeedsAttention
-        } else if st.remote_tab_is_busy(tab_id) {
+        } else if remote_busy {
             TabIndicator::Busy
-        } else if st.remote_tab_has_done(tab_id) {
+        } else if remote_done {
             TabIndicator::Done
         } else {
             TabIndicator::None
