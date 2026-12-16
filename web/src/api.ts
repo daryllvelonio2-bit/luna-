@@ -318,7 +318,7 @@ class ApiClient {
 
   public async compactSession(
     sessionId: string
-  ): Promise<{ turns: number; messages: number; summary?: string | null; context_tokens: number }> {
+  ): Promise<{ accepted: boolean; session_id: string; compacting: boolean }> {
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/compact`, {
       method: 'POST',
     });

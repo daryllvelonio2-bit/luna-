@@ -854,13 +854,13 @@ export const App: React.FC = () => {
     const sid = activeSessionIdRef.current;
     if (!sid) return;
     try {
-      const res = await api.compactSession(sid);
-      pushNotice(`Compacted ${res.turns} turns (${res.messages} messages).`);
-      loadTranscript(sid);
+      // The daemon folds in the background and answers immediately; the
+      // compaction_started/compaction_finished events announce the outcome.
+      await api.compactSession(sid);
     } catch (e) {
       showError(String(e));
     }
-  }, [loadTranscript, pushNotice, showError]);
+  }, [showError]);
 
   const handleSummarizeSession = useCallback(async () => {
     const sid = activeSessionIdRef.current;

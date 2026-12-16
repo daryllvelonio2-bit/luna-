@@ -65,6 +65,10 @@ pub struct ActiveGoalHandle {
 pub struct ActiveSessionHandle {
     pub runtime: Arc<Mutex<AppRuntime>>,
     pub turn_running: Arc<AtomicBool>,
+    /// A `/compact` fold is running in the background for this session. Set before the
+    /// fold is spawned so a second compact request conflicts instead of queueing a
+    /// duplicate fold behind the agent lock.
+    pub compacting: Arc<AtomicBool>,
     pub active_cancel: std::sync::Mutex<Option<CancellationToken>>,
     pub pending_approvals: Arc<Mutex<HashMap<String, oneshot::Sender<ApprovalDecision>>>>,
     pub pending_clarifies: Arc<Mutex<HashMap<String, oneshot::Sender<ClarifyResponse>>>>,
@@ -81,6 +85,7 @@ impl ActiveSessionHandle {
     /// background subagents or non-daemon shell jobs that will wake it later.
     pub fn is_busy(&self) -> bool {
         self.turn_running.load(Ordering::SeqCst)
+            || self.compacting.load(Ordering::SeqCst)
             || self.delegate_tool.has_running_tasks()
             || self.bg_queue.has_running_foreground_jobs()
     }
@@ -791,6 +796,7 @@ impl WebState {
             let handle = Arc::new(ActiveSessionHandle {
                 runtime: Arc::new(Mutex::new(runtime)),
                 turn_running: Arc::new(AtomicBool::new(false)),
+                compacting: Arc::new(AtomicBool::new(false)),
                 active_cancel: std::sync::Mutex::new(None),
                 pending_approvals,
                 pending_clarifies,

@@ -830,7 +830,7 @@ async fn set_session_reasoning(
 async fn compact_session(
     State(state): State<Arc<WebState>>,
     Path(session_id): Path<String>,
-) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+) -> Result<(StatusCode, Json<serde_json::Value>), (StatusCode, String)> {
     let handle = state
         .get_or_open_session(&session_id, None)
         .await
@@ -841,22 +841,46 @@ async fn compact_session(
             "Cannot compact while a turn is running".into(),
         ));
     }
+    // Claim the fold before spawning: a second compact conflicts here instead of
+    // queueing a duplicate fold behind the agent lock in the background task.
+    if handle
+        .compacting
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return Err((
+            StatusCode::CONFLICT,
+            "Cannot compact while compaction is in progress".into(),
+        ));
+    }
     let agent = {
         let rt = handle.runtime.lock().await;
         rt.agent.clone()
     };
-    let ag = agent.lock().await;
-    let notice = ag
-        .compact_current_session()
-        .await
-        .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-    let tokens = ag.estimate_session_tokens().await.unwrap_or(0);
-    Ok(Json(serde_json::json!({
-        "turns": notice.turns,
-        "messages": notice.messages,
-        "summary": notice.summary,
-        "context_tokens": tokens,
-    })))
+    let compacting = handle.compacting.clone();
+    // The fold itself is an LLM summarization that routinely outlasts a client's
+    // request timeout (the TUI bridge allows 15s), so it cannot run inside this
+    // request. Run it in the background and answer immediately; the agent already
+    // announces CompactionStarted/CompactionFinished (success and failure alike)
+    // on the event stream, which is how the TUI and web UI learn the outcome.
+    tokio::spawn(async move {
+        let ag = agent.lock().await;
+        if let Err(error) = ag.compact_current_session().await {
+            tracing::warn!(
+                error = %error,
+                "session compaction failed; outcome already announced to clients"
+            );
+        }
+        compacting.store(false, Ordering::SeqCst);
+    });
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "accepted": true,
+            "session_id": session_id,
+            "compacting": true,
+        })),
+    ))
 }
 
 async fn summarize_session(

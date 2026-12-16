@@ -122,7 +122,8 @@ pub(super) async fn get_heartbeat(
     let mut session_busy = false;
     if let Some(sid) = query.session_id.as_deref() {
         if let Some(h) = state.sessions.lock().await.get(sid).cloned() {
-            session_busy = h.turn_running.load(Ordering::SeqCst);
+            session_busy = h.turn_running.load(Ordering::SeqCst)
+                || h.compacting.load(Ordering::SeqCst);
             if let Ok(rt) = h.runtime.try_lock() {
                 if let Ok(ag) = rt.agent.try_lock() {
                     if let Ok(tools) = ag.registry().list_tools().await {
