@@ -24,6 +24,27 @@ fn compact_model_scope_defaults_to_session_for_any_other_argument() {
 }
 
 #[test]
+fn the_remote_bg_model_pair_is_the_pinned_one_or_the_active_model() {
+    use super::approval::effective_compaction_pair;
+
+    // A picker choice is pinned on the session (or saved globally) and reported as-is.
+    assert_eq!(
+        effective_compaction_pair(Some("openai"), Some("gpt-5-mini"), "xkiro", "qwen3"),
+        ("openai", "gpt-5-mini")
+    );
+    // Nothing pinned — `/bg-model reset` — so compaction follows the active model.
+    assert_eq!(
+        effective_compaction_pair(None, None, "xkiro", "qwen3"),
+        ("xkiro", "qwen3")
+    );
+    // A half-set pair can only come from a reset mid-flight; follow the active model.
+    assert_eq!(
+        effective_compaction_pair(Some("openai"), None, "xkiro", "qwen3"),
+        ("xkiro", "qwen3")
+    );
+}
+
+#[test]
 fn transient_queue_notices_are_properly_detected() {
     use super::is_transient_queue_notice;
     assert!(is_transient_queue_notice(

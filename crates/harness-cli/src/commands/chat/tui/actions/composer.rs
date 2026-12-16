@@ -1193,6 +1193,18 @@ pub async fn run_slash_command(
             }
             sync_turn_meta_len(env, st);
             drain_tui_notices(env, st);
+            // `/bg-model reset` (and `/compact-model reset`) rebound compaction here to the
+            // session's active model; the runtime that folds `/compact` needs the same pair,
+            // since nothing else tells it. A plain `/bg-model` goes through the picker instead.
+            if matches!(name, "/bg-model" | "/compact-model") {
+                let (provider, model) = super::approval::effective_compaction_pair(
+                    env.compact_provider.as_deref(),
+                    env.compact_model.as_deref(),
+                    env.current_provider,
+                    env.current_model,
+                );
+                super::approval::sync_remote_compaction(env, st, provider, model, false).await;
+            }
             refresh_tabs(env, st).await;
             st.jump_to_latest();
             Ok(Flow::Continue)

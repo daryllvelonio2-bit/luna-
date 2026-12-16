@@ -714,6 +714,41 @@ impl WebBridge {
         Ok(())
     }
 
+    /// Point the session's compaction at `provider`/`model` on the `luna web` runtime.
+    ///
+    /// The TUI persists the choice itself (session row or config); this only rebinds the runtime
+    /// that actually folds `/compact`, whose compaction client was bound when the session was
+    /// prepared. Without it the picker changed this process's agent and nothing else.
+    pub async fn set_session_compaction_model(
+        &self,
+        session_id: &str,
+        provider: &str,
+        model: &str,
+        is_global: bool,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/compaction-model");
+        let body = serde_json::json!({
+            "provider": provider,
+            "model": model,
+            "scope": if is_global { "global" } else { "session" },
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("set background model failed ({status}): {text}"));
+        }
+        Ok(())
+    }
+
     pub async fn set_session_approvals(
         &self,
         session_id: &str,

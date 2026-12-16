@@ -21,8 +21,8 @@ use harness_core::profiles::{
 use harness_core::tools::todo::{read_snapshot as read_todo_snapshot, TodoListTool};
 use harness_core::usage::{GroupBy, UsageFilter, UsageLedger};
 use harness_core::{
-    GoalRunState, GoalVerdict, MemoryEngine, ModelProvider, NotesEngine, ReasoningEffort,
-    SessionStore, Tool,
+    CompactionSetup, GoalRunState, GoalVerdict, MemoryEngine, ModelProvider, NotesEngine,
+    ReasoningEffort, SessionStore, Tool,
 };
 use harness_providers::{
     build_http_client, detect_antigravity_credentials, detect_codex_credentials,
@@ -68,6 +68,10 @@ pub fn extra_router() -> Router<Arc<WebState>> {
             post(set_session_reasoning),
         )
         .route("/api/sessions/{session_id}/compact", post(compact_session))
+        .route(
+            "/api/sessions/{session_id}/compaction-model",
+            post(set_session_compaction_model),
+        )
         .route(
             "/api/sessions/{session_id}/summarize",
             post(summarize_session),
@@ -881,6 +885,86 @@ async fn compact_session(
             "compacting": true,
         })),
     ))
+}
+
+#[derive(Deserialize)]
+struct CompactionModelReq {
+    provider: Option<String>,
+    model: Option<String>,
+    /// `global` also updates this server's in-memory `agent.compaction_provider` /
+    /// `agent.compaction_model`, so sessions prepared later agree with the config file the
+    /// caller already wrote.
+    scope: Option<String>,
+}
+
+/// Rebind one live session's compaction to a provider/model pair.
+///
+/// The picker lives in the TUI, but the fold does not run there: the TUI starts (or attaches
+/// to) the `luna web` daemon, and `/compact` is served by *this* runtime. Its compaction client
+/// is bound when the session runtime is prepared, so a picker that only rebound the TUI's own
+/// agent left `/compact` summarising with the model the runtime started on — the choice looked
+/// like it never applied. The caller owns persistence (session row or config); this route only
+/// makes the running runtime agree with it.
+async fn set_session_compaction_model(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(payload): Json<CompactionModelReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let provider = payload.provider.unwrap_or_default().trim().to_string();
+    let model = payload.model.unwrap_or_default().trim().to_string();
+    if provider.is_empty() || model.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "provider and model are both required".into(),
+        ));
+    }
+    let is_global = payload
+        .scope
+        .as_deref()
+        .is_some_and(|scope| scope.eq_ignore_ascii_case("global"));
+
+    let handle = state
+        .get_or_open_session(&session_id, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let providers = state.config.read().await.providers.clone();
+    let client = GenericProviderClient::new(
+        provider.clone(),
+        model.clone(),
+        state.cred_manager.clone(),
+        state.discovery.clone(),
+        providers.get(&provider),
+    )
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    if is_global {
+        let mut cfg = state.config.write().await;
+        cfg.agent.compaction_provider = Some(provider.clone());
+        cfg.agent.compaction_model = Some(model.clone());
+    }
+
+    let mut rt = handle.runtime.lock().await;
+    // The agent lock is held for a whole turn (and for the fold itself), so waiting here would
+    // park the request behind it for minutes. Refuse instead: the choice is harmless to apply
+    // between turns, and the caller persists it either way.
+    let agent_handle = rt.agent.clone();
+    let Ok(mut agent) = agent_handle.try_lock() else {
+        return Err((
+            StatusCode::CONFLICT,
+            "a turn is running in this session; set the background model once it finishes".into(),
+        ));
+    };
+    rt.compact_provider = Some(provider.clone());
+    rt.compact_model = Some(model.clone());
+    agent.set_compaction(Some(CompactionSetup {
+        provider: Arc::new(client.with_session_id(&session_id)) as Arc<dyn ModelProvider>,
+        model: model.clone(),
+    }));
+    Ok(Json(serde_json::json!({
+        "provider": provider,
+        "model": model,
+        "scope": if is_global { "global" } else { "session" },
+    })))
 }
 
 async fn summarize_session(

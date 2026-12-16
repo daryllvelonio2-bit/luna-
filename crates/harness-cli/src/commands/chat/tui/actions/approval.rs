@@ -264,7 +264,7 @@ pub(crate) async fn apply_default_target(
 
 pub(crate) async fn apply_bg_model_target(
     env: &mut Env<'_>,
-    _st: &mut TuiState,
+    st: &mut TuiState,
     provider: &str,
     model: &str,
     is_global: bool,
@@ -301,7 +301,48 @@ pub(crate) async fn apply_bg_model_target(
         )
         .await?;
     }
+
+    sync_remote_compaction(env, st, provider, model, is_global).await;
     Ok(())
+}
+
+/// Keep the `luna web` runtime's compaction on the pair the picker just chose.
+///
+/// `/compact` is served by that runtime whenever the daemon is up (the TUI starts one), and it
+/// folds with the compaction client it bound when the session was prepared. Rebinding only this
+/// process's agent left the fold on the old model, so the picker looked like it did nothing.
+pub(crate) async fn sync_remote_compaction(
+    env: &Env<'_>,
+    st: &TuiState,
+    provider: &str,
+    model: &str,
+    is_global: bool,
+) {
+    let Some(bridge) = st.web_bridge.as_ref() else {
+        return;
+    };
+    if let Err(error) = bridge
+        .set_session_compaction_model(&env.session_id, provider, model, is_global)
+        .await
+    {
+        env.ui.set_transient_error(Some(format!(
+            "Background model saved, but luna web kept the old one: {error}"
+        )));
+    }
+}
+
+/// The pair the TUI should report to `luna web` after a `/bg-model` command: the session's own
+/// compaction binding, or the active model when compaction follows it (nothing pinned).
+pub(crate) fn effective_compaction_pair<'a>(
+    compact_provider: Option<&'a str>,
+    compact_model: Option<&'a str>,
+    current_provider: &'a str,
+    current_model: &'a str,
+) -> (&'a str, &'a str) {
+    match (compact_provider, compact_model) {
+        (Some(provider), Some(model)) => (provider, model),
+        _ => (current_provider, current_model),
+    }
 }
 
 pub(crate) fn open_model_scope(
