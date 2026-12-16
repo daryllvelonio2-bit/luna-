@@ -381,6 +381,63 @@ fn delegated_children_stay_visible_and_report_progress() {
     assert!(multi_plain.contains("sub_2"), "{multi_plain}");
 }
 
+#[test]
+fn sync_remote_delegate_tasks_reconciles_running_and_finished_children() {
+    use chrono::Utc;
+    use harness_core::tools::delegate::{SubagentStatus, SubagentTaskRecord};
+
+    let ui = ChatUi::new(true);
+    ui.start_delegate_task("sub_stale", "Finished while away");
+    ui.start_delegate_task("sub_live", "Still running");
+
+    let records = vec![
+        SubagentTaskRecord {
+            id: "sub_stale".to_string(),
+            goal: "Finished while away".to_string(),
+            context: None,
+            status: SubagentStatus::Completed {
+                reply: "all green".to_string(),
+                finished_at: Utc::now(),
+            },
+            started_at: Utc::now(),
+            log_path: None,
+            parent_session: None,
+        },
+        SubagentTaskRecord {
+            id: "sub_live".to_string(),
+            goal: "Still running".to_string(),
+            context: None,
+            status: SubagentStatus::Running,
+            started_at: Utc::now(),
+            log_path: None,
+            parent_session: None,
+        },
+        SubagentTaskRecord {
+            id: "sub_new".to_string(),
+            goal: "Started while away".to_string(),
+            context: None,
+            status: SubagentStatus::Running,
+            started_at: Utc::now(),
+            log_path: None,
+            parent_session: None,
+        },
+    ];
+
+    ui.sync_remote_delegate_tasks(&records);
+    let snap = ui.tui_snapshot();
+    assert_eq!(snap.delegate_count, 2);
+    let live_ids: Vec<&str> = ui
+        .delegate_tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|t| t.id.as_str())
+        .collect();
+    assert!(live_ids.contains(&"sub_live"));
+    assert!(live_ids.contains(&"sub_new"));
+    assert!(!live_ids.contains(&"sub_stale"));
+}
+
 /// A queued line sits in the composer like the background-task line it imitates, and the erase
 /// metrics record it: a row the erase does not know about is left behind on the next redraw.
 #[test]

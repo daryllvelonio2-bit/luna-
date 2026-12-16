@@ -420,15 +420,21 @@ pub(crate) fn render_tab_bar(
                 TabIndicator::None
             }
         } else if let Some(slot) = st.background_sessions.get(tab_id) {
-            if slot.has_pending_popup() {
+            if slot.has_pending_popup() || st.remote_tab_needs_attention(tab_id) {
                 TabIndicator::NeedsAttention
-            } else if slot.active_turn.is_some() {
+            } else if slot.active_turn.is_some() || st.remote_tab_is_busy(tab_id) {
                 TabIndicator::Busy
-            } else if slot.has_unread_done {
+            } else if slot.has_unread_done || st.remote_tab_has_done(tab_id) {
                 TabIndicator::Done
             } else {
                 TabIndicator::None
             }
+        } else if st.remote_tab_needs_attention(tab_id) {
+            TabIndicator::NeedsAttention
+        } else if st.remote_tab_is_busy(tab_id) {
+            TabIndicator::Busy
+        } else if st.remote_tab_has_done(tab_id) {
+            TabIndicator::Done
         } else {
             TabIndicator::None
         }

@@ -458,6 +458,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
             _ = animation.tick(), if st.is_turn_active()
                 || has_bg_active
+                || st.has_any_remote_busy()
                 || env.compacting.load(Ordering::SeqCst)
                 || env.ui.is_compacting()
                 || env.ui.is_memory_distilling()

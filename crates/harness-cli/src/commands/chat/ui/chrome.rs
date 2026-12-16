@@ -224,6 +224,50 @@ impl ChatUi {
             self.redraw_box();
         }
     }
+    /// Reconcile local `delegate_tasks` with a freshly fetched remote subagent list
+    /// when attaching to or switching back to a `luna web` session.
+    pub fn sync_remote_delegate_tasks(
+        &self,
+        records: &[harness_core::tools::delegate::SubagentTaskRecord],
+    ) {
+        use harness_core::tools::delegate::SubagentStatus;
+        let running_ids: std::collections::HashSet<&str> = records
+            .iter()
+            .filter(|r| matches!(r.status, SubagentStatus::Running))
+            .map(|r| r.id.as_str())
+            .collect();
+        let stale_ids: Vec<String> = {
+            let tasks = self
+                .delegate_tasks
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            tasks
+                .iter()
+                .filter(|t| !running_ids.contains(t.id.as_str()))
+                .map(|t| t.id.clone())
+                .collect()
+        };
+        for id in stale_ids {
+            if let Some(rec) = records.iter().find(|r| r.id == id) {
+                match &rec.status {
+                    SubagentStatus::Completed { reply, .. } => {
+                        self.finish_delegate_task_with_result(&id, true, reply);
+                    }
+                    SubagentStatus::Failed { error, .. } => {
+                        self.finish_delegate_task_with_result(&id, false, error);
+                    }
+                    SubagentStatus::Running => {}
+                }
+            } else {
+                self.finish_delegate_task(&id);
+            }
+        }
+        for rec in records {
+            if matches!(rec.status, SubagentStatus::Running) {
+                self.start_delegate_task(&rec.id, &rec.goal);
+            }
+        }
+    }
     /// The rows that announce delegated children still running in the background.
     /// Only one is shown in the CLI above the composer; full details for all running subagents
     /// are inspected in the background viewer.

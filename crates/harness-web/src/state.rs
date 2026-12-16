@@ -392,7 +392,6 @@ impl WebState {
                     if let Some(tool) = snap
                         .tool_calls
                         .iter_mut()
-                        .rev()
                         .find(|t| !t.finished && t.name == *name)
                     {
                         tool.finished = true;
@@ -405,9 +404,17 @@ impl WebState {
                     }
                 }
             }
-            AppEvent::TurnFinished { session_id, .. }
-            | AppEvent::TurnFailed { session_id, .. }
-            | AppEvent::Interrupted { session_id, .. } => {
+            AppEvent::Interrupted {
+                session_id, text, ..
+            } => {
+                if let Some(snap) = map.get_mut(session_id) {
+                    snap.query = text.clone();
+                    snap.reasoning.clear();
+                    snap.content.clear();
+                    snap.tool_calls.clear();
+                }
+            }
+            AppEvent::TurnFinished { session_id, .. } | AppEvent::TurnFailed { session_id, .. } => {
                 map.remove(session_id);
             }
             _ => {}
@@ -649,6 +656,7 @@ impl WebState {
             let event_tx = self.event_tx.clone();
             let sid = session_id.to_string();
             let plugin_mgr_for_obs = self.plugin_manager.clone();
+            let state_weak = Arc::downgrade(self);
             let observer: harness_core::AgentObserver = Arc::new(move |event| {
                 let app_evt = from_agent_event(&sid, event);
                 if let AppEvent::ToolExecuted {
@@ -668,7 +676,11 @@ impl WebState {
                         pm.dispatch_event("tool_executed", payload).await;
                     });
                 }
-                let _ = event_tx.send(app_evt);
+                if let Some(ws) = state_weak.upgrade() {
+                    ws.emit_event(app_evt);
+                } else {
+                    let _ = event_tx.send(app_evt);
+                }
             });
 
             let mut runtime = AppRuntime::prepare(
@@ -685,10 +697,16 @@ impl WebState {
             {
                 let sub_tx = self.event_tx.clone();
                 let sub_sid = session_id.to_string();
+                let sub_state_weak = Arc::downgrade(self);
                 runtime
                     .delegate_tool
                     .set_event_notifier(Arc::new(move |evt| {
-                        let _ = sub_tx.send(from_subagent_event(&sub_sid, evt));
+                        let app_evt = from_subagent_event(&sub_sid, evt);
+                        if let Some(ws) = sub_state_weak.upgrade() {
+                            ws.emit_event(app_evt);
+                        } else {
+                            let _ = sub_tx.send(app_evt);
+                        }
                     }));
             }
 
@@ -1540,5 +1558,90 @@ mod tests {
             Some("from steer")
         );
         assert_eq!(pop_next_turn_prompt(&handle).await, None);
+    }
+
+    #[tokio::test]
+    async fn active_turn_snapshot_tracks_progress_and_survives_mid_turn_interrupt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("luna");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.paths.workspace_root = ws_dir;
+        cfg.paths.sessions_db = data_dir.join("sessions.db");
+        cfg.paths.credentials = data_dir.join("credentials.json");
+        cfg.paths.models_cache = data_dir.join("models_cache.json");
+        cfg.paths.skills_dir = data_dir.join("skills");
+        cfg.paths.todos_dir = data_dir.join("todos");
+
+        let state = WebState::new(
+            cfg,
+            "127.0.0.1".to_string(),
+            Vec::new(),
+            Some("tok".into()),
+            false,
+        )
+        .await
+        .unwrap();
+
+        state.emit_event(AppEvent::TurnStarted {
+            session_id: "s_prog".to_string(),
+            query: "inspect repo".to_string(),
+        });
+        state.emit_event(AppEvent::ReasoningDelta {
+            session_id: "s_prog".to_string(),
+            delta: "checking files".to_string(),
+        });
+        state.emit_event(AppEvent::ToolExecuting {
+            session_id: "s_prog".to_string(),
+            name: "read_file".to_string(),
+            arguments: serde_json::json!({"path": "Cargo.toml"}),
+        });
+        state.emit_event(AppEvent::ToolOutput {
+            session_id: "s_prog".to_string(),
+            name: "read_file".to_string(),
+            chunk: "[workspace]".to_string(),
+        });
+        state.emit_event(AppEvent::ToolExecuted {
+            session_id: "s_prog".to_string(),
+            name: "read_file".to_string(),
+            is_error: false,
+            output: "[workspace]".to_string(),
+        });
+        state.emit_event(AppEvent::ContentDelta {
+            session_id: "s_prog".to_string(),
+            delta: "Found workspace".to_string(),
+        });
+
+        let snap = state.active_turn_snapshot("s_prog");
+        assert!(snap.active);
+        assert_eq!(snap.query, "inspect repo");
+        assert_eq!(snap.reasoning, "checking files");
+        assert_eq!(snap.content, "Found workspace");
+        assert_eq!(snap.tool_calls.len(), 1);
+        assert!(snap.tool_calls[0].finished);
+        assert_eq!(snap.tool_calls[0].output, "[workspace]");
+
+        state.emit_event(AppEvent::Interrupted {
+            session_id: "s_prog".to_string(),
+            text: "focus on cli".to_string(),
+            reasoning: String::new(),
+            partial: String::new(),
+        });
+        let snap_after_interrupt = state.active_turn_snapshot("s_prog");
+        assert!(snap_after_interrupt.active);
+        assert_eq!(snap_after_interrupt.query, "focus on cli");
+        assert!(snap_after_interrupt.tool_calls.is_empty());
+
+        state.emit_event(AppEvent::TurnFinished {
+            session_id: "s_prog".to_string(),
+            reply: "done".to_string(),
+            duration_ms: 10,
+            prompt_tokens: 1,
+            completion_tokens: 1,
+        });
+        assert!(!state.active_turn_snapshot("s_prog").active);
     }
 }

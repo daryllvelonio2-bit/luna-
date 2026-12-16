@@ -4,6 +4,7 @@
 //! `luna web` the single execution host for active sessions, so a session
 //! started in the TUI streams live in the web/mobile app and vice versa.
 
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, RwLock};
@@ -11,6 +12,7 @@ use std::time::Duration;
 
 use futures_util::StreamExt;
 use harness_app::events::AppEvent;
+use harness_core::tools::delegate::SubagentTaskRecord;
 use harness_core::Config;
 use serde::Deserialize;
 use tokio::sync::{mpsc, Notify};
@@ -36,6 +38,43 @@ pub(crate) struct RemoteActiveTurn {
     pub started_at_unix_ms: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RemoteSessionStatuses {
+    pub busy: HashSet<String>,
+    pub unread_done: HashSet<String>,
+    pub needs_attention: HashSet<String>,
+}
+
+impl RemoteSessionStatuses {
+    /// Update background/foreground session badges from any incoming `AppEvent`.
+    /// Returns `true` when any status set changed so the UI knows to redraw.
+    pub fn apply_event(&mut self, evt: &AppEvent, active_session_id: &str) -> bool {
+        let sid = evt.session_id();
+        match evt {
+            AppEvent::TurnStarted { .. } => {
+                let changed = self.busy.insert(sid.to_string());
+                let cleared_done = self.unread_done.remove(sid);
+                changed || cleared_done
+            }
+            AppEvent::TurnFinished { .. } | AppEvent::TurnFailed { .. } => {
+                let mut changed = self.busy.remove(sid);
+                changed |= self.needs_attention.remove(sid);
+                if sid != active_session_id {
+                    changed |= self.unread_done.insert(sid.to_string());
+                }
+                changed
+            }
+            AppEvent::ApprovalRequested { .. }
+            | AppEvent::ClarifyRequested { .. }
+            | AppEvent::SudoRequested { .. } => self.needs_attention.insert(sid.to_string()),
+            AppEvent::ApprovalResolved { .. }
+            | AppEvent::ClarifyResolved { .. }
+            | AppEvent::SudoResolved { .. } => self.needs_attention.remove(sid),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct WebBridge {
     client: reqwest::Client,
@@ -48,6 +87,7 @@ pub(crate) struct WebBridge {
     send_lock: Arc<tokio::sync::Mutex<()>>,
     event_tx: mpsc::UnboundedSender<AppEvent>,
     notifier: Arc<Notify>,
+    statuses: Arc<RwLock<RemoteSessionStatuses>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -293,8 +333,10 @@ impl WebBridge {
             send_lock: Arc::new(tokio::sync::Mutex::new(())),
             event_tx: event_tx.clone(),
             notifier: notifier.clone(),
+            statuses: Arc::new(RwLock::new(RemoteSessionStatuses::default())),
         };
 
+        bridge.refresh_busy_sessions().await;
         bridge.spawn_ws_listener(config.clone(), event_tx, notifier);
         Some(bridge)
     }
@@ -308,6 +350,10 @@ impl WebBridge {
     }
 
     pub fn emit_local_turn_failed(&self, session_id: &str, error: String) {
+        if let Ok(mut guard) = self.statuses.write() {
+            guard.busy.remove(session_id);
+            guard.needs_attention.remove(session_id);
+        }
         let _ = self.event_tx.send(AppEvent::TurnFailed {
             session_id: session_id.to_string(),
             error,
@@ -315,9 +361,48 @@ impl WebBridge {
         self.notifier.notify_one();
     }
 
+    pub fn mark_session_busy(&self, session_id: &str) {
+        if let Ok(mut guard) = self.statuses.write() {
+            guard.busy.insert(session_id.to_string());
+            guard.unread_done.remove(session_id);
+        }
+        self.notifier.notify_one();
+    }
+
+    pub fn is_session_busy(&self, session_id: &str) -> bool {
+        self.statuses
+            .read()
+            .map(|g| g.busy.contains(session_id))
+            .unwrap_or(false)
+    }
+
+    pub fn has_unread_done(&self, session_id: &str) -> bool {
+        self.statuses
+            .read()
+            .map(|g| g.unread_done.contains(session_id))
+            .unwrap_or(false)
+    }
+
+    pub fn needs_attention(&self, session_id: &str) -> bool {
+        self.statuses
+            .read()
+            .map(|g| g.needs_attention.contains(session_id))
+            .unwrap_or(false)
+    }
+
+    pub fn has_any_busy(&self) -> bool {
+        self.statuses
+            .read()
+            .map(|g| !g.busy.is_empty())
+            .unwrap_or(false)
+    }
+
     pub fn set_session(&self, session_id: &str) {
         if let Ok(mut guard) = self.active_session.write() {
             *guard = session_id.to_string();
+        }
+        if let Ok(mut guard) = self.statuses.write() {
+            guard.unread_done.remove(session_id);
         }
     }
 
@@ -346,6 +431,7 @@ impl WebBridge {
         let active_session = self.active_session.clone();
         let runtime_dir = self.runtime_dir.clone();
         let needs_resync = self.needs_resync.clone();
+        let statuses = self.statuses.clone();
 
         tokio::spawn(async move {
             let mut has_connected_once = false;
@@ -397,10 +483,16 @@ impl WebBridge {
                                         .read()
                                         .map(|g| g.clone())
                                         .unwrap_or_default();
+                                    let status_changed = statuses
+                                        .write()
+                                        .map(|mut g| g.apply_event(&evt, &current_sid))
+                                        .unwrap_or(false);
                                     if evt.session_id() == current_sid {
                                         if event_tx.send(evt).is_err() {
                                             return;
                                         }
+                                        notifier.notify_one();
+                                    } else if status_changed {
                                         notifier.notify_one();
                                     }
                                 } else if serde_json::from_str::<serde_json::Value>(&txt)
@@ -454,6 +546,56 @@ impl WebBridge {
             return None;
         }
         resp.json::<RemoteActiveTurn>().await.ok()
+    }
+
+    pub async fn fetch_session_tasks(&self, session_id: &str) -> Option<Vec<SubagentTaskRecord>> {
+        #[derive(Deserialize)]
+        struct TasksPayload {
+            #[serde(default)]
+            subagents: Vec<SubagentTaskRecord>,
+        }
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/tasks");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        resp.json::<TasksPayload>().await.ok().map(|p| p.subagents)
+    }
+
+    pub async fn refresh_busy_sessions(&self) {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/heartbeat");
+        let Ok(resp) = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+        else {
+            return;
+        };
+        if !resp.status().is_success() {
+            return;
+        }
+        let Ok(json) = resp.json::<serde_json::Value>().await else {
+            return;
+        };
+        let Some(ids) = json.get("busy_session_ids").and_then(|v| v.as_array()) else {
+            return;
+        };
+        if let Ok(mut guard) = self.statuses.write() {
+            guard.busy = ids
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+        }
     }
 
     pub async fn send_message(
@@ -696,5 +838,57 @@ impl WebBridge {
             return Err(format!("sudo failed: {}", resp.status()));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remote_session_statuses_track_background_busy_attention_and_done() {
+        let mut statuses = RemoteSessionStatuses::default();
+
+        assert!(statuses.apply_event(
+            &AppEvent::TurnStarted {
+                session_id: "s_bg".to_string(),
+                query: "work".to_string(),
+            },
+            "s_active",
+        ));
+        assert!(statuses.busy.contains("s_bg"));
+        assert!(!statuses.unread_done.contains("s_bg"));
+
+        assert!(statuses.apply_event(
+            &AppEvent::ApprovalRequested {
+                request_id: "req1".to_string(),
+                session_id: "s_bg".to_string(),
+                request: harness_core::ApprovalRequest::default(),
+            },
+            "s_active",
+        ));
+        assert!(statuses.needs_attention.contains("s_bg"));
+
+        assert!(statuses.apply_event(
+            &AppEvent::ApprovalResolved {
+                request_id: "req1".to_string(),
+                session_id: "s_bg".to_string(),
+            },
+            "s_active",
+        ));
+        assert!(!statuses.needs_attention.contains("s_bg"));
+
+        assert!(statuses.apply_event(
+            &AppEvent::TurnFinished {
+                session_id: "s_bg".to_string(),
+                reply: "done".to_string(),
+                duration_ms: 10,
+                prompt_tokens: 1,
+                completion_tokens: 1,
+            },
+            "s_active",
+        ));
+        assert!(!statuses.busy.contains("s_bg"));
+        assert!(statuses.unread_done.contains("s_bg"));
     }
 }

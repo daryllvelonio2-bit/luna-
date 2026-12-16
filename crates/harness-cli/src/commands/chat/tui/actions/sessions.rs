@@ -337,7 +337,7 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
 pub(crate) async fn park_or_discard_current_session(env: &Env<'_>, st: &mut TuiState) {
     let old_id = env.session_id.clone();
     let old_is_empty = st.turns.is_empty()
-        && st.active_turn.is_none()
+        && !st.is_turn_active()
         && st.queue.is_empty()
         && env
             .store
@@ -483,7 +483,11 @@ pub(crate) async fn restore_background_session(
     env.todo_scope.set_session(env.session_id.as_str());
     todo::refresh_panel(&env.ui, &env.todo_scope);
     apply_agent_mode(env, st, st.mode);
-    super::hydrate_remote_active_turn(env, st).await;
+    if st.web_bridge.is_some() && st.active_turn.is_none() {
+        super::resync_remote_session(env, st).await;
+    } else {
+        super::hydrate_remote_active_turn(env, st).await;
+    }
 }
 
 type SessionRuntimeBundle = (

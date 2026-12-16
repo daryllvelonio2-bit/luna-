@@ -185,29 +185,49 @@ fn app_event_to_agent_event(evt: &AppEvent) -> Option<AgentEvent> {
     }
 }
 
-/// Hydrate any turn already running on `luna web` for `env.session_id` so a TUI
-/// attaching mid-turn immediately renders in-flight reasoning, text, and tools.
-pub(crate) async fn hydrate_remote_active_turn(env: &Env<'_>, st: &mut TuiState) {
-    // A locally running turn already has its live rows in this session's
-    // `ChatUi`/in-flight vec (the observer kept writing while parked).
-    // Hydrating from the web snapshot would clear them and replay an
-    // empty snapshot, leaving a bare "thinking" card — so only hydrate
-    // when there is no local turn in flight.
+/// Apply a fetched `RemoteActiveTurn` snapshot (plus remote delegate tasks)
+/// onto the active TUI session state.
+async fn apply_remote_active_snapshot(
+    env: &Env<'_>,
+    st: &mut TuiState,
+    snap: crate::commands::chat::tui::web_bridge::RemoteActiveTurn,
+) {
+    if let Some(ref bridge) = st.web_bridge {
+        if let Some(tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
+            env.ui.sync_remote_delegate_tasks(&tasks);
+        }
+    }
     if st.active_turn.is_some() {
+        // Local turn in flight: keep local live buffers untouched.
         return;
     }
-    let Some(ref bridge) = st.web_bridge else {
-        return;
-    };
-    let Some(snap) = bridge.fetch_active_turn(env.session_id.as_str()).await else {
-        return;
-    };
     if !snap.active {
+        st.remote_turn_active = false;
+        env.ui.set_turn_active(false);
+        env.ui.clear_live_state();
+        env.in_flight_tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         return;
     }
 
+    let clean_query = crate::commands::chat::render::clean_user_query_for_transcript(&snap.query);
+    if st
+        .turns
+        .last()
+        .is_some_and(|t| t.reply.is_empty() && t.user_query == clean_query)
+    {
+        st.turns.pop();
+        st.turn_meta.truncate(st.turns.len());
+        st.settled_cache.clear();
+    }
+
     st.remote_turn_active = true;
-    st.current_query = snap.query;
+    if let Some(ref bridge) = st.web_bridge {
+        bridge.mark_session_busy(env.session_id.as_str());
+    }
+    st.current_query = clean_query;
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -250,7 +270,26 @@ pub(crate) async fn hydrate_remote_active_turn(env: &Env<'_>, st: &mut TuiState)
     }
 }
 
-/// Resync transcript and active-turn state after a WebSocket lag (`resync`) or reconnect.
+/// Hydrate any turn already running on `luna web` for `env.session_id` so a TUI
+/// attaching mid-turn immediately renders in-flight reasoning, text, and tools.
+pub(crate) async fn hydrate_remote_active_turn(env: &Env<'_>, st: &mut TuiState) {
+    if st.active_turn.is_some() {
+        return;
+    }
+    let Some(ref bridge) = st.web_bridge else {
+        return;
+    };
+    let Some(snap) = bridge.fetch_active_turn(env.session_id.as_str()).await else {
+        if let Some(tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
+            env.ui.sync_remote_delegate_tasks(&tasks);
+        }
+        return;
+    };
+    apply_remote_active_snapshot(env, st, snap).await;
+}
+
+/// Resync transcript, active-turn state, and tab busy flags after switching back
+/// to a parked session or after a WebSocket lag (`resync`) / reconnect.
 pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) {
     if let Ok(replayed) = env
         .store
@@ -265,28 +304,14 @@ pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) 
         sync_turn_meta_len(env, st);
     }
 
-    let Some(ref bridge) = st.web_bridge else {
+    let Some(bridge) = st.web_bridge.clone() else {
         return;
     };
-    let Some(snap) = bridge.fetch_active_turn(env.session_id.as_str()).await else {
-        return;
-    };
-    if st.active_turn.is_some() {
-        // Local turn in flight: the web snapshot knows nothing about it.
-        // Hydrating (or clearing on a server-inactive snapshot) would wipe
-        // the live rows the observer is still writing.
-        return;
-    }
-    if snap.active {
-        hydrate_remote_active_turn(env, st).await;
-    } else if st.remote_turn_active {
-        st.remote_turn_active = false;
-        env.ui.set_turn_active(false);
-        env.ui.clear_live_state();
-        env.in_flight_tools
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
+    bridge.refresh_busy_sessions().await;
+    if let Some(snap) = bridge.fetch_active_turn(env.session_id.as_str()).await {
+        apply_remote_active_snapshot(env, st, snap).await;
+    } else if let Some(tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
+        env.ui.sync_remote_delegate_tasks(&tasks);
     }
     refresh_tabs(env, st).await;
 }
@@ -364,6 +389,7 @@ pub(crate) fn launch_remote_or_local_turn_with_mode(
 
     let bridge = st.web_bridge.clone().expect("checked above");
     let session_id = env.session_id.clone();
+    bridge.mark_session_busy(&session_id);
     let approval_level = env.approval_level();
     let working_mode = remote_working_mode(st.mode);
     let effective_mode = send_mode.unwrap_or(if env.plan_mode.load(Ordering::SeqCst) {
