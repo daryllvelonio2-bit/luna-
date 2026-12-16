@@ -533,14 +533,6 @@ pub(crate) fn extract_subagent_ids(
     ids
 }
 
-#[cfg(test)]
-pub(crate) fn extract_subagent_session_id(
-    arguments: Option<&serde_json::Value>,
-    output: &str,
-) -> Option<String> {
-    extract_subagent_ids(arguments, output).into_iter().next()
-}
-
 pub(crate) fn subagent_click_target(
     tool_name: &str,
     arguments: Option<&serde_json::Value>,
