@@ -10,8 +10,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use harness_core::ReasoningEffort;
 
 use super::super::render::{
-    format_elapsed_secs, reply_for_display, shorten_path, shorten_paths_in_text, truncate_to_cells,
-    SPINNER_FRAMES,
+    compaction_bar, format_elapsed_secs, reply_for_display, shorten_path, shorten_paths_in_text,
+    truncate_to_cells, SPINNER_FRAMES,
 };
 use super::super::ui::{TuiLiveSnapshot, TuiPtyPane, MAX_CHROME_ROWS};
 use super::markdown::{
@@ -155,6 +155,7 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
     let show_landing = st.turns.is_empty()
         && !turn_active
         && !has_visible_notices
+        && snap.compacting.is_none()
         && snap.transient_error.is_none();
 
     let pty_pane_open = snap.pty_pane.is_some();

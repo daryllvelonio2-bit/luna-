@@ -116,6 +116,67 @@ fn a_running_subagent_is_only_a_footer_badge() {
 }
 
 #[test]
+fn compaction_is_not_chrome_above_the_composer() {
+    let st = test_dummy_tui_state();
+    let snap = TuiLiveSnapshot {
+        compacting: Some((true, 1.2)),
+        ..Default::default()
+    };
+
+    let chrome = build_chrome_lines(&st, &snap, 80);
+    let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        !chrome_text.contains("Compacting"),
+        "compaction must not be a chrome row above the composer: {chrome_text}"
+    );
+}
+
+#[test]
+fn a_running_fold_is_a_card_in_the_conversation() {
+    let mut st = test_dummy_tui_state();
+    let snap = TuiLiveSnapshot {
+        compacting: Some((false, 2.5)),
+        ..Default::default()
+    };
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+
+    let (notice_lines, active_lines, _hits) =
+        build_active_and_notice_lines(&mut st, &snap, &info, 80, 76, false);
+    let all_text = notice_lines
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        all_text.contains("Auto-compacting context"),
+        "the running fold card must be in the conversation: {all_text}"
+    );
+    assert!(all_text.contains("automatic"), "got: {all_text}");
+    assert!(all_text.contains("2.5s"), "got: {all_text}");
+    assert!(
+        all_text.contains("Folding older turns into one summary"),
+        "got: {all_text}"
+    );
+    assert!(
+        all_text.contains('█') || all_text.contains('░'),
+        "the sweep bar must be drawn: {all_text}"
+    );
+    assert!(
+        active_lines.is_empty(),
+        "a fold between turns must not pose as an active turn"
+    );
+}
+
+#[test]
 fn a_childs_activity_never_reaches_the_transcript() {
     let snap = TuiLiveSnapshot {
         content: "the answer being read".to_string(),

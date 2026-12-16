@@ -414,6 +414,14 @@ fn compaction_turn_renders_yellow_card_and_compacted_footer() {
         "expected banner in {all_text}"
     );
     assert!(
+        all_text.contains("Earlier turns folded into one summary"),
+        "expected the fold subline in {all_text}"
+    );
+    assert!(
+        text.iter().any(|line| line.contains('│')),
+        "the summary must sit inside the bordered card: {all_text}"
+    );
+    assert!(
         all_text.contains("Compacted ·"),
         "expected footer in {all_text}"
     );

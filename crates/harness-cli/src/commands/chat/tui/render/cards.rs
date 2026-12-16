@@ -36,18 +36,8 @@ pub(crate) fn build_chrome_lines(
             ),
         ]));
     }
-    if let Some((forced, secs)) = snap.compacting {
-        let kind = if forced {
-            "Compacting"
-        } else {
-            "Auto-compacting"
-        };
-        let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
-        lines.push(Line::from(vec![Span::styled(
-            format!("{spinner} {kind} context… ({secs:.1}s)"),
-            Style::default().fg(yellow_warn()).bg(bg_canvas()),
-        )]));
-    }
+    // No compaction row here: a fold is drawn as a card in the conversation itself
+    // (`push_compaction_running_card`), not as chrome above the composer.
     if let Some((ref model, secs)) = snap.memory_distilling {
         let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
         let model_label = if model.is_empty() {
@@ -202,13 +192,10 @@ pub(crate) fn render_single_settled_turn(
     card_inner_w: usize,
 ) {
     let is_compaction = turn.user_query == "Compaction" || turn.user_query == "/compact";
-    // 1. User message card (`#1e1e20` + coral `▎` left bar) or Compaction banner
-    if !turn.user_query.trim().is_empty() {
-        if is_compaction {
-            push_compaction_card(out, width);
-        } else {
-            push_user_card(out, &turn.user_query, width, card_inner_w);
-        }
+    // 1. User message card (`#1e1e20` + coral `▎` left bar). A compaction turn has no
+    // user card: it renders below as one card with its summary inside it.
+    if !is_compaction && !turn.user_query.trim().is_empty() {
+        push_user_card(out, &turn.user_query, width, card_inner_w);
         out.push(Line::default());
     }
 
@@ -229,9 +216,12 @@ pub(crate) fn render_single_settled_turn(
         card_inner_w,
     );
 
-    // 4. Assistant reply (markdown, or verbatim for slash command output)
+    // 4. Assistant reply (markdown, or verbatim for slash command output). A compaction
+    // turn's reply is the folded summary, rendered inside its card instead.
     let display_reply = reply_for_display(&turn.reply);
-    if !display_reply.trim().is_empty() {
+    if is_compaction {
+        push_compaction_card(out, hit_targets, display_reply, width, card_inner_w);
+    } else if !display_reply.trim().is_empty() {
         if !turn.reasoning.as_deref().unwrap_or("").is_empty() || !turn.tool_items.is_empty() {
             out.push(Line::default());
         }
@@ -417,6 +407,15 @@ pub(crate) fn build_active_and_notice_lines(
         }
     }
     if !notice_lines.is_empty() {
+        notice_lines.push(Line::default());
+    }
+
+    // A fold in flight is a card in the conversation — after the settled turns and
+    // before whatever is streaming next — never a chrome row above the composer.
+    // It rides the uncached notice lines so the spinner and elapsed time animate
+    // every frame, including between turns (a manual `/compact` has no active turn).
+    if let Some((forced, secs)) = snap.compacting {
+        push_compaction_running_card(&mut notice_lines, forced, secs, st.spinner_tick, width);
         notice_lines.push(Line::default());
     }
 
@@ -1847,30 +1846,145 @@ pub(crate) fn push_running_tool_card(
     out.push(Line::default());
 }
 
-pub(crate) fn push_compaction_card(out: &mut Vec<Line<'static>>, width: usize) {
-    let blank_fill = " ".repeat(width.saturating_sub(1));
-    out.push(Line::from(vec![
-        Span::styled("▎", Style::default().fg(yellow_warn()).bg(bg_surface())),
-        Span::styled(blank_fill.clone(), Style::default().bg(bg_surface())),
-    ]));
-    let label = "⚡ Context Compacted";
-    let pad = width.saturating_sub(4 + label.len());
-    out.push(Line::from(vec![
-        Span::styled("▎", Style::default().fg(yellow_warn()).bg(bg_surface())),
-        Span::styled("  ", Style::default().bg(bg_surface())),
-        Span::styled(
-            label,
-            Style::default()
-                .fg(yellow_warn())
-                .bg(bg_surface())
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" ".repeat(pad), Style::default().bg(bg_surface())),
-    ]));
-    out.push(Line::from(vec![
-        Span::styled("▎", Style::default().fg(yellow_warn()).bg(bg_surface())),
-        Span::styled(blank_fill, Style::default().bg(bg_surface())),
-    ]));
+/// The settled compaction card: one bordered block in the conversation holding the
+/// header, what the fold did, and the summary it produced. The turn footer below it
+/// (`Compacted · model · duration`) stays the provenance line, as for every turn.
+pub(crate) fn push_compaction_card(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    summary: &str,
+    width: usize,
+    card_inner_w: usize,
+) {
+    let border = yellow_warn();
+    push_card_blank_row(out, None, None, border, width);
+    push_card_row(
+        out,
+        None,
+        None,
+        border,
+        width,
+        vec![
+            Span::styled("⚡ ", Style::default().fg(border).bg(bg_surface())),
+            Span::styled(
+                "Context Compacted",
+                Style::default()
+                    .fg(border)
+                    .bg(bg_surface())
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ],
+    );
+    push_card_row(
+        out,
+        None,
+        None,
+        border,
+        width,
+        vec![Span::styled(
+            "Earlier turns folded into one summary",
+            Style::default().fg(text_muted()).bg(bg_surface()),
+        )],
+    );
+    let summary = summary.trim();
+    if !summary.is_empty() {
+        push_card_blank_row(out, None, None, border, width);
+        let wrap_w = card_inner_w.saturating_sub(2).max(8);
+        let (rendered, code_blocks) = render_markdown_with_code(summary, wrap_w);
+        let md_base = out.len();
+        for mline in rendered {
+            let spans: Vec<Span<'static>> = mline
+                .spans
+                .into_iter()
+                .map(|s| Span::styled(s.content, s.style.bg(bg_surface())))
+                .collect();
+            push_card_row(out, None, None, border, width, spans);
+        }
+        for block in code_blocks {
+            hit_targets.push((
+                md_base + block.first_line,
+                TranscriptClickTarget::CopyCodeBlock(block.code),
+            ));
+        }
+    }
+    push_card_blank_row(out, None, None, border, width);
+}
+
+/// The in-flight compaction card: the same bordered block the settled card replaces,
+/// drawn in the conversation while the fold runs. Spinner, sweep bar, why the fold is
+/// happening, and elapsed time — the fold's whole story, in place.
+pub(crate) fn push_compaction_running_card(
+    out: &mut Vec<Line<'static>>,
+    forced: bool,
+    secs: f32,
+    spinner_tick: usize,
+    width: usize,
+) {
+    let border = yellow_warn();
+    let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
+    let (title, why) = if forced {
+        ("Compacting context", "requested")
+    } else {
+        ("Auto-compacting context", "automatic")
+    };
+    let bar_cells = (width / 4).clamp(8, 24);
+    push_card_blank_row(out, None, None, border, width);
+    push_card_row(
+        out,
+        None,
+        None,
+        border,
+        width,
+        vec![
+            Span::styled(
+                format!("{spinner} "),
+                Style::default()
+                    .fg(border)
+                    .bg(bg_surface())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("{title}…"),
+                Style::default()
+                    .fg(border)
+                    .bg(bg_surface())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  ({secs:.1}s)"),
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            ),
+        ],
+    );
+    push_card_row(
+        out,
+        None,
+        None,
+        border,
+        width,
+        vec![
+            Span::styled(
+                compaction_bar(spinner_tick, bar_cells),
+                Style::default().fg(border).bg(bg_surface()),
+            ),
+            Span::styled(
+                format!("  {why}"),
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            ),
+        ],
+    );
+    push_card_row(
+        out,
+        None,
+        None,
+        border,
+        width,
+        vec![Span::styled(
+            "Folding older turns into one summary",
+            Style::default().fg(text_muted()).bg(bg_surface()),
+        )],
+    );
+    push_card_blank_row(out, None, None, border, width);
 }
 
 pub(crate) fn push_user_card(
