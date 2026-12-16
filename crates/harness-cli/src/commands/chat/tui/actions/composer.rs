@@ -82,23 +82,21 @@ pub async fn submit_composer(
         return Ok(Flow::Continue);
     }
 
-    if st.remote_turn_active {
-        if st.web_bridge.is_some() {
-            let text = submitted.expanded_text;
-            let images =
-                std::mem::take(&mut *st.pending_images.lock().unwrap_or_else(|e| e.into_inner()));
-            let label = text.clone();
-            super::send_remote_mid_turn_message(
-                text,
-                images,
-                "redirect",
-                "↳ Redirecting — sending message to active turn".to_string(),
-                &label,
-                env,
-                st,
-            );
-            return Ok(Flow::Continue);
-        }
+    if st.remote_turn_active && st.web_bridge.is_some() {
+        let text = submitted.expanded_text;
+        let images =
+            std::mem::take(&mut *st.pending_images.lock().unwrap_or_else(|e| e.into_inner()));
+        let label = text.clone();
+        super::send_remote_mid_turn_message(
+            text,
+            images,
+            "redirect",
+            "↳ Redirecting — sending message to active turn".to_string(),
+            &label,
+            env,
+            st,
+        );
+        return Ok(Flow::Continue);
     }
 
     if st.active_turn.is_some() {
@@ -504,18 +502,20 @@ pub async fn run_slash_command(
             env.ui.notify_tui();
             let ui = env.ui.clone();
             let compacting = env.compacting.clone();
-            if st.active_orchestrator.is_none() {
-                if let Some(bridge) = st.web_bridge.clone() {
-                    let sid = env.session_id.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = bridge.compact_session(&sid).await {
-                            compacting.store(false, Ordering::SeqCst);
-                            ui.finish_compaction();
-                            ui.emit_above(&format!("✖ Failed to compact session: {e}"));
-                        }
-                    });
-                    return Ok(Flow::Continue);
-                }
+            if let Some(bridge) = st
+                .web_bridge
+                .clone()
+                .filter(|_| st.active_orchestrator.is_none())
+            {
+                let sid = env.session_id.clone();
+                tokio::spawn(async move {
+                    if let Err(e) = bridge.compact_session(&sid).await {
+                        compacting.store(false, Ordering::SeqCst);
+                        ui.finish_compaction();
+                        ui.emit_above(&format!("✖ Failed to compact session: {e}"));
+                    }
+                });
+                return Ok(Flow::Continue);
             }
             let agent = env.agent.clone();
             let context_max = crate::commands::context_window::context_window(
