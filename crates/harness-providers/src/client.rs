@@ -595,7 +595,9 @@ impl GenericProviderClient {
             return None;
         }
         let body_text = String::from_utf8_lossy(
-            &crate::client::read_body_capped(resp, 8192).await.unwrap_or_default(),
+            &crate::client::read_body_capped(resp, 8192)
+                .await
+                .unwrap_or_default(),
         )
         .into_owned();
         if !crate::tokenharbor::is_quota_exhaustion_body(&body_text) {

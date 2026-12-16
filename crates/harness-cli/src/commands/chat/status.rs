@@ -250,12 +250,13 @@ async fn fetch_tokenharbor_pool(
         .accounts
         .iter()
         .filter_map(|a| {
-            harness_providers::allowance_cooldown(a)
-                .map(|until| (a.credential_id.clone(), until))
+            harness_providers::allowance_cooldown(a).map(|until| (a.credential_id.clone(), until))
         })
         .collect();
     if !updates.is_empty() {
-        cred_manager.apply_credential_cooldowns("tokenharbor", &updates).await;
+        cred_manager
+            .apply_credential_cooldowns("tokenharbor", &updates)
+            .await;
     }
     Some(pool)
 }

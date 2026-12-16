@@ -148,7 +148,9 @@ fn parse_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
 /// so there is nothing honest to store). `Some(None)` clears any cooldown (account usable
 /// again); `Some(Some(t))` sets the cooldown until the allowance reset `t`, in the past
 /// included — an already-passed reset is stored as-is and simply never blocks acquire.
-pub fn allowance_cooldown(a: &TokenHarborAllowance) -> Option<Option<chrono::DateTime<chrono::Utc>>> {
+pub fn allowance_cooldown(
+    a: &TokenHarborAllowance,
+) -> Option<Option<chrono::DateTime<chrono::Utc>>> {
     if a.exhausted {
         a.reset_at.as_deref().and_then(parse_time).map(Some)
     } else {
@@ -522,14 +524,19 @@ mod tests {
         assert!(is_quota_exhaustion_body(body));
         let reset = parse_free_tier_reset(body).expect("the message names its reset");
         assert_eq!(reset.to_rfc3339(), "2026-12-21T16:11:00+00:00");
-        assert!(!is_quota_exhaustion_body("429 Too Many Requests: rate limit exceeded"));
+        assert!(!is_quota_exhaustion_body(
+            "429 Too Many Requests: rate limit exceeded"
+        ));
     }
 
     #[test]
     fn allowance_cooldown_maps_exhaustion_to_its_reset() {
         let spent = allowance("a", 100.0, true, Some("2026-12-21T16:11:00Z"));
         assert_eq!(
-            allowance_cooldown(&spent).expect("an update").expect("a reset").to_rfc3339(),
+            allowance_cooldown(&spent)
+                .expect("an update")
+                .expect("a reset")
+                .to_rfc3339(),
             "2026-12-21T16:11:00+00:00"
         );
         let unparseable = allowance("a", 100.0, true, Some("not-a-time"));

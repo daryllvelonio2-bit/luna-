@@ -762,11 +762,12 @@ impl CredentialManager {
                     // The quota cooldown is persisted state (unlike the process-local
                     // disabled flag cleared below): merge it, keeping the later expiry so
                     // a concurrent process's longer cooldown is not shortened here.
-                    disk_cred.cooldown_until = match (mem_cred.cooldown_until, disk_cred.cooldown_until) {
-                        (Some(mem), Some(disk)) => Some(mem.max(disk)),
-                        (Some(mem), None) => Some(mem),
-                        (None, disk) => disk,
-                    };
+                    disk_cred.cooldown_until =
+                        match (mem_cred.cooldown_until, disk_cred.cooldown_until) {
+                            (Some(mem), Some(disk)) => Some(mem.max(disk)),
+                            (Some(mem), None) => Some(mem),
+                            (None, disk) => disk,
+                        };
                 }
             }
         }
@@ -1426,8 +1427,7 @@ impl CredentialManager {
                         pool_key_with_fallback(&store.providers, &canonical_key(provider));
                     if let Some(p) = store.providers.get_mut(&pool_key) {
                         for cred in &mut p.credentials {
-                            if let Some((_, until)) =
-                                updates.iter().find(|(id, _)| id == &cred.id)
+                            if let Some((_, until)) = updates.iter().find(|(id, _)| id == &cred.id)
                             {
                                 cred.cooldown_until = *until;
                             }
