@@ -817,6 +817,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         live_thinking_view: LiveThinkingView::Tail,
         reasoning_effort: None,
         pending_model_choice: None,
+        pending_subagent_choice: None,
         mode: crate::commands::chat::tui::state::AgentMode::Default,
         composer: crate::commands::chat::tui::state::ComposerState::default(),
         tabs: Vec::new(),

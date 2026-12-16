@@ -1122,6 +1122,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         live_thinking_view: LiveThinkingView::Tail,
         reasoning_effort,
         pending_model_choice: None,
+        pending_subagent_choice: None,
         mode,
         composer: ComposerState {
             prompt_history,

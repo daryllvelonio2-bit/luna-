@@ -281,6 +281,74 @@ fn antigravity_footer_renders_account_and_circular_quota_windows() {
 }
 
 #[test]
+fn hint_row_replaces_ctrl_p_with_tokenharbor_ring_and_falls_back_without() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let usage = harness_providers::TokenHarborPoolUsage {
+        provider: "tokenharbor".to_string(),
+        accounts: vec![harness_providers::TokenHarborAllowance {
+            credential_id: "c1".to_string(),
+            label: "main".to_string(),
+            used_pct: 83.0,
+            exhausted: false,
+            on_plan: false,
+            plan_name: None,
+            plan_used_pct: 0.0,
+            plan_exhausted: false,
+            activated: true,
+            reset_at: None,
+            models_enabled: true,
+            models: vec![],
+        }],
+        distinct_keys: 7,
+        exhausted_count: 4,
+        available_count: 3,
+        free_used_pct: 83.0,
+        plan_used_pct: None,
+        next_reset_at: None,
+        incomplete: false,
+        fetched_at: chrono::Utc::now().to_rfc3339(),
+        error: None,
+    };
+
+    let render_row = |with_th: bool| -> String {
+        let st = test_dummy_tui_state();
+        let ui = crate::commands::chat::ui::ChatUi::new(true);
+        ui.set_status("deepseek-v4-flash:free", 0, 128_000);
+        if with_th {
+            ui.set_tokenharbor_usage(Some(usage.clone()));
+        }
+        let snap = ui.tui_snapshot(120);
+        let backend = TestBackend::new(120, 3);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| {
+                render_composer_hint_row(
+                    f,
+                    Rect::new(0, 0, 120, 1),
+                    &st,
+                    Some(&snap),
+                    &[],
+                    None,
+                    false,
+                );
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        (0..120).map(|x| buf[(x, 0)].symbol()).collect()
+    };
+
+    let with_text = render_row(true);
+    assert!(with_text.contains("TH"), "{with_text}");
+    assert!(with_text.contains('%'), "{with_text}");
+    assert!(!with_text.contains("ctrl+p"), "{with_text}");
+
+    let without_text = render_row(false);
+    assert!(without_text.contains("ctrl+p"), "{without_text}");
+}
+
+#[test]
 fn test_turn_footer_renders_additions_and_deletions() {
     let turn = TurnRecord {
         user_query: "apply patch".to_string(),

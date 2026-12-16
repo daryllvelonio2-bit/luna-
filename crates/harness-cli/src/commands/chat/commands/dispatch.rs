@@ -28,7 +28,8 @@ use super::{
     handle_fork_command, handle_goal_command, handle_memory_command, handle_model_switch,
     handle_name_command, handle_new_command, handle_pair_command, handle_reasoning_switch,
     handle_rewind_command, handle_sessions_switch, handle_settings_command,
-    handle_summarize_and_new_command, handle_thinking_switch, handle_usage_command,
+    handle_subagent_command, handle_summarize_and_new_command, handle_thinking_switch,
+    handle_usage_command,
     parse_profile_command, profile_wizard, worker, Feature, FeatureToggles,
 };
 
@@ -170,6 +171,7 @@ impl<'a> SlashContext<'a> {
             "/default_model" | "/default-model" => self.cmd_default_model(arg).await,
             "/model" | "/models" | "/provider" => self.cmd_model().await,
             "/bg-model" | "/compact-model" | "/bgsaver-model" => self.cmd_bg_model(arg).await,
+            "/subagent" => self.cmd_subagent(arg).await,
             "/instructions" => {
                 self.ui.emit_above(&format!(
                     "{} Use {} in full-screen TUI mode to manage priority instructions.",

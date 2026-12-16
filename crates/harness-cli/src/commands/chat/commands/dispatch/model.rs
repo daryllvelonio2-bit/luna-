@@ -113,6 +113,34 @@ impl<'a> SlashContext<'a> {
         Ok(SlashOutcome::Continue)
     }
 
+    pub(super) async fn cmd_subagent(
+        &mut self,
+        arg: Option<&str>,
+    ) -> Result<SlashOutcome, HarnessError> {
+        self.ui.redraw_input_line();
+        if let Err(e) = handle_subagent_command(
+            self.key_rx.as_deref_mut(),
+            self.ui,
+            self.config,
+            self.cred_manager,
+            self.discovery,
+            self.current_provider.as_str(),
+            self.current_model.as_str(),
+            self.session_id.as_str(),
+            self.delegate_tool,
+            arg,
+        )
+        .await
+        {
+            self.ui.emit_above(&format!(
+                "{} Failed to update subagent fallbacks: {}",
+                "✖".red().bold(),
+                e
+            ));
+        }
+        Ok(SlashOutcome::Continue)
+    }
+
     pub(super) async fn cmd_reasoning(
         &mut self,
         arg: Option<&str>,

@@ -2,7 +2,9 @@
 use std::sync::Arc;
 
 use super::ui::ChatUi;
-use harness_providers::{CredentialManager, QuotaLine, QuotaWindow};
+use harness_providers::{
+    CredentialManager, QuotaLine, QuotaWindow, TokenHarborPoolUsage,
+};
 
 /// How long a quota snapshot is believed.
 ///
@@ -44,6 +46,48 @@ pub(crate) fn format_quota_lines(lines: &[QuotaLine]) -> String {
         .join(" · ")
 }
 
+pub(crate) fn tokenharbor_circle_glyph(remaining_fraction: f64) -> &'static str {
+    let f = remaining_fraction.clamp(0.0, 1.0);
+    if f >= 0.875 {
+        "●"
+    } else if f >= 0.625 {
+        "◕"
+    } else if f >= 0.375 {
+        "◑"
+    } else if f >= 0.125 {
+        "◔"
+    } else {
+        "○"
+    }
+}
+
+/// Pooled TokenHarbor usage as the status bar shows it:
+/// `◑ TH 17% left · 3/7 accts · (2d 4h)`.
+pub(crate) fn format_tokenharbor_usage(usage: &TokenHarborPoolUsage, model: &str) -> String {
+    if usage.accounts.is_empty() {
+        return String::new();
+    }
+    let remaining = usage.remaining_fraction(model);
+    let glyph = tokenharbor_circle_glyph(remaining);
+    let pct = (remaining * 100.0).round() as i64;
+    let distinct = if usage.distinct_keys > 0 {
+        usage.distinct_keys
+    } else {
+        usage.accounts.len()
+    };
+    let mut out = format!(
+        "{glyph} TH {pct}% left · {}/{} accts",
+        usage.available_count, distinct
+    );
+    if let Some(reset) = usage.next_reset_at.as_deref() {
+        let remaining_text = format_reset_time_remaining(reset, chrono::Utc::now());
+        if !remaining_text.is_empty() {
+            out.push_str(&format!(" · {remaining_text}"));
+        }
+    }
+    out
+}
+
 /// A reset time as the time left until it: `(4h 59m)`, `(3d 15h)`, `(0m)`.
 pub(crate) fn format_reset_time_remaining(
     reset_time_str: &str,
@@ -80,11 +124,41 @@ pub(crate) async fn refresh_antigravity_status_if_needed(
     cred_manager: &Arc<CredentialManager>,
     session_id: Option<&str>,
 ) {
+    refresh_provider_status_if_needed(
+        ui,
+        current_provider,
+        current_model,
+        cred_manager,
+        session_id,
+    )
+    .await
+}
+
+pub(crate) async fn refresh_provider_status_if_needed(
+    ui: &ChatUi,
+    current_provider: &str,
+    current_model: &str,
+    cred_manager: &Arc<CredentialManager>,
+    session_id: Option<&str>,
+) {
+    if is_tokenharbor(current_provider) {
+        ui.set_account_name(None);
+        ui.set_quota_lines(current_model, Vec::new());
+        match fetch_tokenharbor_pool(cred_manager).await {
+            Some(pool) if !pool.accounts.is_empty() => {
+                ui.set_tokenharbor_usage(Some(pool));
+            }
+            _ => ui.set_tokenharbor_usage(None),
+        }
+        return;
+    }
     if !is_antigravity(current_provider) {
         ui.set_account_name(None);
         ui.set_quota_lines(current_model, Vec::new());
+        ui.set_tokenharbor_usage(None);
         return;
     }
+    ui.set_tokenharbor_usage(None);
 
     match primary_credential(cred_manager, session_id).await {
         Some((client, api_key, label)) => {
@@ -121,6 +195,25 @@ pub(crate) async fn refresh_antigravity_quota_owned(
     cred_manager: Arc<CredentialManager>,
     session_id: Option<String>,
 ) {
+    refresh_provider_quota_owned(ui, provider, model, cred_manager, session_id).await
+}
+
+pub(crate) async fn refresh_provider_quota_owned(
+    ui: Arc<ChatUi>,
+    provider: String,
+    model: String,
+    cred_manager: Arc<CredentialManager>,
+    session_id: Option<String>,
+) {
+    if is_tokenharbor(&provider) {
+        match fetch_tokenharbor_pool(&cred_manager).await {
+            Some(pool) if !pool.accounts.is_empty() => {
+                ui.set_tokenharbor_usage(Some(pool));
+            }
+            _ => ui.set_tokenharbor_usage(None),
+        }
+        return;
+    }
     if !is_antigravity(&provider) {
         return;
     }
@@ -129,6 +222,34 @@ pub(crate) async fn refresh_antigravity_quota_owned(
     {
         fetch_quota_lines(&ui, &client, &api_key, &model, &cred_manager).await;
     }
+}
+
+fn is_tokenharbor(provider: &str) -> bool {
+    provider.eq_ignore_ascii_case("tokenharbor")
+}
+
+fn tokenharbor_base_url() -> String {
+    harness_providers::find_provider("tokenharbor")
+        .map(|d| d.default_base_url)
+        .unwrap_or_else(|| "https://tokenharbor.ai/v1".to_string())
+}
+
+async fn fetch_tokenharbor_pool(
+    cred_manager: &Arc<CredentialManager>,
+) -> Option<TokenHarborPoolUsage> {
+    let creds = cred_manager.get_credentials("tokenharbor").await;
+    if creds.is_empty() {
+        return None;
+    }
+    let client = harness_providers::build_http_client(10).ok()?;
+    Some(
+        harness_providers::fetch_tokenharbor_pool_usage(
+            &client,
+            &tokenharbor_base_url(),
+            &creds,
+        )
+        .await,
+    )
 }
 
 fn is_antigravity(provider: &str) -> bool {
@@ -241,5 +362,56 @@ mod tests {
     fn a_window_without_a_reset_time_has_no_countdown() {
         let lines = vec![line(QuotaWindow::Weekly, 1.0, None)];
         assert_eq!(format_quota_lines(&lines), "w 100%");
+    }
+
+    fn th_fixture() -> TokenHarborPoolUsage {
+        let reset = (chrono::Utc::now() + chrono::Duration::seconds(2 * 86400 + 4 * 3600 + 1800))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+        TokenHarborPoolUsage {
+            provider: "tokenharbor".to_string(),
+            accounts: vec![harness_providers::TokenHarborAllowance {
+                credential_id: "c1".to_string(),
+                label: "main".to_string(),
+                used_pct: 83.0,
+                exhausted: false,
+                on_plan: false,
+                plan_name: None,
+                plan_used_pct: 0.0,
+                plan_exhausted: false,
+                activated: true,
+                reset_at: Some(reset.clone()),
+                models_enabled: true,
+                models: vec![],
+            }],
+            distinct_keys: 7,
+            exhausted_count: 4,
+            available_count: 3,
+            free_used_pct: 83.0,
+            plan_used_pct: None,
+            next_reset_at: Some(reset),
+            incomplete: false,
+            fetched_at: chrono::Utc::now().to_rfc3339(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn tokenharbor_format_shows_remaining_and_accounts() {
+        let usage = th_fixture();
+        let text = format_tokenharbor_usage(&usage, "deepseek-v4-flash:free");
+        assert!(text.contains("TH 17% left"), "{text}");
+        assert!(text.contains("3/7 accts"), "{text}");
+        assert!(text.contains("(2d 4h)"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn non_tokenharbor_dispatch_clears_tokenharbor_usage() {
+        let ui = ChatUi::new(true);
+        ui.set_status("gpt-4o", 0, 128_000);
+        ui.set_tokenharbor_usage(Some(th_fixture()));
+        assert!(ui.tui_snapshot(80).tokenharbor_usage.is_some());
+        let cred_manager = Arc::new(CredentialManager::new(None).expect("cred manager"));
+        refresh_provider_status_if_needed(&ui, "openai", "gpt-4o", &cred_manager, None).await;
+        assert!(ui.tui_snapshot(80).tokenharbor_usage.is_none());
     }
 }

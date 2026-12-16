@@ -282,6 +282,7 @@ pub(crate) const RESERVED_COMMAND_NAMES: &[&str] = &[
     "/bg-model",
     "/compact-model",
     "/bgsaver-model",
+    "/subagent",
     "/instructions",
     "/thinking",
     "/think",

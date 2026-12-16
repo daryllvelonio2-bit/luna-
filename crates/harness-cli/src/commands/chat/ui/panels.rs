@@ -1,4 +1,4 @@
-use harness_providers::QuotaLine;
+use harness_providers::{QuotaLine, TokenHarborPoolUsage};
 
 use super::tail::{Activity, ToolTail};
 
@@ -119,6 +119,8 @@ pub(super) struct ChatStatus {
     /// The quota text as it was last drawn. Only the idle tick reads it: it is what says a repaint
     /// is worth doing now that the countdown has moved a minute.
     pub(super) quota_drawn: String,
+    pub(super) tokenharbor_usage: Option<TokenHarborPoolUsage>,
+    pub(super) tokenharbor_drawn: String,
     pub(super) context_used: u32,
     pub(super) context_max: u32,
     /// A fold retired history since the last turn boundary, so the next boundary estimate is

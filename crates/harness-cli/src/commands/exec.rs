@@ -549,6 +549,13 @@ pub(crate) async fn build_headless_agent(
 
     let permissions = PermissionEngine::validate(config.tools.permissions.clone())?;
     let approver = headless_approver(config, yes);
+    crate::commands::chat::commands::apply_subagent_fallbacks(
+        &delegate_tool,
+        config,
+        cred_manager,
+        discovery,
+        session_id,
+    );
     // Children ask the same fail-closed headless gate as the parent turn; without this they
     // would fall back to it implicitly, but stating it keeps one approver per run.
     delegate_tool.set_worker_approver(approver.clone());

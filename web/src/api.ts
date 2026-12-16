@@ -28,6 +28,7 @@ import type {
   ArtifactInfo,
   TranscriptMessageDto,
   TurnDiffItem,
+  TokenHarborUsagePayload,
   UsagePayload,
   WorkerProfile,
   WorkspaceBrowseResult,
@@ -629,6 +630,10 @@ class ApiClient {
   public async getUsage(sessionId?: string | null): Promise<UsagePayload> {
     const q = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : '';
     return this.request<UsagePayload>(`/api/usage${q}`);
+  }
+
+  public async getTokenHarborUsage(): Promise<TokenHarborUsagePayload> {
+    return this.request<TokenHarborUsagePayload>('/api/providers/tokenharbor/usage');
   }
 
   public async updateSettings(payload: {

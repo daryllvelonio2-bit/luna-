@@ -40,6 +40,8 @@ pub enum ModelTarget {
     OrchestratorMain,
     /// Subagent entry inside the `/orchestrator` editor (`None` = append new, `Some(i)` = replace).
     OrchestratorSubagent(Option<usize>),
+    /// `/subagent` fallback slot (`None` = append new, `Some(i)` = replace that slot).
+    SubagentSlot(Option<usize>),
 }
 
 /// Async result returned by the approval-model assistant query for an open approval modal.
@@ -130,6 +132,14 @@ pub enum SelectAction {
     InstructionsAddMethod,
     InstructionItemMenu {
         id: String,
+    },
+    /// The `/subagent` list: choosing a slot opens its menu; the trailing rows add/clear.
+    SubagentList,
+    SubagentSlotMenu {
+        index: usize,
+    },
+    SubagentMoveTarget {
+        index: usize,
     },
 }
 
@@ -1049,6 +1059,8 @@ pub struct TuiState {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Model choice waiting on the thinking-level picker that `/models` chains after it.
     pub pending_model_choice: Option<(ModelTarget, String, String)>,
+    /// Provider/model picked for a `/subagent` slot, awaiting its thinking level.
+    pub pending_subagent_choice: Option<(Option<usize>, String, String)>,
     pub mode: AgentMode,
     pub composer: ComposerState,
     pub tabs: Vec<SessionTab>,

@@ -368,7 +368,20 @@ pub async fn handle_modal_key(
                     if let Some((prov, model)) =
                         filtered_pairs.get(selected.min(filtered_pairs.len().saturating_sub(1)))
                     {
-                        if matches!(target, ModelTarget::Session | ModelTarget::Approval) {
+                        if matches!(target, ModelTarget::SubagentSlot(_)) {
+                            // Chain into the thinking picker like /model does: the slot is
+                            // saved with the confirmed effort, not before.
+                            let slot_idx = match &target {
+                                ModelTarget::SubagentSlot(idx) => *idx,
+                                _ => None,
+                            };
+                            st.pending_subagent_choice =
+                                Some((slot_idx, prov.clone(), model.clone()));
+                            let current = slot_idx.and_then(|index| {
+                                env.config.subagents.get(index).and_then(|s| s.thinking)
+                            });
+                            open_thinking_picker_with_current(st, current);
+                        } else if matches!(target, ModelTarget::Session | ModelTarget::Approval) {
                             // Chain into the thinking-level picker: remember the chosen pair and
                             // apply everything once the effort is confirmed.
                             st.pending_model_choice =
@@ -628,7 +641,9 @@ pub async fn handle_modal_key(
                 KeyCode::Esc => {
                     // Cancelling the chained thinking picker steps back to the model
                     // list it came from; a standalone thinking picker just closes.
-                    if let Some((target, provider, _)) = st.pending_model_choice.take() {
+                    if st.pending_subagent_choice.take().is_some() {
+                        super::super::actions::open_subagent_list(env, st);
+                    } else if let Some((target, provider, _)) = st.pending_model_choice.take() {
                         open_models_for_target(env, st, target, &provider, String::new()).await;
                     }
                 }
@@ -642,6 +657,19 @@ pub async fn handle_modal_key(
                 }
                 KeyCode::Enter => {
                     let chosen_effort = options[selected];
+                    if let Some((slot_idx, provider, model)) = st.pending_subagent_choice.take() {
+                        if let Err(e) = super::super::actions::apply_subagent_slot_target(
+                            env,
+                            st,
+                            slot_idx,
+                            &provider,
+                            &model,
+                            chosen_effort,
+                        ) {
+                            env.ui
+                                .set_transient_error(Some(format!("Subagent slot save failed: {e}")));
+                        }
+                    }
                     match st.pending_model_choice.take() {
                         Some((ModelTarget::Approval, provider, model)) => {
                             if let Err(e) = apply_approval_model_choice(

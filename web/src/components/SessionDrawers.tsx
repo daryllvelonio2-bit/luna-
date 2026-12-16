@@ -7,6 +7,7 @@ import type {
   JobSummary,
   SubagentTaskRecord,
   TodoItem,
+  TokenHarborUsagePayload,
   TurnDiffItem,
   UsagePayload,
   WorkerProfile,
@@ -81,6 +82,8 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   const [workerTask, setWorkerTask] = useState('');
 
   const [usage, setUsage] = useState<UsagePayload | null>(null);
+  const [tokenHarborUsage, setTokenHarborUsage] =
+    useState<TokenHarborUsagePayload | null>(null);
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null);
   const [loadingArtifacts, setLoadingArtifacts] = useState(false);
   const [copiedArtifactId, setCopiedArtifactId] = useState<string | null>(null);
@@ -120,6 +123,12 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
       setHeartbeat(h);
     } catch (e) {
       onError(String(e));
+    }
+    try {
+      const th = await api.getTokenHarborUsage();
+      setTokenHarborUsage(th && th.provider === 'tokenharbor' ? th : null);
+    } catch {
+      setTokenHarborUsage(null);
     }
   }, [sessionId, onError]);
 
@@ -662,6 +671,38 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
               <div className="context-meter-caption tabular-nums">
                 {contextTokens.toLocaleString()} / {contextWindow.toLocaleString()} tokens ({ctxPct}%)
               </div>
+
+              {tokenHarborUsage && tokenHarborUsage.accounts.length > 0 && (
+                <>
+                  <div className="drawer-subhead">TokenHarbor Allowance (pooled)</div>
+                  <div className="context-meter-caption tabular-nums">
+                    {Math.round(tokenHarborUsage.freeUsedPct)}% used ·{' '}
+                    {tokenHarborUsage.availableCount}/{tokenHarborUsage.distinctKeys} accts left
+                    {tokenHarborUsage.incomplete ? ' · partial (some checks failed)' : ''}
+                  </div>
+                  {tokenHarborUsage.accounts.map((acct) => (
+                    <div className="th-account-row" key={acct.credentialId}>
+                      <div className="metric-item">
+                        <span className="metric-label">{acct.label}</span>
+                        <span className="metric-val tabular-nums">
+                          {Math.round(acct.usedPct)}% used
+                          {acct.exhausted
+                            ? ' · exhausted'
+                            : acct.resetAt
+                              ? ` · resets ${new Date(acct.resetAt).toLocaleDateString()}`
+                              : ''}
+                        </span>
+                      </div>
+                      <div className="th-account-bar">
+                        <div
+                          className="th-account-bar-fill"
+                          style={{ width: `${Math.max(0, Math.min(100, acct.usedPct))}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
+                </>
+              )}
 
               {usage && (
                 <>

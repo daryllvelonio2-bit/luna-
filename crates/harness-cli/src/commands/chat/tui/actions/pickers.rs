@@ -686,6 +686,21 @@ pub async fn apply_model_target(
             super::orchestrator::restore_orchestrator_editor_from_draft(st);
             Ok(())
         }
+        ModelTarget::SubagentSlot(slot_idx) => {
+            // The keyboard path chains the thinking picker before reaching here; a direct
+            // apply (mouse/custom-name paths) keeps the slot's prior override.
+            let thinking = slot_idx.and_then(|index| {
+                env.config.subagents.get(index).and_then(|s| s.thinking)
+            });
+            super::subagent_fallbacks::apply_subagent_slot_target(
+                env,
+                st,
+                slot_idx,
+                provider,
+                model,
+                thinking,
+            )
+        }
     }
     .map(|_| ())
 }

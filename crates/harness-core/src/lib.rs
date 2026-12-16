@@ -45,7 +45,8 @@ pub use config::{
     resolve, CheckpointSettings, Config, DisplaySettings, FeatureSettings, GoalSettings,
     HooksSettings, Layers, MemoryMode, MemorySettings, ModelSettings, OrchestratorConfig,
     OrchestratorModelSpec, PathsSettings, ProviderOverride, Resolved, SessionSettings, Source,
-    ThemeMode, ToolsSettings, WorkSettings, WorkerProfile, WORKER_NAME_MAX_CHARS,
+    SubagentModelSpec, ThemeMode, ToolsSettings, WorkSettings, WorkerProfile,
+    SUBAGENT_MAX_SELECTIONS, WORKER_NAME_MAX_CHARS,
 };
 pub use error::HarnessError;
 pub use goal::{

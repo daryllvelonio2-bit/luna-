@@ -54,6 +54,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         live_thinking_view: LiveThinkingView::Tail,
         reasoning_effort: None,
         pending_model_choice: None,
+        pending_subagent_choice: None,
         mode: crate::commands::chat::tui::state::AgentMode::Default,
         composer: crate::commands::chat::tui::state::ComposerState::default(),
         tabs: Vec::new(),

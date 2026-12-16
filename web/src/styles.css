@@ -3444,6 +3444,29 @@ select {
   color: var(--text-primary);
 }
 
+.tokenharbor-usage-pill {
+  flex-shrink: 0;
+}
+
+.th-account-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+}
+
+.th-account-bar {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--bg-hover, rgba(127, 127, 127, 0.25));
+  overflow: hidden;
+}
+
+.th-account-bar-fill {
+  height: 100%;
+  background: var(--accent, #f59e0b);
+}
+
 .composer-model-pill {
   max-width: 240px;
   min-width: 0;

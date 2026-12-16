@@ -1,7 +1,7 @@
 use colored::Colorize;
-use harness_providers::QuotaLine;
+use harness_providers::{QuotaLine, TokenHarborPoolUsage};
 
-use super::super::status::format_quota_lines;
+use super::super::status::{format_quota_lines, format_tokenharbor_usage};
 use super::metrics::humanize_tokens;
 use super::panels::ChatStatus;
 use super::view::ChatUi;
@@ -18,6 +18,8 @@ impl ChatUi {
             account_name,
             quota,
             quota_drawn,
+            tokenharbor_usage,
+            tokenharbor_drawn,
         ) = match status.as_ref() {
             Some(s) => (
                 s.yolo,
@@ -28,6 +30,8 @@ impl ChatUi {
                 s.account_name.clone(),
                 s.quota.clone(),
                 s.quota_drawn.clone(),
+                s.tokenharbor_usage.clone(),
+                s.tokenharbor_drawn.clone(),
             ),
             None => (
                 false,
@@ -38,6 +42,8 @@ impl ChatUi {
                 None,
                 Vec::new(),
                 String::new(),
+                None,
+                String::new(),
             ),
         };
         *status = Some(ChatStatus {
@@ -45,6 +51,8 @@ impl ChatUi {
             account_name,
             quota,
             quota_drawn,
+            tokenharbor_usage,
+            tokenharbor_drawn,
             context_used,
             context_max,
             allow_context_drop: false,
@@ -84,6 +92,18 @@ impl ChatUi {
         }
         self.redraw_status_line();
     }
+    pub fn set_tokenharbor_usage(&self, usage: Option<TokenHarborPoolUsage>) {
+        {
+            let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(ref mut s) = *status {
+                s.tokenharbor_usage = usage;
+                s.tokenharbor_drawn.clear();
+            }
+        }
+        self.redraw_status_line();
+        self.notify_tui();
+    }
+
     /// Repaint the status line when the quota countdown has moved.
     ///
     /// The readout carries a reset countdown, and the countdown is only as fresh as the last paint
@@ -94,20 +114,32 @@ impl ChatUi {
         let changed = {
             let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
             match status.as_mut() {
-                Some(s) if !s.quota.is_empty() => {
-                    let rendered = format_quota_lines(&s.quota);
-                    if rendered == s.quota_drawn {
-                        false
-                    } else {
-                        s.quota_drawn = rendered;
-                        true
+                Some(s) => {
+                    let mut changed = false;
+                    if !s.quota.is_empty() {
+                        let rendered = format_quota_lines(&s.quota);
+                        if rendered != s.quota_drawn {
+                            s.quota_drawn = rendered;
+                            changed = true;
+                        }
                     }
+                    if let Some(usage) = &s.tokenharbor_usage {
+                        if !usage.accounts.is_empty() {
+                            let rendered = format_tokenharbor_usage(usage, &s.model.clone());
+                            if rendered != s.tokenharbor_drawn {
+                                s.tokenharbor_drawn = rendered;
+                                changed = true;
+                            }
+                        }
+                    }
+                    changed
                 }
-                _ => false,
+                None => false,
             }
         };
         if changed {
             self.redraw_status_line();
+            self.notify_tui();
         }
     }
     pub fn set_model(&self, model: &str, context_used: u32, context_max: u32) {
@@ -310,6 +342,15 @@ fn status_center(s: &ChatStatus) -> String {
 /// stops moving.
 fn status_right(s: &ChatStatus) -> String {
     let quota = format_quota_lines(&s.quota);
+    let tokenharbor = if quota.is_empty() {
+        s.tokenharbor_usage
+            .as_ref()
+            .filter(|u| !u.accounts.is_empty())
+            .map(|u| format_tokenharbor_usage(u, &s.model))
+            .filter(|t| !t.is_empty())
+    } else {
+        None
+    };
     let mut right = if !quota.is_empty() {
         if s.context_max > 0 {
             format!(
@@ -332,6 +373,9 @@ fn status_right(s: &ChatStatus) -> String {
     } else {
         format!("ctx: {}/{}", s.context_used, s.context_max)
     };
+    if let Some(th) = tokenharbor {
+        right = format!("{right} · {th}");
+    }
     if let Some((iter, max)) = s.goal_progress {
         right = format!("{} {}", format!("goal {iter}/{max}").green().bold(), right);
     }

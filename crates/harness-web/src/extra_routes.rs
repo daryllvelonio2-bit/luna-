@@ -27,8 +27,8 @@ use harness_core::{
 use harness_plugins::SkillLoader;
 use harness_providers::{
     build_http_client, detect_antigravity_credentials, detect_codex_credentials,
-    detect_opencode_credentials_detailed, get_provider_catalog, store_antigravity_credentials,
-    GenericProviderClient, RotationStrategy,
+    detect_opencode_credentials_detailed, fetch_tokenharbor_pool_usage, get_provider_catalog,
+    resolve_descriptor, store_antigravity_credentials, GenericProviderClient, RotationStrategy,
 };
 
 use crate::state::{ActiveGoalHandle, WebGoalStatus, WebState};
@@ -100,6 +100,10 @@ pub fn extra_router() -> Router<Arc<WebState>> {
         .route("/api/sessions/{session_id}/worker", post(run_worker))
         // Usage, settings, profiles, heartbeat
         .route("/api/usage", get(get_usage))
+        .route(
+            "/api/providers/tokenharbor/usage",
+            get(get_tokenharbor_usage),
+        )
         .route("/api/settings", get(get_settings).post(update_settings))
         .route("/api/workers", post(upsert_worker))
         .route("/api/workers/{name}", delete(delete_worker))
@@ -1396,6 +1400,52 @@ async fn get_usage(
         "global": global_totals,
         "by_model": by_model,
     })))
+}
+
+async fn get_tokenharbor_usage(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let creds = state.cred_manager.get_credentials("tokenharbor").await;
+    let provider_override = cfg.providers.get("tokenharbor").cloned();
+    let base_url = resolve_descriptor("tokenharbor", provider_override.as_ref())
+        .map(|d| d.default_base_url)
+        .unwrap_or_else(|_| "https://tokenharbor.ai/v1".to_string());
+
+    if creds.is_empty() {
+        let mut pool = fetch_tokenharbor_pool_usage(
+            &build_http_client(10)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+            &base_url,
+            &[],
+        )
+        .await;
+        pool.error = Some("no tokenharbor credentials configured".to_string());
+        let mut value = serde_json::to_value(&pool)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("primaryUsedPct".to_string(), serde_json::Value::Null);
+        }
+        return Ok(Json(value));
+    }
+
+    let client = build_http_client(10)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let pool = fetch_tokenharbor_pool_usage(&client, &base_url, &creds).await;
+    let primary_used_pct = if cfg.model.provider.eq_ignore_ascii_case("tokenharbor") {
+        Some(pool.primary_used_pct(&cfg.model.default))
+    } else {
+        None
+    };
+    let mut value = serde_json::to_value(&pool)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    if let Some(obj) = value.as_object_mut() {
+        obj.insert(
+            "primaryUsedPct".to_string(),
+            serde_json::to_value(primary_used_pct).unwrap_or(serde_json::Value::Null),
+        );
+    }
+    Ok(Json(value))
 }
 
 async fn get_settings(

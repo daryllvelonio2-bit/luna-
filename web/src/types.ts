@@ -510,6 +510,36 @@ export interface UsagePayload {
   by_model: Array<{ key: string; totals: UsageTotals }>;
 }
 
+export interface TokenHarborAccount {
+  credentialId: string;
+  label: string;
+  usedPct: number;
+  exhausted: boolean;
+  onPlan: boolean;
+  planName?: string | null;
+  planUsedPct: number;
+  planExhausted: boolean;
+  activated: boolean;
+  resetAt?: string | null;
+  modelsEnabled: boolean;
+  models: string[];
+}
+
+export interface TokenHarborUsagePayload {
+  provider: string;
+  accounts: TokenHarborAccount[];
+  distinctKeys: number;
+  exhaustedCount: number;
+  availableCount: number;
+  freeUsedPct: number;
+  planUsedPct?: number | null;
+  nextResetAt?: string | null;
+  incomplete: boolean;
+  fetchedAt: string;
+  error?: string | null;
+  primaryUsedPct?: number | null;
+}
+
 export interface ProfileItem {
   name: string;
   summary: string;

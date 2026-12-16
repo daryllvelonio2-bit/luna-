@@ -765,14 +765,57 @@ pub(crate) fn render_composer_hint_row(
             Style::default().fg(text_muted()).bg(bg_canvas()),
         ));
     }
-    right_spans.push(Span::styled(
-        "ctrl+p",
-        Style::default().fg(text_primary()).bg(bg_canvas()),
-    ));
-    right_spans.push(Span::styled(
-        " commands",
-        Style::default().fg(text_muted()).bg(bg_canvas()),
-    ));
+    let th_usage = snap.and_then(|s| {
+        s.tokenharbor_usage
+            .as_ref()
+            .filter(|u| !u.accounts.is_empty())
+            .map(|u| (u.clone(), s.model.clone()))
+    });
+    if let Some((usage, model)) = th_usage {
+        let remaining = usage.remaining_fraction(&model);
+        let glyph = quota_circle_glyph(remaining);
+        let color = quota_circle_color(remaining);
+        let remaining_pct = (remaining * 100.0).round() as i64;
+        let distinct = if usage.distinct_keys > 0 {
+            usage.distinct_keys
+        } else {
+            usage.accounts.len()
+        };
+        right_spans.push(Span::styled(
+            glyph.to_string(),
+            Style::default().fg(color).bg(bg_canvas()),
+        ));
+        right_spans.push(Span::styled(
+            format!(" {remaining_pct}%"),
+            Style::default()
+                .fg(text_primary())
+                .bg(bg_canvas())
+                .add_modifier(Modifier::BOLD),
+        ));
+        let mut label = format!(" TH · {}/{} accts", usage.available_count, distinct);
+        if let Some(reset) = usage.next_reset_at.as_deref() {
+            let remaining_text = crate::commands::chat::status::format_reset_time_remaining(
+                reset,
+                chrono::Utc::now(),
+            );
+            if !remaining_text.is_empty() {
+                label.push_str(&format!(" {remaining_text}"));
+            }
+        }
+        right_spans.push(Span::styled(
+            label,
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        ));
+    } else {
+        right_spans.push(Span::styled(
+            "ctrl+p",
+            Style::default().fg(text_primary()).bg(bg_canvas()),
+        ));
+        right_spans.push(Span::styled(
+            " commands",
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        ));
+    }
 
     let right_w: usize = right_spans.iter().map(|s| s.content.width()).sum();
     if !st.is_turn_active() {

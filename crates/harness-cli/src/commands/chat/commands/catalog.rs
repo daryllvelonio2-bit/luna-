@@ -139,6 +139,11 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         details: "Choose provider and model for background tasks (compaction, memory saver, and /instructions)",
     },
     SlashCommand {
+        name: "/subagent",
+        details:
+            "Ordered provider/model fallback list for delegate_task children (/subagent add, move, remove, clear; max 5)",
+    },
+    SlashCommand {
         name: "/instructions",
         details: "Manage priority user instructions added to the system prompt",
     },

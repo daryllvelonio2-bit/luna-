@@ -669,6 +669,134 @@ pub async fn run_slash_command(
                 }
             }
         }
+        "/subagent" => {
+            let trimmed = arg.unwrap_or("").trim();
+            let mut words = trimmed.split_whitespace();
+            match words.next().map(str::to_ascii_lowercase).as_deref() {
+                None | Some("list" | "show" | "status") => {
+                    super::subagent_fallbacks::open_subagent_list(env, st);
+                }
+                Some("add") => {
+                    if env.config.subagents.len() >= harness_core::SUBAGENT_MAX_SELECTIONS {
+                        env.ui.set_transient_error(Some(format!(
+                            "Subagent list is full ({} slots); remove or replace a slot first.",
+                            harness_core::SUBAGENT_MAX_SELECTIONS
+                        )));
+                    } else {
+                        open_provider_picker_for(env, st, ModelTarget::SubagentSlot(None)).await;
+                    }
+                }
+                Some("replace") => {
+                    let slot = words.next().and_then(|v| v.parse::<usize>().ok());
+                    match slot {
+                        Some(n) if n >= 1 && n <= env.config.subagents.len() => {
+                            open_provider_picker_for(
+                                env,
+                                st,
+                                ModelTarget::SubagentSlot(Some(n - 1)),
+                            )
+                            .await;
+                        }
+                        _ => env.ui.set_transient_error(Some(format!(
+                            "Usage: /subagent replace <n> (list has {} slots)",
+                            env.config.subagents.len()
+                        ))),
+                    }
+                }
+                Some("remove" | "delete" | "rm") => {
+                    let slot = words.next().and_then(|v| v.parse::<usize>().ok());
+                    match slot {
+                        Some(n) if n >= 1 && n <= env.config.subagents.len() => {
+                            let mut selections = env.config.subagents.clone();
+                            let removed = selections.remove(n - 1);
+                            match crate::commands::chat::commands::save_subagent_list(
+                                env.config,
+                                Some(&env.delegate_tool),
+                                &env.cred_manager,
+                                &env.discovery,
+                                env.session_id,
+                                selections,
+                            ) {
+                                Ok(()) => notify_setting_change(
+                                    st,
+                                    format!(
+                                        "✔ Removed subagent slot {n}: {} ({})",
+                                        removed.model, removed.provider
+                                    ),
+                                ),
+                                Err(e) => env.ui.set_transient_error(Some(format!(
+                                    "Subagent list failed: {e}"
+                                ))),
+                            }
+                        }
+                        _ => env.ui.set_transient_error(Some(format!(
+                            "Usage: /subagent remove <n> (list has {} slots)",
+                            env.config.subagents.len()
+                        ))),
+                    }
+                }
+                Some("move") => {
+                    let parsed = match (words.next(), words.next()) {
+                        (Some(a), Some(b)) => {
+                            a.parse::<usize>().ok().zip(b.parse::<usize>().ok())
+                        }
+                        _ => None,
+                    };
+                    let len = env.config.subagents.len();
+                    match parsed {
+                        Some((from, to)) if from >= 1 && to >= 1 && from <= len && to <= len => {
+                            let mut selections = env.config.subagents.clone();
+                            let moved = selections.remove(from - 1);
+                            selections.insert(to - 1, moved);
+                            match crate::commands::chat::commands::save_subagent_list(
+                                env.config,
+                                Some(&env.delegate_tool),
+                                &env.cred_manager,
+                                &env.discovery,
+                                env.session_id,
+                                selections,
+                            ) {
+                                Ok(()) => notify_setting_change(
+                                    st,
+                                    format!("✔ Subagent slot {from} moved to position {to}"),
+                                ),
+                                Err(e) => env.ui.set_transient_error(Some(format!(
+                                    "Subagent list failed: {e}"
+                                ))),
+                            }
+                        }
+                        _ => env.ui.set_transient_error(Some(format!(
+                            "Usage: /subagent move <n> <m> (list has {len} slots)"
+                        ))),
+                    }
+                }
+                Some("clear" | "reset" | "off") => {
+                    match crate::commands::chat::commands::save_subagent_list(
+                        env.config,
+                        Some(&env.delegate_tool),
+                        &env.cred_manager,
+                        &env.discovery,
+                        env.session_id,
+                        Vec::new(),
+                    ) {
+                        Ok(()) => notify_setting_change(
+                            st,
+                            "✔ Subagent fallbacks cleared — children run on the session model",
+                        ),
+                        Err(e) => env.ui.set_transient_error(Some(format!(
+                            "Subagent list failed: {e}"
+                        ))),
+                    }
+                }
+                Some(_) => {
+                    env.ui.set_transient_error(Some(
+                        "Usage: /subagent [add | replace <n> | move <n> <m> | remove <n> | clear]"
+                            .into(),
+                    ));
+                }
+            }
+            return Ok(Flow::Continue);
+        }
         "/orchestrator" => {
             let trimmed = arg.unwrap_or("").trim();
             if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("edit") {

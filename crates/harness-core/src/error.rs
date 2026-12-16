@@ -119,6 +119,21 @@ impl HarnessError {
         }
     }
 
+    /// Whether this error is a provider-side failure a fallback rotation can recover from:
+    /// rate limit / quota, auth rejection, or a transient transport/overload error.
+    ///
+    /// A user cancellation is not one — rotating after an explicit kill would resurrect a task the
+    /// user just stopped. A non-retryable provider error (a malformed request, a deterministic
+    /// refusal shape) is not one either: the next model would fail the same way for the same
+    /// reason.
+    pub fn is_provider_failure(&self) -> bool {
+        match self {
+            Self::RateLimited { .. } | Self::AuthenticationFailed { .. } => true,
+            Self::Cancelled | Self::ToolExecutionFailed { .. } => false,
+            _ => self.is_retryable(),
+        }
+    }
+
     /// Returns true if this error is transient and can be retried with exponential backoff.
     pub fn is_retryable(&self) -> bool {
         if self.is_overloaded() {
@@ -181,6 +196,41 @@ mod tests {
             exhausted.to_string().contains("output-token limit"),
             "{exhausted}"
         );
+    }
+
+    /// Rotation is for provider failures the next model can plausibly avoid: rate limits, quota,
+    /// auth rejections and transient transport errors. A cancellation or a deterministic
+    /// non-retryable error must not rotate — the next model would do the same thing, or resurrect
+    /// a task the user killed.
+    #[test]
+    fn provider_failures_rotate_but_cancellations_do_not() {
+        assert!(HarnessError::RateLimited {
+            provider: "p".to_string(),
+            retry_after_secs: Some(30),
+        }
+        .is_provider_failure());
+        assert!(HarnessError::AuthenticationFailed {
+            provider: "p".to_string(),
+            message: "401".to_string(),
+        }
+        .is_provider_failure());
+        assert!(HarnessError::ProviderError {
+            provider: "p".to_string(),
+            message: "429 quota exceeded".to_string(),
+        }
+        .is_provider_failure());
+        assert!(HarnessError::ProviderError {
+            provider: "p".to_string(),
+            message: "connection reset by peer".to_string(),
+        }
+        .is_provider_failure());
+        assert!(!HarnessError::Cancelled.is_provider_failure());
+        assert!(!HarnessError::output_limit_exhausted("p", Some(4096)).is_provider_failure());
+        assert!(!HarnessError::ToolExecutionFailed {
+            tool: "terminal".to_string(),
+            reason: "exit 1".to_string(),
+        }
+        .is_provider_failure());
     }
 
     /// A tool call the provider cut off mid-JSON must be retried, never dispatched as `{}`.

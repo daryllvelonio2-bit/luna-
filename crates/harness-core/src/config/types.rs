@@ -36,6 +36,25 @@ pub struct OrchestratorModelSpec {
     pub thinking: Option<ReasoningEffort>,
 }
 
+/// Most selections the `/subagent` fallback list may hold. Five is the cap the command promises:
+/// a longer list is a config typo, not a strategy, and silently using only the first five would
+/// hide that the rest were never reached.
+pub const SUBAGENT_MAX_SELECTIONS: usize = 5;
+
+/// One provider/model selection in the `/subagent` fallback list.
+///
+/// `delegate_task` children start on the first selection and rotate to the next on a provider
+/// error (rate limit, quota, auth, transient), continuing the same child session. An empty list
+/// means children run on the session model, exactly as before this list existed.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SubagentModelSpec {
+    pub provider: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<ReasoningEffort>,
+}
+
 /// A user-configured orchestrator preset: one main (planner) model plus a pool of executor
 /// models the same session switches to on `implement`, each with its own thinking/reasoning
 /// effort. Executors are never spawned as subagents.

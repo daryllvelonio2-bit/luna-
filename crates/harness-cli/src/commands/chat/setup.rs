@@ -403,6 +403,8 @@ async fn build_tooling(
         store,
         &session.todo_scope,
         &session.session_id,
+        &cred_manager,
+        &discovery,
     )
     .await?;
 
@@ -870,6 +872,8 @@ async fn register_tools(
     store: &Arc<SqliteSessionStore>,
     todo_scope: &TodoScope,
     session_id: &str,
+    cred_manager: &Arc<CredentialManager>,
+    discovery: &Arc<ModelDiscovery>,
 ) -> Result<ToolSetup, HarnessError> {
     register_memory_and_note_tools(
         config,
@@ -936,9 +940,19 @@ async fn register_tools(
     harness_plugins::register_plugin_tools(&reg_dyn, plugin_mgr).await?;
     harness_core::tools::register_profile_tools(&reg_dyn, config, true).await?;
 
-    let (bg_queue, delegate_tool, sudo_rx) =
-        register_task_and_core_tools(config, registry, provider, memory, notes, store, todo_scope)
-            .await?;
+    let (bg_queue, delegate_tool, sudo_rx) = register_task_and_core_tools(
+        config,
+        registry,
+        provider,
+        memory,
+        notes,
+        store,
+        todo_scope,
+        cred_manager,
+        discovery,
+        session_id,
+    )
+    .await?;
 
     let checkpoints = register_checkpoint_middleware(config, registry).await;
 
@@ -1099,6 +1113,9 @@ async fn register_task_and_core_tools(
     notes: &Arc<FileNotesEngine>,
     store: &Arc<SqliteSessionStore>,
     todo_scope: &TodoScope,
+    cred_manager: &Arc<CredentialManager>,
+    discovery: &Arc<ModelDiscovery>,
+    session_id: &str,
 ) -> Result<
     (
         Arc<harness_core::tasks::BackgroundTaskQueue>,
@@ -1118,6 +1135,13 @@ async fn register_task_and_core_tools(
         Some(store.clone()),
         config.clone(),
     ));
+    super::commands::apply_subagent_fallbacks(
+        &delegate_tool,
+        config,
+        cred_manager,
+        discovery,
+        session_id,
+    );
     registry.register(delegate_tool.clone()).await?;
 
     // Register the `implement` tool (hidden by default; only shown when an orchestrator preset

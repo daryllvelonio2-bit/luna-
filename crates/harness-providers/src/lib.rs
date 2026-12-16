@@ -9,6 +9,7 @@ pub mod kiro;
 pub mod opencode;
 pub mod supercode;
 pub mod thought_signature;
+pub mod tokenharbor;
 
 pub use antigravity::{
     detect_antigravity_credentials, execute_antigravity_completion, extract_bearer_token,
@@ -33,6 +34,10 @@ pub use codex::{
     fetch_codex_models, stream_codex_completion, CodexCredentials,
 };
 pub use discovery::{ModelDiscovery, ModelListing};
+pub use tokenharbor::{
+    fetch_tokenharbor_allowance, fetch_tokenharbor_pool_usage, TokenHarborAllowance,
+    TokenHarborPoolUsage,
+};
 pub use opencode::{
     detect_opencode_credentials, detect_opencode_credentials_detailed,
     detect_opencode_credentials_detailed_in, detect_opencode_credentials_in, ensure_compat_tools,

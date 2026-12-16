@@ -562,6 +562,11 @@ pub async fn run_select_action(
             }
             open_connect_menu(st);
         }
+        SelectAction::SubagentList
+        | SelectAction::SubagentSlotMenu { .. }
+        | SelectAction::SubagentMoveTarget { .. } => {
+            super::subagent_fallbacks::run_subagent_select_action(env, st, action, choice);
+        }
         SelectAction::ProfileDeleteConfirm { name } => {
             if choice == 0 {
                 match crate::commands::profile::delete_profile(

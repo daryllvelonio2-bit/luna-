@@ -238,7 +238,7 @@ pub struct SubagentTaskRecord {
 
 pub type SubagentCompletionNotifier = Arc<dyn Fn(&SubagentTaskRecord) + Send + Sync>;
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SubagentTaskSpec {
     pub goal: String,
     pub context: Option<String>,
@@ -628,6 +628,11 @@ pub struct DelegateTaskTool {
     /// orchestrator preset. When non-empty, delegated children draw from this pool.
     subagent_pool: std::sync::RwLock<Vec<SubagentPoolEntry>>,
     subagent_cursor: std::sync::atomic::AtomicUsize,
+    /// The ordered `/subagent` fallback list, resolved to clients by the host. When non-empty a
+    /// regular child starts on slot 1 and rotates to the next slot on a provider error, continuing
+    /// the same child session. An orchestrator pool (`subagent_pool`) and workers still win: they
+    /// name their model explicitly, so rotating them onto a `/subagent` selection would be a lie.
+    subagent_fallbacks: std::sync::RwLock<Vec<SubagentPoolEntry>>,
 }
 
 impl DelegateTaskTool {
@@ -653,6 +658,7 @@ impl DelegateTaskTool {
             session_approver: Arc::new(RwLock::new(None)),
             subagent_pool: std::sync::RwLock::new(Vec::new()),
             subagent_cursor: std::sync::atomic::AtomicUsize::new(0),
+            subagent_fallbacks: std::sync::RwLock::new(Vec::new()),
         }
     }
 
@@ -683,6 +689,49 @@ impl DelegateTaskTool {
             .unwrap_or_else(|e| e.into_inner()) = pool;
         self.subagent_cursor
             .store(0, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Replace the ordered `/subagent` fallback list (`/subagent` command). Passing an empty
+    /// `Vec` disables rotation: children run on the session provider, as before.
+    ///
+    /// The list is *not* touched by `set_subagent_pool` or session switches: it is global config,
+    /// so an orchestrator activation or a `/model` switch must not silently drop it. The
+    /// orchestrator executor hand-off never spawns a child, so it cannot collide with the list.
+    pub fn set_subagent_fallbacks(&self, fallbacks: Vec<SubagentPoolEntry>) {
+        *self
+            .subagent_fallbacks
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = fallbacks;
+    }
+
+    /// The `/subagent` fallback list in rotation order, cloned out so a spawn never holds the lock
+    /// across an `await`.
+    fn subagent_fallbacks(&self) -> Vec<SubagentPoolEntry> {
+        self.subagent_fallbacks
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Whether an orchestrator pool is active. A pool names its child's model explicitly, so the
+    /// `/subagent` list must not rotate those children onto a different model behind the preset's
+    /// back; workers likewise keep their profile's provider.
+    fn subagent_pool_has_entries(&self) -> bool {
+        !self
+            .subagent_pool
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
+    /// The ordered slots a regular `delegate_task` child runs across: the `/subagent` list when
+    /// configured, otherwise the single session/pool provider it has always used.
+    fn spawn_slots_for(&self, idx: Option<usize>) -> Vec<SubagentPoolEntry> {
+        let fallbacks = self.subagent_fallbacks();
+        if !fallbacks.is_empty() && !self.subagent_pool_has_entries() {
+            return fallbacks;
+        }
+        vec![self.subagent_provider_for(idx)]
     }
 
     /// Pick the pool slot for child `idx` from the orchestrator subagent pool if configured,
@@ -995,6 +1044,143 @@ async fn run_single_subagent(
     approver: Option<Arc<dyn Approver>>,
     parent_session: Option<String>,
 ) -> (String, String, Result<String, String>) {
+    run_subagent_with_fallbacks(
+        vec![slot],
+        memory,
+        notes,
+        store,
+        config,
+        child_session_id,
+        task,
+        sub_cancel,
+        event_notifier,
+        approver,
+        parent_session,
+    )
+    .await
+}
+
+/// Run one child across an ordered provider list, rotating on provider errors.
+///
+/// The first slot runs the task as before. When a turn dies on a provider error (rate limit,
+/// quota, auth, transient) and a next slot exists, the *same* child session continues on the
+/// next provider with a handoff prompt — the transcript, its tool effects and its todo list all
+/// carry over, so work already done is continued, not redone. The handoff is a fresh turn on the
+/// same session rather than a rebind: `Agent` is generic over its provider, so a live rebind is
+/// impossible, and a fresh turn replays the stored transcript either way.
+#[allow(clippy::too_many_arguments)]
+async fn run_subagent_with_fallbacks(
+    slots: Vec<SubagentPoolEntry>,
+    memory: Arc<dyn MemoryEngine>,
+    notes: Arc<dyn NotesEngine>,
+    store: Option<Arc<SqliteSessionStore>>,
+    config: Config,
+    child_session_id: String,
+    task: SubagentTaskSpec,
+    sub_cancel: CancellationToken,
+    event_notifier: Option<SubagentTaskEventNotifier>,
+    approver: Option<Arc<dyn Approver>>,
+    parent_session: Option<String>,
+) -> (String, String, Result<String, String>) {
+    let mut slots = slots.into_iter();
+    let Some(first) = slots.next() else {
+        return (
+            child_session_id,
+            task.goal,
+            Err("subagent has no provider to run on".to_string()),
+        );
+    };
+    let mut remaining: Vec<SubagentPoolEntry> = slots.collect();
+    let goal = task.goal.clone();
+    let mut slot = first;
+    let mut prompt = subagent_prompt(&task);
+    let mut rotation = 0usize;
+    loop {
+        let (id, _goal, outcome, leg_error) = run_subagent_leg(
+            slot.clone(),
+            memory.clone(),
+            notes.clone(),
+            store.clone(),
+            config.clone(),
+            child_session_id.clone(),
+            task.clone(),
+            prompt.clone(),
+            sub_cancel.clone(),
+            event_notifier.clone(),
+            approver.clone(),
+            parent_session.clone(),
+        )
+        .await;
+        match outcome {
+            Ok(reply) => return (id, goal, Ok(reply)),
+            Err(error) => {
+                let rotatable = leg_error
+                    .as_ref()
+                    .is_some_and(|e| e.is_provider_failure());
+                if sub_cancel.is_cancelled() || remaining.is_empty() || !rotatable {
+                    let suffix = if rotation == 0 {
+                        String::new()
+                    } else {
+                        format!(" (after {rotation} provider rotation(s))")
+                    };
+                    return (id, goal, Err(format!("{error}{suffix}")));
+                }
+                let next = remaining.remove(0);
+                rotation += 1;
+                warn!(
+                    "subagent {id} rotating to fallback provider '{}' ({}) after error: {error}",
+                    next.provider_id, next.model
+                );
+                if !sub_cancel.is_cancelled() {
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+                prompt = subagent_rotation_prompt(&task, &next, &slot, rotation);
+                slot = next;
+            }
+        }
+    }
+}
+
+/// The prompt a rotated child receives: the original goal, why it is continuing on a new model,
+/// and an instruction not to redo finished work. The transcript already holds every tool result,
+/// so this only frames the hand-off; it does not restate the history.
+fn subagent_rotation_prompt(
+    task: &SubagentTaskSpec,
+    next: &SubagentPoolEntry,
+    previous: &SubagentPoolEntry,
+    rotation: usize,
+) -> String {
+    format!(
+        "GOAL: {}\n\nCONTEXT:\n{} (rotation {rotation})\n\nYou are continuing an in-progress subagent task on a new provider/model ({} / {}) because the previous provider/model ({} / {}) stopped with a provider error (rate limit, quota, auth or transient failure). Everything above in this conversation \u{2014} your plan, tool calls, tool results, file edits and todo list \u{2014} already happened and is still valid: do not redo finished work, do not re-run commands whose effects are already on disk, and pick up from the last completed step. If a step was only half-done when the error hit, finish that step first, then continue to the goal. Finish with your final report as usual.",
+        task.goal,
+        task.context.as_deref().unwrap_or(""),
+        next.provider_id,
+        next.model,
+        previous.provider_id,
+        previous.model,
+    )
+}
+
+/// One provider leg of a child run: build the agent, run one turn, report the outcome.
+///
+/// Extracted from the old single-shot runner so rotation can re-enter with a new provider and a
+/// handoff prompt on the same child session. Billing happens per leg: a rotated child bills its
+/// first model for the failed leg's usage and each later model for its own turns.
+#[allow(clippy::too_many_arguments)]
+async fn run_subagent_leg(
+    slot: SubagentPoolEntry,
+    memory: Arc<dyn MemoryEngine>,
+    notes: Arc<dyn NotesEngine>,
+    store: Option<Arc<SqliteSessionStore>>,
+    config: Config,
+    child_session_id: String,
+    task: SubagentTaskSpec,
+    prompt: String,
+    sub_cancel: CancellationToken,
+    event_notifier: Option<SubagentTaskEventNotifier>,
+    approver: Option<Arc<dyn Approver>>,
+    parent_session: Option<String>,
+) -> (String, String, Result<String, String>, Option<HarnessError>) {
     let SubagentPoolEntry {
         client: provider,
         effort,
@@ -1014,6 +1200,7 @@ async fn run_single_subagent(
                     child_session_id,
                     task.goal,
                     Err(format!("failed to register child tools: {e}")),
+                    None,
                 );
             }
         };
@@ -1076,8 +1263,7 @@ async fn run_single_subagent(
         });
     }
 
-    let prompt = subagent_prompt(&task);
-
+    let mut leg_error: Option<HarnessError> = None;
     let run_future = agent.run_turn(&prompt, sub_cancel.clone());
     let run = match await_subagent_with_inactivity_timeout(
         run_future,
@@ -1088,7 +1274,12 @@ async fn run_single_subagent(
     .await
     {
         Ok(Ok(turn)) => Ok(turn),
-        Ok(Err(e)) => Err(format!("agent turn error: {e}")),
+        Ok(Err(e)) => {
+            // Keep the structured error beside its text: rotation classifies on the variant, not
+            // on a substring of its Display, which has already changed shape once.
+            leg_error = Some(e.clone());
+            Err(format!("agent turn error: {e}"))
+        }
         Err(e) => Err(e),
     };
     if let Ok(turn) = &run {
@@ -1117,7 +1308,7 @@ async fn run_single_subagent(
     // The log above holds the whole reply; what travels back to the parent is bounded.
     let outcome = outcome.map(|reply| clip_subagent_reply(&reply, &logger.path));
 
-    (child_session_id, task.goal, outcome)
+    (child_session_id, task.goal, outcome, leg_error)
 }
 
 /// Register the child's tool surface, scoped to its own session so its todos and jobs do not mix
@@ -1474,7 +1665,7 @@ impl DelegateTaskTool {
         // parent so an `ask` prompt goes to the human, not to a fail-closed background gate.
         let approver = self.attached_approver();
         for (idx, task) in tasks_to_run.into_iter().enumerate() {
-            let slot = self.subagent_provider_for(Some(idx));
+            let slots = self.spawn_slots_for(Some(idx));
             let memory = self.memory.clone();
             let notes = self.notes.clone();
             let store = self.store.clone();
@@ -1504,8 +1695,8 @@ impl DelegateTaskTool {
                 // A panicking child must still report: unwinding past the join used to leave the
                 // task `Running` for the rest of the process, with a live row and a cancel token
                 // nobody would ever clear.
-                let outcome = std::panic::AssertUnwindSafe(run_single_subagent(
-                    slot,
+                let outcome = std::panic::AssertUnwindSafe(run_subagent_with_fallbacks(
+                    slots,
                     memory,
                     notes,
                     store,
@@ -1719,7 +1910,7 @@ impl DelegateTaskTool {
             },
         );
 
-        let slot = self.subagent_provider_for(None);
+        let slots = self.spawn_slots_for(None);
         let memory = self.memory.clone();
         let notes = self.notes.clone();
         let store = self.store.clone();
@@ -1746,8 +1937,8 @@ impl DelegateTaskTool {
         tokio::spawn(async move {
             let panic_id = cid.clone();
             let panic_goal = goal_str.clone();
-            let outcome = std::panic::AssertUnwindSafe(run_single_subagent(
-                slot,
+            let outcome = std::panic::AssertUnwindSafe(run_subagent_with_fallbacks(
+                slots,
                 memory,
                 notes,
                 store,

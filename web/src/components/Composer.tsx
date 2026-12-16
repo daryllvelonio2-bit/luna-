@@ -17,6 +17,7 @@ import {
   CornerDownRight,
   ListPlus,
 } from 'lucide-react';
+import { TokenHarborUsage } from './TokenHarborUsage';
 
 export interface SlashItem {
   cmd: string;
@@ -675,6 +676,8 @@ export const Composer: React.FC<ComposerProps> = React.memo(
                     <span>{approvalsEnabled === false ? 'Approvals off' : 'Approvals on'}</span>
                   </button>
                 )}
+
+                <TokenHarborUsage provider={provider} model={model} onOpenUsage={onOpenUsage} />
 
                 {contextWindow > 0 && contextTokens > 0 && (
                   <button

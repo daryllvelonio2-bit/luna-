@@ -10,7 +10,7 @@ use serde_yaml::{Mapping, Value};
 use super::layers::Layers;
 use super::types::{
     expand_tilde, validate_orchestrator_name, validate_worker_name, OrchestratorConfig,
-    WorkerProfile,
+    SubagentModelSpec, WorkerProfile, SUBAGENT_MAX_SELECTIONS,
 };
 use super::Config;
 use crate::error::HarnessError;
@@ -115,6 +115,57 @@ pub fn remove_orchestrator_from_file(
 ) -> Result<Option<PathBuf>, HarnessError> {
     validate_orchestrator_name(name)?;
     unset_in_file(layers, &format!("orchestrators.{name}"))
+}
+
+/// Write the whole `/subagent` fallback list into the config file.
+///
+/// The list is one key, so the command writes the entire ordered selection rather than patching
+/// slots: add, move, remove and clear are all the same write. An empty list unsets the key so the
+/// file stays absent-equals-off, exactly like `/bg-model reset`.
+pub fn set_subagents_in_file(
+    layers: &Layers,
+    selections: &[SubagentModelSpec],
+) -> Result<Option<PathBuf>, HarnessError> {
+    if selections.len() > SUBAGENT_MAX_SELECTIONS {
+        return Err(HarnessError::ConfigurationError(format!(
+            "subagents list has {} selections; at most {SUBAGENT_MAX_SELECTIONS} are allowed",
+            selections.len()
+        )));
+    }
+    for (index, selection) in selections.iter().enumerate() {
+        if selection.provider.trim().is_empty() {
+            return Err(HarnessError::ConfigurationError(format!(
+                "subagents[{}].provider must not be empty",
+                index + 1
+            )));
+        }
+        if selection.model.trim().is_empty() {
+            return Err(HarnessError::ConfigurationError(format!(
+                "subagents[{}].model must not be empty",
+                index + 1
+            )));
+        }
+    }
+    if selections.is_empty() {
+        return unset_in_file(layers, "subagents");
+    }
+    let path = layers.file.clone().ok_or_else(|| {
+        HarnessError::ConfigurationError(
+            "no config file location: set LUNA_CONFIG or HOME".to_string(),
+        )
+    })?;
+
+    let mut root = read_file_value(&path)?.unwrap_or_else(|| Value::Mapping(Mapping::new()));
+    let value = to_value(&selections.to_vec())?;
+    set_path(&mut root, "subagents", value)?;
+
+    let mut check = to_value(&layers.defaults)?;
+    deep_merge(&mut check, root.clone());
+    let check_cfg: Config = from_value(&check)?;
+    check_cfg.validate()?;
+
+    write_file_value(&path, &root)?;
+    Ok(Some(path))
 }
 
 /// Remove `key` from the config file if present.

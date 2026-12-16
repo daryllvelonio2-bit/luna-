@@ -360,6 +360,26 @@ impl AppRuntime {
             Some(store.clone()),
             config.clone(),
         );
+        // The app crate cannot depend on the CLI command layer, so resolve the same way `luna
+        // chat`/`luna exec` do: build each configured slot's client with this process's managers.
+        let mut fallback_entries = Vec::with_capacity(config.subagents.len());
+        for selection in &config.subagents {
+            if let Ok(client) = harness_providers::GenericProviderClient::new(
+                selection.provider.clone(),
+                selection.model.clone(),
+                cred_manager.clone(),
+                discovery.clone(),
+                config.providers.get(&selection.provider),
+            ) {
+                fallback_entries.push(harness_core::tools::SubagentPoolEntry {
+                    client: Arc::new(client.with_session_id(session_id)),
+                    effort: selection.thinking,
+                    provider_id: selection.provider.clone(),
+                    model: selection.model.clone(),
+                });
+            }
+        }
+        delegate_tool.set_subagent_fallbacks(fallback_entries);
         if let Some(ref shared) = options.shared_subagent_registry {
             delegate_tool = delegate_tool.with_shared_registry(shared);
         }
