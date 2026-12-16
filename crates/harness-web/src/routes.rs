@@ -1052,8 +1052,7 @@ async fn send_message(
             queue.push_back(composed.clone());
             drop(queue);
         } else if payload.mode.as_deref() == Some("steer") {
-            let rt = handle.runtime.lock().await;
-            if let Ok(mut q) = rt.steer_handle.lock() {
+            if let Ok(mut q) = handle.steer_handle.lock() {
                 q.push_back(composed.clone());
             }
         } else {
