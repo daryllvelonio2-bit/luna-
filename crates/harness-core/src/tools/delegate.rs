@@ -2019,13 +2019,21 @@ impl Tool for DelegateTaskTool {
                     "items": {
                         "type": "object",
                         "properties": {
+                            "title": {
+                                "type": "string",
+                                "description": "Short (3-7 word) summary label shown on the UI card header (e.g. 'Translate chunk1 knowledge docs')."
+                            },
+                            "agent": {
+                                "type": "string",
+                                "description": "Optional subagent role label shown on the card (defaults to 'general')."
+                            },
                             "goal": {
                                 "type": "string",
-                                "description": "Specific task objective for the subagent to accomplish."
+                                "description": "Specific task objective (keep concise if 'title' is omitted; put detailed instructions in 'context')."
                             },
                             "context": {
                                 "type": "string",
-                                "description": "Optional background info, file paths, constraints, or instructions."
+                                "description": "Optional detailed prompt, background info, file paths, constraints, or instructions."
                             }
                         },
                         "required": ["goal"]

@@ -598,44 +598,54 @@ pub(crate) async fn collect_tasks(
 
     // Delegated Subagents
     if let Some(dt) = delegate_tool {
+        let now = chrono::Utc::now();
         for sub in dt.list_tasks().await {
-            // A finished task's elapsed time is frozen at its finish; reading `Utc::now()` made a
-            // completed child look like it was still running (the timer kept climbing) even
-            // though its status said COMPLETED.
-            let elapsed_secs = task_elapsed_secs(&sub.status, sub.started_at, chrono::Utc::now());
-            let status = match &sub.status {
-                harness_core::tools::delegate::SubagentStatus::Running => "running".to_string(),
-                harness_core::tools::delegate::SubagentStatus::Completed { .. } => {
-                    "completed".to_string()
-                }
-                harness_core::tools::delegate::SubagentStatus::Failed { error, .. } => {
-                    format!("failed: {error}")
-                }
-            };
-            // Worker records are recognizable by the marker `spawn_worker` puts in their context;
-            // their ids are ordinary forked session ids, not the `sub_*` shape.
-            let is_worker = sub
-                .context
-                .as_deref()
-                .is_some_and(|context| context.starts_with("worker profile:"));
-            let kind = if is_worker { "worker" } else { "subagent" };
-            tasks.push(JobSummary {
-                id: sub.id.clone(),
-                command: format!("{kind}: {}", sub.goal),
-                workdir: if is_worker {
-                    "worker (forked conversation)".to_string()
-                } else {
-                    "delegated subagent".to_string()
-                },
-                status,
-                elapsed_secs,
-                log_path: sub.log_path.unwrap_or_else(|| format!("{}.log", sub.id)),
-                is_daemon: false,
-            });
+            tasks.push(subagent_record_to_summary(&sub, now));
         }
     }
 
     tasks
+}
+
+/// Convert a `SubagentTaskRecord` into a `JobSummary` for task lists and inspectors.
+pub(crate) fn subagent_record_to_summary(
+    sub: &harness_core::tools::delegate::SubagentTaskRecord,
+    now: chrono::DateTime<chrono::Utc>,
+) -> JobSummary {
+    // A finished task's elapsed time is frozen at its finish; reading `Utc::now()` made a
+    // completed child look like it was still running (the timer kept climbing) even
+    // though its status said COMPLETED.
+    let elapsed_secs = task_elapsed_secs(&sub.status, sub.started_at, now);
+    let status = match &sub.status {
+        harness_core::tools::delegate::SubagentStatus::Running => "running".to_string(),
+        harness_core::tools::delegate::SubagentStatus::Completed { .. } => "completed".to_string(),
+        harness_core::tools::delegate::SubagentStatus::Failed { error, .. } => {
+            format!("failed: {error}")
+        }
+    };
+    // Worker records are recognizable by the marker `spawn_worker` puts in their context;
+    // their ids are ordinary forked session ids, not the `sub_*` shape.
+    let is_worker = sub
+        .context
+        .as_deref()
+        .is_some_and(|context| context.starts_with("worker profile:"));
+    let kind = if is_worker { "worker" } else { "subagent" };
+    JobSummary {
+        id: sub.id.clone(),
+        command: format!("{kind}: {}", sub.goal),
+        workdir: if is_worker {
+            "worker (forked conversation)".to_string()
+        } else {
+            "delegated subagent".to_string()
+        },
+        status,
+        elapsed_secs,
+        log_path: sub
+            .log_path
+            .clone()
+            .unwrap_or_else(|| format!("{}.log", sub.id)),
+        is_daemon: false,
+    }
 }
 
 /// A delegated child or worker runs as an agent turn, not a shell job.

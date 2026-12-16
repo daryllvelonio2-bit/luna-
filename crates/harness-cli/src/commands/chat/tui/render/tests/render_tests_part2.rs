@@ -1694,3 +1694,176 @@ fn chat_ui_delegate_history_persists_live_and_finished_subagents() {
     assert_eq!(after[0].status, "completed");
     assert!(after[0].log_tail.contains(&"All done".to_string()));
 }
+
+#[test]
+fn delegate_task_single_background_spawn_matches_opencode_card_design() {
+    let long_goal = "Translate chunk1 knowledge docs across the whole directory.\nRead agents.md first and never run gradle or adb or tests. Report per item in English only.";
+    let item = TurnProcessItem {
+        tool_name: "delegate_task".to_string(),
+        call_formatted: "🤖 delegate \"Translate chunk1\"".to_string(),
+        result_formatted: "✔ ok".to_string(),
+        diff_lines: Vec::new(),
+        output: format!(
+            "### Subagent Task(s) Dispatched in Background (1 tasks)\n\n- **[sub_20261216_123456_99_1]** Goal: {long_goal}\n  Status: running\n\nSubagents are running concurrently in the background. Luna can now reply to the user or proceed with other tasks without waiting.\nWhen subagents complete, their results will be notified automatically into the conversation, or you can query them at any time with `delegate_task(action: \"list\")` or `delegate_task(action: \"poll\", task_id: \"...\")`."
+        ),
+        output_dropped: 0,
+        arguments: Some(serde_json::json!({
+            "tasks": [{
+                "goal": long_goal,
+                "context": "SECRET DETAILED CONTEXT"
+            }]
+        })),
+        duration_secs: Some(0.1),
+        is_error: false,
+    };
+
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    let click_target =
+        subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
+            .expect("delegate_task click target");
+    assert_eq!(
+        click_target,
+        TranscriptClickTarget::OpenSubagent("sub_20261216_123456_99_1".to_string())
+    );
+    push_completed_tool_card(&mut out, &mut hits, &item, false, click_target, 90, 86);
+
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        joined.contains("Subagent [general]: Translate chunk1 knowledge docs"),
+        "expected OpenCode-style Subagent [general] header, got:\n{joined}"
+    );
+    assert!(
+        joined
+            .contains("Spawned in background (sub_20261216_123456_99_1) · click to view progress"),
+        "expected clean background status line, got:\n{joined}"
+    );
+    assert!(
+        !joined.contains("SECRET DETAILED CONTEXT")
+            && !joined.contains("Dispatched in Background")
+            && !joined.contains("Subagents are running concurrently")
+            && !joined.contains("never run gradle"),
+        "prompt, second line of goal, and delegate boilerplate must be hidden, got:\n{joined}"
+    );
+    assert!(
+        hits.iter().any(|(_, target)| *target
+            == TranscriptClickTarget::OpenSubagent("sub_20261216_123456_99_1".to_string())),
+        "expected click target to open sub_20261216_123456_99_1 inspector, got: {hits:?}"
+    );
+}
+
+#[test]
+fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
+    let batch_item = TurnProcessItem {
+        tool_name: "delegate_task".to_string(),
+        call_formatted: "🤖 delegate".to_string(),
+        result_formatted: "✔ ok".to_string(),
+        diff_lines: Vec::new(),
+        output: "### Subagent Task(s) Dispatched in Background (2 tasks)\n\n- **[sub_batch_1]** Goal: Very long first prompt\n  Status: running\n- **[sub_batch_2]** Goal: Very long second prompt\n  Status: running\n\nSubagents are running concurrently in the background.\n**Warning:** 1 task(s) were not started. At most 4 subagents run at once; re-issue these as a second call.".to_string(),
+        output_dropped: 0,
+        arguments: Some(serde_json::json!({
+            "tasks": [
+                { "agent": "explore", "title": "Scan routes", "goal": "Very long first prompt" },
+                { "agent": "explore", "title": "Audit tests", "goal": "Very long second prompt" },
+                { "agent": "explore", "title": "Skipped task", "goal": "Third prompt" }
+            ]
+        })),
+        duration_secs: Some(0.1),
+        is_error: false,
+    };
+
+    let click_batch = subagent_click_target(
+        &batch_item.tool_name,
+        batch_item.arguments.as_ref(),
+        &batch_item.output,
+    )
+    .expect("batch click target");
+    assert_eq!(click_batch, TranscriptClickTarget::OpenSubagents);
+
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    push_completed_tool_card(&mut out, &mut hits, &batch_item, false, click_batch, 90, 86);
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        joined.contains("Subagent [explore]: Scan routes (+2 more)"),
+        "{joined}"
+    );
+    assert!(
+        joined.contains("Spawned 2 in background · click to view progress"),
+        "{joined}"
+    );
+    assert!(joined.contains("sub_batch_1 · Scan routes"), "{joined}");
+    assert!(joined.contains("sub_batch_2 · Audit tests"), "{joined}");
+    assert!(
+        joined.contains("1 task(s) not started (max concurrent limit)"),
+        "{joined}"
+    );
+    assert!(
+        !joined.contains("Subagents are running concurrently"),
+        "{joined}"
+    );
+
+    let zero_started = TurnProcessItem {
+        tool_name: "delegate_task".to_string(),
+        call_formatted: "🤖 delegate".to_string(),
+        result_formatted: "✔ ok".to_string(),
+        diff_lines: Vec::new(),
+        output: "### Subagent Task(s) Dispatched in Background (0 tasks)\n\nSubagents are running concurrently in the background.\n**Warning:** 1 task(s) were not started. At most 4 subagents run at once; re-issue these as a second call.".to_string(),
+        output_dropped: 0,
+        arguments: Some(serde_json::json!({
+            "tasks": [{ "title": "Wave 11E", "goal": "Full prompt here" }]
+        })),
+        duration_secs: Some(0.1),
+        is_error: false,
+    };
+    let mut z_out = Vec::new();
+    let mut z_hits = Vec::new();
+    push_completed_tool_card(
+        &mut z_out,
+        &mut z_hits,
+        &zero_started,
+        false,
+        TranscriptClickTarget::OpenSubagents,
+        90,
+        86,
+    );
+    let z_joined = z_out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        z_joined.contains("Subagent [general]: Wave 11E"),
+        "{z_joined}"
+    );
+    assert!(
+        z_joined.contains("Not started (concurrency limit reached)"),
+        "{z_joined}"
+    );
+    assert!(!z_joined.contains("Spawned in background"), "{z_joined}");
+
+    let list_item = TurnProcessItem {
+        tool_name: "delegate_task".to_string(),
+        call_formatted: "🤖 delegate (list)".to_string(),
+        result_formatted: "✔ ok".to_string(),
+        diff_lines: Vec::new(),
+        output: "No delegated subagent tasks in this session.".to_string(),
+        output_dropped: 0,
+        arguments: Some(serde_json::json!({ "action": "list" })),
+        duration_secs: Some(0.05),
+        is_error: false,
+    };
+    let mut l_out = Vec::new();
+    let mut l_hits = Vec::new();
+    push_completed_tool_card(
+        &mut l_out,
+        &mut l_hits,
+        &list_item,
+        false,
+        TranscriptClickTarget::OpenSubagents,
+        90,
+        86,
+    );
+    let l_joined = l_out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        l_joined.contains("No delegated subagent tasks in this session."),
+        "{l_joined}"
+    );
+    assert!(!l_joined.contains("Spawned in background"), "{l_joined}");
+}

@@ -490,21 +490,27 @@ fn format_delegate_call(glyph: &str, verb: &str, arguments: &serde_json::Value) 
         .and_then(|t| t.as_array())
         .map(|a| a.len())
         .unwrap_or(0);
-    let first_goal = arguments
+    let first_task = arguments
         .get("tasks")
         .and_then(|t| t.as_array())
-        .and_then(|a| a.first())
-        .and_then(|item| item.get("goal"))
+        .and_then(|a| a.first());
+    let first_goal = first_task
+        .and_then(|item| {
+            item.get("title")
+                .or_else(|| item.get("description"))
+                .or_else(|| item.get("goal"))
+        })
         .and_then(|g| g.as_str())
-        .unwrap_or("");
+        .map(|s| s.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default();
     let goal_preview = if task_count > 1 {
         format!(
             "\"{}\" (+{} tasks)",
-            truncate_visible(first_goal, 30),
+            truncate_visible(&first_goal, 30),
             task_count - 1
         )
     } else {
-        format!("\"{}\"", truncate_visible(first_goal, 50))
+        format!("\"{}\"", truncate_visible(&first_goal, 50))
     };
     format!("{} {} {}", glyph, verb_column(verb), goal_preview.cyan())
 }

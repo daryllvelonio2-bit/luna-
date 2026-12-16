@@ -468,3 +468,353 @@ pub(crate) fn build_subagent_inspector_lines(
 
     lines
 }
+
+const SUBAGENT_HEADER_MAX_CHARS: usize = 76;
+
+pub(crate) fn summarize_subagent_title(raw: &str, max_chars: usize) -> String {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())
+        .unwrap_or("");
+    let normalized = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let cleaned = clean_terminal_text(&normalized);
+    truncate_str(cleaned.trim(), max_chars)
+}
+
+fn push_unique_id(out: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if !trimmed.is_empty() && !out.iter().any(|existing| existing == trimmed) {
+        out.push(trimmed.to_string());
+    }
+}
+
+fn is_subagent_id_token(token: &str) -> bool {
+    token.starts_with("sub_") || token.starts_with("ses_") || token.starts_with("worker_")
+}
+
+pub(crate) fn extract_subagent_ids(
+    arguments: Option<&serde_json::Value>,
+    output: &str,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(args) = arguments {
+        for key in ["task_id", "sessionID", "session_id", "id"] {
+            if let Some(id) = args.get(key).and_then(|v| v.as_str()) {
+                push_unique_id(&mut ids, id);
+            }
+        }
+    }
+    for marker in ["sessionID: ", "session_id: "] {
+        let mut rest = output;
+        while let Some(pos) = rest.find(marker) {
+            let after = &rest[pos + marker.len()..];
+            let token: String = after
+                .chars()
+                .take_while(|c| !c.is_whitespace() && !matches!(c, ')' | ',' | '.' | ']'))
+                .collect();
+            push_unique_id(&mut ids, &token);
+            rest = &after[token.len()..];
+        }
+    }
+    for line in output.lines() {
+        let trimmed = line.trim();
+        for prefix in ["- **[", "Subagent [", "#### ["] {
+            if let Some(after) = trimmed.strip_prefix(prefix) {
+                if let Some(end) = after.find(']') {
+                    let candidate = after[..end].trim();
+                    if is_subagent_id_token(candidate) {
+                        push_unique_id(&mut ids, candidate);
+                    }
+                }
+            }
+        }
+    }
+    ids
+}
+
+#[cfg(test)]
+pub(crate) fn extract_subagent_session_id(
+    arguments: Option<&serde_json::Value>,
+    output: &str,
+) -> Option<String> {
+    extract_subagent_ids(arguments, output).into_iter().next()
+}
+
+pub(crate) fn subagent_click_target(
+    tool_name: &str,
+    arguments: Option<&serde_json::Value>,
+    output: &str,
+) -> Option<TranscriptClickTarget> {
+    if tool_name == "delegate_task" || tool_name == "subagent" {
+        let mut ids = extract_subagent_ids(arguments, output);
+        if ids.len() == 1 {
+            Some(TranscriptClickTarget::OpenSubagent(ids.swap_remove(0)))
+        } else {
+            Some(TranscriptClickTarget::OpenSubagents)
+        }
+    } else {
+        None
+    }
+}
+
+pub(crate) fn format_subagent_card_header(
+    tool_name: &str,
+    arguments: Option<&serde_json::Value>,
+) -> Option<(&'static str, String)> {
+    let arg_str = |key: &str| -> Option<&str> {
+        arguments
+            .and_then(|a| a.get(key))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    match tool_name {
+        "subagent" => {
+            let agent = arg_str("agent")
+                .or_else(|| arg_str("subagent_type"))
+                .or_else(|| arg_str("worker"));
+            let desc = arg_str("description")
+                .or_else(|| arg_str("title"))
+                .or_else(|| arg_str("goal"))
+                .map(|raw| summarize_subagent_title(raw, SUBAGENT_HEADER_MAX_CHARS))
+                .filter(|s| !s.is_empty());
+            let label = match (agent, desc) {
+                (Some(a), Some(d)) => format!("Subagent [{a}]: {d}"),
+                (None, Some(d)) => format!("Subagent: {d}"),
+                (Some(a), None) => format!("Subagent [{a}]"),
+                (None, None) => "Subagent".to_string(),
+            };
+            Some(("◈ ", label))
+        }
+        "delegate_task" => {
+            let tasks = arguments
+                .and_then(|a| a.get("tasks"))
+                .and_then(|v| v.as_array());
+            let action = arg_str("action");
+            if matches!(action, Some("list" | "poll" | "wait")) && tasks.is_none() {
+                return None;
+            }
+            let first_task = tasks.and_then(|t| t.first());
+            let agent = arg_str("worker")
+                .or_else(|| arg_str("agent"))
+                .or_else(|| arg_str("subagent_type"))
+                .or_else(|| {
+                    first_task.and_then(|t| {
+                        t.get("agent")
+                            .or_else(|| t.get("worker"))
+                            .or_else(|| t.get("role"))
+                            .and_then(|v| v.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                    })
+                })
+                .unwrap_or("general");
+            let raw_desc = first_task
+                .and_then(|t| {
+                    t.get("title")
+                        .or_else(|| t.get("description"))
+                        .or_else(|| t.get("goal"))
+                        .and_then(|v| v.as_str())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| arg_str("description"))
+                .or_else(|| arg_str("title"))
+                .or_else(|| arg_str("goal"));
+            if let Some(raw) = raw_desc {
+                let desc = summarize_subagent_title(raw, SUBAGENT_HEADER_MAX_CHARS);
+                let count = tasks.map_or(1, Vec::len);
+                let extra = if count > 1 {
+                    format!(" (+{} more)", count - 1)
+                } else {
+                    String::new()
+                };
+                Some(("◈ ", format!("Subagent [{agent}]: {desc}{extra}")))
+            } else if action == Some("spawn") {
+                Some(("◈ ", format!("Subagent [{agent}]")))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+pub(crate) fn is_background_subagent_spawn_card(
+    item: &crate::commands::chat::render::TurnProcessItem,
+) -> bool {
+    if item.is_error {
+        return false;
+    }
+    if item.tool_name == "subagent" {
+        return true;
+    }
+    if item.tool_name != "delegate_task" {
+        return false;
+    }
+    let trimmed_out = item.output.trim_start();
+    if trimmed_out.starts_with("### Subagent Task(s) Dispatched in Background") {
+        return true;
+    }
+    if trimmed_out.starts_with("### Subagent Task Results")
+        || trimmed_out.starts_with("### Delegated Subagent Tasks")
+        || trimmed_out.starts_with("### Completed Subagent Results")
+    {
+        return false;
+    }
+    let background = item
+        .arguments
+        .as_ref()
+        .and_then(|a| a.get("background"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
+    if !background {
+        return false;
+    }
+    let action = item
+        .arguments
+        .as_ref()
+        .and_then(|a| a.get("action"))
+        .and_then(|v| v.as_str());
+    let has_tasks_or_id = item.arguments.as_ref().is_some_and(|a| {
+        a.get("tasks").and_then(|v| v.as_array()).is_some()
+            || a.get("task_id").and_then(|v| v.as_str()).is_some()
+    });
+    action == Some("spawn") || (action.is_none() && has_tasks_or_id)
+}
+
+fn parse_not_started_count(output: &str) -> usize {
+    for marker in ["**Warning:** ", "Warning: "] {
+        if let Some(pos) = output.find(marker) {
+            let rest = &output[pos + marker.len()..];
+            if let Some(n_str) = rest.split_whitespace().next() {
+                if let Ok(n) = n_str.parse::<usize>() {
+                    if rest.contains("task(s) were not started") {
+                        return n;
+                    }
+                }
+            }
+        }
+    }
+    0
+}
+
+fn batch_task_title_for_index(
+    item: &crate::commands::chat::render::TurnProcessItem,
+    idx: usize,
+) -> Option<String> {
+    let raw = item
+        .arguments
+        .as_ref()
+        .and_then(|a| a.get("tasks"))
+        .and_then(|v| v.as_array())
+        .and_then(|arr| arr.get(idx))
+        .and_then(|t| {
+            t.get("title")
+                .or_else(|| t.get("description"))
+                .or_else(|| t.get("goal"))
+                .and_then(|v| v.as_str())
+        })?;
+    let summary = summarize_subagent_title(raw, 44);
+    if summary.is_empty() {
+        None
+    } else {
+        Some(summary)
+    }
+}
+
+pub(crate) fn push_subagent_background_card_body(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    click_target: &TranscriptClickTarget,
+    item: &crate::commands::chat::render::TurnProcessItem,
+    border_color: Color,
+    width: usize,
+    card_inner_w: usize,
+) {
+    let ids = extract_subagent_ids(item.arguments.as_ref(), &item.output);
+    let not_started = parse_not_started_count(&item.output);
+
+    if ids.is_empty() && not_started > 0 {
+        let msg = "  Not started (concurrency limit reached) · click to view subagents";
+        super::cards::push_card_row(
+            out,
+            Some(hit_targets),
+            Some(click_target),
+            border_color,
+            width,
+            vec![Span::styled(
+                truncate_str(msg, card_inner_w),
+                Style::default().fg(yellow_warn()).bg(bg_surface()),
+            )],
+        );
+        return;
+    }
+
+    if ids.len() <= 1 {
+        let status_line = match ids.first() {
+            Some(sid) => format!("  Spawned in background ({sid}) · click to view progress"),
+            None => "  Spawned in background · click to view progress".to_string(),
+        };
+        super::cards::push_card_row(
+            out,
+            Some(hit_targets),
+            Some(click_target),
+            border_color,
+            width,
+            vec![Span::styled(
+                truncate_str(&status_line, card_inner_w),
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            )],
+        );
+    } else {
+        let header = format!(
+            "  Spawned {} in background · click to view progress",
+            ids.len()
+        );
+        super::cards::push_card_row(
+            out,
+            Some(hit_targets),
+            Some(click_target),
+            border_color,
+            width,
+            vec![Span::styled(
+                truncate_str(&header, card_inner_w),
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            )],
+        );
+        for (idx, sid) in ids.iter().enumerate() {
+            let row = match batch_task_title_for_index(item, idx) {
+                Some(title) => format!("  · {sid} · {title}"),
+                None => format!("  · {sid}"),
+            };
+            super::cards::push_card_row(
+                out,
+                Some(hit_targets),
+                Some(click_target),
+                border_color,
+                width,
+                vec![Span::styled(
+                    truncate_str(&row, card_inner_w),
+                    Style::default().fg(text_dim()).bg(bg_surface()),
+                )],
+            );
+        }
+    }
+
+    if not_started > 0 {
+        let warn = format!("  {not_started} task(s) not started (max concurrent limit)");
+        super::cards::push_card_row(
+            out,
+            Some(hit_targets),
+            Some(click_target),
+            border_color,
+            width,
+            vec![Span::styled(
+                truncate_str(&warn, card_inner_w),
+                Style::default().fg(yellow_warn()).bg(bg_surface()),
+            )],
+        );
+    }
+}

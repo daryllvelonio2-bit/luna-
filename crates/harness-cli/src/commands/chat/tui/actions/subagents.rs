@@ -4,12 +4,12 @@ use super::*;
 
 pub async fn collect_subagent_entries(env: &Env<'_>) -> Vec<SubagentUiEntry> {
     let mut entries = Vec::new();
-    let tasks = crate::commands::chat::viewer::collect_tasks(
+    let mut tasks = crate::commands::chat::viewer::collect_tasks(
         Some(env.bg_queue.as_ref()),
         Some(env.delegate_tool.as_ref()),
     )
     .await;
-    let sub_records: std::collections::HashMap<
+    let mut sub_records: std::collections::HashMap<
         String,
         harness_core::tools::delegate::SubagentTaskRecord,
     > = env
@@ -19,6 +19,22 @@ pub async fn collect_subagent_entries(env: &Env<'_>) -> Vec<SubagentUiEntry> {
         .into_iter()
         .map(|r| (r.id.clone(), r))
         .collect();
+
+    if let Some(ref bridge) = env.web_bridge {
+        if let Some(remote_tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
+            let now = chrono::Utc::now();
+            let mut existing_task_ids: std::collections::HashSet<String> =
+                tasks.iter().map(|t| t.id.clone()).collect();
+            for rec in remote_tasks {
+                if existing_task_ids.insert(rec.id.clone()) {
+                    tasks.push(crate::commands::chat::viewer::subagent_record_to_summary(
+                        &rec, now,
+                    ));
+                }
+                sub_records.entry(rec.id.clone()).or_insert(rec);
+            }
+        }
+    }
 
     let live_tasks: std::collections::HashMap<String, (String, String)> = env
         .ui
@@ -124,6 +140,15 @@ pub async fn collect_subagent_entries(env: &Env<'_>) -> Vec<SubagentUiEntry> {
             continue;
         }
         let (agent, title) = parse_delegate_goal(&rec.goal);
+        let turns = if rec.id.starts_with("sub_") {
+            env.store
+                .replay_transcript(&rec.id, usize::MAX)
+                .await
+                .map(|outcome| parse_turns_from_history(&outcome.history))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         entries.push(SubagentUiEntry {
             id: rec.id,
             agent,
@@ -131,7 +156,7 @@ pub async fn collect_subagent_entries(env: &Env<'_>) -> Vec<SubagentUiEntry> {
             status: rec.status,
             activity: rec.activity,
             elapsed_secs: rec.elapsed_secs,
-            turns: Vec::new(),
+            turns,
             log_tail: rec.log_tail,
         });
     }
@@ -231,7 +256,7 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
     ) {
         return;
     }
-    let sub_records: std::collections::HashMap<
+    let mut sub_records: std::collections::HashMap<
         String,
         harness_core::tools::delegate::SubagentTaskRecord,
     > = env
@@ -241,6 +266,13 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
         .into_iter()
         .map(|r| (r.id.clone(), r))
         .collect();
+    if let Some(ref bridge) = env.web_bridge {
+        if let Some(remote_tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
+            for rec in remote_tasks {
+                sub_records.entry(rec.id.clone()).or_insert(rec);
+            }
+        }
+    }
     let now = chrono::Utc::now();
 
     match &mut st.modal {
