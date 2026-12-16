@@ -365,6 +365,7 @@ impl WebState {
                         output: String::new(),
                         is_error: None,
                         finished: false,
+                        elapsed_secs: None,
                     });
                 }
             }
