@@ -426,16 +426,16 @@ fn sync_remote_delegate_tasks_reconciles_running_and_finished_children() {
     ui.sync_remote_delegate_tasks(&records);
     let snap = ui.tui_snapshot(80);
     assert_eq!(snap.delegate_count, 2);
-    let live_ids: Vec<&str> = ui
+    let live_ids: Vec<String> = ui
         .delegate_tasks
         .lock()
         .unwrap()
         .iter()
-        .map(|t| t.id.as_str())
+        .map(|t| t.id.clone())
         .collect();
-    assert!(live_ids.contains(&"sub_live"));
-    assert!(live_ids.contains(&"sub_new"));
-    assert!(!live_ids.contains(&"sub_stale"));
+    assert!(live_ids.iter().any(|id| id == "sub_live"));
+    assert!(live_ids.iter().any(|id| id == "sub_new"));
+    assert!(!live_ids.iter().any(|id| id == "sub_stale"));
 }
 
 /// A queued line sits in the composer like the background-task line it imitates, and the erase
