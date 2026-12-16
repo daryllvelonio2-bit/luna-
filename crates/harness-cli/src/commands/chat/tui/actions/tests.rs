@@ -201,3 +201,36 @@ async fn priority_scope_modal_actions() {
         None
     );
 }
+
+#[test]
+fn can_drain_active_queue_blocks_while_remote_turn_active() {
+    let mut st = crate::commands::chat::tui::render::tests::test_dummy_tui_state();
+    assert!(!can_drain_active_queue(&st, false));
+
+    st.queue.push_back("queued follow-up".to_string());
+    assert!(can_drain_active_queue(&st, false));
+    assert!(!can_drain_active_queue(&st, true));
+
+    st.remote_turn_active = true;
+    assert!(
+        !can_drain_active_queue(&st, false),
+        "queued /queue message must wait until remote turn completes"
+    );
+
+    st.remote_turn_active = false;
+    assert!(can_drain_active_queue(&st, false));
+}
+
+#[test]
+fn remote_working_mode_maps_all_variants() {
+    assert_eq!(remote_working_mode(AgentMode::Default), "default");
+    assert_eq!(remote_working_mode(AgentMode::Work), "work");
+    assert_eq!(remote_working_mode(AgentMode::Plan), "plan");
+}
+
+#[test]
+fn transient_queue_notices_include_remote_queue_banner() {
+    assert!(is_transient_queue_notice(
+        "⏸ Queued (1) — sent when the current turn finishes"
+    ));
+}

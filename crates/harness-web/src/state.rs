@@ -1251,8 +1251,9 @@ fn build_schedule_execution_prompt(task: &ScheduleTask) -> String {
     lines.join("\n")
 }
 
-/// Drain the next follow-up prompt from `queued_messages` or any leftover
-/// entries in `steer_handle` that arrived right as a turn was ending.
+/// Drain the next follow-up prompt from `queued_messages`, any leftover
+/// entries in `steer_handle`, or any unconsumed `interrupt_handle` redirect
+/// that arrived right as a turn was ending.
 pub(crate) async fn pop_next_turn_prompt(handle: &ActiveSessionHandle) -> Option<String> {
     if let Some(msg) = handle.queued_messages.lock().await.pop_front() {
         return Some(msg);
@@ -1264,10 +1265,17 @@ pub(crate) async fn pop_next_turn_prompt(handle: &ActiveSessionHandle) -> Option
             .unwrap_or_else(|e| e.into_inner());
         sq.drain(..).collect()
     };
-    if steers.is_empty() {
+    if !steers.is_empty() {
+        return Some(steers.join("\n\n"));
+    }
+    let leftover = {
+        let rt = handle.runtime.lock().await;
+        rt.interrupt_handle.take_leftover()
+    };
+    if leftover.is_empty() {
         None
     } else {
-        Some(steers.join("\n\n"))
+        Some(leftover.join("\n\n"))
     }
 }
 
@@ -1484,5 +1492,53 @@ mod tests {
             },
         );
         assert!(!state.active_turn_snapshot("s_wake").active);
+    }
+
+    #[tokio::test]
+    async fn pop_next_turn_prompt_prioritizes_queue_then_steer_then_redirect_leftover() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("luna");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.paths.workspace_root = ws_dir;
+        cfg.paths.sessions_db = data_dir.join("sessions.db");
+        cfg.paths.credentials = data_dir.join("credentials.json");
+        cfg.paths.models_cache = data_dir.join("models_cache.json");
+        cfg.paths.skills_dir = data_dir.join("skills");
+        cfg.paths.todos_dir = data_dir.join("todos");
+
+        let state = WebState::new(
+            cfg,
+            "127.0.0.1".to_string(),
+            Vec::new(),
+            Some("tok".into()),
+            false,
+        )
+        .await
+        .unwrap();
+        let handle = state.get_or_open_session("s_queue", None).await.unwrap();
+        handle
+            .queued_messages
+            .lock()
+            .await
+            .push_back("from queue".to_string());
+        handle
+            .steer_handle
+            .lock()
+            .unwrap()
+            .push_back("from steer".to_string());
+
+        assert_eq!(
+            pop_next_turn_prompt(&handle).await.as_deref(),
+            Some("from queue")
+        );
+        assert_eq!(
+            pop_next_turn_prompt(&handle).await.as_deref(),
+            Some("from steer")
+        );
+        assert_eq!(pop_next_turn_prompt(&handle).await, None);
     }
 }

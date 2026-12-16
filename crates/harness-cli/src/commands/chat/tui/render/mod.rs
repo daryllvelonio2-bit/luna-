@@ -1113,7 +1113,7 @@ pub mod palette;
 pub mod subagents;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) use cards::*;
 pub(crate) use composer::*;

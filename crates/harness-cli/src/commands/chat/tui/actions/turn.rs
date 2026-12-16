@@ -521,23 +521,11 @@ pub async fn handle_turn_end(
     // on (the core no longer consumes steers once the cancel lands) is a
     // user redirect or a completion notice still owed a turn; clearing it
     // here silently dropped exactly the message the user interrupted for.
-    if st.active_turn.is_none() && !env.compacting.load(Ordering::SeqCst) {
+    if !st.is_turn_active() && !env.compacting.load(Ordering::SeqCst) {
         let has_subagent_steer =
             crate::commands::chat::turn::drain_leftover_steers(&env.steer_handle, &mut st.queue);
-        drain_queue(
-            &mut st.queue,
-            &env.ui,
-            &st.turns,
-            st.process_expanded,
-            &st.pending_images,
-            &env.plan_mode,
-            &env.agent,
-            &env.in_flight_tools,
-            &mut st.current_cancel,
-            &mut st.current_query,
-            &mut st.turn_start,
-            &mut st.active_turn,
-        );
+        env.ui.set_queue_depth(st.queue.len());
+        super::drain_active_queue(env, st);
         // The cancel landed after a mid-turn message was already delivered
         // into the transcript (interrupt notice recorded) but before a model
         // call acted on it, and nothing was left to requeue. Resume with a
@@ -1331,7 +1319,7 @@ pub fn drain_tui_notices(env: &Env<'_>, st: &mut TuiState) {
     let notices = env.ui.take_tui_notices();
     for n in notices {
         if !n.trim().is_empty() {
-            if is_transient_queue_notice(&n) && st.queue.is_empty() && st.active_turn.is_none() {
+            if is_transient_queue_notice(&n) && st.queue.is_empty() && !st.is_turn_active() {
                 continue;
             }
             st.system_notices.push(SystemNotice::new(n));

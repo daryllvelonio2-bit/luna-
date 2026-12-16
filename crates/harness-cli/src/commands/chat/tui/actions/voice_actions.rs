@@ -280,7 +280,18 @@ pub async fn flush_voice_pending_autosend(
 pub(crate) fn dispatch_voice_turn_direct(env: &Env<'_>, st: &mut TuiState, trimmed: &str) {
     st.system_notices
         .push(SystemNotice::new(format!("🎤 Heard: \"{trimmed}\"")));
-    if st.active_turn.is_some() {
+    if st.remote_turn_active && st.web_bridge.is_some() {
+        let notice = "↳ Voice redirecting active turn".to_string();
+        super::send_remote_mid_turn_message(
+            trimmed.to_string(),
+            Vec::new(),
+            "redirect",
+            notice,
+            trimmed,
+            env,
+            st,
+        );
+    } else if st.active_turn.is_some() {
         match env.interrupt_handle.interrupt(trimmed) {
             harness_core::InterruptOutcome::Streaming => {
                 st.system_notices
@@ -301,21 +312,7 @@ pub(crate) fn dispatch_voice_turn_direct(env: &Env<'_>, st: &mut TuiState, trimm
     } else {
         st.jump_to_latest();
         let display = format!("🎤 {trimmed}");
-        launch_turn(
-            trimmed,
-            Some(&display),
-            &env.ui,
-            &st.turns,
-            st.process_expanded,
-            &st.pending_images,
-            &env.plan_mode,
-            &env.agent,
-            &env.in_flight_tools,
-            &mut st.current_cancel,
-            &mut st.current_query,
-            &mut st.turn_start,
-            &mut st.active_turn,
-        );
+        super::launch_remote_or_local_turn(trimmed, Some(&display), env, st);
         if st.voice_active && !st.voice_speech_queue.is_turn_muted() {
             let ack = crate::commands::voice::generate_instant_voice_ack(trimmed);
             env.in_flight_tools

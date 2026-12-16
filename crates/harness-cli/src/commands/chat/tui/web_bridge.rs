@@ -45,6 +45,9 @@ pub(crate) struct WebBridge {
     active_session: Arc<RwLock<String>>,
     needs_resync: Arc<AtomicBool>,
     startup_warning: Arc<RwLock<Option<String>>>,
+    send_lock: Arc<tokio::sync::Mutex<()>>,
+    event_tx: mpsc::UnboundedSender<AppEvent>,
+    notifier: Arc<Notify>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -287,6 +290,9 @@ impl WebBridge {
             active_session: Arc::new(RwLock::new(initial_session_id.to_string())),
             needs_resync: Arc::new(AtomicBool::new(false)),
             startup_warning: Arc::new(RwLock::new(warning)),
+            send_lock: Arc::new(tokio::sync::Mutex::new(())),
+            event_tx: event_tx.clone(),
+            notifier: notifier.clone(),
         };
 
         bridge.spawn_ws_listener(config.clone(), event_tx, notifier);
@@ -299,6 +305,14 @@ impl WebBridge {
 
     pub fn take_resync(&self) -> bool {
         self.needs_resync.swap(false, Ordering::SeqCst)
+    }
+
+    pub fn emit_local_turn_failed(&self, session_id: &str, error: String) {
+        let _ = self.event_tx.send(AppEvent::TurnFailed {
+            session_id: session_id.to_string(),
+            error,
+        });
+        self.notifier.notify_one();
     }
 
     pub fn set_session(&self, session_id: &str) {
@@ -449,6 +463,7 @@ impl WebBridge {
         images: Vec<String>,
         mode: &str,
     ) -> Result<(), String> {
+        let _send_guard = self.send_lock.lock().await;
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/send");
         let body = serde_json::json!({
@@ -468,6 +483,44 @@ impl WebBridge {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
             return Err(format!("luna web returned {status}: {text}"));
+        }
+        Ok(())
+    }
+
+    pub async fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/mode");
+        let body = serde_json::json!({ "mode": mode });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("set mode failed ({status}): {text}"));
+        }
+        Ok(())
+    }
+
+    pub async fn compact_session(&self, session_id: &str) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/compact");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("compact failed ({status}): {text}"));
         }
         Ok(())
     }

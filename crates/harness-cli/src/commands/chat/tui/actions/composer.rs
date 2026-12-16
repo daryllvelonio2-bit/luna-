@@ -83,30 +83,20 @@ pub async fn submit_composer(
     }
 
     if st.remote_turn_active {
-        if let Some(bridge) = st.web_bridge.clone() {
+        if st.web_bridge.is_some() {
             let text = submitted.expanded_text;
             let images =
                 std::mem::take(&mut *st.pending_images.lock().unwrap_or_else(|e| e.into_inner()));
-            env.in_flight_tools
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(TurnProcessItem::user_message(&text));
-            st.jump_to_latest();
-            st.system_notices.push(SystemNotice::new(
-                "↳ Held until the running turn finishes, then sent",
-            ));
-            let sid = env.session_id.clone();
-            let mode = if env.plan_mode.load(Ordering::SeqCst) {
-                "plan"
-            } else {
-                "build"
-            };
-            let ui = env.ui.clone();
-            tokio::spawn(async move {
-                if let Err(err) = bridge.send_message(&sid, text, images, mode).await {
-                    ui.set_transient_error(Some(err));
-                }
-            });
+            let label = text.clone();
+            super::send_remote_mid_turn_message(
+                text,
+                images,
+                "redirect",
+                "↳ Redirecting — sending message to active turn".to_string(),
+                &label,
+                env,
+                st,
+            );
             return Ok(Flow::Continue);
         }
     }
@@ -499,7 +489,7 @@ pub async fn run_slash_command(
             return Ok(Flow::Continue);
         }
         "/compact" if arg.is_none() => {
-            if st.active_turn.is_some()
+            if st.is_turn_active()
                 || env.compacting.load(Ordering::SeqCst)
                 || env.ui.is_compacting()
             {
@@ -513,8 +503,21 @@ pub async fn run_slash_command(
             env.compacting.store(true, Ordering::SeqCst);
             env.ui.notify_tui();
             let ui = env.ui.clone();
-            let agent = env.agent.clone();
             let compacting = env.compacting.clone();
+            if st.active_orchestrator.is_none() {
+                if let Some(bridge) = st.web_bridge.clone() {
+                    let sid = env.session_id.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = bridge.compact_session(&sid).await {
+                            compacting.store(false, Ordering::SeqCst);
+                            ui.finish_compaction();
+                            ui.emit_above(&format!("✖ Failed to compact session: {e}"));
+                        }
+                    });
+                    return Ok(Flow::Continue);
+                }
+            }
+            let agent = env.agent.clone();
             let context_max = crate::commands::context_window::context_window(
                 env.config,
                 env.discovery.as_ref(),
@@ -939,7 +942,7 @@ pub async fn run_slash_command(
                         super::sessions::persistent_controls_for(&env.config.work, &objective);
                     env.agent.lock().await.set_persistent(Some(controls));
                 }
-                if st.active_turn.is_none() && agent_is_free(&env.agent) {
+                if st.active_turn.is_none() && !st.remote_turn_active && agent_is_free(&env.agent) {
                     if let Some(r) = st.active_work.as_mut() {
                         r.phase = harness_core::WorkPhase::Running;
                     }
@@ -1009,7 +1012,7 @@ pub async fn run_slash_command(
                 "▶ Work armed: {objective} (approvals {}; /work off to stop)",
                 env.approval_level(),
             )));
-            if st.active_turn.is_none() && agent_is_free(&env.agent) {
+            if st.active_turn.is_none() && !st.remote_turn_active && agent_is_free(&env.agent) {
                 let display = format!("/work {objective}");
                 launch_turn(
                     &objective,
@@ -1047,7 +1050,50 @@ pub async fn run_slash_command(
         _ => {}
     }
 
-    // Composer-level control commands (`/interrupt`, `/stop`, `/queue ...`)
+    // Composer-level control commands (`/interrupt`, `/steer`, `/queue ...`, `/goal ...`)
+    if st.remote_turn_active {
+        match crate::commands::chat::turn::composer_command(cmd) {
+            Some(crate::commands::chat::turn::ComposerCommand::Interrupt) => {
+                super::interrupt_turn(env, st).await;
+                return Ok(Flow::Continue);
+            }
+            Some(crate::commands::chat::turn::ComposerCommand::GoalStop) => {
+                if let Some(goal) = st.active_goal.take() {
+                    env.ui.set_goal_status(None);
+                    super::interrupt_turn(env, st).await;
+                    st.system_notices.push(SystemNotice::new(format!(
+                        "✔ Goal loop stopped after iteration {}/{}: {}",
+                        goal.iteration, goal.max_iterations, goal.objective
+                    )));
+                } else {
+                    st.system_notices
+                        .push(SystemNotice::new("• No active goal loop."));
+                }
+                return Ok(Flow::Continue);
+            }
+            Some(crate::commands::chat::turn::ComposerCommand::Steer(text))
+                if st.web_bridge.is_some() =>
+            {
+                let notice = format!("⏩ Steered into active turn: {text}");
+                let label = format!("Steer: {text}");
+                super::send_remote_mid_turn_message(
+                    text,
+                    Vec::new(),
+                    "steer",
+                    notice,
+                    &label,
+                    env,
+                    st,
+                );
+                return Ok(Flow::Continue);
+            }
+            _ => {}
+        }
+    }
+    let was_queue_cmd = matches!(
+        crate::commands::chat::turn::composer_command(cmd),
+        Some(crate::commands::chat::turn::ComposerCommand::Queue(_))
+    );
     if handle_composer_command(
         cmd,
         &mut st.queue,
@@ -1073,35 +1119,23 @@ pub async fn run_slash_command(
     )
     .await
     {
+        if was_queue_cmd && st.is_turn_active() && !st.queue.is_empty() {
+            st.system_notices.push(SystemNotice::new(format!(
+                "⏸ Queued ({}) — sent when the current turn finishes",
+                st.queue.len()
+            )));
+        }
         sync_turn_meta_len(env, st);
         drain_tui_notices(env, st);
-        if st.active_turn.is_none()
-            && !env.compacting.load(Ordering::SeqCst)
-            && !st.queue.is_empty()
-        {
-            drain_queue(
-                &mut st.queue,
-                &env.ui,
-                &st.turns,
-                st.process_expanded,
-                &st.pending_images,
-                &env.plan_mode,
-                &env.agent,
-                &env.in_flight_tools,
-                &mut st.current_cancel,
-                &mut st.current_query,
-                &mut st.turn_start,
-                &mut st.active_turn,
-            );
-            st.prune_stale_notices();
-        }
+        super::drain_active_queue(env, st);
         return Ok(Flow::Continue);
     }
 
-    // A running turn holds the agent lock until it finishes. Awaiting it here would freeze the
-    // whole UI (no redraw, no keys, no approval prompt), so the command waits in the queue and
-    // the event loop runs it as soon as the lock is free.
-    if !agent_is_free(&env.agent) {
+    // A running turn holds the agent lock (or is running remotely in `luna web`).
+    // Awaiting the lock here would freeze the whole UI (no redraw, no keys, no approval prompt),
+    // and mutating session state while `luna web` runs a turn would race on history, so the
+    // command waits in the queue and the event loop runs it as soon as the turn is free.
+    if !agent_is_free(&env.agent) || st.is_turn_active() {
         st.deferred_commands.push_back(cmd.to_string());
         st.system_notices.push(SystemNotice::new(format!(
             "⏸ Queued {name} — runs when the current turn finishes"
@@ -1176,6 +1210,12 @@ pub async fn run_slash_command(
             display,
         } => {
             let _ = env.ui.end_command_capture();
+            if st.is_turn_active() {
+                env.ui.set_transient_error(Some(
+                    "Wait for the active turn to finish before starting a goal loop.".into(),
+                ));
+                return Ok(Flow::Continue);
+            }
             let iter = state.iteration;
             let max_iter = state.max_iterations;
             st.active_goal = Some(state);

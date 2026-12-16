@@ -56,7 +56,7 @@ use super::status::{
     refresh_antigravity_quota_owned, refresh_antigravity_status_if_needed, QUOTA_REFRESH_INTERVAL,
 };
 use super::todo;
-use super::turn::{can_auto_resume, drain_queue, launch_internal_turn};
+use super::turn::{can_auto_resume, launch_internal_turn};
 use super::ui::ANIMATION_INTERVAL;
 use crate::commands::context_window::context_window;
 use actions::{
@@ -299,8 +299,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
         // A command deferred while a turn held the agent lock runs here, as soon as the lock is
         // free. Deferring again cannot happen: the check above and this one use the same
         // non-blocking probe, so nothing re-queues forever.
-        if !st.deferred_commands.is_empty() && st.active_turn.is_none() && agent_is_free(&env.agent)
-        {
+        if !st.deferred_commands.is_empty() && !st.is_turn_active() && agent_is_free(&env.agent) {
             if let Some(cmd) = st.deferred_commands.pop_front() {
                 let display = cmd.clone();
                 needs_redraw = true;
@@ -362,26 +361,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
                 }
-                if st.active_turn.is_none()
-                    && !env.compacting.load(Ordering::SeqCst)
-                    && !st.queue.is_empty()
-                {
-                    drain_queue(
-                        &mut st.queue,
-                        &env.ui,
-                        &st.turns,
-                        st.process_expanded,
-                        &st.pending_images,
-                        &env.plan_mode,
-                        &env.agent,
-                        &env.in_flight_tools,
-                        &mut st.current_cancel,
-                        &mut st.current_query,
-                        &mut st.turn_start,
-                        &mut st.active_turn,
-                    );
-                    st.prune_stale_notices();
-                }
+                actions::drain_active_queue(&env, &mut st);
             }
 
             turn_res = async {
@@ -527,26 +507,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
                 }
-                if st.active_turn.is_none()
-                    && !env.compacting.load(Ordering::SeqCst)
-                    && !st.queue.is_empty()
-                {
-                    drain_queue(
-                        &mut st.queue,
-                        &env.ui,
-                        &st.turns,
-                        st.process_expanded,
-                        &st.pending_images,
-                        &env.plan_mode,
-                        &env.agent,
-                        &env.in_flight_tools,
-                        &mut st.current_cancel,
-                        &mut st.current_query,
-                        &mut st.turn_start,
-                        &mut st.active_turn,
-                    );
-                    st.prune_stale_notices();
-                }
+                actions::drain_active_queue(&env, &mut st);
             }
 
             _ = idle_tick.tick() => {
@@ -581,26 +542,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
                 }
-                if st.active_turn.is_none()
-                    && !env.compacting.load(Ordering::SeqCst)
-                    && !st.queue.is_empty()
-                {
-                    drain_queue(
-                        &mut st.queue,
-                        &env.ui,
-                        &st.turns,
-                        st.process_expanded,
-                        &st.pending_images,
-                        &env.plan_mode,
-                        &env.agent,
-                        &env.in_flight_tools,
-                        &mut st.current_cancel,
-                        &mut st.current_query,
-                        &mut st.turn_start,
-                        &mut st.active_turn,
-                    );
-                    st.prune_stale_notices();
-                }
+                actions::drain_active_queue(&env, &mut st);
                 for slot in st.background_sessions.values_mut() {
                     slot.prune_stale_notices();
                     if slot.active_turn.is_none() && !slot.compacting.load(Ordering::SeqCst) {

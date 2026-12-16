@@ -1051,11 +1051,13 @@ async fn send_message(
             }
             queue.push_back(composed.clone());
             drop(queue);
-        } else {
+        } else if payload.mode.as_deref() == Some("steer") {
             let rt = handle.runtime.lock().await;
             if let Ok(mut q) = rt.steer_handle.lock() {
                 q.push_back(composed.clone());
             }
+        } else {
+            let rt = handle.runtime.lock().await;
             rt.interrupt_handle.interrupt(&composed);
         }
         // If the active turn ended right before we queued/steered, claim the idle slot so

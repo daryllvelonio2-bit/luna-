@@ -137,6 +137,7 @@ pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
             agent.lock().await.set_persistent(Some(controls));
         });
     }
+    super::sync_working_mode_remote(env, st);
 }
 
 /// Build the [`harness_core::PersistentControls`] for a Work objective from

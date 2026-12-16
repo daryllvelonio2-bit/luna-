@@ -9,11 +9,67 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::super::interactive::state::Env;
 use super::super::super::observers::agent_observer;
-use super::super::super::render::parse_turns_from_history;
+use super::super::super::render::{parse_turns_from_history, TurnProcessItem};
 use super::super::super::turn::launch_turn;
-use super::super::state::{ActiveModal, PendingModal, SystemNotice, TuiState};
+use super::super::state::{ActiveModal, AgentMode, PendingModal, SystemNotice, TuiState};
 use super::{refresh_tabs, sync_turn_meta_len};
 use crate::commands::context_window::context_window;
+
+pub(crate) fn remote_working_mode(mode: AgentMode) -> &'static str {
+    match mode {
+        AgentMode::Default => "default",
+        AgentMode::Work => "work",
+        AgentMode::Plan => "plan",
+    }
+}
+
+/// Sync the current local working mode (`default` / `work` / `plan`) to `luna web`
+/// when a remote bridge is attached.
+pub(crate) fn sync_working_mode_remote(env: &Env<'_>, st: &TuiState) {
+    let Some(bridge) = st.web_bridge.clone() else {
+        return;
+    };
+    if tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
+    let sid = env.session_id.clone();
+    let mode = remote_working_mode(st.mode);
+    let ui = env.ui.clone();
+    tokio::spawn(async move {
+        if let Err(err) = bridge.set_session_mode(&sid, mode).await {
+            ui.set_transient_error(Some(err));
+        }
+    });
+}
+
+/// Send a mid-turn redirect (`"redirect"`) or steering note (`"steer"`) to the active
+/// remote turn on `luna web`, updating the live in-flight list and TUI notice strip.
+pub(crate) fn send_remote_mid_turn_message(
+    text: String,
+    images: Vec<String>,
+    send_mode: &'static str,
+    notice: String,
+    process_label: &str,
+    env: &Env<'_>,
+    st: &mut TuiState,
+) {
+    let Some(bridge) = st.web_bridge.clone() else {
+        return;
+    };
+    env.in_flight_tools
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(TurnProcessItem::user_message(process_label));
+    st.jump_to_latest();
+    st.system_notices.push(SystemNotice::new(notice));
+    let sid = env.session_id.clone();
+    let ui = env.ui.clone();
+    tokio::spawn(async move {
+        if let Err(err) = bridge.send_message(&sid, text, images, send_mode).await {
+            ui.set_transient_error(Some(err));
+        }
+    });
+}
 
 fn build_observer(env: &Env<'_>) -> Arc<dyn Fn(AgentEvent) + Send + Sync> {
     agent_observer(
@@ -244,6 +300,17 @@ pub(crate) fn launch_remote_or_local_turn(
     env: &Env<'_>,
     st: &mut TuiState,
 ) {
+    launch_remote_or_local_turn_with_mode(query, display, None, env, st);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch_remote_or_local_turn_with_mode(
+    query: &str,
+    display: Option<&str>,
+    send_mode: Option<&str>,
+    env: &Env<'_>,
+    st: &mut TuiState,
+) {
     let use_remote = st.web_bridge.is_some() && st.active_orchestrator.is_none();
     if !use_remote {
         launch_turn(
@@ -269,6 +336,19 @@ pub(crate) fn launch_remote_or_local_turn(
     let display_query =
         crate::commands::prompt_images::strip_image_saved_paths(display.unwrap_or(query));
 
+    let mut pre_steers = Vec::new();
+    if let Ok(mut sq) = env.steer_handle.lock() {
+        let mut kept = std::collections::VecDeque::new();
+        while let Some(entry) = sq.pop_front() {
+            if entry.starts_with(crate::commands::chat::render::BACKGROUND_SUBAGENT_RESUME_PREFIX) {
+                kept.push_back(entry);
+            } else {
+                pre_steers.push(entry);
+            }
+        }
+        *sq = kept;
+    }
+
     env.ui.clear_memory_notices();
     env.ui.set_turn_active(true);
     st.current_cancel = CancellationToken::new();
@@ -285,11 +365,13 @@ pub(crate) fn launch_remote_or_local_turn(
     let bridge = st.web_bridge.clone().expect("checked above");
     let session_id = env.session_id.clone();
     let approval_level = env.approval_level();
-    let mode = if env.plan_mode.load(Ordering::SeqCst) {
+    let working_mode = remote_working_mode(st.mode);
+    let effective_mode = send_mode.unwrap_or(if env.plan_mode.load(Ordering::SeqCst) {
         "plan"
     } else {
         "build"
-    };
+    });
+    let effective_mode = effective_mode.to_string();
     let ui = env.ui.clone();
     tokio::spawn(async move {
         if let Err(err) = bridge
@@ -298,14 +380,49 @@ pub(crate) fn launch_remote_or_local_turn(
         {
             ui.set_transient_error(Some(err));
         }
-        if let Err(err) = bridge
-            .send_message(&session_id, inlined_query, images, mode)
+        if let Err(err) = bridge.set_session_mode(&session_id, working_mode).await {
+            ui.set_transient_error(Some(err));
+        }
+        match bridge
+            .send_message(&session_id, inlined_query, images, &effective_mode)
             .await
         {
-            ui.set_transient_error(Some(err));
-            ui.set_turn_active(false);
+            Ok(()) => {
+                if !pre_steers.is_empty() {
+                    if let Err(err) = bridge
+                        .send_message(&session_id, pre_steers.join("\n\n"), Vec::new(), "steer")
+                        .await
+                    {
+                        ui.set_transient_error(Some(err));
+                    }
+                }
+            }
+            Err(err) => {
+                bridge.emit_local_turn_failed(&session_id, err);
+            }
         }
     });
+}
+
+/// Whether the foreground queue has a waiting message and nothing (local turn,
+/// remote turn, or compaction) is blocking its launch.
+pub(crate) fn can_drain_active_queue(st: &TuiState, compacting: bool) -> bool {
+    !st.is_turn_active() && !compacting && !st.queue.is_empty()
+}
+
+/// Drain one queued message from `st.queue` when neither a local turn nor a
+/// remote turn nor compaction is in flight.
+pub(crate) fn drain_active_queue(env: &Env<'_>, st: &mut TuiState) -> bool {
+    if !can_drain_active_queue(st, env.compacting.load(Ordering::SeqCst)) {
+        return false;
+    }
+    let Some(next_query) = st.queue.pop_front() else {
+        return false;
+    };
+    env.ui.set_queue_depth(st.queue.len());
+    launch_remote_or_local_turn_with_mode(&next_query, None, Some("queue"), env, st);
+    st.prune_stale_notices();
+    true
 }
 
 /// Apply one `AppEvent` received from `luna web`'s `/api/ws` stream.
@@ -366,6 +483,8 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 st.system_notices
                     .push(SystemNotice::new(format!("⚠ {msg}")));
             }
+            st.prune_stale_notices();
+            drain_active_queue(env, st);
         }
         AppEvent::ModelChanged {
             provider, model, ..

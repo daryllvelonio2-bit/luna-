@@ -608,8 +608,7 @@ pub async fn apply_model_target(
     provider: &str,
     model: &str,
 ) -> Result<(), HarnessError> {
-    if st.active_turn.is_some() && !matches!(target, ModelTarget::Worker(_) | ModelTarget::Approval)
-    {
+    if st.is_turn_active() && !matches!(target, ModelTarget::Worker(_) | ModelTarget::Approval) {
         env.ui.set_transient_error(Some(
             "Wait for or interrupt the active turn in this session before changing models.".into(),
         ));
