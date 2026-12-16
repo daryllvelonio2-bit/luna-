@@ -301,12 +301,14 @@ impl PersistentControls {
     /// Record one finished round's token usage (prompt-completion delta is
     /// the caller's job; here whole-turn usage accumulates).
     pub fn record_tokens(&self, used: u64) {
-        self.lock().tokens_used = self.lock().tokens_used.saturating_add(used);
+        let mut inner = self.lock();
+        inner.tokens_used = inner.tokens_used.saturating_add(used);
     }
 
     /// Note one approval denial/timeout observed during the turn.
     pub fn record_denial(&self) {
-        self.lock().consecutive_denials = self.lock().consecutive_denials.saturating_add(1);
+        let mut inner = self.lock();
+        inner.consecutive_denials = inner.consecutive_denials.saturating_add(1);
     }
 
     /// Note one approval granted during the turn (reset the streak).
