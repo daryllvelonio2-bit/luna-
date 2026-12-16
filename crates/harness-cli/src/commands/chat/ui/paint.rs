@@ -203,7 +203,7 @@ impl ChatUi {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let mut rows = reasoning_window(&live, width, chrome);
 
-            if let Some(activity) = &mut live.activity {
+            if let Some(activity) = live.activities.last_mut() {
                 activity.frame = activity.frame.wrapping_add(1);
                 rows.push(activity_line(
                     activity.frame,
@@ -425,7 +425,7 @@ impl ChatUi {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let prev = live.rows.len();
             live.rows.clear();
-            live.activity = None;
+            live.activities.clear();
             prev
         };
         self.erase_live_and_box(previous);

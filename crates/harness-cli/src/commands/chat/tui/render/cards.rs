@@ -258,10 +258,14 @@ pub(crate) fn render_single_settled_turn(
     let model_raw = meta.map(|m| m.model.as_str()).unwrap_or(fallback_model);
     let model_disp = friendly_model_name(model_raw);
     let dur_secs = turn.duration.as_secs_f64();
-    let dur_label = if dur_secs < 60.0 {
-        format!("{dur_secs:.1}s")
+    // Replayed turns carry no measured duration (`Duration::ZERO` rebuilt from history):
+    // show nothing rather than a fake `0.0s` a resumed session would contradict.
+    let dur_part = if dur_secs <= 0.0 {
+        String::new()
+    } else if dur_secs < 60.0 {
+        format!(" · {dur_secs:.1}s")
     } else {
-        format_elapsed_secs(turn.duration.as_secs())
+        format!(" · {}", format_elapsed_secs(turn.duration.as_secs()))
     };
 
     let mut footer_spans = vec![
@@ -271,7 +275,7 @@ pub(crate) fn render_single_settled_turn(
             Style::default().fg(mode_color).bg(bg_canvas()),
         ),
         Span::styled(
-            format!(" · {model_disp} · {dur_label}"),
+            format!(" · {model_disp}{dur_part}"),
             Style::default().fg(text_muted()).bg(bg_canvas()),
         ),
     ];
@@ -922,6 +926,14 @@ pub(crate) fn render_active_turn_process(
             let click_target =
                 subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
                     .or(Some(TranscriptClickTarget::ToggleLiveToolStep(step_idx)));
+            // This call's own elapsed from the activity queue, keyed by its call line —
+            // the hardcoded 0.0 here is what froze parallel siblings at "(0.0s)".
+            let secs = snap
+                .tool_elapsed_secs
+                .iter()
+                .find(|(call, _)| call == &item.call_formatted)
+                .map(|(_, s)| *s)
+                .unwrap_or(0.0);
             push_running_tool_card(
                 out,
                 hit_targets,
@@ -931,7 +943,7 @@ pub(crate) fn render_active_turn_process(
                 item.arguments.as_ref(),
                 Some(&item.call_formatted),
                 None,
-                0.0,
+                secs,
                 0,
                 &[],
                 spinner_tick,
@@ -1406,6 +1418,16 @@ pub(crate) fn push_card_blank_row(
     }
 }
 
+/// Short elapsed label for a finished call: sub-50ms runs would round to a misleading
+/// `0.0s` at one decimal, so they read in milliseconds instead.
+fn tool_duration_label(secs: f32) -> String {
+    if secs < 0.05 {
+        format!("{}ms", (secs * 1000.0).round() as u64)
+    } else {
+        format!("{secs:.1}s")
+    }
+}
+
 pub(crate) fn push_completed_tool_card(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
@@ -1446,6 +1468,12 @@ pub(crate) fn push_completed_tool_card(
         item.arguments.as_ref(),
         Some(&item.call_formatted),
     );
+    // A finished call shows the time it actually ran (measured per call in the core
+    // event). Replayed rows carry `None` and show nothing, rather than a fake `0.0s`.
+    let header_body = match item.duration_secs {
+        Some(secs) if secs > 0.0 => format!("{header_body} ({})", tool_duration_label(secs)),
+        _ => header_body,
+    };
     let clean_header = clean_terminal_text(&header_body);
     let prefix_w = prefix.width();
     let wrap_w = card_inner_w.saturating_sub(prefix_w).max(8);

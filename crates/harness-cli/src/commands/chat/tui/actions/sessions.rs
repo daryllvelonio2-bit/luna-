@@ -158,13 +158,11 @@ pub fn persistent_controls_for(
 
 /// Set the approval level for this session (`/approvals`, popup `[a]`,
 /// `/yolo`, Tab). Approval-only: never touches the working mode, and never
-/// persisted — `yolo` must not survive a restart silently. Returns a
-/// user-facing status line, or an error when a hard config deny keeps the
-/// gate on regardless.
-pub fn set_approval_level(
-    env: &Env<'_>,
-    level: harness_core::ApprovalLevel,
-) -> Result<String, String> {
+/// persisted — `yolo` must not survive a restart silently. Silent on
+/// success: the level token beside the thinking level already shows the
+/// new level, so no status text is spawned into the conversation. An error
+/// is returned when a hard config deny keeps the gate on regardless.
+pub fn set_approval_level(env: &Env<'_>, level: harness_core::ApprovalLevel) -> Result<(), String> {
     use harness_core::{ApprovalLevel, ApprovalMode};
     if level == ApprovalLevel::Yolo && env.config.tools.approval == ApprovalMode::Deny {
         return Err(
@@ -173,23 +171,7 @@ pub fn set_approval_level(
         );
     }
     env.set_approval_level(level);
-    let effective = env.approval_level();
-    Ok(match effective {
-        ApprovalLevel::Ask => "Approvals ask — mutating calls ask first \
-             (/approvals auto|yolo, Tab cycles; session only)"
-            .to_string(),
-        ApprovalLevel::Auto => "Approvals auto — ordinary mutations run without asking; \
-             destructive calls still prompt (/approvals ask|yolo, Tab cycles; session only)"
-            .to_string(),
-        ApprovalLevel::Yolo => {
-            "Approvals yolo for this session — mutating calls run without asking \
-             (deny rules, Plan mode and the sandbox still apply; /approvals ask to re-enable)"
-                .to_string()
-        }
-        ApprovalLevel::Deny => "Approvals deny — mutating calls are refused \
-             (tools.approval=deny in config is a hard ceiling)"
-            .to_string(),
-    })
+    Ok(())
 }
 
 /// Sync the current local approval level to `luna web` when a remote bridge is attached.
@@ -209,7 +191,7 @@ pub(crate) fn sync_approval_level_remote(env: &Env<'_>, st: &TuiState) {
 
 /// Turn approvals on/off for this session (`/approvals on|off`, popup `[a]`).
 /// `on` maps to `ask`, `off` maps to `yolo` (back-compat).
-pub fn set_approvals(env: &Env<'_>, enabled: bool) -> Result<String, String> {
+pub fn set_approvals(env: &Env<'_>, enabled: bool) -> Result<(), String> {
     use harness_core::ApprovalMode;
     if !enabled && env.config.tools.approval == ApprovalMode::Deny {
         return Err(
@@ -229,7 +211,7 @@ pub fn set_approvals(env: &Env<'_>, enabled: bool) -> Result<String, String> {
 
 /// Cycle ask -> auto -> yolo -> ask for this session (Tab, bare
 /// `/approvals`); see [`set_approval_level`].
-pub fn cycle_approvals(env: &Env<'_>) -> Result<String, String> {
+pub fn cycle_approvals(env: &Env<'_>) -> Result<(), String> {
     use harness_core::ApprovalMode;
     if env.config.tools.approval == ApprovalMode::Deny {
         return Err(
@@ -238,9 +220,7 @@ pub fn cycle_approvals(env: &Env<'_>) -> Result<String, String> {
         );
     }
     env.cycle_approval_level();
-    // Route through set_approval_level for the user-facing line (the level
-    // is already applied, so this re-applies the same level idempotently).
-    set_approval_level(env, env.approval_level())
+    Ok(())
 }
 
 /// Park the currently displayed session into `st.background_sessions` so we can switch away
@@ -449,7 +429,15 @@ pub(crate) async fn restore_background_session(
                 }
             };
             if let Ok(mut ag) = env.agent.try_lock() {
-                ag.set_orchestrator_prompt(Some(prompt_block));
+                // Executor phase: plain prompt + block, never the orchestrator template.
+                match slot.phase {
+                    super::orchestrator::Phase::Planner => {
+                        ag.set_orchestrator_prompt(Some(prompt_block))
+                    }
+                    super::orchestrator::Phase::Executor => {
+                        ag.set_orchestrator_plain_prompt(Some(prompt_block))
+                    }
+                }
             }
             if let Ok(ag) = env.agent.try_lock() {
                 let registry = ag.registry().clone();

@@ -26,6 +26,9 @@ pub(crate) struct RemoteToolCallSnapshot {
     pub output: String,
     pub is_error: Option<bool>,
     pub finished: bool,
+    /// Seconds the finished call ran, when the server measured it.
+    #[serde(default)]
+    pub elapsed_secs: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

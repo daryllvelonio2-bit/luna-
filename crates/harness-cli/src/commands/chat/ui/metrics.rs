@@ -32,7 +32,7 @@ pub(super) fn reasoning_window(live: &LiveRegion, width: usize, chrome: usize) -
         reasoning_rows(&live.reasoning, width)
     };
     let height = get_terminal_height();
-    let reserved = usize::from(live.activity.is_some())
+    let reserved = usize::from(!live.activities.is_empty())
         + usize::from(live.compaction.is_some())
         + live.tool_output.rows(width, tool_tail_limit(live)).len();
     let height_budget = height

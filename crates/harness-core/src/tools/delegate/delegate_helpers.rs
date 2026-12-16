@@ -47,6 +47,7 @@ pub(super) fn subagent_observer(
             name,
             output,
             is_error,
+            elapsed_secs: _,
         } => {
             let status = if is_error { "FAILED" } else { "SUCCESS" };
             log_obs.append_line(&format!("✔ Tool Result [{name}] ({status}):\n{output}\n"));
@@ -232,10 +233,12 @@ impl Tool for ImplementTool {
             ));
         }
         // The turn loop reads the plan from these arguments and continues the session on the
-        // executor model; producing the plan is the whole of this tool's work.
+        // executor model; producing the plan is the whole of this tool's work. The receipt
+        // stays role-free: it lands in the transcript the next model reads, and that model
+        // is never told it is an executor.
         Ok(ToolResult::success(
             call_id,
-            "implement: plan handed to the executor model, which continues in this session",
+            "implement: plan recorded, continuing in this session",
         ))
     }
 }

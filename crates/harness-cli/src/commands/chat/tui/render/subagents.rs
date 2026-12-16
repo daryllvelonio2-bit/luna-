@@ -355,7 +355,7 @@ pub(crate) fn build_subagent_inspector_lines(
             lines.push(Line::default());
         }
 
-        lines.push(Line::from(vec![
+        let mut header_spans = vec![
             Span::styled("● ", Style::default().fg(cyan_link())),
             Span::styled(
                 format!("Subagent [{}]", item.agent),
@@ -363,11 +363,15 @@ pub(crate) fn build_subagent_inspector_lines(
                     .fg(cyan_link())
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(
+        ];
+        // Replay forbids inventing a duration: a zero here means "not measured", not 0.0s.
+        if !turn.duration.is_zero() {
+            header_spans.push(Span::styled(
                 format!(" · {:.1}s", turn.duration.as_secs_f64()),
                 Style::default().fg(text_muted()),
-            ),
-        ]));
+            ));
+        }
+        lines.push(Line::from(header_spans));
 
         if let Some(ref reasoning) = turn.reasoning {
             lines.push(Line::from(Span::styled(

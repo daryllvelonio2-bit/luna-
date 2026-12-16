@@ -131,7 +131,7 @@ pub(super) async fn handle(
                 Ok(()) => {
                     st.handoff_streak += 1;
                     launch_internal_turn(
-                        &crate::commands::chat::tui::actions::orchestrator::handoff_prompt(&target),
+                        crate::commands::chat::tui::actions::orchestrator::HANDOFF_CONTINUE_PROMPT,
                         &env.ui,
                         &env.agent,
                         &env.in_flight_tools,

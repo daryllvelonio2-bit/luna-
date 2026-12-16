@@ -825,14 +825,12 @@ export const App: React.FC = () => {
         const res = await api.setSessionApprovals(sid, enabled);
         setApprovalsEnabled(res.approvals_enabled);
         if (res.working_mode) setSessionMode(res.working_mode);
-        pushNotice(
-          `Approvals ${res.approvals_enabled ? 'ON' : 'OFF'} for this session (working mode unchanged: ${res.working_mode})`
-        );
+        // Silent on success: the approvals toggle already shows the new state.
       } catch (e) {
         showError(`Failed to change approvals: ${String(e)}`);
       }
     },
-    [showError, pushNotice]
+    [showError]
   );
 
   const handleChangeReasoning = useCallback(

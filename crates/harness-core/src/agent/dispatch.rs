@@ -213,14 +213,17 @@ where
             }
         }
 
-        let results: Vec<Result<ToolResult, HarnessError>> = if batch.len() == 1 {
+        // Each call is timed where it runs, not where the batch started: stamping every
+        // call from one shared start (reset per `ToolExecuting`) made parallel calls read ~0.0s.
+        let results: Vec<(Result<ToolResult, HarnessError>, f32)> = if batch.len() == 1 {
             let (call, _) = &batch[0];
             let progress = self.progress_sink(&call.name);
-            vec![
-                self.registry
-                    .execute_with_progress(call, &cancel, progress.as_ref())
-                    .await,
-            ]
+            let started = std::time::Instant::now();
+            let outcome = self
+                .registry
+                .execute_with_progress(call, &cancel, progress.as_ref())
+                .await;
+            vec![(outcome, started.elapsed().as_secs_f32())]
         } else {
             debug!(
                 calls = batch.len(),
@@ -232,9 +235,12 @@ where
                 let token = cancel.clone();
                 let progress = self.progress_sink(&call.name);
                 async move {
-                    self.registry
+                    let started = std::time::Instant::now();
+                    let outcome = self
+                        .registry
                         .execute_with_progress(&call, &token, progress.as_ref())
-                        .await
+                        .await;
+                    (outcome, started.elapsed().as_secs_f32())
                 }
             });
             tokio::select! {
@@ -243,7 +249,9 @@ where
             }
         };
 
-        for ((tool_call, effective_arguments), outcome) in batch.into_iter().zip(results) {
+        for ((tool_call, effective_arguments), (outcome, elapsed_secs)) in
+            batch.into_iter().zip(results)
+        {
             let execution_result = match outcome {
                 Ok(res) => res,
                 Err(error) => {
@@ -256,6 +264,7 @@ where
                 &effective_arguments,
                 execution_result,
                 false,
+                elapsed_secs,
                 state,
             )
             .await?;
@@ -278,6 +287,9 @@ where
             None => self.gate_decision(&gated).await,
         };
         let is_denial = matches!(gate_outcome, GateOutcome::Denied(_));
+        // Timed from execution, not from the gate: time spent waiting on the approval
+        // prompt is not time the tool ran.
+        let mut elapsed_secs = 0.0f32;
         let outcome: Result<ToolResult, HarnessError> = match gate_outcome {
             GateOutcome::Denied(reason) => {
                 warn!(tool = %tool_call.name, "approval denied: {}", reason);
@@ -298,9 +310,13 @@ where
                     ..tool_call.clone()
                 };
                 let progress = self.progress_sink(&tool_call.name);
-                self.registry
+                let started = std::time::Instant::now();
+                let outcome = self
+                    .registry
                     .execute_with_progress(&call, state.cancel_token, progress.as_ref())
-                    .await
+                    .await;
+                elapsed_secs = started.elapsed().as_secs_f32();
+                outcome
             }
         };
 
@@ -317,6 +333,7 @@ where
             &effective_arguments,
             execution_result,
             is_denial,
+            elapsed_secs,
             state,
         )
         .await
@@ -364,6 +381,7 @@ where
         effective_arguments: &serde_json::Value,
         execution_result: ToolResult,
         is_denial: bool,
+        elapsed_secs: f32,
         state: &mut DispatchState<'_>,
     ) -> Result<(), HarnessError> {
         // `post_tool_use` can replace what the model reads without changing what the tool did: a
@@ -380,6 +398,7 @@ where
                 name: tool_call.name.clone(),
                 output: execution_result.content.clone(),
                 is_error: execution_result.is_error,
+                elapsed_secs,
             });
         }
 

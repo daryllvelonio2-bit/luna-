@@ -461,7 +461,7 @@ pub async fn handle_turn_end(
                 .get(&preset)
                 .cloned()
                 .unwrap_or_default();
-            let prompt = super::orchestrator::handoff_prompt(&target);
+            let prompt = super::orchestrator::HANDOFF_CONTINUE_PROMPT;
             let block = super::orchestrator::build_handoff_block(&preset, &orch, &target);
             let (label, model) = match &target {
                 harness_core::TurnHandoff::Executor { .. } => (
@@ -827,7 +827,7 @@ pub async fn handle_background_turn_end(
         } else if let Some(preset) = slot.active_orchestrator.clone() {
             if let Some(orch) = env.config.orchestrators.get(&preset).cloned() {
                 slot.handoff_streak += 1;
-                let prompt = super::orchestrator::handoff_prompt(&target);
+                let prompt = super::orchestrator::HANDOFF_CONTINUE_PROMPT;
                 let block = super::orchestrator::build_handoff_block(&preset, &orch, &target);
                 let phase: super::orchestrator::Phase = target.clone().into();
                 let (label, model) = match &target {

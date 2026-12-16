@@ -113,6 +113,9 @@ pub struct TuiLiveSnapshot {
     pub activity_args: Option<serde_json::Value>,
     pub activity_detail: Option<String>,
     pub activity_elapsed_secs: Option<f32>,
+    /// Elapsed seconds per in-flight call, keyed by its formatted call line, so a
+    /// parallel batch's non-last running cards count from their own starts.
+    pub tool_elapsed_secs: Vec<(String, f32)>,
     pub tool_output_tail: Vec<String>,
     pub activity_tool_output_hidden: usize,
     pub activity_tool_output_raw: Vec<String>,
@@ -329,7 +332,7 @@ impl ChatUi {
         live.reasoning_started = None;
         live.content.clear();
         live.rows.clear();
-        live.activity = None;
+        live.activities.clear();
         live.tool_output.clear();
         live.tool_output_expanded = false;
         live.compaction = None;
@@ -345,12 +348,17 @@ impl ChatUi {
                 .reasoning_started
                 .map(|started| started.elapsed().as_secs_f32());
             snap.content = live.content.clone();
-            if let Some(act) = &live.activity {
+            if let Some(act) = live.activities.last() {
                 snap.activity_call = Some(act.call.clone());
                 snap.activity_tool_name = Some(act.tool_name.clone());
                 snap.activity_args = Some(act.arguments.clone());
                 snap.activity_detail = act.detail.clone();
                 snap.activity_elapsed_secs = Some(act.started.elapsed().as_secs_f32());
+                snap.tool_elapsed_secs = live
+                    .activities
+                    .iter()
+                    .map(|a| (a.call.clone(), a.started.elapsed().as_secs_f32()))
+                    .collect();
                 let limit = if live.tool_output_expanded { 40 } else { 7 };
                 snap.tool_output_tail = live.tool_output.rows(
                     width.max(20),

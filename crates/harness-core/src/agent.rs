@@ -118,8 +118,16 @@ pub struct AgentConfig {
     #[serde(skip)]
     pub voice_mode: bool,
     /// Runtime-only orchestrator role & subagent-pool instructions; `None` for non-orchestrators.
+    /// Set for the planner phase: substituted into the orchestrator prompt template.
     #[serde(skip)]
     pub orchestrator_prompt: Option<String>,
+    /// Runtime-only block appended to the *ordinary* system prompt for the executor phase:
+    /// the model that takes over after `implement` gets the plain coding prompt plus only
+    /// the hand-back instruction, never the orchestrator template or an executor identity.
+    /// Mutually exclusive with `orchestrator_prompt` (see `Agent::set_orchestrator_prompt`
+    /// and `Agent::set_orchestrator_plain_prompt`).
+    #[serde(skip)]
+    pub orchestrator_plain_prompt: Option<String>,
     /// Estimated transcript size at which the oldest turns are summarised.
     pub compact_at_tokens: usize,
     /// Trailing user turns kept verbatim when compacting.
@@ -271,6 +279,7 @@ impl Default for AgentConfig {
             tui_output: false,
             voice_mode: false,
             orchestrator_prompt: None,
+            orchestrator_plain_prompt: None,
             // Same 1M default as the auto-compact bar: this caps the auto bar
             // (`auto_compact_threshold.min(compact_at_tokens)`) and is the
             // non-auto fold bar, so a 500k value here would fold a 1M-default
@@ -446,6 +455,9 @@ pub enum AgentEvent {
         name: String,
         output: String,
         is_error: bool,
+        /// Wall-clock seconds the call itself ran, measured where it executed (per call, so a
+        /// parallel batch stamps each call with its own time, not the batch's last reset).
+        elapsed_secs: f32,
     },
     /// A message arrived while a model call was streaming: the call was cut short, `text` is the
     /// user's message that continues the same turn, and `reasoning`/`partial` are what the model
@@ -880,9 +892,21 @@ where
         self.reasoning_effort = effort;
     }
 
-    /// Set or clear the runtime-only orchestrator prompt block for this session.
+    /// Set or clear the runtime-only orchestrator prompt block for this session (the planner
+    /// phase). Setting it clears any plain executor-phase block: the two prompts are
+    /// mutually exclusive, so a phase switch can never leave the stale one in place.
     pub fn set_orchestrator_prompt(&mut self, prompt: Option<String>) {
         self.config.orchestrator_prompt = prompt;
+        self.config.orchestrator_plain_prompt = None;
+    }
+
+    /// Set the runtime-only block appended to the ordinary system prompt for the executor
+    /// phase, clearing the planner-phase orchestrator prompt. The executor model keeps the
+    /// plain coding prompt and learns only the hand-back instruction in this block — nothing
+    /// about being an executor.
+    pub fn set_orchestrator_plain_prompt(&mut self, prompt: Option<String>) {
+        self.config.orchestrator_plain_prompt = prompt;
+        self.config.orchestrator_prompt = None;
     }
 
     /// Tell the system prompt that this session is rendered by the full-screen TUI.

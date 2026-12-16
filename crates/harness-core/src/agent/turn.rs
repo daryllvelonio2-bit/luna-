@@ -108,6 +108,9 @@ struct StreamAccumulator {
     context_usage: Option<TokenUsage>,
     finish_reason: Option<String>,
     calls: Vec<(usize, ToolCall)>,
+    /// Start stamps for provider-executed calls still in flight, FIFO by name, so each
+    /// `ToolExecuted` reports its own elapsed instead of a shared ~0.0s.
+    provider_tool_starts: Vec<(String, std::time::Instant)>,
 }
 
 impl StreamAccumulator {
@@ -138,6 +141,8 @@ impl StreamAccumulator {
                         arguments: arguments.clone(),
                     });
                 }
+                self.provider_tool_starts
+                    .push((name.clone(), std::time::Instant::now()));
                 // Close the narration segment at the tool boundary: prose after this tool is a
                 // new segment, and only the final segment becomes the assembled reply.
                 self.segments.push((
@@ -157,11 +162,28 @@ impl StreamAccumulator {
                 output,
                 is_error,
             } => {
+                // Timed per call, FIFO by name: the provider reports executing/executed as
+                // separate events, and without a start stamp per call every completion
+                // would read the batch's last reset (~0.0s).
+                let started_idx = self
+                    .provider_tool_starts
+                    .iter()
+                    .position(|(started_name, _)| started_name == &name);
+                let elapsed_secs = started_idx
+                    .map(|idx| {
+                        self.provider_tool_starts
+                            .remove(idx)
+                            .1
+                            .elapsed()
+                            .as_secs_f32()
+                    })
+                    .unwrap_or(0.0);
                 if let Some(observer) = observer {
                     observer(AgentEvent::ToolExecuted {
                         name: name.clone(),
                         output: output.clone(),
                         is_error,
+                        elapsed_secs,
                     });
                 }
                 if let Some(call) = executed_tools

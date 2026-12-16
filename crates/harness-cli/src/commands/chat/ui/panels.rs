@@ -90,7 +90,10 @@ pub(super) struct LiveRegion {
     pub(super) reasoning: String,
     pub(super) reasoning_started: Option<std::time::Instant>,
     pub(super) content: String,
-    pub(super) activity: Option<Activity>,
+    /// One entry per in-flight call, oldest first. A parallel batch pushes several, and
+    /// each keeps its own start instant — the old single slot was overwritten by every
+    /// sibling's start, so the live timer (and the stamp read at completion) showed ~0.0s.
+    pub(super) activities: Vec<Activity>,
     /// The newest lines of the running tool's output, drawn under its activity row.
     pub(super) tool_output: ToolTail,
     /// Whether Ctrl+O asked for the whole buffered tail instead of the default eight rows.

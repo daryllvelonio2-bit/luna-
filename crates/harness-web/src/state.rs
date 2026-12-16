@@ -45,6 +45,9 @@ pub struct LiveToolCallSnapshot {
     pub output: String,
     pub is_error: Option<bool>,
     pub finished: bool,
+    /// Seconds the finished call ran, when the executing route measured it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_secs: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
@@ -392,6 +395,7 @@ impl WebState {
                 name,
                 is_error,
                 output,
+                elapsed_secs,
             } => {
                 if let Some(snap) = map.get_mut(session_id) {
                     if let Some(tool) = snap
@@ -401,6 +405,9 @@ impl WebState {
                     {
                         tool.finished = true;
                         tool.is_error = Some(*is_error);
+                        if *elapsed_secs > 0.0 {
+                            tool.elapsed_secs = Some(*elapsed_secs);
+                        }
                         if tool.output.is_empty() && !output.is_empty() {
                             let start = output.len().saturating_sub(MAX_TOOL_OUTPUT_BYTES);
                             let start = output.ceil_char_boundary(start);
@@ -1615,6 +1622,7 @@ mod tests {
             name: "read_file".to_string(),
             is_error: false,
             output: "[workspace]".to_string(),
+            elapsed_secs: 0.0,
         });
         state.emit_event(AppEvent::ContentDelta {
             session_id: "s_prog".to_string(),

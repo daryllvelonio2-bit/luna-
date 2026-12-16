@@ -205,15 +205,9 @@ pub async fn toggle_settings_main_item(env: &mut Env<'_>, st: &mut TuiState, cho
                         .to_string(),
                 ));
             } else {
-                let level = env.cycle_approval_level();
-                notify_setting_change(
-                    st,
-                    format!(
-                        "Approvals {} — {} (this session only)",
-                        level.as_str(),
-                        level.description()
-                    ),
-                );
+                // Silent: the reopened menu label and the level token by the
+                // thinking level show the new level.
+                env.cycle_approval_level();
             }
             open_settings_menu(env, st, 13);
         }

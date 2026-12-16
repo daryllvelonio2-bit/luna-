@@ -509,7 +509,12 @@ pub async fn switch_agent_phase(
         ag.set_provider(client);
         ag.set_reasoning_effort(effort);
         ag.set_context_window(Some(ctx_max as usize));
-        ag.set_orchestrator_prompt(Some(block));
+        // The planner runs on the orchestrator template; the executor keeps the ordinary
+        // coding prompt with only its block appended, so it is never told it is an executor.
+        match phase {
+            Phase::Planner => ag.set_orchestrator_prompt(Some(block)),
+            Phase::Executor => ag.set_orchestrator_plain_prompt(Some(block)),
+        }
         let registry = ag.registry().clone();
         drop(ag);
         apply_phase_tools(&registry, phase).await;
@@ -598,37 +603,29 @@ fn phase_block(
     plan: Option<&str>,
     report: Option<(&str, bool)>,
 ) -> String {
-    let mut block = format!("- Active preset: '{name}'");
+    let mut block = String::new();
     match phase {
         Phase::Executor => {
-            let (provider, model) = executor_spec(orch);
-            block.push_str(&format!(
-                "\n- You are now the EXECUTOR model ({provider}/{model} thinking {}): control of \
-                 this session passed to you, and you are the only agent that edits files.",
-                orch.subagents
-                    .first()
-                    .and_then(|sub| sub.thinking)
-                    .or(orch.orchestrator.thinking)
-                    .map(|e| e.as_str())
-                    .unwrap_or("off"),
-            ));
-            match plan {
-                Some(plan) => block.push_str(&format!("\n- The plan to apply:\n{plan}")),
-                None => block.push_str(
-                    "\n- The plan to apply is the `implement` call above in this transcript.",
-                ),
+            // The executor model is told none of this: no preset name, no role, no model
+            // switch. Its ordinary prompt carries the plan (when one was just handed over)
+            // and one instruction — hand the finished coding back for verification.
+            if let Some(plan) = plan {
+                block.push_str(&format!("- The plan to apply:\n{plan}\n"));
             }
             block.push_str(
-                "\n- Apply it exactly: the smallest change that fully works, in the \
-                 repository's existing style, with no new dependencies.\n\
-                 - Verify with the project's own checks, then call `hand_back` with a plain report: \
-                 files touched, what each change does, what you skipped and why, and what you \
-                 deliberately did not check.\n\
-                 - If the plan is wrong, contradictory or unworkable, do not invent a different \
-                 design: call `hand_back` with `done: false` and say what blocked you.",
+                "- Apply it exactly: the smallest change that fully works, in the \
+                 repository's existing style, with no new dependencies. Verify with the \
+                 project's own checks.\n\
+                 - When the coding is done, hand off for verification by calling `hand_back` \
+                 with a plain report: files touched, what each change does, what you ran and \
+                 what it printed, and anything you skipped or deliberately did not check.\n\
+                 - If the plan is wrong, contradictory or unworkable, do not invent a \
+                 different design: call `hand_back` with `done: false` and say what blocked \
+                 you.",
             );
         }
         Phase::Planner => {
+            block.push_str(&format!("- Active preset: '{name}'"));
             block.push_str(
                 "\n- You are the PLANNER again, in the same session: the executor has returned \
                  control. Read what changed, verify it the way this project verifies things, then \
@@ -650,42 +647,14 @@ fn phase_block(
     block
 }
 
-/// The model the executor phase runs on: pool entry 0, or the preset's own model when the pool is
-/// empty (the same fallback the prompt block names).
-fn executor_spec(orch: &OrchestratorConfig) -> (String, String) {
-    match orch.subagents.first() {
-        Some(sub) => (sub.provider.clone(), sub.model.clone()),
-        None => (
-            orch.orchestrator.provider.clone(),
-            orch.orchestrator.model.clone(),
-        ),
-    }
-}
-
-/// The synthetic prompt that carries control across a hand-off.
+/// The prompt that carries control across a hand-off: deliberately neutral.
 ///
-/// The new model is asked to continue the session rather than answer a person, so the text says
-/// what just happened and what its half of the work is.
-pub fn handoff_prompt(handoff: &TurnHandoff) -> String {
-    match handoff {
-        TurnHandoff::Executor { .. } => {
-            "[orchestrator hand-off] Control of this session passed to you as the executor model, \
-             during a turn the person is still watching. Apply the plan from the implement call \
-             above: edit the files, run the project's checks, and when the plan is applied call \
-             `hand_back` with your report (`done: true`). If the plan blocks you, call `hand_back` \
-             with `done: false` and say why."
-                .to_string()
-        }
-        TurnHandoff::Planner { report, done } => format!(
-            "[orchestrator hand-off] The executor returned control{}. Its report:\n\n{}\n\n\
-             Continue as the planner: read the diff, verify the change the way this project \
-             verifies things, then either answer the person or hand a fixing plan to the executor \
-             with `implement(plan)`.",
-            if *done { "" } else { " without finishing" },
-            report
-        ),
-    }
-}
+/// No steer is sent to the model taking over. The hand-off is only the model switch
+/// (`enter_phase` / `switch_agent_phase`) plus each phase's own prompt block; the plan or
+/// the report is already in the transcript (the `implement` / `hand_back` call) and in
+/// the block. A synthetic instruction naming roles would only tell the executor what it
+/// never needs to know.
+pub const HANDOFF_CONTINUE_PROMPT: &str = "Continue with the work above.";
 
 pub async fn apply_orchestrator_tools(registry: &Arc<DefaultToolRegistry>, active: bool) {
     if active {
@@ -872,6 +841,58 @@ mod tests {
         assert!(refused("implement").await, "no preset: implement banned");
         assert!(refused("hand_back").await, "no preset: hand_back banned");
         assert!(!refused("patch").await, "no preset: patch restored");
+    }
+
+    /// The takeover model is told none of the preset machinery: no role, no preset name, no
+    /// model switch — only the plan and the instruction to hand the coding off for
+    /// verification. The planner's block keeps naming the preset and carrying the report.
+    #[test]
+    fn executor_block_names_no_role_and_only_hands_off_for_verification() {
+        let orch = OrchestratorConfig {
+            orchestrator: OrchestratorModelSpec {
+                provider: "p".into(),
+                model: "planner-model".into(),
+                thinking: None,
+            },
+            subagents: vec![OrchestratorModelSpec {
+                provider: "q".into(),
+                model: "coder-model".into(),
+                thinking: None,
+            }],
+        };
+        let block = build_handoff_block(
+            "demo",
+            &orch,
+            &TurnHandoff::Executor {
+                plan: "Fix src/x.rs".into(),
+            },
+        );
+        let lower = block.to_lowercase();
+        for role in ["executor", "planner", "orchestrat", "demo"] {
+            assert!(!lower.contains(role), "role text {role:?} in: {block}");
+        }
+        assert!(block.contains("Fix src/x.rs"), "plan carried: {block}");
+        assert!(block.contains("hand_back"), "hand-off tool named: {block}");
+        assert!(block.contains("verification"), "purpose stated: {block}");
+
+        let phase = build_phase_block("demo", &orch, Phase::Executor);
+        assert!(
+            phase.contains("hand_back") && !phase.to_lowercase().contains("executor"),
+            "phase block stays role-free: {phase}"
+        );
+
+        let planner = build_handoff_block(
+            "demo",
+            &orch,
+            &TurnHandoff::Planner {
+                report: "all green".into(),
+                done: true,
+            },
+        );
+        assert!(
+            planner.contains("demo") && planner.contains("all green"),
+            "planner block unchanged: {planner}"
+        );
     }
 
     /// The advertised names, in list order, for the assertions above.

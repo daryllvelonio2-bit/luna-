@@ -110,7 +110,7 @@ impl ChatUi {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.tool_output.clear();
         live.tool_output_expanded = false;
-        live.activity = Some(Activity {
+        live.activities.push(Activity {
             call: call.to_string(),
             tool_name: name.to_string(),
             arguments: arguments.clone(),
@@ -125,13 +125,24 @@ impl ChatUi {
         self.live
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .activity
-            .as_ref()
+            .activities
+            .last()
+            .map(|a| a.started.elapsed().as_secs_f32())
+    }
+    /// Elapsed seconds for the oldest in-flight call with this tool name (FIFO, matching
+    /// how parallel completions are matched to their rows).
+    pub fn activity_elapsed_secs_for(&self, tool_name: &str) -> Option<f32> {
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .activities
+            .iter()
+            .find(|a| a.tool_name == tool_name)
             .map(|a| a.started.elapsed().as_secs_f32())
     }
     pub fn stop_activity(&self) {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        live.activity = None;
+        live.activities.clear();
         live.tool_output.clear();
         live.tool_output_expanded = false;
         // A call that ends without reporting a screen (an interrupt, say) must not leave the mirror
@@ -142,14 +153,37 @@ impl ChatUi {
         drop(live);
         self.notify_tui();
     }
+    /// Finish one in-flight call by tool name (oldest match). Parallel siblings keep
+    /// running — with their own timers — when one call lands; the shared tail and pty
+    /// mirror are only cleared when the last one finishes, via [`Self::stop_activity`].
+    pub fn finish_activity(&self, tool_name: &str) {
+        let emptied = {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(pos) = live
+                .activities
+                .iter()
+                .position(|a| a.tool_name == tool_name)
+            {
+                live.activities.remove(pos);
+            }
+            live.activities.is_empty()
+        };
+        if emptied {
+            self.stop_activity();
+        } else {
+            self.notify_tui();
+        }
+    }
+
     /// Whether a tool is running and therefore whether Ctrl+O should expand the live tail rather
     /// than the transcript.
     pub fn has_live_activity(&self) -> bool {
-        self.live
+        !self
+            .live
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .activity
-            .is_some()
+            .activities
+            .is_empty()
     }
     /// Toggle the live tail between its default height and the whole buffered output.
     ///

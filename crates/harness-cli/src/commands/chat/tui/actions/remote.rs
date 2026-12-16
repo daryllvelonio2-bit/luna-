@@ -108,11 +108,13 @@ fn app_event_to_agent_event(evt: &AppEvent) -> Option<AgentEvent> {
             name,
             is_error,
             output,
+            elapsed_secs,
             ..
         } => Some(AgentEvent::ToolExecuted {
             name: name.clone(),
             is_error: *is_error,
             output: output.clone(),
+            elapsed_secs: *elapsed_secs,
         }),
         AppEvent::ContextTokensUpdated {
             tokens_used, reset, ..
@@ -254,6 +256,7 @@ async fn apply_remote_active_snapshot(
                 name: tool.name,
                 is_error: tool.is_error.unwrap_or(false),
                 output: tool.output,
+                elapsed_secs: tool.elapsed_secs.unwrap_or(0.0),
             });
         } else if !tool.output.is_empty() {
             obs(AgentEvent::ToolOutput {

@@ -12,7 +12,7 @@ use super::super::actions::{
     apply_agent_mode, create_new_session, cycle_approvals, interrupt_turn, run_slash_command,
     set_all_process_expanded, submit_composer, sync_approval_level_remote, sync_slash_popup,
 };
-use super::super::state::{ActiveModal, SystemNotice, TuiState};
+use super::super::state::{ActiveModal, TuiState};
 use super::modals::{close_modal_with_cancel, handle_modal_key};
 use super::mouse::clear_selection;
 
@@ -220,11 +220,10 @@ pub async fn handle_key(
     // this arm only fires in the free composer. Shift+Tab (BackTab, above)
     // still cycles the working mode.
     if key.code == KeyCode::Tab {
+        // Silent on success: the approval token by the thinking level shows
+        // the new level; only a refused switch surfaces (as a transient error).
         match cycle_approvals(env) {
-            Ok(msg) => {
-                sync_approval_level_remote(env, st);
-                st.system_notices.push(SystemNotice::new(msg));
-            }
+            Ok(()) => sync_approval_level_remote(env, st),
             Err(e) => env.ui.set_transient_error(Some(e)),
         }
         return Ok(Flow::Continue);

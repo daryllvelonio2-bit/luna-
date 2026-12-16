@@ -1111,8 +1111,13 @@ async fn implement_hands_the_plan_over_without_spawning_a_child() {
 
     assert!(!result.is_error, "{}", result.content);
     assert!(
-        result.content.contains("executor model"),
-        "the plan is handed to the executor: {}",
+        result.content.contains("plan recorded"),
+        "the plan is handed over in this session: {}",
+        result.content
+    );
+    assert!(
+        !result.content.contains("executor"),
+        "the receipt names no role: {}",
         result.content
     );
     assert!(

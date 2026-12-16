@@ -208,19 +208,10 @@ fn cycle_approval_level(env: &mut Env<'_>) {
         ));
         return;
     }
-    let level = env.cycle_approval_level();
-    let colored = match level {
-        harness_core::ApprovalLevel::Ask => level.to_string().dimmed().to_string(),
-        harness_core::ApprovalLevel::Auto => level.to_string().cyan().bold().to_string(),
-        harness_core::ApprovalLevel::Yolo => level.to_string().red().bold().to_string(),
-        harness_core::ApprovalLevel::Deny => level.to_string().red().bold().to_string(),
-    };
-    env.ui.emit_above(&format!(
-        "{} Approval level: {} — {} (Tab cycles ask -> auto -> yolo; session only)",
-        "•".cyan(),
-        colored,
-        level.description()
-    ));
+    // Silent on success: the status line shows the new level; only a
+    // refused switch is reported above.
+    env.cycle_approval_level();
+    env.ui.redraw_input_line();
 }
 
 fn enable_yolo(env: &mut Env<'_>) {
@@ -233,12 +224,7 @@ fn enable_yolo(env: &mut Env<'_>) {
         return;
     }
     env.set_approval_level(harness_core::ApprovalLevel::Yolo);
-    env.ui.emit_above(&format!(
-        "{} Approval level: {} — {}",
-        "•".cyan(),
-        "yolo".red().bold(),
-        harness_core::ApprovalLevel::Yolo.description()
-    ));
+    env.ui.redraw_input_line();
 }
 
 async fn handle_slash(

@@ -50,6 +50,8 @@ pub enum AppEvent {
         name: String,
         is_error: bool,
         output: String,
+        /// Wall-clock seconds the call itself ran (see `AgentEvent::ToolExecuted`).
+        elapsed_secs: f32,
     },
     ContextTokensUpdated {
         session_id: String,
@@ -239,11 +241,13 @@ pub fn from_agent_event(session_id: &str, event: AgentEvent) -> AppEvent {
             name,
             is_error,
             output,
+            elapsed_secs,
         } => AppEvent::ToolExecuted {
             session_id: sid,
             name,
             is_error,
             output,
+            elapsed_secs,
         },
         AgentEvent::ContextTokensUpdated { tokens_used, reset } => AppEvent::ContextTokensUpdated {
             session_id: sid,

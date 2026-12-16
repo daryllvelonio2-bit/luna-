@@ -129,9 +129,18 @@ where
             &rich_output,
         )?;
 
+        // Executor phase of an orchestrator preset: the ordinary prompt above stays, with
+        // only the extra block appended (the hand-back instruction, plus the plan when one
+        // was just handed over). The model is never told it is an executor and never sees
+        // the orchestrator template the planner runs on.
+        let plain_block = match &self.config.orchestrator_plain_prompt {
+            Some(block) if !block.trim().is_empty() => format!("\n\n{}\n", block.trim()),
+            _ => String::new(),
+        };
+
         Ok(format!(
-            "{}{}{}{}{}",
-            base, priority_block, env_info, voice_instruction, pinned_skills_block
+            "{}{}{}{}{}{}",
+            base, plain_block, priority_block, env_info, voice_instruction, pinned_skills_block
         ))
     }
 

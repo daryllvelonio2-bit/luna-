@@ -104,8 +104,9 @@ impl ObserverState {
                 name,
                 is_error,
                 output,
+                elapsed_secs,
             } => {
-                self.handle_tool_executed(name, is_error, output);
+                self.handle_tool_executed(name, is_error, output, elapsed_secs);
             }
             harness_core::AgentEvent::Interrupted {
                 text,
@@ -225,9 +226,15 @@ impl ObserverState {
         }
     }
 
-    fn handle_tool_executed(&self, name: String, is_error: bool, output: String) {
+    fn handle_tool_executed(
+        &self,
+        name: String,
+        is_error: bool,
+        output: String,
+        elapsed_secs: f32,
+    ) {
         if name == "todo_list" {
-            self.ui.stop_activity();
+            self.ui.finish_activity(&name);
             // The list changed: refresh before drawing so the panel displays the new state immediately
             todo::refresh_panel(&self.ui, &self.todo_scope);
             if is_error {
@@ -236,8 +243,15 @@ impl ObserverState {
             }
             return;
         }
-        let elapsed_secs = self.ui.activity_elapsed_secs();
-        self.ui.stop_activity();
+        // The event carries this call's own measured time. The activity clock is only a
+        // fallback for routes that report none (remote hydration of a finished call):
+        // one shared clock reset by the last parallel start is what made batches read 0.0s.
+        let elapsed_secs = if elapsed_secs > 0.0 {
+            Some(elapsed_secs)
+        } else {
+            self.ui.activity_elapsed_secs_for(&name)
+        };
+        self.ui.finish_activity(&name);
         if is_pty_tool(&name) {
             self.ui.record_pty_output(&name, is_error, &output);
         }
@@ -255,9 +269,22 @@ impl ObserverState {
             // Match the first in-flight tool call that hasn't received a verdict yet,
             // preserving call order. Using tools.last_mut() repeatedly updated the last
             // tool in the batch, appending duplicate verdicts and printing it multiple times.
-            let target = tools.iter_mut().find(|it| {
-                !is_non_tool_event(&it.call_formatted) && !has_verdict(&it.call_formatted)
-            });
+            // Prefer the pending call with this name: parallel completions need not land
+            // in call order, and stamping the wrong row would put this call's duration
+            // (and verdict) on a sibling instead.
+            let target_idx = tools
+                .iter()
+                .position(|it| {
+                    it.tool_name == name
+                        && !is_non_tool_event(&it.call_formatted)
+                        && !has_verdict(&it.call_formatted)
+                })
+                .or_else(|| {
+                    tools.iter().position(|it| {
+                        !is_non_tool_event(&it.call_formatted) && !has_verdict(&it.call_formatted)
+                    })
+                });
+            let target = target_idx.and_then(|idx| tools.get_mut(idx));
             if let Some(item) = target {
                 item.call_formatted.push_str(&status);
                 item.result_formatted = format_tool_result_for(Some(&name), is_error, &output);

@@ -299,11 +299,13 @@ pub(crate) fn install_exec_observer(agent: &mut ChatAgent, json: bool) {
                     name,
                     output,
                     is_error,
+                    elapsed_secs,
                 } => serde_json::json!({
                     "type": "tool_result",
                     "name": name,
                     "ok": !is_error,
                     "output": output,
+                    "elapsed_secs": elapsed_secs,
                 }),
                 AgentEvent::Steered { text } => {
                     serde_json::json!({"type": "steered", "text": text})
@@ -326,6 +328,7 @@ pub(crate) fn install_exec_observer(agent: &mut ChatAgent, json: bool) {
                 name,
                 is_error,
                 output,
+                elapsed_secs: _,
             } => {
                 let mark = if is_error { "✖" } else { "✔" };
                 let first_line = output.lines().next().unwrap_or("").trim();

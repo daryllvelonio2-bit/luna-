@@ -963,9 +963,9 @@ async fn run_piped_turn(
                     Ok(model) => {
                         handoff_streak += 1;
                         println!("{} Hand-off: next model ({model})", "↪".cyan().bold());
-                        prompt = crate::commands::chat::tui::actions::orchestrator::handoff_prompt(
-                            &target,
-                        );
+                        prompt =
+                            crate::commands::chat::tui::actions::orchestrator::HANDOFF_CONTINUE_PROMPT
+                                .to_string();
                     }
                     Err(error) => {
                         eprintln!("{} Hand-off failed: {error}", "✖".red().bold());

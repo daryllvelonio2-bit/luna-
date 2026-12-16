@@ -151,7 +151,15 @@ pub async fn submit_composer(
             let prompt_block = super::orchestrator::build_phase_block(orch_name, orch, phase);
             match env.agent.try_lock() {
                 Ok(mut ag) => {
-                    ag.set_orchestrator_prompt(Some(prompt_block));
+                    // Executor phase: plain prompt + block, never the orchestrator template.
+                    match phase {
+                        super::orchestrator::Phase::Planner => {
+                            ag.set_orchestrator_prompt(Some(prompt_block))
+                        }
+                        super::orchestrator::Phase::Executor => {
+                            ag.set_orchestrator_plain_prompt(Some(prompt_block))
+                        }
+                    }
                     // Keep the advertised/banned toolset in sync with the phase's prompt.
                     let registry = ag.registry().clone();
                     super::orchestrator::apply_phase_tools(&registry, phase).await;
@@ -838,10 +846,7 @@ pub async fn run_slash_command(
             // Idempotent alias: set the yolo approval level — /yolo never
             // changes the working mode (use Shift+Tab or /work for that).
             match set_approval_level(env, harness_core::ApprovalLevel::Yolo) {
-                Ok(msg) => {
-                    super::sync_approval_level_remote(env, st);
-                    st.system_notices.push(SystemNotice::new(msg));
-                }
+                Ok(()) => super::sync_approval_level_remote(env, st),
                 Err(e) => env.ui.set_transient_error(Some(e)),
             }
             return Ok(Flow::Continue);
@@ -849,21 +854,25 @@ pub async fn run_slash_command(
         "/approvals" | "/approval" => {
             let trimmed = arg.map(str::trim).unwrap_or("");
             let lower = trimmed.to_ascii_lowercase();
+            // `status` is an explicit query, so it answers in the conversation.
+            // A switch (cycle/set/on/off) is silent — the level token beside
+            // the thinking level already shows the new level.
+            if lower == "status" {
+                let policy = harness_core::approval_policy_of(&env.approval_policy);
+                let level = env.approval_level();
+                st.system_notices.push(SystemNotice::new(format!(
+                    "Approvals: {} — {} (session policy {}, config tools.approval={} \
+                     — /approvals ask|auto|yolo|on|off|status; independent of working mode {})",
+                    level.as_str(),
+                    level.description(),
+                    policy.as_str(),
+                    env.config.tools.approval.as_str(),
+                    st.mode.label(),
+                )));
+                return Ok(Flow::Continue);
+            }
             let result = match lower.as_str() {
                 "" => cycle_approvals(env),
-                "status" => {
-                    let policy = harness_core::approval_policy_of(&env.approval_policy);
-                    let level = env.approval_level();
-                    Ok(format!(
-                        "Approvals: {} — {} (session policy {}, config tools.approval={} \
-                         — /approvals ask|auto|yolo|on|off|status; independent of working mode {})",
-                        level.as_str(),
-                        level.description(),
-                        policy.as_str(),
-                        env.config.tools.approval.as_str(),
-                        st.mode.label(),
-                    ))
-                }
                 _ => match harness_core::ApprovalLevel::parse_lossy(&lower) {
                     // `deny` as a typed level is a session deny-all policy.
                     Ok(level) => set_approval_level(env, level),
@@ -873,12 +882,7 @@ pub async fn run_slash_command(
                 },
             };
             match result {
-                Ok(msg) => {
-                    if lower != "status" {
-                        super::sync_approval_level_remote(env, st);
-                    }
-                    st.system_notices.push(SystemNotice::new(msg));
-                }
+                Ok(()) => super::sync_approval_level_remote(env, st),
                 Err(e) => env.ui.set_transient_error(Some(e)),
             }
             return Ok(Flow::Continue);
