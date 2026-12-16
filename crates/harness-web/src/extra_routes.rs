@@ -1433,6 +1433,22 @@ async fn get_tokenharbor_usage(
     let client =
         build_http_client(10).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let pool = fetch_tokenharbor_pool_usage(&client, &base_url, &creds).await;
+    // Record what the poll just learned: an exhausted account gets a persisted cooldown
+    // until its allowance reset, so acquire skips it instead of burning a request (and a
+    // failover round) discovering the same 429 again.
+    let updates: Vec<(String, Option<chrono::DateTime<chrono::Utc>>)> = pool
+        .accounts
+        .iter()
+        .filter_map(|a| {
+            harness_providers::allowance_cooldown(a).map(|until| (a.credential_id.clone(), until))
+        })
+        .collect();
+    if !updates.is_empty() {
+        state
+            .cred_manager
+            .apply_credential_cooldowns("tokenharbor", &updates)
+            .await;
+    }
     let primary_used_pct = if cfg.model.provider.eq_ignore_ascii_case("tokenharbor") {
         Some(pool.primary_used_pct(&cfg.model.default))
     } else {

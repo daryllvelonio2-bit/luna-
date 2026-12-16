@@ -278,9 +278,13 @@ pub(crate) fn cap_error_text(mut text: String) -> String {
 /// How many times one request may be re-sent with another credential before the provider's
 /// error is handed back to the caller.
 ///
-/// The pool is small, so this is a backstop against a pool that keeps rejecting rather than a
-/// real budget: the request has to give up eventually.
-const MAX_CREDENTIAL_FAILOVER_ATTEMPTS: usize = 4;
+/// This is only a backstop, not the real budget: every failover retires the distinct key that
+/// just failed, so the loop makes progress on every iteration and ends when no usable key is
+/// left. The cap just has to stay above the number of DISTINCT keys in a pool that can all be
+/// spent at once — a pooled quota provider (TokenHarbor: several accounts exhausted in the same
+/// 7-day window, plus duplicate rows for the same key) burnt four keys before reaching a live
+/// one, and a cap of 4 handed the caller a rate-limit error with live keys still untried.
+const MAX_CREDENTIAL_FAILOVER_ATTEMPTS: usize = 16;
 
 /// How long a 429 says to wait, from the response itself.
 ///
@@ -578,6 +582,46 @@ impl GenericProviderClient {
         retired
     }
 
+    /// The quota-reset cooldown for a TokenHarbor key the chat endpoint just rejected, if the
+    /// rejection is the free-quota shape. The reset comes from the rejection message itself;
+    /// when that does not parse, one free-tier allowance fetch for this key supplies it.
+    /// `None` for every other provider and every other rejection shape.
+    async fn tokenharbor_quota_cooldown(
+        &self,
+        resp: reqwest::Response,
+        secret: &SecretString,
+    ) -> Option<chrono::DateTime<chrono::Utc>> {
+        if !self.provider_id.eq_ignore_ascii_case("tokenharbor") {
+            return None;
+        }
+        let body_text = String::from_utf8_lossy(
+            &crate::client::read_body_capped(resp, 8192).await.unwrap_or_default(),
+        )
+        .into_owned();
+        if !crate::tokenharbor::is_quota_exhaustion_body(&body_text) {
+            return None;
+        }
+        if let Some(reset) = crate::tokenharbor::parse_free_tier_reset(&body_text) {
+            return Some(reset);
+        }
+        match crate::tokenharbor::fetch_tokenharbor_allowance(
+            &self.http_client,
+            &self.base_url,
+            secret.expose_secret(),
+        )
+        .await
+        {
+            Ok(allowance) => crate::tokenharbor::allowance_cooldown(&allowance).flatten(),
+            Err(error) => {
+                debug!(
+                    provider = %self.provider_id,
+                    "TokenHarbor quota reset lookup failed; retiring the key without a cooldown: {error}"
+                );
+                None
+            }
+        }
+    }
+
     /// Retire the credential the provider just rejected and say whether the request may be
     /// re-sent with another one.
     ///
@@ -586,30 +630,53 @@ impl GenericProviderClient {
     /// back instead makes the caller wait out the provider's `Retry-After` — up to ten minutes
     /// — before it discovers the other key. The retirement is what picks the next key, so both
     /// decisions are the same one.
+    ///
+    /// `quota_cooldown` is `Some(reset)` only for a TokenHarbor free-quota rejection: the key
+    /// is then put on a persisted cooldown until its allowance reset, and a session pin to that
+    /// key yields for this request (and, via the stored cooldown, every later one until the
+    /// reset). A quota-spent pinned key served nothing but the same 429 on every retry —
+    /// refusing to fail over from it protected the other accounts by making the session
+    /// unusable, pooled allowance notwithstanding. Other rejections keep the pin refusal.
     async fn fail_over_to_another_credential(
         &self,
         secret: &SecretString,
         attempts: usize,
+        quota_cooldown: Option<chrono::DateTime<chrono::Utc>>,
     ) -> bool {
         // If this session is pinned to a priority credential, refuse automatic failover
-        // to other credentials to avoid draining other accounts.
-        if let Some(ref sid) = self.session_id {
-            if self
-                .cred_manager
-                .get_session_priority_credential(sid, &self.provider_id)
-                .is_some()
-            {
-                debug!(
-                    provider = %self.provider_id,
-                    session = %sid,
-                    "Session is pinned to a priority credential; refusing automatic failover to other pool accounts"
-                );
-                return false;
+        // to other credentials to avoid draining other accounts — except when the pinned
+        // key is quota-spent with a known reset: then it cannot serve this request at
+        // all, and the cooldown is what makes the detour temporary.
+        if quota_cooldown.is_none() {
+            if let Some(ref sid) = self.session_id {
+                if self
+                    .cred_manager
+                    .get_session_priority_credential(sid, &self.provider_id)
+                    .is_some()
+                {
+                    debug!(
+                        provider = %self.provider_id,
+                        session = %sid,
+                        "Session is pinned to a priority credential; refusing automatic failover to other pool accounts"
+                    );
+                    return false;
+                }
             }
         }
 
         // The key is retired either way: a rejected key must not be handed out again.
-        let retired = self.retire_failed_credential(secret).await;
+        let retired = match quota_cooldown {
+            Some(until) => {
+                self.cred_manager
+                    .mark_credential_failed_with_cooldown(
+                        &self.provider_id,
+                        secret.expose_secret(),
+                        Some(until),
+                    )
+                    .await
+            }
+            None => self.retire_failed_credential(secret).await,
+        };
         if attempts >= MAX_CREDENTIAL_FAILOVER_ATTEMPTS {
             return false;
         }
@@ -935,8 +1002,9 @@ impl GenericProviderClient {
             let status = resp.status();
             if status.as_u16() == 429 {
                 let retry_after = retry_after_secs(&resp);
+                let quota_cooldown = self.tokenharbor_quota_cooldown(resp, &secret).await;
                 if self
-                    .fail_over_to_another_credential(&secret, failover_attempts)
+                    .fail_over_to_another_credential(&secret, failover_attempts, quota_cooldown)
                     .await
                 {
                     failover_attempts += 1;
@@ -957,7 +1025,7 @@ impl GenericProviderClient {
                 // so retire it and let another key serve the request when the pool holds one.
                 if matches!(status.as_u16(), 401 | 403 | 503)
                     && self
-                        .fail_over_to_another_credential(&secret, failover_attempts)
+                        .fail_over_to_another_credential(&secret, failover_attempts, None)
                         .await
                 {
                     failover_attempts += 1;
@@ -1029,9 +1097,10 @@ impl GenericProviderClient {
             let status = resp.status();
             if status.as_u16() == 429 {
                 let retry_after = retry_after_secs(&resp);
+                let quota_cooldown = self.tokenharbor_quota_cooldown(resp, &secret).await;
                 if !is_zen_free
                     && self
-                        .fail_over_to_another_credential(&secret, failover_attempts)
+                        .fail_over_to_another_credential(&secret, failover_attempts, quota_cooldown)
                         .await
                 {
                     failover_attempts += 1;
@@ -1051,7 +1120,7 @@ impl GenericProviderClient {
                 // so retire it and let another key serve the request when the pool holds one.
                 if matches!(status.as_u16(), 401 | 403 | 503)
                     && self
-                        .fail_over_to_another_credential(&secret, failover_attempts)
+                        .fail_over_to_another_credential(&secret, failover_attempts, None)
                         .await
                 {
                     failover_attempts += 1;

@@ -240,10 +240,24 @@ async fn fetch_tokenharbor_pool(
         return None;
     }
     let client = harness_providers::build_http_client(10).ok()?;
-    Some(
+    let pool =
         harness_providers::fetch_tokenharbor_pool_usage(&client, &tokenharbor_base_url(), &creds)
-            .await,
-    )
+            .await;
+    // Record what the poll just learned: an exhausted account gets a persisted cooldown
+    // until its allowance reset, so acquire skips it instead of burning a request (and a
+    // failover round) discovering the same 429 again.
+    let updates: Vec<(String, Option<chrono::DateTime<chrono::Utc>>)> = pool
+        .accounts
+        .iter()
+        .filter_map(|a| {
+            harness_providers::allowance_cooldown(a)
+                .map(|until| (a.credential_id.clone(), until))
+        })
+        .collect();
+    if !updates.is_empty() {
+        cred_manager.apply_credential_cooldowns("tokenharbor", &updates).await;
+    }
+    Some(pool)
 }
 
 fn is_antigravity(provider: &str) -> bool {

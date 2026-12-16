@@ -142,6 +142,44 @@ fn parse_time(s: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         .map(|dt| dt.with_timezone(&chrono::Utc))
 }
 
+/// The persisted-cooldown update one allowance implies for its credential.
+///
+/// Outer `None` means "no update" (the account is exhausted but its reset time did not parse,
+/// so there is nothing honest to store). `Some(None)` clears any cooldown (account usable
+/// again); `Some(Some(t))` sets the cooldown until the allowance reset `t`, in the past
+/// included — an already-passed reset is stored as-is and simply never blocks acquire.
+pub fn allowance_cooldown(a: &TokenHarborAllowance) -> Option<Option<chrono::DateTime<chrono::Utc>>> {
+    if a.exhausted {
+        a.reset_at.as_deref().and_then(parse_time).map(Some)
+    } else {
+        Some(None)
+    }
+}
+
+/// Whether a chat-endpoint error body is TokenHarbor's free-quota rejection, as opposed to a
+/// transient per-minute rate limit. The quota body names itself (`free_tier_limit_reached`,
+/// "You've used this period's free allowance"); only this shape earns a multi-day cooldown.
+pub fn is_quota_exhaustion_body(body: &str) -> bool {
+    let lower = body.to_lowercase();
+    lower.contains("free_tier_limit_reached") || lower.contains("free allowance")
+}
+
+/// The allowance reset named in a quota-rejection message, e.g. "Your next rolling 7-day
+/// period starts on 21 Dec 2026 at 16:11 UTC."
+///
+/// The 429 body carries no machine-readable reset, and its `Retry-After: 3600` is a generic
+/// hour, not the reset (days away). Parsing the message is the no-extra-request source; the
+/// caller falls back to the free-tier endpoint when this misses.
+pub fn parse_free_tier_reset(message: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let tail = message.split("starts on ").nth(1)?;
+    let stamp = tail.split(" UTC").next()?.trim();
+    let naive = chrono::NaiveDateTime::parse_from_str(stamp, "%d %b %Y at %H:%M").ok()?;
+    Some(chrono::DateTime::<chrono::Utc>::from_naive_utc_and_offset(
+        naive,
+        chrono::Utc,
+    ))
+}
+
 /// Combine per-account allowances into one pooled figure.
 ///
 /// Each free account has an equal-size 7-day window, so the pooled free
@@ -352,6 +390,7 @@ mod tests {
             usage_count: 0,
             last_used: None,
             is_temporarily_disabled: false,
+            cooldown_until: None,
         }
     }
 
@@ -475,5 +514,27 @@ mod tests {
             allowance_url("https://tokenharbor.ai/v1/"),
             "https://tokenharbor.ai/api/cli/free-tier"
         );
+    }
+
+    #[test]
+    fn parses_free_tier_reset_from_rejection_message() {
+        let body = r#"{"error":{"message":"You've used this period's free allowance. Your next rolling 7-day period starts on 21 Dec 2026 at 16:11 UTC. Use the paid model 'deepseek-v4-flash' to keep going.","type":"free_tier_limit_reached","code":"free_tier_limit_reached"}}"#;
+        assert!(is_quota_exhaustion_body(body));
+        let reset = parse_free_tier_reset(body).expect("the message names its reset");
+        assert_eq!(reset.to_rfc3339(), "2026-12-21T16:11:00+00:00");
+        assert!(!is_quota_exhaustion_body("429 Too Many Requests: rate limit exceeded"));
+    }
+
+    #[test]
+    fn allowance_cooldown_maps_exhaustion_to_its_reset() {
+        let spent = allowance("a", 100.0, true, Some("2026-12-21T16:11:00Z"));
+        assert_eq!(
+            allowance_cooldown(&spent).expect("an update").expect("a reset").to_rfc3339(),
+            "2026-12-21T16:11:00+00:00"
+        );
+        let unparseable = allowance("a", 100.0, true, Some("not-a-time"));
+        assert_eq!(allowance_cooldown(&unparseable), None);
+        let usable = allowance("a", 40.0, false, Some("2026-12-21T16:11:00Z"));
+        assert_eq!(allowance_cooldown(&usable), Some(None));
     }
 }

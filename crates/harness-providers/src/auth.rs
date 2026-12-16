@@ -37,6 +37,13 @@ pub struct CredentialEntry {
     pub usage_count: u64,
     pub last_used: Option<DateTime<Utc>>,
     pub is_temporarily_disabled: bool,
+    /// Quota cooldown: do not hand this credential out again until this instant (the
+    /// provider's own allowance reset, when known). Unlike `is_temporarily_disabled`
+    /// this IS persisted — "used up until Dec 23" is a fact about the account, not
+    /// about this process, so a restart must not resurrect the key and re-burn a
+    /// request (or a whole failover chain) discovering it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown_until: Option<DateTime<Utc>>,
 }
 
 impl std::fmt::Debug for CredentialEntry {
@@ -51,6 +58,7 @@ impl std::fmt::Debug for CredentialEntry {
             .field("usage_count", &self.usage_count)
             .field("last_used", &self.last_used)
             .field("is_temporarily_disabled", &self.is_temporarily_disabled)
+            .field("cooldown_until", &self.cooldown_until)
             .finish()
     }
 }
@@ -183,13 +191,25 @@ fn pool_key_with_fallback(
     canonical.to_string()
 }
 
-/// The indices of the credentials that have not been retired.
+/// Whether a quota cooldown is still running for this credential.
+fn cooldown_active(cred: &CredentialEntry, now: DateTime<Utc>) -> bool {
+    cred.cooldown_until.is_some_and(|until| until > now)
+}
+
+/// Whether this credential may be handed out right now: not retired by failover and
+/// not inside a quota cooldown.
+fn credential_usable(cred: &CredentialEntry, now: DateTime<Utc>) -> bool {
+    !cred.is_temporarily_disabled && !cooldown_active(cred, now)
+}
+
+/// The indices of the credentials that have not been retired and are not cooling down.
 fn active_credential_indices(provider_state: &ProviderAuthState) -> Vec<usize> {
+    let now = Utc::now();
     provider_state
         .credentials
         .iter()
         .enumerate()
-        .filter(|(_, c)| !c.is_temporarily_disabled)
+        .filter(|(_, c)| credential_usable(c, now))
         .map(|(i, _)| i)
         .collect()
 }
@@ -201,14 +221,15 @@ fn select_credential_index(
 ) -> usize {
     match provider_state.strategy {
         RotationStrategy::Never => {
-            // Never rotate: strictly pick the priority credential, or the first active one
-            // if none is explicitly marked priority.
-            if let Some(idx) = provider_state
-                .credentials
+            // Never rotate: strictly pick the priority credential while it is usable, or the
+            // first active one if none is explicitly marked priority. A priority credential
+            // inside a quota cooldown is not usable — handing it out anyway only re-earns the
+            // same 429 — so in that case (and only then) the first active key serves instead.
+            if let Some(idx) = active_credentials
                 .iter()
-                .position(|c| c.is_priority)
+                .copied()
+                .find(|&i| provider_state.credentials[i].is_priority)
             {
-                provider_state.credentials[idx].is_temporarily_disabled = false;
                 idx
             } else {
                 active_credentials[0]
@@ -587,9 +608,29 @@ impl CredentialManager {
                         .collect()
                 })
                 .unwrap_or_default();
+            // Cooldowns are persisted, so the disk copy normally already carries this
+            // process's setting; keep the later of the two anyway, so a cooldown set by
+            // a concurrent process (or this one, before its last write landed) is never
+            // shortened by a stale snapshot.
+            let cooldowns: Vec<(String, DateTime<Utc>)> = state
+                .providers
+                .get(p_id)
+                .map(|p| {
+                    p.credentials
+                        .iter()
+                        .filter_map(|c| c.cooldown_until.map(|u| (c.id.clone(), u)))
+                        .collect()
+                })
+                .unwrap_or_default();
             let mut disk_state = disk_state.clone();
             for cred in &mut disk_state.credentials {
                 cred.is_temporarily_disabled = disabled.contains(&cred.id);
+                if let Some((_, mem_until)) = cooldowns.iter().find(|(id, _)| id == &cred.id) {
+                    cred.cooldown_until = Some(match cred.cooldown_until {
+                        Some(disk_until) => disk_until.max(*mem_until),
+                        None => *mem_until,
+                    });
+                }
             }
             state.providers.insert(canonical_key(p_id), disk_state);
         }
@@ -718,6 +759,14 @@ impl CredentialManager {
                 }) {
                     disk_cred.usage_count = mem_cred.usage_count;
                     disk_cred.last_used = mem_cred.last_used;
+                    // The quota cooldown is persisted state (unlike the process-local
+                    // disabled flag cleared below): merge it, keeping the later expiry so
+                    // a concurrent process's longer cooldown is not shortened here.
+                    disk_cred.cooldown_until = match (mem_cred.cooldown_until, disk_cred.cooldown_until) {
+                        (Some(mem), Some(disk)) => Some(mem.max(disk)),
+                        (Some(mem), None) => Some(mem),
+                        (None, disk) => disk,
+                    };
                 }
             }
         }
@@ -784,6 +833,9 @@ impl CredentialManager {
                             cred.is_priority = true;
                         }
                         cred.is_temporarily_disabled = false;
+                        // A freshly registered key is a new secret: any cooldown was
+                        // earned by the old one.
+                        cred.cooldown_until = None;
                         cred.id.clone()
                     }
                     None => {
@@ -797,6 +849,7 @@ impl CredentialManager {
                             usage_count: 0,
                             last_used: None,
                             is_temporarily_disabled: false,
+                            cooldown_until: None,
                         };
                         provider_state.credentials.push(entry);
                         id
@@ -1171,8 +1224,27 @@ impl CredentialManager {
                     || c.id.eq_ignore_ascii_case(target)
                     || c.label.eq_ignore_ascii_case(target)
             }) {
-                provider_state.credentials[idx].is_temporarily_disabled = false;
-                idx
+                if cooldown_active(&provider_state.credentials[idx], Utc::now()) {
+                    // The pinned account is quota-exhausted until a known reset time.
+                    // Serving every request from it would loop on the same 429 forever
+                    // (the pin used to clear the retired flag and re-pick it every
+                    // time), so the pin yields to the pool until the cooldown expires.
+                    // The pin itself is kept: once the reset passes, this session
+                    // returns to its chosen account on its own.
+                    warn!(
+                        provider = %provider,
+                        label = %provider_state.credentials[idx].label,
+                        cooldown_until = %provider_state.credentials[idx]
+                            .cooldown_until
+                            .map(|u| u.to_rfc3339())
+                            .unwrap_or_default(),
+                        "Session-pinned credential is in quota cooldown; serving from the pool until it resets"
+                    );
+                    select_credential_index(provider_state, &active_credentials)
+                } else {
+                    provider_state.credentials[idx].is_temporarily_disabled = false;
+                    idx
+                }
             } else {
                 return Err(HarnessError::AuthenticationFailed {
                     provider: provider.to_string(),
@@ -1186,10 +1258,11 @@ impl CredentialManager {
             // The free route is the one route whose whole point is the free tier: it sends the
             // keyless token, and the account key answers only when the free tier is done (the
             // token retired after a 429, or a store too old to carry it).
+            let now = Utc::now();
             match provider_state
                 .credentials
                 .iter()
-                .position(|c| !c.is_temporarily_disabled && is_free_tier_credential(c))
+                .position(|c| credential_usable(c, now) && is_free_tier_credential(c))
             {
                 Some(idx) => idx,
                 None => select_credential_index(provider_state, &active_credentials),
@@ -1218,13 +1291,41 @@ impl CredentialManager {
     /// value — not by position, and not by strategy: a revoked or rate-limited key must be
     /// retired whatever the rotation strategy is.
     ///
-    /// Returns `true` when a credential was retired. The last active credential is never retired:
-    /// retiring it would leave the provider with nothing to hand out, which is worse than a key
-    /// that keeps failing. The flag is process-local (never written back to disk), so a key that
-    /// was only rate-limited is retried on the next run.
+    /// Returns `true` when a credential was retired. The last usable distinct key is never
+    /// retired for a bare failure: retiring it would leave the provider with nothing to hand
+    /// out, which is worse than a key that keeps failing. The flag is process-local (never
+    /// written back to disk), so a key that was only rate-limited is retried on the next run.
     ///
     /// [`acquire_credential`]: CredentialManager::acquire_credential
     pub async fn mark_credential_failed(&self, provider: &str, api_key: &str) -> bool {
+        self.mark_credential_failed_with_cooldown(provider, api_key, None)
+            .await
+    }
+
+    /// Like [`Self::mark_credential_failed`], but for a quota rejection that carries the
+    /// provider's own reset time: every row carrying this key value is retired AND put on a
+    /// persisted cooldown until `cooldown_until`.
+    ///
+    /// Two differences from the bare failure path, both because a quota-exhausted key is a
+    /// known-dead key rather than a maybe-dead one:
+    ///
+    /// - ALL rows with this key value are retired, not just the first. A pool can hold the
+    ///   same account key under two labels (re-registration), and retiring one row left the
+    ///   duplicate row handing the same exhausted key straight back out.
+    /// - Even the sole usable distinct key is retired when a reset time is known. Acquire
+    ///   then reports "all credentials exhausted" until the reset instead of looping on the
+    ///   same 429 — the honest outcome for a spent pool.
+    ///
+    /// [`mark_credential_failed`]: CredentialManager::mark_credential_failed
+    pub async fn mark_credential_failed_with_cooldown(
+        &self,
+        provider: &str,
+        api_key: &str,
+        cooldown_until: Option<DateTime<Utc>>,
+    ) -> bool {
+        if api_key.is_empty() {
+            return false;
+        }
         let mut state = self.state.write().await;
         let pool_key = pool_key_with_fallback(&state.providers, &canonical_key(provider));
         let Some(p) = state.providers.get_mut(&pool_key) else {
@@ -1239,35 +1340,106 @@ impl CredentialManager {
             return false;
         }
 
-        let active_count = p
+        let now = Utc::now();
+        let has_target = p
             .credentials
             .iter()
-            .filter(|c| !c.is_temporarily_disabled)
-            .count();
-        if active_count < 2 {
+            .any(|c| c.api_key == api_key && credential_usable(c, now));
+        if !has_target {
+            return false;
+        }
+        let other_usable = p
+            .credentials
+            .iter()
+            .any(|c| c.api_key != api_key && credential_usable(c, now));
+        if !other_usable && cooldown_until.is_none() {
             warn!(
                 provider = %provider,
-                "Sole active credential failed; keeping it selected instead of retiring it"
+                "Sole usable credential failed; keeping it selected instead of retiring it"
             );
             return false;
         }
 
-        match p
-            .credentials
-            .iter_mut()
-            .find(|c| !c.is_temporarily_disabled && c.api_key == api_key)
-        {
-            Some(cred) => {
-                cred.is_temporarily_disabled = true;
-                warn!(
-                    provider = %provider,
-                    label = %cred.label,
-                    "Credential retired after a provider error; failing over to another key"
-                );
-                true
+        let mut retired_labels: Vec<String> = Vec::new();
+        for cred in p.credentials.iter_mut().filter(|c| c.api_key == api_key) {
+            cred.is_temporarily_disabled = true;
+            if let Some(until) = cooldown_until {
+                cred.cooldown_until = Some(match cred.cooldown_until {
+                    Some(prev) => prev.max(until),
+                    None => until,
+                });
             }
-            None => false,
+            retired_labels.push(cred.label.clone());
         }
+        warn!(
+            provider = %provider,
+            labels = %retired_labels.join(", "),
+            cooldown_until = ?cooldown_until,
+            "Credential retired after a provider error; failing over to another key"
+        );
+        drop(state);
+        if cooldown_until.is_some() {
+            // The cooldown is persisted state: write it through now so another process
+            // (or this one after a restart) skips this key until the reset.
+            self.persist_state().await;
+        }
+        true
+    }
+
+    /// Set (or clear, with `None`) the persisted quota cooldown of credentials matched by id.
+    ///
+    /// This is the proactive half of quota handling: an allowance poll that finds an account
+    /// exhausted records its reset time here, so acquire skips the key BEFORE a request burns
+    /// a 429 discovering it. Matching is by credential id because the caller just fetched the
+    /// allowance per credential. Returns how many rows changed.
+    pub async fn apply_credential_cooldowns(
+        &self,
+        provider: &str,
+        updates: &[(String, Option<DateTime<Utc>>)],
+    ) -> usize {
+        if updates.is_empty() {
+            return 0;
+        }
+        let mut changed = 0usize;
+        {
+            let mut state = self.state.write().await;
+            let pool_key = pool_key_with_fallback(&state.providers, &canonical_key(provider));
+            let Some(p) = state.providers.get_mut(&pool_key) else {
+                return 0;
+            };
+            for cred in &mut p.credentials {
+                if let Some((_, until)) = updates.iter().find(|(id, _)| id == &cred.id) {
+                    if cred.cooldown_until != *until {
+                        cred.cooldown_until = *until;
+                        changed += 1;
+                    }
+                }
+            }
+        }
+        if changed > 0 {
+            // Write the exact update to disk instead of the acquire-time merge in
+            // `persist_state`, which keeps the later expiry and would resurrect a
+            // cooldown this call just cleared (allowance usable again) on reload.
+            if let Err(error) = self
+                .mutate_store_on_disk(|store| {
+                    let pool_key =
+                        pool_key_with_fallback(&store.providers, &canonical_key(provider));
+                    if let Some(p) = store.providers.get_mut(&pool_key) {
+                        for cred in &mut p.credentials {
+                            if let Some((_, until)) =
+                                updates.iter().find(|(id, _)| id == &cred.id)
+                            {
+                                cred.cooldown_until = *until;
+                            }
+                        }
+                    }
+                })
+                .await
+            {
+                warn!(error = %error, "cannot persist credential cooldowns; they apply to this process only");
+            }
+        }
+        changed
     }
 
     /// Get the configured rotation strategy for a provider.
@@ -1295,8 +1467,9 @@ impl CredentialManager {
         for p in &targets {
             if let Some(p_state) = state.providers.get_mut(p) {
                 for c in &mut p_state.credentials {
-                    if c.is_temporarily_disabled {
+                    if c.is_temporarily_disabled || c.cooldown_until.is_some() {
                         c.is_temporarily_disabled = false;
+                        c.cooldown_until = None;
                         reset_count += 1;
                     }
                 }
@@ -1304,15 +1477,17 @@ impl CredentialManager {
         }
 
         drop(state);
-        // The flags are process-local in the current build and are always written to the file
-        // cleared, so a reset needs no write. A store written by an older build may still carry
-        // them, so the file is cleared as well.
+        // The disabled flags are process-local in the current build and are always written to
+        // the file cleared, so a flag-only reset needs no write. Quota cooldowns ARE persisted,
+        // though: once any were cleared, the file must be cleared too, or the next process
+        // would resurrect the cooldown this reset just lifted.
         if reset_count > 0 {
             self.mutate_store_on_disk(|store| {
                 for p in &targets {
                     if let Some(p_state) = store.providers.get_mut(p) {
                         for c in &mut p_state.credentials {
                             c.is_temporarily_disabled = false;
+                            c.cooldown_until = None;
                         }
                     }
                 }
@@ -1390,6 +1565,7 @@ mod tests {
             usage_count: used,
             last_used: None,
             is_temporarily_disabled: false,
+            cooldown_until: None,
         }
     }
 

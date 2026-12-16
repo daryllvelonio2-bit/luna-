@@ -44,6 +44,6 @@ pub use opencode::{
     DetectedOpencodeCredential, DetectedOpencodeCredentials,
 };
 pub use tokenharbor::{
-    fetch_tokenharbor_allowance, fetch_tokenharbor_pool_usage, TokenHarborAllowance,
-    TokenHarborPoolUsage,
+    allowance_cooldown, fetch_tokenharbor_allowance, fetch_tokenharbor_pool_usage,
+    TokenHarborAllowance, TokenHarborPoolUsage,
 };
