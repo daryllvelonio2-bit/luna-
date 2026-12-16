@@ -121,14 +121,6 @@ impl ChatUi {
         drop(live);
         self.notify_tui();
     }
-    pub fn activity_elapsed_secs(&self) -> Option<f32> {
-        self.live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .activities
-            .last()
-            .map(|a| a.started.elapsed().as_secs_f32())
-    }
     /// Elapsed seconds for the oldest in-flight call with this tool name (FIFO, matching
     /// how parallel completions are matched to their rows).
     pub fn activity_elapsed_secs_for(&self, tool_name: &str) -> Option<f32> {

@@ -598,7 +598,7 @@ pub fn build_phase_block(name: &str, orch: &OrchestratorConfig, phase: Phase) ->
 /// One phase's rules, with the plan or the report when the caller has it.
 fn phase_block(
     name: &str,
-    orch: &OrchestratorConfig,
+    _orch: &OrchestratorConfig,
     phase: Phase,
     plan: Option<&str>,
     report: Option<(&str, bool)>,

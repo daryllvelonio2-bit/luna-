@@ -486,7 +486,7 @@ pub async fn handle_turn_end(
                 }
                 Ok(()) => {
                     launch_internal_turn(
-                        &prompt,
+                        prompt,
                         &env.ui,
                         &env.agent,
                         &env.in_flight_tools,
@@ -871,7 +871,7 @@ pub async fn handle_background_turn_end(
                         )));
                         slot.current_query.clear();
                         launch_internal_turn(
-                            &prompt,
+                            prompt,
                             &slot.ui,
                             &slot.agent,
                             &slot.in_flight_tools,
