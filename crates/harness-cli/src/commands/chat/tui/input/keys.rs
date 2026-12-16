@@ -116,10 +116,13 @@ pub async fn handle_key(
 
     // Ctrl+O toggles thinking/tool expansion (or live tool output tail while running).
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
+        // One key, both views: the process expansion is what decides whether the card that is
+        // streaming right now is open, so a running turn toggled only the live tail before and
+        // looked like Ctrl+O did nothing at all.
+        let expand = !st.process_expanded;
+        set_all_process_expanded(st, expand);
         if env.ui.has_live_activity() {
-            env.ui.toggle_live_expanded();
-        } else {
-            set_all_process_expanded(st, !st.process_expanded);
+            env.ui.set_live_tool_output_expanded(expand);
         }
         return Ok(Flow::Continue);
     }

@@ -51,6 +51,11 @@ pub enum AppEvent {
         is_error: bool,
         output: String,
         /// Wall-clock seconds the call itself ran (see `AgentEvent::ToolExecuted`).
+        ///
+        /// Defaulted so a peer built before this field existed still parses: `luna web` can
+        /// outlive the TUI that discovers it, and a missing key used to fail the whole event,
+        /// which silently dropped every completed tool call from the live transcript.
+        #[serde(default)]
         elapsed_secs: f32,
     },
     ContextTokensUpdated {

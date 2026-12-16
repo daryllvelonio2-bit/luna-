@@ -438,6 +438,8 @@ impl WebBridge {
 
         tokio::spawn(async move {
             let mut has_connected_once = false;
+            // One warning per bridge is enough: a schema mismatch repeats for every event.
+            let warned_unparseable = std::sync::atomic::AtomicBool::new(false);
             loop {
                 let (base, tok) = {
                     let b = base_url.read().map(|g| g.clone()).unwrap_or_default();
@@ -509,6 +511,17 @@ impl WebBridge {
                                 {
                                     needs_resync.store(true, Ordering::SeqCst);
                                     notifier.notify_one();
+                                } else {
+                                    // A payload this build cannot parse is a daemon/TUI schema
+                                    // mismatch, and dropping it silently used to look like the
+                                    // feature itself was broken. Say it once, with the fix.
+                                    if !warned_unparseable.swap(true, Ordering::SeqCst) {
+                                        tracing::warn!(
+                                            "luna web sent an event this build cannot decode; \
+                                             restart the daemon (`luna web --stop`) so both sides \
+                                             run the same version"
+                                        );
+                                    }
                                 }
                             }
                         }
