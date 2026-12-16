@@ -1114,9 +1114,7 @@ async fn run_subagent_with_fallbacks(
         match outcome {
             Ok(reply) => return (id, goal, Ok(reply)),
             Err(error) => {
-                let rotatable = leg_error
-                    .as_ref()
-                    .is_some_and(|e| e.is_provider_failure());
+                let rotatable = leg_error.as_ref().is_some_and(|e| e.is_provider_failure());
                 if sub_cancel.is_cancelled() || remaining.is_empty() || !rotatable {
                     let suffix = if rotation == 0 {
                         String::new()

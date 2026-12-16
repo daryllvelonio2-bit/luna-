@@ -666,8 +666,9 @@ pub async fn handle_modal_key(
                             &model,
                             chosen_effort,
                         ) {
-                            env.ui
-                                .set_transient_error(Some(format!("Subagent slot save failed: {e}")));
+                            env.ui.set_transient_error(Some(format!(
+                                "Subagent slot save failed: {e}"
+                            )));
                         }
                     }
                     match st.pending_model_choice.take() {

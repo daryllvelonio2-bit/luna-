@@ -2,9 +2,7 @@
 use std::sync::Arc;
 
 use super::ui::ChatUi;
-use harness_providers::{
-    CredentialManager, QuotaLine, QuotaWindow, TokenHarborPoolUsage,
-};
+use harness_providers::{CredentialManager, QuotaLine, QuotaWindow, TokenHarborPoolUsage};
 
 /// How long a quota snapshot is believed.
 ///
@@ -243,12 +241,8 @@ async fn fetch_tokenharbor_pool(
     }
     let client = harness_providers::build_http_client(10).ok()?;
     Some(
-        harness_providers::fetch_tokenharbor_pool_usage(
-            &client,
-            &tokenharbor_base_url(),
-            &creds,
-        )
-        .await,
+        harness_providers::fetch_tokenharbor_pool_usage(&client, &tokenharbor_base_url(), &creds)
+            .await,
     )
 }
 

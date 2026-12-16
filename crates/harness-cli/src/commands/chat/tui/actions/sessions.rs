@@ -427,13 +427,13 @@ pub(crate) async fn restore_background_session(
             // No subagent pool: the executor model takes over this session by provider switch
             // (`enter_phase`), it is never spawned as a `delegate_task` child.
             env.delegate_tool.set_subagent_pool(Vec::new());
-        crate::commands::chat::commands::apply_subagent_fallbacks(
-            &env.delegate_tool,
-            env.config,
-            &env.cred_manager,
-            &env.discovery,
-            env.session_id,
-        );
+            crate::commands::chat::commands::apply_subagent_fallbacks(
+                &env.delegate_tool,
+                env.config,
+                &env.cred_manager,
+                &env.discovery,
+                env.session_id,
+            );
             // Resume in the phase the session was parked in: a hand-off may have landed (or be
             // about to) while it was in the background, and relabelling it planner here would
             // run the executor's stint on the planner's prompt and tools.

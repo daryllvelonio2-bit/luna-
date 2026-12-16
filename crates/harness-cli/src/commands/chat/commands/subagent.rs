@@ -105,8 +105,7 @@ pub fn save_subagent_list(
             )));
         }
     }
-    let layers =
-        harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
+    let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
     harness_core::config::set_subagents_in_file(&layers, &selections)?;
     config.subagents = selections;
     if let Some(tool) = delegate_tool {
@@ -185,7 +184,14 @@ pub(crate) async fn handle_subagent_command(
     match verb.to_ascii_lowercase().as_str() {
         "list" | "show" | "status" => ui.emit_above(&list_text(config)),
         "clear" | "reset" | "off" => {
-            save_subagent_list(config, delegate_tool, cred_manager, discovery, session_id, Vec::new())?;
+            save_subagent_list(
+                config,
+                delegate_tool,
+                cred_manager,
+                discovery,
+                session_id,
+                Vec::new(),
+            )?;
             ui.emit_above(&format!(
                 "{} Subagent fallbacks cleared — delegate_task children run on the session model.",
                 "✔".green().bold()
@@ -210,7 +216,14 @@ pub(crate) async fn handle_subagent_command(
             }
             let mut selections = config.subagents.clone();
             let removed = selections.remove(slot - 1);
-            save_subagent_list(config, delegate_tool, cred_manager, discovery, session_id, selections)?;
+            save_subagent_list(
+                config,
+                delegate_tool,
+                cred_manager,
+                discovery,
+                session_id,
+                selections,
+            )?;
             ui.emit_above(&format!(
                 "{} Removed subagent slot {slot}: {} ({}) in rotated order.",
                 "✔".green().bold(),
@@ -242,7 +255,14 @@ pub(crate) async fn handle_subagent_command(
             let mut selections = config.subagents.clone();
             let selection = selections.remove(from - 1);
             selections.insert(to - 1, selection);
-            save_subagent_list(config, delegate_tool, cred_manager, discovery, session_id, selections)?;
+            save_subagent_list(
+                config,
+                delegate_tool,
+                cred_manager,
+                discovery,
+                session_id,
+                selections,
+            )?;
             ui.emit_above(&list_text(config));
         }
         "add" | "replace" => {
@@ -346,7 +366,14 @@ pub(crate) async fn handle_subagent_command(
                     selections.len()
                 }
             };
-            save_subagent_list(config, delegate_tool, cred_manager, discovery, session_id, selections)?;
+            save_subagent_list(
+                config,
+                delegate_tool,
+                cred_manager,
+                discovery,
+                session_id,
+                selections,
+            )?;
             ui.clear_box_on_exit();
             ui.draw_initial_box();
             ui.emit_above(&format!(
@@ -354,7 +381,11 @@ pub(crate) async fn handle_subagent_command(
                 "✔".green().bold(),
                 selection.model.cyan(),
                 selection.provider.dimmed(),
-                if replace_idx.is_some() { "replaced" } else { "added" },
+                if replace_idx.is_some() {
+                    "replaced"
+                } else {
+                    "added"
+                },
                 list_text(config)
             ));
         }
@@ -368,4 +399,3 @@ pub(crate) async fn handle_subagent_command(
     }
     Ok(())
 }
-

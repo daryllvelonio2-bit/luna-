@@ -46,7 +46,11 @@ pub(super) fn open_subagent_slot_menu(env: &Env<'_>, st: &mut TuiState, index: u
         return;
     };
     st.modal = ActiveModal::SelectModal {
-        title: format!("Subagent slot {}: {}", index + 1, subagent_slot_label(selection)),
+        title: format!(
+            "Subagent slot {}: {}",
+            index + 1,
+            subagent_slot_label(selection)
+        ),
         items: vec![
             "Replace provider/model…".to_string(),
             "Move slot…".to_string(),
@@ -65,7 +69,12 @@ fn open_subagent_move_targets(env: &Env<'_>, st: &mut TuiState, index: usize) {
         .enumerate()
         .map(|(other, selection)| {
             let marker = if other == index { " (current)" } else { "" };
-            format!("{}. {}{}", other + 1, subagent_slot_label(selection), marker)
+            format!(
+                "{}. {}{}",
+                other + 1,
+                subagent_slot_label(selection),
+                marker
+            )
         })
         .collect();
     st.modal = ActiveModal::SelectModal {
@@ -172,7 +181,11 @@ pub(crate) fn run_subagent_select_action(
                 env,
                 st,
                 selections,
-                format!("✔ Subagent slot {} moved to position {}", index + 1, choice + 1),
+                format!(
+                    "✔ Subagent slot {} moved to position {}",
+                    index + 1,
+                    choice + 1
+                ),
             );
         }
         _ => {}

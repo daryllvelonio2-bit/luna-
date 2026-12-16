@@ -1429,8 +1429,8 @@ async fn get_tokenharbor_usage(
         return Ok(Json(value));
     }
 
-    let client = build_http_client(10)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let client =
+        build_http_client(10).map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let pool = fetch_tokenharbor_pool_usage(&client, &base_url, &creds).await;
     let primary_used_pct = if cfg.model.provider.eq_ignore_ascii_case("tokenharbor") {
         Some(pool.primary_used_pct(&cfg.model.default))

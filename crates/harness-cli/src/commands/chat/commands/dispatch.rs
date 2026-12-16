@@ -29,8 +29,7 @@ use super::{
     handle_name_command, handle_new_command, handle_pair_command, handle_reasoning_switch,
     handle_rewind_command, handle_sessions_switch, handle_settings_command,
     handle_subagent_command, handle_summarize_and_new_command, handle_thinking_switch,
-    handle_usage_command,
-    parse_profile_command, profile_wizard, worker, Feature, FeatureToggles,
+    handle_usage_command, parse_profile_command, profile_wizard, worker, Feature, FeatureToggles,
 };
 
 mod context;

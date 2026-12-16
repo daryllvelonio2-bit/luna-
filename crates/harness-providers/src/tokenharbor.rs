@@ -77,10 +77,7 @@ fn pct(value: &serde_json::Value, key: &str) -> f64 {
 }
 
 fn bool_field(value: &serde_json::Value, key: &str, default: bool) -> bool {
-    value
-        .get(key)
-        .and_then(|v| v.as_bool())
-        .unwrap_or(default)
+    value.get(key).and_then(|v| v.as_bool()).unwrap_or(default)
 }
 
 /// Parse one `/api/cli/free-tier` payload into an allowance for a credential.
@@ -161,14 +158,12 @@ pub fn aggregate_pool(
     } else {
         accounts.iter().map(|a| a.used_pct).sum::<f64>() / accounts.len() as f64
     };
-    let plan_accounts: Vec<&TokenHarborAllowance> =
-        accounts.iter().filter(|a| a.on_plan).collect();
+    let plan_accounts: Vec<&TokenHarborAllowance> = accounts.iter().filter(|a| a.on_plan).collect();
     let plan_used_pct = if plan_accounts.is_empty() {
         None
     } else {
         Some(
-            plan_accounts.iter().map(|a| a.plan_used_pct).sum::<f64>()
-                / plan_accounts.len() as f64,
+            plan_accounts.iter().map(|a| a.plan_used_pct).sum::<f64>() / plan_accounts.len() as f64,
         )
     };
 
@@ -244,10 +239,7 @@ async fn cache_get(credential_id: &str, fresh_only: bool) -> Option<TokenHarborA
 
 async fn cache_put(allowance: TokenHarborAllowance) {
     let mut map = cache().lock().await;
-    map.insert(
-        allowance.credential_id.clone(),
-        (Instant::now(), allowance),
-    );
+    map.insert(allowance.credential_id.clone(), (Instant::now(), allowance));
 }
 
 async fn fetch_allowance_raw(
@@ -267,14 +259,11 @@ async fn fetch_allowance_raw(
         .await
         .map_err(|e| (status, format!("failed to read response: {e}")))?;
     if !(200..300).contains(&status) {
-        let excerpt: String = String::from_utf8_lossy(&bytes)
-            .chars()
-            .take(300)
-            .collect();
+        let excerpt: String = String::from_utf8_lossy(&bytes).chars().take(300).collect();
         return Err((status, format!("HTTP {status}: {excerpt}")));
     }
-    let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| (status, format!("invalid JSON: {e}")))?;
+    let value: serde_json::Value =
+        serde_json::from_slice(&bytes).map_err(|e| (status, format!("invalid JSON: {e}")))?;
     Ok(parse_allowance(&value, "", ""))
 }
 
@@ -366,7 +355,12 @@ mod tests {
         }
     }
 
-    fn allowance(id: &str, used: f64, exhausted: bool, reset: Option<&str>) -> TokenHarborAllowance {
+    fn allowance(
+        id: &str,
+        used: f64,
+        exhausted: bool,
+        reset: Option<&str>,
+    ) -> TokenHarborAllowance {
         TokenHarborAllowance {
             credential_id: id.to_string(),
             label: id.to_string(),
@@ -431,7 +425,11 @@ mod tests {
             allowance("f", 45.0, false, Some("2026-12-16T02:48:00Z")),
         ];
         let pool = aggregate_pool(accounts, 7, false);
-        assert!((pool.free_used_pct - 83.5).abs() < 0.01, "{}", pool.free_used_pct);
+        assert!(
+            (pool.free_used_pct - 83.5).abs() < 0.01,
+            "{}",
+            pool.free_used_pct
+        );
         assert_eq!(pool.available_count, 3);
         assert_eq!(pool.exhausted_count, 3);
         assert_eq!(pool.next_reset_at.as_deref(), Some("2026-12-16T02:42:00Z"));

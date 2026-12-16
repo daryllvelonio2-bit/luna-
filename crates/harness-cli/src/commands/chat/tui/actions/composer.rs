@@ -737,9 +737,7 @@ pub async fn run_slash_command(
                 }
                 Some("move") => {
                     let parsed = match (words.next(), words.next()) {
-                        (Some(a), Some(b)) => {
-                            a.parse::<usize>().ok().zip(b.parse::<usize>().ok())
-                        }
+                        (Some(a), Some(b)) => a.parse::<usize>().ok().zip(b.parse::<usize>().ok()),
                         _ => None,
                     };
                     let len = env.config.subagents.len();
@@ -783,9 +781,9 @@ pub async fn run_slash_command(
                             st,
                             "✔ Subagent fallbacks cleared — children run on the session model",
                         ),
-                        Err(e) => env.ui.set_transient_error(Some(format!(
-                            "Subagent list failed: {e}"
-                        ))),
+                        Err(e) => env
+                            .ui
+                            .set_transient_error(Some(format!("Subagent list failed: {e}"))),
                     }
                 }
                 Some(_) => {

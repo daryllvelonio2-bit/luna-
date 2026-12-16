@@ -34,10 +34,6 @@ pub use codex::{
     fetch_codex_models, stream_codex_completion, CodexCredentials,
 };
 pub use discovery::{ModelDiscovery, ModelListing};
-pub use tokenharbor::{
-    fetch_tokenharbor_allowance, fetch_tokenharbor_pool_usage, TokenHarborAllowance,
-    TokenHarborPoolUsage,
-};
 pub use opencode::{
     detect_opencode_credentials, detect_opencode_credentials_detailed,
     detect_opencode_credentials_detailed_in, detect_opencode_credentials_in, ensure_compat_tools,
@@ -46,4 +42,8 @@ pub use opencode::{
     get_or_create_opencode_session_id, new_opencode_request_id, new_opencode_session_id,
     normalize_opencode_model, read_opencode_service_info, stream_opencode_completion,
     DetectedOpencodeCredential, DetectedOpencodeCredentials,
+};
+pub use tokenharbor::{
+    fetch_tokenharbor_allowance, fetch_tokenharbor_pool_usage, TokenHarborAllowance,
+    TokenHarborPoolUsage,
 };
