@@ -74,7 +74,7 @@ pub(crate) use remote::*;
 pub use sessions::*;
 pub use settings::*;
 pub use skills::*;
-pub use subagent_fallbacks::*;
+pub(crate) use subagent_fallbacks::*;
 pub use subagents::*;
 pub use turn::*;
 pub use voice_actions::*;

@@ -221,8 +221,7 @@ pub(crate) async fn handle_subagent_command(
         "move" => {
             let parsed: Option<(usize, usize)> = match (rest.first(), rest.get(1)) {
                 (Some(from), Some(to)) => Some((
-                    from.parse().ok()?,
-                    to.parse().ok()?,
+                    from.parse().ok().zip(to.parse().ok())?,
                 )),
                 _ => None,
             };
