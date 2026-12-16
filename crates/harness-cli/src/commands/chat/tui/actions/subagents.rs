@@ -2,7 +2,10 @@
 
 use super::*;
 
-pub async fn collect_subagent_entries(env: &Env<'_>) -> Vec<SubagentUiEntry> {
+pub async fn collect_subagent_entries(
+    env: &Env<'_>,
+    web_bridge: Option<&crate::commands::chat::tui::web_bridge::WebBridge>,
+) -> Vec<SubagentUiEntry> {
     let mut entries = Vec::new();
     let mut tasks = crate::commands::chat::viewer::collect_tasks(
         Some(env.bg_queue.as_ref()),
@@ -20,7 +23,7 @@ pub async fn collect_subagent_entries(env: &Env<'_>) -> Vec<SubagentUiEntry> {
         .map(|r| (r.id.clone(), r))
         .collect();
 
-    if let Some(ref bridge) = env.web_bridge {
+    if let Some(bridge) = web_bridge {
         if let Some(remote_tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
             let now = chrono::Utc::now();
             let mut existing_task_ids: std::collections::HashSet<String> =
@@ -193,7 +196,7 @@ fn parse_delegate_goal(goal: &str) -> (String, String) {
 }
 
 pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
-    let items = collect_subagent_entries(env).await;
+    let items = collect_subagent_entries(env, st.web_bridge.as_ref()).await;
     if items.is_empty() {
         env.ui
             .emit_above("No background tasks or subagents active or recorded");
@@ -208,7 +211,7 @@ pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
 }
 
 pub async fn open_subagent_inspector(env: &Env<'_>, st: &mut TuiState, target_id: &str) {
-    let items = collect_subagent_entries(env).await;
+    let items = collect_subagent_entries(env, st.web_bridge.as_ref()).await;
     if items.is_empty() {
         env.ui.emit_above("No subagents found");
         return;
@@ -266,7 +269,7 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
         .into_iter()
         .map(|r| (r.id.clone(), r))
         .collect();
-    if let Some(ref bridge) = env.web_bridge {
+    if let Some(ref bridge) = st.web_bridge {
         if let Some(remote_tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
             for rec in remote_tasks {
                 sub_records.entry(rec.id.clone()).or_insert(rec);
