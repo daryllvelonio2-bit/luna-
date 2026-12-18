@@ -19,6 +19,7 @@ struct ActiveOpencodeSession {
     session_id: String,
     client: reqwest::Client,
     headers: HeaderMap,
+    persistent_session: bool,
 }
 
 static ACTIVE_OPENCODE_SESSIONS: OnceLock<Mutex<HashMap<String, ActiveOpencodeSession>>> =
@@ -39,6 +40,20 @@ fn take_active_session(session_id: &str) -> Option<ActiveOpencodeSession> {
         .lock()
         .ok()
         .and_then(|mut map| map.remove(session_id))
+}
+
+async fn abort_session_only(entry: ActiveOpencodeSession) {
+    let abort_url = format!(
+        "{}/api/session/{}/abort",
+        entry.service_url, entry.session_id
+    );
+    let _ = entry
+        .client
+        .post(&abort_url)
+        .headers(entry.headers)
+        .timeout(std::time::Duration::from_millis(1_500))
+        .send()
+        .await;
 }
 
 async fn abort_and_delete_session(entry: ActiveOpencodeSession) {
@@ -64,7 +79,7 @@ async fn abort_and_delete_session(entry: ActiveOpencodeSession) {
         .await;
 }
 
-/// Abort and delete any in-flight native OpenCode sessions before Luna exits.
+/// Abort (and delete ephemeral) any in-flight native OpenCode sessions before Luna exits.
 pub async fn shutdown_active_opencode_sessions() {
     let entries: Vec<ActiveOpencodeSession> = active_sessions_map()
         .lock()
@@ -76,7 +91,11 @@ pub async fn shutdown_active_opencode_sessions() {
     }
     let mut handles = Vec::with_capacity(entries.len());
     for entry in entries {
-        handles.push(tokio::spawn(abort_and_delete_session(entry)));
+        if entry.persistent_session {
+            handles.push(tokio::spawn(abort_session_only(entry)));
+        } else {
+            handles.push(tokio::spawn(abort_and_delete_session(entry)));
+        }
     }
     for handle in handles {
         let _ = handle.await;
@@ -104,7 +123,11 @@ impl Drop for NativeOpencodeStream {
         }
         if let Some(entry) = take_active_session(&self.session_id) {
             if let Ok(rt) = tokio::runtime::Handle::try_current() {
-                rt.spawn(abort_and_delete_session(entry));
+                if entry.persistent_session {
+                    rt.spawn(abort_session_only(entry));
+                } else {
+                    rt.spawn(abort_and_delete_session(entry));
+                }
             }
         }
     }
@@ -115,11 +138,15 @@ use super::form::{
     SKIPPED_ANSWER,
 };
 use super::models::parse_opencode_model_ref;
-use super::prompt::format_opencode_prompt;
+use super::prompt::OpencodePrompt;
 use super::service::{base64_encode, OpencodeServiceInfo};
+use super::session_store::{
+    persist_opencode_session_sync, plan_opencode_session_with_daemon, PendingSessionSync,
+    StreamReplyTracker,
+};
 use super::tools::normalize_tool_arguments;
 use super::ui::{get_ui_bridge, OpencodeUiBridge};
-use super::usage::{session_total_usage, step_context_usage};
+use super::usage::{add_usage, session_total_usage, step_context_usage};
 
 /// Permissions handed to the OpenCode session Luna drives.
 ///
@@ -177,6 +204,10 @@ struct NativeStreamContext {
     /// context channel therefore carries this estimate; OpenCode's reported totals still
     /// ride `Completed` for the ledger.
     context_estimate: u32,
+    /// True when this OpenCode session is persisted across turns in `opencode_sessions.db`.
+    /// Persistent sessions must not be deleted at turn end, and bill from summed per-step usage
+    /// of this turn rather than the daemon's session-wide cumulative `session.usage.updated`.
+    persistent_session: bool,
 }
 
 /// Active child (subagent) session tracked from OpenCode `session.created` events.
@@ -195,6 +226,7 @@ struct ChildSessionState {
 struct NativeStreamState {
     last_usage: Option<TokenUsage>,
     total_usage: Option<TokenUsage>,
+    turn_step_usage: Option<TokenUsage>,
     last_finish_reason: Option<String>,
     ended_successfully: bool,
     /// A terminal error was already sent downstream; the end-of-stream salvage must
@@ -208,6 +240,7 @@ struct NativeStreamState {
     /// deadline is suspended while this is non-zero.
     active_tools: usize,
     saw_deltas: bool,
+    reply_tracker: StreamReplyTracker,
     tool_names: HashMap<String, String>,
     tool_inputs: HashMap<String, serde_json::Value>,
     /// OpenCode child sessions (subagents) rooted under this stream's session.
@@ -222,12 +255,14 @@ impl NativeStreamState {
         Self {
             last_usage: None,
             total_usage: None,
+            turn_step_usage: None,
             last_finish_reason: Some("stop".to_string()),
             ended_successfully: false,
             terminal_error_sent: false,
             awaiting_user_input: false,
             active_tools: 0,
             saw_deltas: false,
+            reply_tracker: StreamReplyTracker::default(),
             tool_names: HashMap::new(),
             tool_inputs: HashMap::new(),
             children: HashMap::new(),
@@ -378,7 +413,7 @@ async fn create_native_session(
         .to_string())
 }
 
-/// Step 3: post the prompt, deleting the session if the service rejects it.
+/// Step 3: post the prompt, deleting a newly-created ephemeral session if the service rejects it.
 #[allow(clippy::too_many_arguments)]
 async fn send_native_prompt(
     http_client: &reqwest::Client,
@@ -386,9 +421,10 @@ async fn send_native_prompt(
     auth_headers: &HeaderMap,
     cwd: &str,
     session_id: &str,
-    messages: &[Message],
+    prompt: OpencodePrompt,
     provider_id: &str,
     model_id: &str,
+    delete_on_error: bool,
 ) -> Result<(), HarnessError> {
     let mut ses_headers = auth_headers.clone();
     ses_headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
@@ -396,7 +432,6 @@ async fn send_native_prompt(
         ses_headers.insert("x-opencode-directory", dir_val);
     }
 
-    let prompt = format_opencode_prompt(messages);
     let prompt_url = format!(
         "{}/api/session/{}/prompt",
         service.url.trim_end_matches('/'),
@@ -434,20 +469,22 @@ async fn send_native_prompt(
             )
             .into_owned(),
         );
-        let clean_url = format!(
-            "{}/api/session/{}",
-            service.url.trim_end_matches('/'),
-            session_id
-        );
-        let clean_client = http_client.clone();
-        let clean_headers = auth_headers.clone();
-        tokio::spawn(async move {
-            let _ = clean_client
-                .delete(&clean_url)
-                .headers(clean_headers)
-                .send()
-                .await;
-        });
+        if delete_on_error {
+            let clean_url = format!(
+                "{}/api/session/{}",
+                service.url.trim_end_matches('/'),
+                session_id
+            );
+            let clean_client = http_client.clone();
+            let clean_headers = auth_headers.clone();
+            tokio::spawn(async move {
+                let _ = clean_client
+                    .delete(&clean_url)
+                    .headers(clean_headers)
+                    .send()
+                    .await;
+            });
+        }
         return Err(HarnessError::ProviderError {
             provider: "opencode".to_string(),
             message: format!("OpenCode prompt failed (HTTP {}): {}", status, body),
@@ -463,7 +500,7 @@ pub async fn native_opencode_stream(
     model: &str,
     messages: &[Message],
     _tools: &[ToolDefinition],
-    _options: &CompletionOptions,
+    options: &CompletionOptions,
     luna_session_id: Option<String>,
 ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
     let auth_headers = native_auth_headers(service);
@@ -474,25 +511,42 @@ pub async fn native_opencode_stream(
 
     let (provider_id, model_id) = parse_opencode_model_ref(model);
 
-    let sse_resp = connect_event_stream(http_client, service, &auth_headers).await?;
-    let session_id = create_native_session(
+    let plan = plan_opencode_session_with_daemon(
         http_client,
-        service,
-        &auth_headers,
-        &cwd,
-        &provider_id,
-        &model_id,
+        Some(service),
+        messages,
+        options,
+        luna_session_id.as_deref(),
     )
-    .await?;
+    .await;
+    let persistent_session = plan.pending_sync.is_some();
+    let reused_session = plan.resume_session_id.is_some();
+
+    let sse_resp = connect_event_stream(http_client, service, &auth_headers).await?;
+    let session_id = match plan.resume_session_id {
+        Some(existing_id) => existing_id,
+        None => {
+            create_native_session(
+                http_client,
+                service,
+                &auth_headers,
+                &cwd,
+                &provider_id,
+                &model_id,
+            )
+            .await?
+        }
+    };
     send_native_prompt(
         http_client,
         service,
         &auth_headers,
         &cwd,
         &session_id,
-        messages,
+        plan.prompt,
         &provider_id,
         &model_id,
+        !reused_session,
     )
     .await?;
 
@@ -508,6 +562,7 @@ pub async fn native_opencode_stream(
         client: http_client.clone(),
         headers: clean_headers,
         context_estimate: heuristic_tokens(messages),
+        persistent_session,
     };
 
     register_active_session(ActiveOpencodeSession {
@@ -515,13 +570,17 @@ pub async fn native_opencode_stream(
         session_id: ctx.session_id.clone(),
         client: ctx.client.clone(),
         headers: ctx.headers.clone(),
+        persistent_session,
     });
 
+    let pending_sync = plan.pending_sync;
     let pump_handle = tokio::spawn(async move {
         let session_id = ctx.session_id.clone();
-        run_native_event_pump(sse_resp, tx, &ctx).await;
+        run_native_event_pump(sse_resp, tx, &ctx, pending_sync).await;
         if let Some(entry) = take_active_session(&session_id) {
-            abort_and_delete_session(entry).await;
+            if !entry.persistent_session {
+                abort_and_delete_session(entry).await;
+            }
         }
     });
 
@@ -537,6 +596,7 @@ async fn run_native_event_pump(
     sse_resp: reqwest::Response,
     tx: tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
     ctx: &NativeStreamContext,
+    pending_sync: Option<PendingSessionSync>,
 ) {
     let mut event_source = sse_resp.bytes_stream().eventsource();
     // `session.usage.updated` reports the running totals for the whole OpenCode session. This
@@ -622,11 +682,22 @@ async fn run_native_event_pump(
         }
     }
 
-    if !state.ended_successfully && !state.terminal_error_sent && state.saw_deltas {
+    if state.ended_successfully && !state.terminal_error_sent && !tx.is_closed() {
+        let final_reply = state.reply_tracker.final_content();
+        persist_opencode_session_sync(pending_sync, Some(&ctx.session_id), &final_reply);
+    } else if !state.ended_successfully && !state.terminal_error_sent && state.saw_deltas {
+        let usage = if ctx.persistent_session {
+            state
+                .turn_step_usage
+                .clone()
+                .or_else(|| state.last_usage.clone())
+        } else {
+            state.total_usage.or(state.last_usage)
+        };
         let _ = tx
             .send(Ok(StreamEvent::Completed {
                 finish_reason: state.last_finish_reason,
-                usage: state.total_usage.or(state.last_usage),
+                usage,
             }))
             .await;
     }
@@ -1070,7 +1141,7 @@ async fn handle_native_event(
         "session.execution.succeeded"
         | "session.next.execution.succeeded"
         | "session.idle"
-        | "session.next.idle" => finish_native_stream(tx, state).await,
+        | "session.next.idle" => finish_native_stream(tx, state, ctx).await,
         "session.execution.failed" | "session.next.execution.failed" => {
             emit_execution_failed(tx, data, state).await
         }
@@ -1102,6 +1173,7 @@ async fn emit_reasoning_delta(
     if let Some(delta) = data.get("delta").and_then(|d| d.as_str()) {
         if !delta.is_empty() {
             state.saw_deltas = true;
+            state.reply_tracker.push_reasoning(delta);
             if tx
                 .send(Ok(StreamEvent::ReasoningDelta(delta.to_string())))
                 .await
@@ -1122,6 +1194,7 @@ async fn emit_content_delta(
     if let Some(delta) = data.get("delta").and_then(|d| d.as_str()) {
         if !delta.is_empty() {
             state.saw_deltas = true;
+            state.reply_tracker.push_content(delta);
             if tx
                 .send(Ok(StreamEvent::ContentDelta(delta.to_string())))
                 .await
@@ -1183,6 +1256,7 @@ async fn emit_tool_called(
     state.tool_inputs.insert(id.to_string(), input.clone());
     state.active_tools += 1;
     state.saw_deltas = true;
+    state.reply_tracker.close_tool_segment();
     if tx
         .send(Ok(StreamEvent::ToolExecuting {
             name,
@@ -1285,6 +1359,7 @@ async fn handle_step_ended(
         state.last_finish_reason = Some(finish.to_string());
     }
     if let Some(usage) = step_context_usage(ev_type, data) {
+        add_usage(&mut state.turn_step_usage, &usage);
         state.last_usage = Some(usage.clone());
         // The gauge and the fold bar measure Luna's transcript, in the same unit the fold
         // boundary plans in — not OpenCode's prompt, which adds its own system prompt, tool
@@ -1314,15 +1389,24 @@ async fn handle_step_ended(
 async fn finish_native_stream(
     tx: &tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
     state: &mut NativeStreamState,
+    ctx: &NativeStreamContext,
 ) -> Flow {
     state.ended_successfully = true;
+    let usage = if ctx.persistent_session {
+        state
+            .turn_step_usage
+            .clone()
+            .or_else(|| state.last_usage.clone())
+    } else {
+        state
+            .total_usage
+            .clone()
+            .or_else(|| state.last_usage.clone())
+    };
     let _ = tx
         .send(Ok(StreamEvent::Completed {
             finish_reason: state.last_finish_reason.clone(),
-            usage: state
-                .total_usage
-                .clone()
-                .or_else(|| state.last_usage.clone()),
+            usage,
         }))
         .await;
     Flow::Stop
@@ -1679,6 +1763,7 @@ mod tests {
             client: reqwest::Client::new(),
             headers: HeaderMap::new(),
             context_estimate: 0,
+            persistent_session: false,
         }
     }
 
@@ -1956,5 +2041,50 @@ mod tests {
             Flow::Continue
         );
         assert!(!state.children.contains_key("ses_other_child"));
+    }
+
+    /// On a persistent native session, `session.usage.updated` accumulates across previous turns,
+    /// so `Completed.usage` must come from summing this turn's `session.step.ended` events instead.
+    #[tokio::test]
+    async fn persistent_session_bills_per_turn_steps_instead_of_cumulative_session_total() {
+        let (tx, mut rx) = test_channel();
+        let mut state = NativeStreamState::new();
+        let mut ctx = test_ctx();
+        ctx.persistent_session = true;
+
+        // Cumulative total from OpenCode includes earlier turns (e.g. 90k tokens).
+        let cumulative = json!({
+            "sessionID": "ses_test",
+            "tokens": { "input": 50_000, "output": 1_000, "reasoning": 0, "cache": { "read": 40_000 } }
+        });
+        handle_native_event("session.usage.updated", &cumulative, &tx, &mut state, &ctx).await;
+
+        // This turn itself ran two inner steps (1k + 1.5k).
+        for inp in [1_000, 1_500] {
+            let step = json!({
+                "sessionID": "ses_test",
+                "tokens": { "input": inp, "output": 50, "reasoning": 0, "cache": { "read": 0 } }
+            });
+            handle_native_event("session.step.ended", &step, &tx, &mut state, &ctx).await;
+            let _ = rx.recv().await; // drain StreamEvent::Usage
+        }
+
+        handle_native_event(
+            "session.execution.succeeded",
+            &json!({}),
+            &tx,
+            &mut state,
+            &ctx,
+        )
+        .await;
+        match rx.recv().await {
+            Some(Ok(StreamEvent::Completed {
+                usage: Some(usage), ..
+            })) => {
+                assert_eq!(usage.prompt_tokens, 2_500);
+                assert_eq!(usage.completion_tokens, 100);
+            }
+            other => panic!("expected Completed with summed step usage, got {other:?}"),
+        }
     }
 }

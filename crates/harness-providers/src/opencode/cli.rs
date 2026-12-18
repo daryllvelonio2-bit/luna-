@@ -4,22 +4,17 @@ use harness_core::types::{
     CompletionOptions, Message, Role, StreamEvent, TokenUsage, ToolDefinition,
 };
 use harness_core::HarnessError;
-use reqwest::header::AUTHORIZATION;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use super::binary::{find_opencode_binary, opencode_command};
 use super::models::normalize_opencode_model;
-use super::prompt::{
-    compute_completed_turn_tail_hash, compute_last_turn_tail_hash,
-    format_opencode_continuation_prompt, format_opencode_prompt, split_opencode_turn_messages,
-    OpencodePrompt,
+use super::service::{get_http_client, get_or_start_opencode_service};
+use super::session_store::{
+    persist_opencode_session_sync, plan_opencode_session_with_daemon, PendingSessionSync,
+    StreamReplyTracker,
 };
-use super::service::{
-    base64_encode, get_http_client, get_or_start_opencode_service, OpencodeServiceInfo,
-};
-use super::session_store::OpencodeSessionStore;
 use super::tools::normalize_tool_arguments;
 use super::ui::get_ui_bridge;
 use super::usage::{add_usage, parse_tokens};
@@ -91,15 +86,6 @@ const OPENCODE_CLI_IDLE_TIMEOUT_SECS: u64 = 180;
 /// cap so the child never blocks on a full pipe).
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const MAX_STDERR_LINES: usize = 200;
-const SESSION_PROBE_TIMEOUT_MS: u64 = 1_500;
-
-/// Metadata needed to persist the `(luna_session_id, opencode_session_id, tail_hash)` mapping
-/// once a `opencode run` turn finishes cleanly.
-#[derive(Clone, Debug)]
-struct PendingSessionSync {
-    luna_session_id: String,
-    current_turn: Vec<Message>,
-}
 
 /// A spawned `opencode run` with its output readers and the attachment files it reads.
 struct OpencodeRun {
@@ -142,145 +128,6 @@ fn spawn_stderr_drain(
     })
 }
 
-async fn session_exists_on_service(
-    client: &reqwest::Client,
-    service: &OpencodeServiceInfo,
-    session_id: &str,
-) -> bool {
-    let url = format!(
-        "{}/api/session/{}",
-        service.url.trim_end_matches('/'),
-        session_id
-    );
-    let mut req = client
-        .get(&url)
-        .timeout(std::time::Duration::from_millis(SESSION_PROBE_TIMEOUT_MS));
-    if let Some(ref pwd) = service.password {
-        let auth_str = format!(
-            "Basic {}",
-            base64_encode(format!("opencode:{}", pwd).as_bytes())
-        );
-        req = req.header(AUTHORIZATION, auth_str);
-    }
-    match req.send().await {
-        Ok(resp) => resp.status() != reqwest::StatusCode::NOT_FOUND,
-        Err(_) => true,
-    }
-}
-
-struct CliSessionPlan {
-    prompt: OpencodePrompt,
-    resume_session_id: Option<String>,
-    pending_sync: Option<PendingSessionSync>,
-}
-
-fn plan_cli_session(
-    messages: &[Message],
-    options: &CompletionOptions,
-    luna_session_id: Option<&str>,
-    store: Option<&OpencodeSessionStore>,
-    service_still_has_session: &dyn Fn(&str) -> bool,
-) -> CliSessionPlan {
-    if !options.session_turn {
-        return CliSessionPlan {
-            prompt: format_opencode_prompt(messages),
-            resume_session_id: None,
-            pending_sync: None,
-        };
-    }
-
-    let session_key = options
-        .turn_session_id
-        .as_deref()
-        .or(luna_session_id)
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let Some(session_key) = session_key else {
-        return CliSessionPlan {
-            prompt: format_opencode_prompt(messages),
-            resume_session_id: None,
-            pending_sync: None,
-        };
-    };
-
-    let (prior_history, current_turn) = split_opencode_turn_messages(messages);
-    if current_turn.is_empty() {
-        return CliSessionPlan {
-            prompt: format_opencode_prompt(messages),
-            resume_session_id: None,
-            pending_sync: None,
-        };
-    }
-
-    let pending_sync = Some(PendingSessionSync {
-        luna_session_id: session_key.to_string(),
-        current_turn: current_turn.to_vec(),
-    });
-
-    if let (Some(store), Some(prior_hash)) = (store, compute_last_turn_tail_hash(prior_history)) {
-        match store.get(session_key) {
-            Ok(Some(record))
-                if record.synced_tail_hash == prior_hash
-                    && service_still_has_session(&record.opencode_session_id) =>
-            {
-                return CliSessionPlan {
-                    prompt: format_opencode_continuation_prompt(
-                        current_turn,
-                        options.active_memories.as_deref(),
-                    ),
-                    resume_session_id: Some(record.opencode_session_id),
-                    pending_sync,
-                };
-            }
-            Ok(_) => {}
-            Err(err) => {
-                tracing::warn!(
-                    session_id = session_key,
-                    "Failed to query OpenCode session mapping: {}",
-                    err
-                );
-            }
-        }
-    }
-
-    CliSessionPlan {
-        prompt: format_opencode_prompt(messages),
-        resume_session_id: None,
-        pending_sync,
-    }
-}
-
-fn persist_cli_session_sync(
-    pending: Option<PendingSessionSync>,
-    opencode_session_id: Option<&str>,
-    reply_text: &str,
-) {
-    let (Some(sync), Some(oc_sid)) = (pending, opencode_session_id) else {
-        return;
-    };
-    let normalized_reply = harness_core::text::strip_dsml_artifacts(reply_text);
-    let Some(next_hash) = compute_completed_turn_tail_hash(&sync.current_turn, &normalized_reply)
-    else {
-        return;
-    };
-    match OpencodeSessionStore::open_default() {
-        Ok(store) => {
-            if let Err(err) = store.upsert(&sync.luna_session_id, oc_sid, &next_hash) {
-                tracing::warn!(
-                    luna_session_id = %sync.luna_session_id,
-                    opencode_session_id = oc_sid,
-                    "Failed to persist OpenCode session mapping: {}",
-                    err
-                );
-            }
-        }
-        Err(err) => {
-            tracing::warn!("Failed to open OpenCode session store: {}", err);
-        }
-    }
-}
-
 /// Spawn `opencode run` with the prompt on stdin and the pasted images as files.
 ///
 /// Ensures the OpenCode background daemon is warm first (starting it once on the first message
@@ -298,32 +145,14 @@ async fn start_opencode_run(
     // Warm up / reuse the background OpenCode service so `opencode run` does not cold-start
     // a standalone server on every turn.
     let service = get_or_start_opencode_service(get_http_client()).await;
-    let store = match OpencodeSessionStore::open_default() {
-        Ok(s) => Some(s),
-        Err(err) => {
-            tracing::warn!(
-                "OpenCode session store unavailable; falling back to one-shot: {}",
-                err
-            );
-            None
-        }
-    };
-
-    // Probe the warm daemon (if reachable) only when a stored record matches the local tail hash.
-    let mut plan = plan_cli_session(messages, options, luna_session_id, store.as_ref(), &|_| {
-        true
-    });
-    if let (Some(ref svc), Some(ref candidate_sid)) = (&service, &plan.resume_session_id) {
-        if !session_exists_on_service(get_http_client(), svc, candidate_sid).await {
-            tracing::debug!(
-                opencode_session_id = %candidate_sid,
-                "Stored OpenCode session no longer exists on daemon; re-seeding fresh session"
-            );
-            plan = plan_cli_session(messages, options, luna_session_id, store.as_ref(), &|_| {
-                false
-            });
-        }
-    }
+    let plan = plan_opencode_session_with_daemon(
+        get_http_client(),
+        service.as_ref(),
+        messages,
+        options,
+        luna_session_id,
+    )
+    .await;
 
     let attachments = AttachmentFiles::write(&plan.prompt.files)?;
 
@@ -570,7 +399,7 @@ pub async fn execute_opencode_completion_cli(
         let oc_sid = captured_session_id
             .as_deref()
             .or(run.resume_session_id.as_deref());
-        persist_cli_session_sync(run.pending_sync.take(), oc_sid, &full_text);
+        persist_opencode_session_sync(run.pending_sync.take(), oc_sid, &full_text);
     }
 
     // A one-shot result may be persisted as a transcript row (the buffered completion path),
@@ -619,11 +448,7 @@ struct CliStreamState {
     /// this, not OpenCode's step figures (its system prompt, tools and inner loop ride on
     /// top of the same conversation); the reported figures stay for billing.
     context_estimate: u32,
-    /// Mirrors `StreamAccumulator`'s content segmentation so we persist the exact assistant
-    /// text Luna will save into `sessions.db`.
-    current_content: String,
-    current_reasoning: String,
-    segments: Vec<(String, String)>,
+    reply_tracker: StreamReplyTracker,
     captured_session_id: Option<String>,
 }
 
@@ -636,23 +461,9 @@ impl CliStreamState {
             total_usage: None,
             last_finish_reason: Some("stop".to_string()),
             context_estimate: 0,
-            current_content: String::new(),
-            current_reasoning: String::new(),
-            segments: Vec::new(),
+            reply_tracker: StreamReplyTracker::default(),
             captured_session_id: None,
         }
-    }
-
-    fn final_content(&self) -> String {
-        if !self.current_content.trim().is_empty() || !self.current_reasoning.trim().is_empty() {
-            return self.current_content.clone();
-        }
-        self.segments
-            .iter()
-            .rev()
-            .find(|(content, reasoning)| !content.trim().is_empty() || !reasoning.trim().is_empty())
-            .map(|(content, _)| content.clone())
-            .unwrap_or_default()
     }
 }
 
@@ -664,7 +475,7 @@ async fn emit_cli_text_delta(
     if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
         if !text.is_empty() {
             state.saw_output = true;
-            state.current_content.push_str(text);
+            state.reply_tracker.push_content(text);
             if tx
                 .send(Ok(StreamEvent::ContentDelta(text.to_string())))
                 .await
@@ -685,7 +496,7 @@ async fn emit_cli_reasoning_delta(
     if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
         if !text.is_empty() {
             state.saw_output = true;
-            state.current_reasoning.push_str(text);
+            state.reply_tracker.push_reasoning(text);
             if tx
                 .send(Ok(StreamEvent::ReasoningDelta(text.to_string())))
                 .await
@@ -723,10 +534,7 @@ async fn emit_cli_tool_use(
     let is_error = status == Some("failed") || status == Some("error");
 
     state.saw_output = true;
-    state.segments.push((
-        std::mem::take(&mut state.current_content),
-        std::mem::take(&mut state.current_reasoning),
-    ));
+    state.reply_tracker.close_tool_segment();
     let _ = tx
         .send(Ok(StreamEvent::ToolExecuting {
             name: tool_name.clone(),
@@ -923,12 +731,12 @@ pub async fn stream_opencode_completion_cli(
         }
 
         if success && state.last_error.is_none() && !tx.is_closed() {
-            let final_reply = state.final_content();
+            let final_reply = state.reply_tracker.final_content();
             let oc_sid = state
                 .captured_session_id
                 .as_deref()
                 .or(resume_session_id.as_deref());
-            persist_cli_session_sync(pending_sync, oc_sid, &final_reply);
+            persist_opencode_session_sync(pending_sync, oc_sid, &final_reply);
         }
 
         // Send completed event at the end
@@ -946,6 +754,8 @@ pub async fn stream_opencode_completion_cli(
 
 #[cfg(test)]
 mod tests {
+    use super::super::prompt::compute_completed_turn_tail_hash;
+    use super::super::session_store::{plan_opencode_session, OpencodeSessionStore};
     use super::*;
 
     fn fold(events: &[serde_json::Value]) -> (String, String) {
@@ -1011,7 +821,7 @@ mod tests {
             Message::user("hello"),
         ];
 
-        let plan1 = plan_cli_session(&turn1_msgs, &turn1_opts, None, Some(&store), &|_| true);
+        let plan1 = plan_opencode_session(&turn1_msgs, &turn1_opts, None, Some(&store), &|_| true);
         assert_eq!(plan1.resume_session_id, None);
         assert!(plan1
             .prompt
@@ -1040,7 +850,7 @@ mod tests {
             Message::user("what OS do I use?"),
         ];
 
-        let plan2 = plan_cli_session(&turn2_msgs, &turn2_opts, None, Some(&store), &|_| true);
+        let plan2 = plan_opencode_session(&turn2_msgs, &turn2_opts, None, Some(&store), &|_| true);
         assert_eq!(plan2.resume_session_id.as_deref(), Some("ses_oc_1"));
         assert!(plan2
             .prompt
@@ -1086,7 +896,7 @@ mod tests {
             Message::assistant("Antigravity reply"),
             Message::user("back to opencode"),
         ];
-        let diverged = plan_cli_session(&diverged_msgs, &opts, None, Some(&store), &|_| true);
+        let diverged = plan_opencode_session(&diverged_msgs, &opts, None, Some(&store), &|_| true);
         assert_eq!(diverged.resume_session_id, None);
         assert!(diverged.prompt.text.contains("Antigravity reply"));
 
@@ -1097,7 +907,7 @@ mod tests {
             Message::assistant("Hi there!"),
             Message::user("next"),
         ];
-        let missing = plan_cli_session(&normal_turn2, &opts, None, Some(&store), &|_| false);
+        let missing = plan_opencode_session(&normal_turn2, &opts, None, Some(&store), &|_| false);
         assert_eq!(missing.resume_session_id, None);
         assert!(missing.prompt.text.contains("[User]\nhello"));
 
@@ -1107,7 +917,7 @@ mod tests {
             Message::system("Extract memories"),
             Message::user("transcript"),
         ];
-        let bg = plan_cli_session(&bg_msgs, &bg_opts, Some("luna-1"), Some(&store), &|_| true);
+        let bg = plan_opencode_session(&bg_msgs, &bg_opts, Some("luna-1"), Some(&store), &|_| true);
         assert_eq!(bg.resume_session_id, None);
         assert!(bg.pending_sync.is_none());
     }
@@ -1138,7 +948,7 @@ mod tests {
             ..Default::default()
         };
 
-        let plan = plan_cli_session(&turn2_msgs, &opts, None, Some(&store), &|_| true);
+        let plan = plan_opencode_session(&turn2_msgs, &opts, None, Some(&store), &|_| true);
         assert_eq!(plan.resume_session_id.as_deref(), Some("ses_oc_1"));
     }
 }

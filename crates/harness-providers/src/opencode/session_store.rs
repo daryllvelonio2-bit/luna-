@@ -11,11 +11,243 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use harness_core::config::PathsSettings;
+use harness_core::types::{CompletionOptions, Message};
 use harness_core::HarnessError;
+use reqwest::header::AUTHORIZATION;
 use rusqlite::{params, Connection, OptionalExtension};
+
+use super::prompt::{
+    compute_completed_turn_tail_hash, compute_last_turn_tail_hash,
+    format_opencode_continuation_prompt, format_opencode_prompt, split_opencode_turn_messages,
+    OpencodePrompt,
+};
+use super::service::{base64_encode, OpencodeServiceInfo};
 
 const OPENCODE_SESSIONS_FILENAME: &str = "opencode_sessions.db";
 const BUSY_TIMEOUT_MS: u64 = 5_000;
+const SESSION_PROBE_TIMEOUT_MS: u64 = 1_500;
+
+/// Metadata needed to persist the `(luna_session_id, opencode_session_id, tail_hash)` mapping
+/// once an OpenCode turn finishes cleanly.
+#[derive(Clone, Debug)]
+pub(super) struct PendingSessionSync {
+    pub luna_session_id: String,
+    pub current_turn: Vec<Message>,
+}
+
+pub(super) struct OpencodeSessionPlan {
+    pub prompt: OpencodePrompt,
+    pub resume_session_id: Option<String>,
+    pub pending_sync: Option<PendingSessionSync>,
+}
+
+/// Mirrors `StreamAccumulator`'s content segmentation so both CLI and Native OpenCode streams
+/// record the exact assistant reply text Luna saves into `sessions.db`.
+#[derive(Default)]
+pub(super) struct StreamReplyTracker {
+    current_content: String,
+    current_reasoning: String,
+    segments: Vec<(String, String)>,
+}
+
+impl StreamReplyTracker {
+    pub fn push_content(&mut self, delta: &str) {
+        self.current_content.push_str(delta);
+    }
+
+    pub fn push_reasoning(&mut self, delta: &str) {
+        self.current_reasoning.push_str(delta);
+    }
+
+    pub fn close_tool_segment(&mut self) {
+        self.segments.push((
+            std::mem::take(&mut self.current_content),
+            std::mem::take(&mut self.current_reasoning),
+        ));
+    }
+
+    pub fn final_content(&self) -> String {
+        if !self.current_content.trim().is_empty() || !self.current_reasoning.trim().is_empty() {
+            return self.current_content.clone();
+        }
+        self.segments
+            .iter()
+            .rev()
+            .find(|(content, reasoning)| !content.trim().is_empty() || !reasoning.trim().is_empty())
+            .map(|(content, _)| content.clone())
+            .unwrap_or_default()
+    }
+}
+
+pub(super) async fn session_exists_on_service(
+    client: &reqwest::Client,
+    service: &OpencodeServiceInfo,
+    session_id: &str,
+) -> bool {
+    let url = format!(
+        "{}/api/session/{}",
+        service.url.trim_end_matches('/'),
+        session_id
+    );
+    let mut req = client
+        .get(&url)
+        .timeout(std::time::Duration::from_millis(SESSION_PROBE_TIMEOUT_MS));
+    if let Some(ref pwd) = service.password {
+        let auth_str = format!(
+            "Basic {}",
+            base64_encode(format!("opencode:{}", pwd).as_bytes())
+        );
+        req = req.header(AUTHORIZATION, auth_str);
+    }
+    match req.send().await {
+        Ok(resp) => resp.status() != reqwest::StatusCode::NOT_FOUND,
+        Err(_) => true,
+    }
+}
+
+pub(super) fn plan_opencode_session(
+    messages: &[Message],
+    options: &CompletionOptions,
+    luna_session_id: Option<&str>,
+    store: Option<&OpencodeSessionStore>,
+    service_still_has_session: &dyn Fn(&str) -> bool,
+) -> OpencodeSessionPlan {
+    if !options.session_turn {
+        return OpencodeSessionPlan {
+            prompt: format_opencode_prompt(messages),
+            resume_session_id: None,
+            pending_sync: None,
+        };
+    }
+
+    let session_key = options
+        .turn_session_id
+        .as_deref()
+        .or(luna_session_id)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let Some(session_key) = session_key else {
+        return OpencodeSessionPlan {
+            prompt: format_opencode_prompt(messages),
+            resume_session_id: None,
+            pending_sync: None,
+        };
+    };
+
+    let (prior_history, current_turn) = split_opencode_turn_messages(messages);
+    if current_turn.is_empty() {
+        return OpencodeSessionPlan {
+            prompt: format_opencode_prompt(messages),
+            resume_session_id: None,
+            pending_sync: None,
+        };
+    }
+
+    let pending_sync = Some(PendingSessionSync {
+        luna_session_id: session_key.to_string(),
+        current_turn: current_turn.to_vec(),
+    });
+
+    if let (Some(store), Some(prior_hash)) = (store, compute_last_turn_tail_hash(prior_history)) {
+        match store.get(session_key) {
+            Ok(Some(record))
+                if record.synced_tail_hash == prior_hash
+                    && service_still_has_session(&record.opencode_session_id) =>
+            {
+                return OpencodeSessionPlan {
+                    prompt: format_opencode_continuation_prompt(
+                        current_turn,
+                        options.active_memories.as_deref(),
+                    ),
+                    resume_session_id: Some(record.opencode_session_id),
+                    pending_sync,
+                };
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(
+                    session_id = session_key,
+                    "Failed to query OpenCode session mapping: {}",
+                    err
+                );
+            }
+        }
+    }
+
+    OpencodeSessionPlan {
+        prompt: format_opencode_prompt(messages),
+        resume_session_id: None,
+        pending_sync,
+    }
+}
+
+pub(super) async fn plan_opencode_session_with_daemon(
+    http_client: &reqwest::Client,
+    service: Option<&OpencodeServiceInfo>,
+    messages: &[Message],
+    options: &CompletionOptions,
+    luna_session_id: Option<&str>,
+) -> OpencodeSessionPlan {
+    let store = match OpencodeSessionStore::open_default() {
+        Ok(s) => Some(s),
+        Err(err) => {
+            tracing::warn!(
+                "OpenCode session store unavailable; falling back to one-shot: {}",
+                err
+            );
+            None
+        }
+    };
+
+    let mut plan =
+        plan_opencode_session(messages, options, luna_session_id, store.as_ref(), &|_| {
+            true
+        });
+    if let (Some(svc), Some(candidate_sid)) = (service, &plan.resume_session_id) {
+        if !session_exists_on_service(http_client, svc, candidate_sid).await {
+            tracing::debug!(
+                opencode_session_id = %candidate_sid,
+                "Stored OpenCode session no longer exists on daemon; re-seeding fresh session"
+            );
+            plan =
+                plan_opencode_session(messages, options, luna_session_id, store.as_ref(), &|_| {
+                    false
+                });
+        }
+    }
+    plan
+}
+
+pub(super) fn persist_opencode_session_sync(
+    pending: Option<PendingSessionSync>,
+    opencode_session_id: Option<&str>,
+    reply_text: &str,
+) {
+    let (Some(sync), Some(oc_sid)) = (pending, opencode_session_id) else {
+        return;
+    };
+    let normalized_reply = harness_core::text::strip_dsml_artifacts(reply_text);
+    let Some(next_hash) = compute_completed_turn_tail_hash(&sync.current_turn, &normalized_reply)
+    else {
+        return;
+    };
+    match OpencodeSessionStore::open_default() {
+        Ok(store) => {
+            if let Err(err) = store.upsert(&sync.luna_session_id, oc_sid, &next_hash) {
+                tracing::warn!(
+                    luna_session_id = %sync.luna_session_id,
+                    opencode_session_id = oc_sid,
+                    "Failed to persist OpenCode session mapping: {}",
+                    err
+                );
+            }
+        }
+        Err(err) => {
+            tracing::warn!("Failed to open OpenCode session store: {}", err);
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpencodeSessionRecord {
