@@ -1,7 +1,9 @@
 use super::cli::AttachmentFiles;
 use super::form::{form_value_for_answer, parse_opencode_form_to_clarify, FormFieldKind};
 use super::native::session_permissions;
-use super::prompt::format_opencode_prompt;
+use super::prompt::{
+    compute_completed_turn_tail_hash, compute_last_turn_tail_hash, format_opencode_prompt,
+};
 use super::usage::{add_usage, session_total_usage, step_context_usage, usage_from_tokens};
 use harness_core::types::{Message, ToolResult};
 use harness_core::ClarifyAnswer;
@@ -319,4 +321,35 @@ fn a_boolean_field_offers_yes_no_and_replies_with_a_bool() {
     let value = form_value_for_answer(&mappings[0], &answer(Some(1), "No"))
         .expect("the chosen option is mapped");
     assert_eq!(value, serde_json::json!(false));
+}
+
+#[test]
+fn tail_hash_matches_when_turn_includes_tool_and_narration_rows() {
+    let user_msg = Message::user("read shiina kotlin app");
+    let final_reply = "Shiina is a Kotlin Android app.";
+    let expected = compute_completed_turn_tail_hash(std::slice::from_ref(&user_msg), final_reply)
+        .expect("completed hash");
+
+    let replayed = vec![
+        Message::user("earlier turn"),
+        Message::assistant("earlier reply"),
+        user_msg,
+        Message::assistant(""),
+        Message::tool(ToolResult::success("call_1", "shell output")),
+        Message::assistant("Checking another file..."),
+        Message::tool(ToolResult::success("call_2", "file contents")),
+        Message::assistant(final_reply),
+    ];
+
+    assert_eq!(compute_last_turn_tail_hash(&replayed), Some(expected));
+}
+
+#[test]
+fn tail_hash_returns_none_without_preceding_user_message() {
+    let tool_only = vec![
+        Message::assistant(""),
+        Message::tool(ToolResult::success("call_1", "output")),
+        Message::assistant("done"),
+    ];
+    assert_eq!(compute_last_turn_tail_hash(&tool_only), None);
 }

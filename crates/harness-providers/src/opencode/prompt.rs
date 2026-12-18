@@ -199,12 +199,20 @@ pub fn compute_last_turn_tail_hash(history: &[Message]) -> Option<String> {
         return None;
     }
 
-    // Collect the immediately preceding `User` message(s) for this turn.
-    let mut user_start = history.len() - 1;
+    // Walk backward across any intermediate `Tool` / `Assistant` tool-call steps that
+    // belong to this turn until we reach the `User` message(s) that initiated it.
+    let mut user_end = history.len() - 1;
+    while user_end > 0 && history[user_end - 1].role != Role::User {
+        if history[user_end - 1].role == Role::System {
+            return None;
+        }
+        user_end -= 1;
+    }
+    let mut user_start = user_end;
     while user_start > 0 && history[user_start - 1].role == Role::User {
         user_start -= 1;
     }
-    let user_turns = &history[user_start..history.len() - 1];
+    let user_turns = &history[user_start..user_end];
     if user_turns.is_empty() {
         return None;
     }
