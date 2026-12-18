@@ -568,6 +568,7 @@ fn successful_handoff(calls: &[ToolCall], executed: &[TurnToolCall]) -> Option<T
 /// What replaying the session produced for the first request of a turn.
 struct OpenedTurn {
     system_text: String,
+    active_memories: Option<String>,
     history: Vec<StoredMessage>,
     messages: Vec<Message>,
     replay_notice: Option<ReplayNotice>,
@@ -606,6 +607,7 @@ struct ModelCall {
 /// Everything a turn needs once its opening work is done.
 struct TurnSetup<'a> {
     system_text: String,
+    active_memories: Option<String>,
     state: TurnState,
     fold_spawned_at_start: bool,
     turn_started: std::time::Instant,
@@ -681,6 +683,7 @@ where
         // 1. Replay, bound the context, open the checkpoint and collect the turn's tools.
         let setup = self.begin_turn(user_input).await?;
         let system_text = setup.system_text;
+        let active_memories = setup.active_memories;
         let mut state = setup.state;
         let fold_spawned_at_start = setup.fold_spawned_at_start;
         let turn_started = setup.turn_started;
@@ -695,6 +698,7 @@ where
                     &mut state,
                     &tools,
                     &system_text,
+                    active_memories.as_deref(),
                     fold_spawned_at_start,
                     turn_started,
                     &replay_notice,
@@ -720,6 +724,7 @@ where
     async fn begin_turn(&self, user_input: &str) -> Result<TurnSetup<'_>, HarnessError> {
         let opened = self.open_turn(user_input).await?;
         let system_text = opened.system_text;
+        let active_memories = opened.active_memories;
         let history = opened.history;
         let replay_notice = opened.replay_notice;
         let mut messages = opened.messages;
@@ -763,6 +768,7 @@ where
 
         Ok(TurnSetup {
             system_text,
+            active_memories,
             state: TurnState {
                 messages,
                 user_message,
@@ -792,6 +798,7 @@ where
         state: &mut TurnState,
         tools: &[ToolDefinition],
         system_text: &str,
+        active_memories: Option<&str>,
         fold_spawned_at_start: bool,
         turn_started: std::time::Instant,
         replay_notice: &Option<ReplayNotice>,
@@ -843,6 +850,9 @@ where
         );
         let options = CompletionOptions {
             reasoning_effort: self.reasoning_effort,
+            session_turn: self.session.is_some(),
+            turn_session_id: self.session.as_ref().map(|b| b.session_id.clone()),
+            active_memories: active_memories.map(str::to_string),
             ..Default::default()
         };
 
@@ -1013,7 +1023,7 @@ where
     ///
     /// 1.5 Hooks see the prompt before the model does; a refusal ends the turn unspent.
     async fn open_turn(&self, user_input: &str) -> Result<OpenedTurn, HarnessError> {
-        let system_text = self.system_prompt(user_input).await?;
+        let (system_text, active_memories) = self.system_prompt_with_memories(user_input).await?;
         let (history, replay_notice) = self.load_history().await?;
         let mut messages = Vec::with_capacity(history.len() + 3);
         messages.push(Message::system(system_text.clone()));
@@ -1023,6 +1033,7 @@ where
             .await?;
         Ok(OpenedTurn {
             system_text,
+            active_memories,
             history,
             messages,
             replay_notice,

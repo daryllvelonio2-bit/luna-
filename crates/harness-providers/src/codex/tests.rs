@@ -16,6 +16,7 @@ fn options() -> CompletionOptions {
         top_p: None,
         stop: Vec::new(),
         reasoning_effort: None,
+        ..Default::default()
     }
 }
 

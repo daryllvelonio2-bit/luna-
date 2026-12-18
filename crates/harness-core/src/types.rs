@@ -317,6 +317,16 @@ pub struct CompletionOptions {
     pub top_p: Option<f32>,
     pub stop: Vec<String>,
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// True when called from an active `Agent` turn bound to a persistent session
+    /// (distinguishes chat turns from background memory-saver, compaction, or UI helper calls).
+    #[serde(skip)]
+    pub session_turn: bool,
+    /// The `SessionBinding.session_id` for this `Agent` turn, when bound.
+    #[serde(skip)]
+    pub turn_session_id: Option<String>,
+    /// The retrieved `Active Memories:` block for this turn, when memory is enabled and non-empty.
+    #[serde(skip)]
+    pub active_memories: Option<String>,
 }
 
 impl Default for CompletionOptions {
@@ -328,6 +338,9 @@ impl Default for CompletionOptions {
             top_p: Some(1.0),
             stop: vec![],
             reasoning_effort: None,
+            session_turn: false,
+            turn_session_id: None,
+            active_memories: None,
         }
     }
 }

@@ -1487,7 +1487,11 @@ impl GenericProviderClient {
 
         if self.provider_id == "opencode-cli" || self.provider_id == "opencode-headless" {
             return crate::opencode::execute_opencode_completion_cli(
-                &model, messages, tools, options,
+                &model,
+                messages,
+                tools,
+                options,
+                self.session_id.clone(),
             )
             .await;
         }
@@ -1566,7 +1570,11 @@ impl GenericProviderClient {
 
         if self.provider_id == "opencode-cli" || self.provider_id == "opencode-headless" {
             return crate::opencode::stream_opencode_completion_cli(
-                &model, messages, tools, options,
+                &model,
+                messages,
+                tools,
+                options,
+                self.session_id.clone(),
             )
             .await;
         }

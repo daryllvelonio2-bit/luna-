@@ -27,6 +27,18 @@ where
     /// been resolved, so text a user wrote in a profile cannot remove or duplicate the locked
     /// tool/memory blocks. Markers inside profile text stay literal.
     pub(super) async fn system_prompt(&self, user_input: &str) -> Result<String, HarnessError> {
+        self.system_prompt_with_memories(user_input)
+            .await
+            .map(|(text, _)| text)
+    }
+
+    /// Build the full system prompt together with the turn's retrieved `Active Memories` block
+    /// (when memory is enabled and at least one card matched) so stateful providers can inject
+    /// per-turn memory updates without resending the static prompt.
+    pub(super) async fn system_prompt_with_memories(
+        &self,
+        user_input: &str,
+    ) -> Result<(String, Option<String>), HarnessError> {
         let memory_prompt = self.memory_prompt(user_input).await?;
         let persistent_memory_tag = if self.config.memory_enabled {
             " with persistent memory"
@@ -50,6 +62,14 @@ where
             format!("Active Memories:\n{memory_prompt}")
         } else {
             String::new()
+        };
+        let active_memories_for_turn = if self.config.memory_enabled
+            && !memory_prompt.trim().is_empty()
+            && memory_prompt.trim() != "(No persistent memories registered yet)"
+        {
+            Some(active_memories_block.clone())
+        } else {
+            None
         };
         // Snapshot of the unfinished todo list at turn-open, baked into the
         // system prompt for this turn. `complete_with_retry` re-reads the file
@@ -109,9 +129,12 @@ where
                     &memory_instruction,
                     &rich_output,
                 )?;
-                return Ok(format!(
-                    "{}{}{}{}{}",
-                    base, priority_block, env_info, voice_instruction, pinned_skills_block
+                return Ok((
+                    format!(
+                        "{}{}{}{}{}",
+                        base, priority_block, env_info, voice_instruction, pinned_skills_block
+                    ),
+                    active_memories_for_turn,
                 ));
             }
         }
@@ -138,9 +161,12 @@ where
             _ => String::new(),
         };
 
-        Ok(format!(
-            "{}{}{}{}{}{}",
-            base, plain_block, priority_block, env_info, voice_instruction, pinned_skills_block
+        Ok((
+            format!(
+                "{}{}{}{}{}{}",
+                base, plain_block, priority_block, env_info, voice_instruction, pinned_skills_block
+            ),
+            active_memories_for_turn,
         ))
     }
 
