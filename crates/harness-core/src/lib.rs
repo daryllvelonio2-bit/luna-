@@ -74,7 +74,8 @@ pub use session::{
 };
 pub use tasks::BackgroundTaskQueue;
 pub use traits::{
-    MemoryEngine, ModelProvider, NotesEngine, Tool, ToolMiddleware, ToolProgress, ToolRegistry,
+    is_opencode_agent_route_id, MemoryEngine, ModelProvider, NotesEngine, Tool, ToolMiddleware,
+    ToolProgress, ToolRegistry,
 };
 pub use types::*;
 pub use usage::{

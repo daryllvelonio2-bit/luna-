@@ -51,13 +51,19 @@ impl FailingProvider {
 /// Returns a fixed reply and remembers every request it was sent.
 pub struct RecordingProvider {
     pub reply: String,
+    pub id: String,
     pub received: Mutex<Vec<Vec<Message>>>,
 }
 
 impl RecordingProvider {
     pub fn new(reply: &str) -> Self {
+        Self::with_id(reply, "recording")
+    }
+
+    pub fn with_id(reply: &str, id: &str) -> Self {
         Self {
             reply: reply.to_string(),
+            id: id.to_string(),
             received: Mutex::new(Vec::new()),
         }
     }
@@ -132,7 +138,7 @@ impl ModelProvider for FailingProvider {
 #[async_trait]
 impl ModelProvider for RecordingProvider {
     fn provider_id(&self) -> &str {
-        "recording"
+        &self.id
     }
 
     async fn fetch_models(&self) -> Result<Vec<String>, HarnessError> {

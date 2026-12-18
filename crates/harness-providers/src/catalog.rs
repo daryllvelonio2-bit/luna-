@@ -902,10 +902,10 @@ pub fn canonical_provider_key(id: &str) -> String {
 /// size as usage. An explicit user pick of an OpenCode model for such a job is still honored
 /// by the pickers that offer it; this only stops the *defaults*.
 pub fn is_opencode_agent_route(id: &str) -> bool {
-    // `opencode-free` is a direct API route (the client's generic `/chat/completions` path), not
-    // OpenCode's agent loop, despite the prefix: background jobs may default onto it.
-    let key = canonical_provider_key(id);
-    key != "opencode-free" && key.starts_with("opencode")
+    // The id test lives in harness-core so the agent loop can exclude these routes from
+    // automatic folding with the same definition the catalog uses to not default background
+    // jobs onto them.
+    harness_core::is_opencode_agent_route_id(id)
 }
 
 /// Whether `id`'s route is known to cache a stable prompt prefix.

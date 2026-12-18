@@ -56,6 +56,39 @@ pub trait ModelProvider: Send + Sync {
     }
 }
 
+/// Whether `id` reaches a model through OpenCode's own agent loop — the `opencode` native
+/// daemon or `opencode-cli` (`opencode run`) — rather than a direct API call.
+///
+/// This lives in core, beside [`ModelProvider`], because the agent loop itself must apply the
+/// exclusion automatic folding depends on: those routes hand the whole turn to OpenCode's agent,
+/// which owns its session and context, so Luna folding the stored transcript behind it would
+/// desync the two. `opencode-free` is a direct API route despite the prefix and is not an agent
+/// route. Aliases and junk credential keys (`opencode-zen`, `opencode-headless`,
+/// `opencode) [connected]`) fold to their canonical route, matching the providers catalog.
+pub fn is_opencode_agent_route_id(id: &str) -> bool {
+    let mut cleaned = id.trim().to_lowercase();
+    loop {
+        let before = cleaned.len();
+        cleaned = cleaned
+            .trim_end()
+            .strip_suffix("[connected]")
+            .map(str::trim_end)
+            .unwrap_or(&cleaned)
+            .trim_end_matches(')')
+            .trim()
+            .to_string();
+        if cleaned.len() == before {
+            break;
+        }
+    }
+    let key = match cleaned.as_str() {
+        "opencode-native" | "opencode-zen" | "opencode-local" | "opencode-agent" => "opencode",
+        "opencode-cli" | "opencode-headless" | "opencode-bin" => "opencode-cli",
+        _ => cleaned.as_str(),
+    };
+    key != "opencode-free" && key.starts_with("opencode")
+}
+
 #[async_trait]
 impl ModelProvider for Arc<dyn ModelProvider> {
     fn provider_id(&self) -> &str {
@@ -358,5 +391,32 @@ pub trait ToolRegistry: Send + Sync {
         _progress: Option<&ToolProgress>,
     ) -> Result<ToolResult, HarnessError> {
         self.execute(call, cancel_token).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opencode_agent_routes_are_native_and_cli_only() {
+        for id in [
+            "opencode",
+            "opencode-cli",
+            "opencode-native",
+            "opencode-headless",
+            "opencode-bin",
+            "opencode-zen",
+            "OpenCode-Agent",
+            "opencode) [connected]",
+        ] {
+            assert!(is_opencode_agent_route_id(id), "{id} is an agent route");
+        }
+        for id in ["opencode-free", "openai", "anthropic", ""] {
+            assert!(
+                !is_opencode_agent_route_id(id),
+                "{id} is not an agent route"
+            );
+        }
     }
 }

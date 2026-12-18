@@ -78,6 +78,89 @@ async fn auto_compact_folds_in_the_background_and_the_next_request_carries_the_s
     assert_eq!(sent[sent.len() - 1].content.as_deref(), Some("second"));
 }
 
+/// OpenCode's agent routes are excluded from automatic folding: the native daemon and
+/// `opencode run` own the session context, so Luna must not fold the stored transcript behind
+/// them — at any bar, including the urgent ceiling a tiny window would otherwise create. An
+/// explicit `/compact` is the user's own call and still folds there.
+#[tokio::test]
+async fn auto_compact_never_folds_opencode_agent_routes_but_manual_compact_still_does() {
+    for provider_id in ["opencode", "opencode-cli"] {
+        let (_dir, path, store) = seeded_store(6).await;
+        let main = Arc::new(RecordingProvider::with_id("done", provider_id));
+        let summariser = Arc::new(CannedProvider::new("FOLDED BY HAND"));
+
+        let mut cfg = agent_config();
+        cfg.auto_compact_enabled = true;
+        cfg.auto_compact_threshold = 10; // fires on the first turn for any other provider
+        cfg.auto_compact_turns = 2;
+        cfg.compact_at_tokens = 10;
+        cfg.context_window = Some(20); // and a hard urgent ceiling just above the floor
+
+        let agent = Agent::new(
+            main.clone(),
+            Arc::new(MockMemory),
+            Arc::new(MockNotes),
+            Arc::new(DefaultToolRegistry::new()),
+            cfg,
+        )
+        .with_session(SessionBinding {
+            store: store.clone(),
+            session_id: "s1".to_string(),
+            resume_max_messages: 200,
+        })
+        .with_compaction(CompactionSetup {
+            provider: summariser.clone(),
+            model: "canned-model".to_string(),
+        });
+
+        let outcome = agent
+            .run_turn("hello", CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(outcome.reply, "done");
+        // A background fold for a normal provider lands within this window; here none may start.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            summariser.calls.load(Ordering::SeqCst),
+            0,
+            "{provider_id}: auto-compact must not spend a summarising call"
+        );
+        assert_eq!(
+            count_rows(&path, "is_summary = 1"),
+            0,
+            "{provider_id}: no summary row was written"
+        );
+
+        let second = agent
+            .run_turn("second", CancellationToken::new())
+            .await
+            .unwrap();
+        assert_eq!(second.reply, "done");
+        assert!(
+            !main
+                .last_request()
+                .iter()
+                .any(|message| message.content.as_deref() == Some("FOLDED BY HAND")),
+            "{provider_id}: the next request still carries the unfolded transcript"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(
+            summariser.calls.load(Ordering::SeqCst),
+            0,
+            "{provider_id}: the end-of-turn check must not fold either"
+        );
+
+        // The exclusion is automatic folding only: `/compact` by hand still works.
+        agent.compact_current_session().await.unwrap();
+        assert_eq!(
+            summariser.calls.load(Ordering::SeqCst),
+            1,
+            "{provider_id}: manual /compact still folds"
+        );
+        assert_eq!(count_rows(&path, "is_summary = 1"), 1);
+    }
+}
+
 /// Answers only after a delay, so a fold spawned at the start of a turn has certainly finished by
 /// the time that turn's own checks run again.
 struct SlowProvider {

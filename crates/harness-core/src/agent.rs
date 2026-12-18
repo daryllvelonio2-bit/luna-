@@ -371,7 +371,8 @@ pub enum FoldTarget {
 /// folds everything and ignores both. Auto-compact moves the bar and the kept tail — nothing
 /// else. Everything a fold does (summarising, writing the summary back, bounding the sent
 /// vector, announcing the new size) comes
-/// from [`Agent::compact_now`] either way.
+/// from [`Agent::compact_now`] either way. On OpenCode's agent routes the automatic policy is
+/// disabled (`usize::MAX` bar, no ceiling); only the explicit policy folds there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct FoldPolicy {
     /// Fold once the transcript estimate crosses this many tokens.
@@ -815,7 +816,21 @@ where
     /// Auto-compact is not a second mechanism, only a lower bar: with it on, the fold fires at the
     /// *smaller* of the two thresholds, so switching it on can fold earlier than the default but
     /// can never let a conversation grow past what the harness already allowed.
+    ///
+    /// OpenCode's agent routes (`opencode` native, `opencode-cli`) are excluded from automatic
+    /// folding altogether: OpenCode owns that session's context, so a Luna fold behind it would
+    /// rewrite a transcript the route is not replaying. The bar is unreachable and there is no
+    /// urgent ceiling, which disables every automatic path (turn-start, mid-turn, preflight and
+    /// end-of-turn all read this policy). An explicit `/compact` never reads this policy — see
+    /// [`Self::explicit_fold_policy`] — so it still runs when the user asks for it by hand.
     pub(super) fn fold_policy(&self) -> FoldPolicy {
+        if is_opencode_agent_route_id(self.provider.provider_id()) {
+            return FoldPolicy {
+                threshold: usize::MAX,
+                ceiling: None,
+                target: FoldTarget::Turns(self.config.keep_recent_turns),
+            };
+        }
         if self.config.auto_compact_enabled {
             let target = match self.config.auto_compact_percent {
                 Some(pct) => FoldTarget::Percent(pct),
