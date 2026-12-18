@@ -28,6 +28,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::approval::SessionApprovalPolicy;
 use crate::error::HarnessError;
 use crate::types::Message;
 
@@ -71,6 +72,12 @@ pub struct SessionRecord {
     /// Skill names pinned to this session.
     #[serde(default)]
     pub pinned_skills: Vec<String>,
+    /// Per-session approval policy (`/approvals`), persisted so an explicit
+    /// off (`yolo`) survives a daemon restart or a session reopen instead of
+    /// resetting to the config default every time. `Inherited` (the default
+    /// for rows written before this field existed) follows `tools.approval`.
+    #[serde(default)]
+    pub approval_policy: SessionApprovalPolicy,
 }
 
 /// A message as it is stored: the row id and sequence number matter, because compaction marks the
@@ -150,6 +157,18 @@ pub trait SessionStore: Send + Sync {
 
     /// Read the pinned skill names for this session.
     async fn get_pinned_skills(&self, id: &str) -> Result<Vec<String>, HarnessError>;
+
+    /// Record the per-session approval policy (`/approvals`). Persisted with
+    /// the session row so the choice survives restarts/reopens.
+    async fn set_approval_policy(
+        &self,
+        id: &str,
+        policy: SessionApprovalPolicy,
+    ) -> Result<(), HarnessError>;
+
+    /// Read the per-session approval policy; sessions written before the
+    /// column existed report [`SessionApprovalPolicy::Inherited`].
+    async fn get_approval_policy(&self, id: &str) -> Result<SessionApprovalPolicy, HarnessError>;
 
     /// Append one message, assigning the next `seq` and updating the session's `updated_at`.
     /// Returns the new row id.

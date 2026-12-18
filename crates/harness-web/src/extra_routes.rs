@@ -654,8 +654,17 @@ async fn get_session_state(
         harness_core::tools::TodoScope::new(cfg.paths.todos_dir.clone(), &session_id).path();
     let todo_snap = read_todo_snapshot(&todos_path);
     let mode = "default";
-    let approvals_enabled = cfg.tools.approval != harness_core::ApprovalMode::Allow;
-    let approval_level = harness_core::SessionApprovalPolicy::Inherited
+    // No live handle: report the policy persisted on the session row, not
+    // just config — a session whose approvals were turned off must not read
+    // as on here merely because its runtime has not been opened yet.
+    let persisted_policy = state
+        .store
+        .get(&session_id)
+        .await
+        .map(|r| r.approval_policy)
+        .unwrap_or_default();
+    let approvals_enabled = persisted_policy.approvals_enabled(cfg.tools.approval);
+    let approval_level = persisted_policy
         .effective_level(cfg.tools.approval)
         .as_str()
         .to_string();
@@ -709,6 +718,7 @@ async fn set_session_mode(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let rt = handle.runtime.lock().await;
     let raw = payload.mode.trim().to_ascii_lowercase();
+    let mut approvals_changed = false;
     let mode = match raw.as_str() {
         "plan" => {
             rt.set_working_mode(harness_core::WorkingMode::Plan);
@@ -725,17 +735,22 @@ async fn set_session_mode(
         // Legacy combined-endpoint values (deprecated): approvals axis only.
         "auto" | "yolo" | "allow" => {
             rt.set_approvals_enabled(false);
+            approvals_changed = true;
             rt.working_mode().as_str()
         }
         "build" | "ask" => {
             rt.set_working_mode(harness_core::WorkingMode::Default);
             rt.set_approvals_enabled(true);
+            approvals_changed = true;
             "default"
         }
         other => {
             return Err((StatusCode::BAD_REQUEST, format!("unknown mode: {other}")));
         }
     };
+    if approvals_changed {
+        persist_approval_policy(&rt, &session_id).await?;
+    }
     Ok(Json(serde_json::json!({
         "mode": mode,
         "working_mode": mode,
@@ -754,6 +769,23 @@ struct ApprovalsReq {
     approvals_enabled: Option<bool>,
     /// Accepted alias: `{"action": "on"|"off"|"toggle"|"status"|"ask"|"auto"|"yolo"}`.
     action: Option<String>,
+}
+
+/// Persist the live session approval policy onto the session row, so an
+/// explicit `/approvals off` (yolo) survives a daemon restart or a session
+/// reopen instead of resetting to the config default — the mobile/web
+/// clients otherwise had to re-toggle approvals off on every reconnect.
+async fn persist_approval_policy(
+    rt: &harness_app::AppRuntime,
+    session_id: &str,
+) -> Result<(), (StatusCode, String)> {
+    rt.store
+        .set_approval_policy(
+            session_id,
+            harness_core::approval_policy_of(&rt.approval_policy),
+        )
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))
 }
 
 /// Approvals endpoint (`/approvals` on the web): turn the mutating-call
@@ -799,6 +831,7 @@ async fn set_session_approvals(
             rt.set_approvals_enabled(enabled);
         }
     }
+    persist_approval_policy(&rt, &session_id).await?;
     Ok(Json(serde_json::json!({
         "working_mode": rt.working_mode().as_str(),
         "mode": rt.working_mode().as_str(),

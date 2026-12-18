@@ -13,6 +13,7 @@ use super::{
     artifact_dedupe_key, clean_user_display_text, default_sessions_db, ArtifactRecord,
     ReplayOutcome, SessionRecord, SessionStore, StoredMessage,
 };
+use crate::approval::SessionApprovalPolicy;
 use crate::error::HarnessError;
 use crate::types::{Message, Role, TokenUsage, ToolCall, ToolResult};
 
@@ -54,7 +55,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     model                 TEXT NOT NULL DEFAULT '',
     compact_model         TEXT NOT NULL DEFAULT '',
     credential_priorities TEXT NOT NULL DEFAULT '',
-    pinned_skills         TEXT NOT NULL DEFAULT '[]'
+    pinned_skills         TEXT NOT NULL DEFAULT '[]',
+    approval_policy       TEXT NOT NULL DEFAULT 'inherited'
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -185,7 +187,7 @@ impl SqliteSessionStore {
     /// before per-session model persistence existed lack `model`. `CREATE TABLE IF NOT EXISTS`
     /// cannot widen an existing table, so widen it here when a column is absent.
     fn migrate(conn: &Connection) -> Result<(), HarnessError> {
-        const CURRENT_SCHEMA_VERSION: u32 = 1;
+        const CURRENT_SCHEMA_VERSION: u32 = 2;
         let current_version: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap_or(0);
@@ -244,6 +246,17 @@ impl SqliteSessionStore {
                     "failed to add the session credential_priorities column",
                     error,
                 )
+            })?;
+        }
+
+        let has_approval_policy = columns.iter().any(|column| column == "approval_policy");
+        if !has_approval_policy {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN approval_policy TEXT NOT NULL DEFAULT 'inherited'",
+                [],
+            )
+            .map_err(|error| {
+                session_error("failed to add the session approval_policy column", error)
             })?;
         }
 
@@ -597,7 +610,8 @@ fn count_ordinary(conn: &Connection, session_id: &str) -> Result<usize, HarnessE
 }
 
 fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessError> {
-    let (created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills): (
+    let (created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy): (
+        String,
         String,
         String,
         String,
@@ -608,7 +622,7 @@ fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessErr
         String,
     ) = conn
         .query_row(
-            "SELECT created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills FROM sessions WHERE id = ?1",
+            "SELECT created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy FROM sessions WHERE id = ?1",
             params![id],
             |row| {
                 Ok((
@@ -620,6 +634,7 @@ fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessErr
                     row.get(5)?,
                     row.get::<_, Option<String>>(6)?.unwrap_or_default(),
                     row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(8)?.unwrap_or_default(),
                 ))
             },
         )
@@ -636,6 +651,7 @@ fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessErr
         &compact_model,
         &credential_priorities,
         &pinned_skills,
+        &approval_policy,
         message_count,
     ))
 }
@@ -653,6 +669,7 @@ fn build_record(
     compact_model: &str,
     credential_priorities: &str,
     pinned_skills: &str,
+    approval_policy: &str,
     message_count: usize,
 ) -> SessionRecord {
     let mut parsed_priorities: std::collections::HashMap<String, String> =
@@ -687,6 +704,7 @@ fn build_record(
             .map(|(provider, m)| (provider.to_string(), m.to_string())),
         credential_priorities: parsed_priorities,
         pinned_skills: parsed_pinned_skills,
+        approval_policy: SessionApprovalPolicy::parse_stored(approval_policy),
     }
 }
 
@@ -983,6 +1001,51 @@ impl SessionStore for SqliteSessionStore {
         .await
     }
 
+    async fn set_approval_policy(
+        &self,
+        id: &str,
+        policy: SessionApprovalPolicy,
+    ) -> Result<(), HarnessError> {
+        let id = id.to_string();
+        let serialized = policy.as_str().to_string();
+        self.with_conn(move |conn| {
+            let updated = conn
+                .execute(
+                    "UPDATE sessions SET approval_policy = ?1 WHERE id = ?2",
+                    params![serialized, id],
+                )
+                .map_err(|error| {
+                    session_error("failed to update session approval policy", error)
+                })?;
+            if updated == 0 {
+                return Err(HarnessError::SessionError(format!(
+                    "session '{}' not found",
+                    id
+                )));
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    async fn get_approval_policy(&self, id: &str) -> Result<SessionApprovalPolicy, HarnessError> {
+        let id = id.to_string();
+        self.with_conn(move |conn| {
+            let raw: Option<String> = conn
+                .query_row(
+                    "SELECT approval_policy FROM sessions WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )
+                .map_err(|error| session_error("failed to query session approval policy", error))?;
+            Ok(raw
+                .as_deref()
+                .map(SessionApprovalPolicy::parse_stored)
+                .unwrap_or_default())
+        })
+        .await
+    }
+
     async fn append(
         &self,
         session_id: &str,
@@ -1228,7 +1291,7 @@ impl SessionStore for SqliteSessionStore {
             let mut stmt = conn
                 .prepare(
                     "SELECT s.id, s.created_at, s.updated_at, s.title, s.name, s.model, \
-                     s.compact_model, s.credential_priorities, s.pinned_skills, COUNT(m.id) \
+                     s.compact_model, s.credential_priorities, s.pinned_skills, s.approval_policy, COUNT(m.id) \
                      FROM sessions s \
                      LEFT JOIN messages m ON m.session_id = s.id AND m.compacted_at IS NULL \
                      GROUP BY s.id \
@@ -1247,7 +1310,8 @@ impl SessionStore for SqliteSessionStore {
                         row.get::<_, String>(6)?,
                         row.get::<_, Option<String>>(7)?.unwrap_or_default(),
                         row.get::<_, Option<String>>(8)?.unwrap_or_default(),
-                        row.get::<_, i64>(9)?,
+                        row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+                        row.get::<_, i64>(10)?,
                     ))
                 })
                 .map_err(|error| session_error("failed to list sessions", error))?
@@ -1271,6 +1335,7 @@ impl SessionStore for SqliteSessionStore {
                         compact_model,
                         credential_priorities,
                         pinned_skills,
+                        approval_policy,
                         count,
                     )| {
                         build_record(
@@ -1283,6 +1348,7 @@ impl SessionStore for SqliteSessionStore {
                             &compact_model,
                             &credential_priorities,
                             &pinned_skills,
+                            &approval_policy,
                             count.max(0) as usize,
                         )
                     },
@@ -1511,9 +1577,9 @@ impl SessionStore for SqliteSessionStore {
         let source_id = source_id.to_string();
         let new_title = new_title.map(str::to_string);
         self.with_conn(move |conn| {
-            let (title, name, model, compact_model, credential_priorities, pinned_skills) = conn
+            let (title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy) = conn
                 .query_row(
-                    "SELECT title, name, model, compact_model, credential_priorities, pinned_skills FROM sessions WHERE id = ?1",
+                    "SELECT title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy FROM sessions WHERE id = ?1",
                     params![source_id],
                     |row| {
                         Ok((
@@ -1523,6 +1589,7 @@ impl SessionStore for SqliteSessionStore {
                             row.get::<_, String>(3)?,
                             row.get::<_, Option<String>>(4)?.unwrap_or_default(),
                             row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                            row.get::<_, Option<String>>(6)?.unwrap_or_default(),
                         ))
                     },
                 )
@@ -1548,9 +1615,9 @@ impl SessionStore for SqliteSessionStore {
 
             transaction
                 .execute(
-                    "INSERT INTO sessions (id, created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                    params![new_id, now, now, forked_title, name, model, compact_model, credential_priorities, pinned_skills],
+                    "INSERT INTO sessions (id, created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![new_id, now, now, forked_title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy],
                 )
                 .map_err(|e| session_error("failed to create forked session record", e))?;
 

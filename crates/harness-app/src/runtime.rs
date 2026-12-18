@@ -149,8 +149,10 @@ impl AppRuntime {
             .effective_level(self.config.tools.approval)
     }
 
-    /// Set the approval level for this session only (never persisted, so
-    /// `yolo` cannot silently survive a restart).
+    /// Set the approval level for this session. The web layer persists the
+    /// resulting policy on the session row (see `set_session_approvals`), so
+    /// an explicit choice — including `yolo` — survives a restart/reopen;
+    /// this setter itself only touches the live cell.
     pub fn set_approval_level(&self, level: harness_core::ApprovalLevel) {
         harness_core::set_approval_level(
             &self.approval_policy,
@@ -441,12 +443,16 @@ impl AppRuntime {
         let (approval_tx, approval_rx) =
             mpsc::unbounded_channel::<(ApprovalRequest, oneshot::Sender<ApprovalDecision>)>();
         let allow_all_session = Arc::new(AtomicBool::new(
-            effective_approval == harness_core::ApprovalMode::Allow,
+            effective_approval == harness_core::ApprovalMode::Allow
+                || record.approval_policy.is_allow_all(effective_approval),
         ));
         let plan_mode = Arc::new(AtomicBool::new(false));
         let work_mode = Arc::new(AtomicBool::new(false));
-        let approval_policy =
-            harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Inherited);
+        // Restore the persisted per-session policy: an explicit `/approvals
+        // off` (yolo) recorded on the session row must survive this reopen
+        // instead of silently resetting to the config default. Rows from
+        // before the column existed carry `Inherited`.
+        let approval_policy = harness_core::new_approval_policy_cell(record.approval_policy);
         let approval_stats = harness_core::ApprovalStats::default();
         let (approver, approval_activity): (
             Arc<dyn harness_core::Approver>,

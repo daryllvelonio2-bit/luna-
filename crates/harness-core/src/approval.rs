@@ -558,6 +558,20 @@ impl SessionApprovalPolicy {
             SessionApprovalPolicy::DenyAllSession => "deny_all_session",
         }
     }
+
+    /// The stored-string form written to the session row
+    /// (`sessions.approval_policy`, see [`Self::as_str`]). Unknown or empty
+    /// values fall back to [`Self::Inherited`] so a hand-edited or legacy
+    /// row resumes on the config default instead of failing to open.
+    pub fn parse_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "ask" => SessionApprovalPolicy::Ask,
+            "auto" => SessionApprovalPolicy::Auto,
+            "yolo" | "allow_all_session" => SessionApprovalPolicy::Yolo,
+            "deny_all_session" | "deny" => SessionApprovalPolicy::DenyAllSession,
+            _ => SessionApprovalPolicy::Inherited,
+        }
+    }
 }
 
 /// Shared, lockable cell holding one session's approval policy.
@@ -790,6 +804,13 @@ mod tests {
         // The legacy serialized name still parses as yolo.
         let legacy: P = serde_yaml::from_str("allow_all_session").unwrap();
         assert_eq!(legacy, P::Yolo);
+        // Stored-string round-trip (the sessions.approval_policy column).
+        for policy in [P::Inherited, P::Ask, P::Auto, P::Yolo, P::DenyAllSession] {
+            assert_eq!(P::parse_stored(policy.as_str()), policy);
+        }
+        assert_eq!(P::parse_stored(""), P::Inherited);
+        assert_eq!(P::parse_stored("bogus"), P::Inherited);
+        assert_eq!(P::parse_stored(" YOLO "), P::Yolo);
     }
 
     #[test]

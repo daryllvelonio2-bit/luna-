@@ -702,6 +702,49 @@ async fn pinned_skills_persistence_survives_reopening_and_forking() {
     );
 }
 
+/// `/approvals off` (yolo) is an explicit per-session choice: it is stored on
+/// the session row so it survives a reopen (daemon restart) instead of
+/// resetting to the config default every time.
+#[tokio::test]
+async fn approval_policy_persistence_survives_reopening_and_forking() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("sessions.db");
+
+    {
+        let store = SqliteSessionStore::new(Some(path.clone())).unwrap();
+        store.ensure_session("s1").await.unwrap();
+        // Fresh sessions inherit the config default.
+        assert_eq!(
+            store.get_approval_policy("s1").await.unwrap(),
+            SessionApprovalPolicy::Inherited
+        );
+        store
+            .set_approval_policy("s1", SessionApprovalPolicy::Yolo)
+            .await
+            .unwrap();
+    }
+
+    let reopened = SqliteSessionStore::new(Some(path.clone())).unwrap();
+    assert_eq!(
+        reopened.get_approval_policy("s1").await.unwrap(),
+        SessionApprovalPolicy::Yolo
+    );
+    assert_eq!(
+        reopened.get("s1").await.unwrap().approval_policy,
+        SessionApprovalPolicy::Yolo
+    );
+    assert!(
+        !SessionApprovalPolicy::Yolo.approvals_enabled(ApprovalMode::Ask),
+        "persisted yolo reads as approvals off after reopen"
+    );
+
+    let forked_id = reopened.fork_session("s1", Some("Forked")).await.unwrap();
+    assert_eq!(
+        reopened.get(&forked_id).await.unwrap().approval_policy,
+        SessionApprovalPolicy::Yolo
+    );
+}
+
 #[tokio::test]
 async fn estimate_prefers_reported_usage_and_adds_the_heuristic_tail() {
     let mut with_usage = Message::assistant("an answer");
