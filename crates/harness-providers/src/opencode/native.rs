@@ -1152,7 +1152,9 @@ async fn handle_native_event(
             emit_execution_interrupted(tx, data, state).await
         }
         "session.error" | "session.next.error" => emit_execution_failed(tx, data, state).await,
-        "session.status" | "session.next.status" => handle_session_status(tx, data, state).await,
+        "session.status" | "session.next.status" => {
+            handle_session_status(tx, data, state, ctx).await
+        }
         "form.created" | "session.form.created" | "session.next.form.created" => {
             handle_form_created(data, &ctx.session_id, ctx);
             Flow::Continue
@@ -1461,6 +1463,7 @@ async fn handle_session_status(
     tx: &tokio::sync::mpsc::Sender<Result<StreamEvent, HarnessError>>,
     data: &serde_json::Value,
     state: &mut NativeStreamState,
+    ctx: &NativeStreamContext,
 ) -> Flow {
     let status_type = data
         .get("status")
@@ -1468,7 +1471,7 @@ async fn handle_session_status(
         .and_then(|t| t.as_str())
         .or_else(|| data.get("type").and_then(|t| t.as_str()));
     if status_type == Some("idle") && state.saw_deltas {
-        return finish_native_stream(tx, state).await;
+        return finish_native_stream(tx, state, ctx).await;
     }
     Flow::Continue
 }
