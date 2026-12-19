@@ -966,19 +966,43 @@ fn spawn_session_turn(
                     });
                 }
                 Err(err) => {
+                    let cancelled = cancel.is_cancelled();
                     state.emit_event(AppEvent::TurnFailed {
                         session_id: session_id.clone(),
                         error: err.to_string(),
                     });
-                    handle.queued_messages.lock().await.clear();
-                    handle
-                        .steer_handle
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .clear();
+                    if cancelled {
+                        // A hard cancel must not swallow what was still waiting: held
+                        // redirect lines, queued messages and steers move to the
+                        // follow-up queue and the first one relaunches below, exactly
+                        // as the local TUI's `cancel_running_turn` requeues held lines
+                        // on the same cancel.
+                        crate::state::preserve_pending_for_cancel(&handle).await;
+                    } else {
+                        handle.queued_messages.lock().await.clear();
+                        handle
+                            .steer_handle
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .clear();
+                    }
                     handle.turn_running.store(false, Ordering::SeqCst);
                     if plugin_changed {
                         state.sync_plugins_after_change().await;
+                    }
+                    if cancelled {
+                        if let Some(next) = crate::state::pop_next_turn_prompt(&handle).await {
+                            if handle
+                                .turn_running
+                                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok()
+                            {
+                                next_msg = Some(next);
+                                continue;
+                            }
+                            // Another runner claimed the turn and will drain it.
+                            handle.queued_messages.lock().await.push_front(next);
+                        }
                     }
                     break;
                 }
@@ -987,26 +1011,22 @@ fn spawn_session_turn(
             if !cancel.is_cancelled() {
                 next_msg = crate::state::pop_next_turn_prompt(&handle).await;
             } else {
-                handle.queued_messages.lock().await.clear();
-                handle
-                    .steer_handle
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clear();
+                // Cancelled just as the turn ended: keep whatever was still waiting
+                // and let the late-arrival drain below relaunch it, exactly as the
+                // Err path does on a hard cancel.
+                crate::state::preserve_pending_for_cancel(&handle).await;
             }
             if next_msg.is_none() {
                 handle.turn_running.store(false, Ordering::SeqCst);
-                if !cancel.is_cancelled() {
-                    if let Some(late) = crate::state::pop_next_turn_prompt(&handle).await {
-                        if handle
-                            .turn_running
-                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                            .is_ok()
-                        {
-                            next_msg = Some(late);
-                        } else {
-                            handle.queued_messages.lock().await.push_front(late);
-                        }
+                if let Some(late) = crate::state::pop_next_turn_prompt(&handle).await {
+                    if handle
+                        .turn_running
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        next_msg = Some(late);
+                    } else {
+                        handle.queued_messages.lock().await.push_front(late);
                     }
                 }
                 if next_msg.is_none() && plugin_changed {
@@ -1100,7 +1120,10 @@ async fn interrupt_turn(
             c.cancel();
         }
         let rt = handle.runtime.lock().await;
-        rt.interrupt_handle.interrupt("stop");
+        // Cut any streaming model call without depositing a placeholder line in the
+        // interrupt queue: a hard stop owns no message, and whatever the user held
+        // there belongs to the follow-up turn `spawn_session_turn` preserves.
+        rt.interrupt_handle.cancel_call();
     }
     Ok(StatusCode::OK)
 }

@@ -81,6 +81,24 @@ impl InterruptHandle {
             .collect()
     }
 
+    /// Cut the model call that is streaming without handing over a message.
+    ///
+    /// A hard stop (Esc, the web `/interrupt` endpoint) wants the in-flight call cut without
+    /// planting a placeholder line in the queue the turn loop drains: the turn's own cancel
+    /// token already stops everything, and anything left in `pending` belongs to the caller
+    /// (see [`InterruptHandle::take_leftover`]), not to the dead turn. Returns whether a call
+    /// was in flight.
+    pub fn cancel_call(&self) -> bool {
+        let token = self.call.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        match token {
+            Some(token) => {
+                token.cancel();
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Take whatever arrived just as the turn was ending.
     ///
     /// The turn loop drains before it returns, but a message can land in the sliver between that
@@ -173,5 +191,25 @@ mod tests {
             "a cancelled turn must not swallow the line the user typed"
         );
         assert!(handle.take_leftover().is_empty(), "taking is a move");
+    }
+
+    /// A hard stop cuts the streaming call without queueing a placeholder line: the web
+    /// `/interrupt` endpoint used to push `"stop"` through [`InterruptHandle::interrupt`],
+    /// which planted a line the dead turn never drained and the next `begin_turn` had to
+    /// swallow — and which leaked into the requeued turn once a cancel preserved held
+    /// messages.
+    #[test]
+    fn cancel_call_cuts_the_call_without_queueing_a_line() {
+        let handle = InterruptHandle::new();
+        let turn = handle.begin_turn();
+        assert!(!handle.cancel_call(), "no call in flight: nothing to cut");
+        let call = handle.begin_call();
+        assert!(handle.cancel_call(), "a streaming call is cut");
+        drop(call);
+        drop(turn);
+        assert!(
+            handle.take_leftover().is_empty(),
+            "a hard stop must not plant a placeholder message"
+        );
     }
 }
