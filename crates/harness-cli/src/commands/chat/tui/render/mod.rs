@@ -583,10 +583,9 @@ pub(crate) fn render_landing(
     let chrome_lines = build_chrome_lines(st, snap, box_width as usize);
     let chrome_h = chrome_lines.len().min(MAX_CHROME_ROWS) as u16;
 
-    // Total vertical lockup: logo (3) + gap (2) + optional update (2) + chrome + card + hint (1) + gap (1) + status (2)
+    // Total vertical lockup: logo (3) + gap (2) + chrome + card + hint (1) + gap (1) + status (2)
     let status_rows: u16 = if area.width < 58 { 3 } else { 2 };
-    let update_rows: u16 = if st.update_notice.is_some() { 2 } else { 0 };
-    let total_h = 3 + 2 + update_rows + chrome_h + card_h + 1 + 1 + status_rows;
+    let total_h = 3 + 2 + chrome_h + card_h + 1 + 1 + status_rows;
     let top_y = area.y + area.height.saturating_sub(total_h + 1) / 2;
 
     // 1. Centered `luna` block logo
@@ -623,36 +622,7 @@ pub(crate) fn render_landing(
     }
 
     let mut cur_y = top_y + 4;
-
-    // 2. Optional update notice (`/update to install vX.Y.Z`)
-    if let Some(ref version_label) = st.update_notice {
-        let msg = Line::from(vec![
-            Span::styled(
-                "/update",
-                Style::default().fg(accent_coral()).bg(bg_canvas()),
-            ),
-            Span::styled(
-                format!(" to install {version_label}"),
-                Style::default().fg(text_muted()).bg(bg_canvas()),
-            ),
-        ]);
-        let msg_w = (7 + 12 + version_label.width()) as u16;
-        let msg_x = area.x + area.width.saturating_sub(msg_w) / 2;
-        if cur_y < area.y + area.height {
-            frame.render_widget(
-                Paragraph::new(msg),
-                Rect {
-                    x: msg_x,
-                    y: cur_y,
-                    width: msg_w.min(area.width),
-                    height: 1,
-                },
-            );
-        }
-        cur_y += 2;
-    } else {
-        cur_y += 1;
-    }
+    cur_y += 1;
 
     if chrome_h > 0 {
         let chrome_rect = Rect {

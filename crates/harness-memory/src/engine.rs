@@ -9,8 +9,6 @@ use tracing::{debug, info};
 use harness_core::{HarnessError, MemoryCategory, MemoryEngine, MemoryRecord};
 
 pub struct SqliteMemoryEngine {
-    #[allow(dead_code)]
-    db_path: PathBuf,
     conn: Arc<Mutex<Connection>>,
 }
 
@@ -37,7 +35,6 @@ impl SqliteMemoryEngine {
         Self::init_schema(&conn)?;
 
         Ok(Self {
-            db_path,
             conn: Arc::new(Mutex::new(conn)),
         })
     }
@@ -47,7 +44,6 @@ impl SqliteMemoryEngine {
             Connection::open_in_memory().map_err(|e| HarnessError::MemoryError(e.to_string()))?;
         Self::init_schema(&conn)?;
         Ok(Self {
-            db_path: PathBuf::from(":memory:"),
             conn: Arc::new(Mutex::new(conn)),
         })
     }

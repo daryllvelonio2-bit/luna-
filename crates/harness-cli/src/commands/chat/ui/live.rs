@@ -285,7 +285,6 @@ impl ChatUi {
         self.compaction_completed
             .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
-    #[allow(dead_code)]
     pub fn is_compacting(&self) -> bool {
         self.live
             .lock()
@@ -313,7 +312,6 @@ impl ChatUi {
             self.notify_tui();
         }
     }
-    #[allow(dead_code)]
     pub fn is_memory_distilling(&self) -> bool {
         self.live
             .lock()

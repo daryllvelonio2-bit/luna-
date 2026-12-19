@@ -282,19 +282,9 @@ impl ChatUi {
             Vec::new()
         }
     }
-    /// Announce one memory the background saver wrote.
-    #[allow(dead_code)]
-    pub fn push_memory_notice(&self, name: &str, status: &str) {
-        self.push_memory_notice_with_detail(name, None, status);
-    }
     /// Announce one memory the background saver wrote, with detail.
     pub fn push_memory_notice_with_detail(&self, name: &str, detail: Option<&str>, status: &str) {
         self.push_save_notice("memory", name, detail, status);
-    }
-    /// Announce a note the background saver wrote, updated, archived, or merged.
-    #[allow(dead_code)]
-    pub fn push_note_notice(&self, name: &str, status: &str) {
-        self.push_note_notice_with_detail(name, None, status);
     }
     /// Announce a note the background saver wrote, updated, archived, or merged, with detail.
     pub fn push_note_notice_with_detail(&self, name: &str, detail: Option<&str>, status: &str) {
@@ -397,7 +387,6 @@ impl ChatUi {
             + self.memory_notice_rows(get_terminal_width()).len()
     }
     /// How many submitted messages are waiting to be sent.
-    #[allow(dead_code)]
     pub fn set_queue_depth(&self, depth: usize) {
         self.queue_depth.store(depth, Ordering::SeqCst);
         self.redraw_queue_line();

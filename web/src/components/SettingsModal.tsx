@@ -10,6 +10,7 @@ import type {
   ProviderInfo,
   RotationStrategy,
   SkillSummary,
+  UpdateCheckResponse,
   UsagePayload,
   WorkerProfile,
 } from '../types';
@@ -29,6 +30,8 @@ import {
   RotateCcw,
   Sparkles,
   ChevronRight,
+  RefreshCw,
+  ArrowUpCircle,
 } from 'lucide-react';
 
 export type SettingsTab =
@@ -79,6 +82,10 @@ interface SettingsModalProps {
   onRunRemember: () => Promise<void>;
   onSetMemoryScope: (project: string | null) => Promise<void>;
   onWorkersChange: (workers: Record<string, WorkerProfile>) => void;
+  /** Held launch-check result; drives the morphing update row. */
+  updateInfo?: UpdateCheckResponse | null;
+  /** Force a check when nothing newer is held; (re)open the popup when it is. */
+  onCheckForUpdates?: () => void | Promise<void>;
 }
 
 const STRATEGIES: Array<{ value: RotationStrategy; label: string }> = [
@@ -125,6 +132,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onRunRemember,
   onSetMemoryScope,
   onWorkersChange,
+  updateInfo,
+  onCheckForUpdates,
 }) => {
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [selectedProvider, setSelectedProvider] = useState(defaultProvider);
@@ -467,6 +476,45 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     checked={display.auto_hide_thinking}
                     onChange={(e) => onUpdateSettings({ auto_hide_thinking: e.target.checked })}
                   />
+                </div>
+
+                <div className="setting-row">
+                  <div className="setting-row-info">
+                    <div className="setting-row-label">
+                      {updateInfo?.has_update
+                        ? `Update available · ${updateInfo.latest_version}`
+                        : 'Luna updates'}
+                    </div>
+                    <div className="setting-row-desc">
+                      {updateInfo?.has_update
+                        ? `${updateInfo.current_version} → ${updateInfo.latest_version} is ready to install`
+                        : 'Check GitHub for a newer Luna release'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className={`btn btn-xs ${updateInfo?.has_update ? 'btn-primary' : 'btn-secondary'}`}
+                    onClick={() => {
+                      onClose();
+                      void onCheckForUpdates?.();
+                    }}
+                    title={
+                      updateInfo?.has_update
+                        ? 'Open the update popup'
+                        : 'Check for updates now'
+                    }
+                  >
+                    {updateInfo?.has_update ? (
+                      <ArrowUpCircle size={12} />
+                    ) : (
+                      <RefreshCw size={12} />
+                    )}
+                    <span>
+                      {updateInfo?.has_update
+                        ? `Download update ${updateInfo.latest_version}`
+                        : 'Check for updates'}
+                    </span>
+                  </button>
                 </div>
               </div>
             )}

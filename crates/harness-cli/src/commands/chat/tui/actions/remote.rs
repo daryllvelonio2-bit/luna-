@@ -78,7 +78,6 @@ fn build_observer(env: &Env<'_>) -> Arc<dyn Fn(AgentEvent) + Send + Sync> {
         env.interruptions.clone(),
         env.todo_scope.clone(),
         env.compacting.clone(),
-        env.display_settings.clone(),
     )
 }
 

@@ -198,11 +198,6 @@ pub enum AudioThreadCmd {
         rate: u32,
         samples: Vec<i16>,
     },
-    #[allow(dead_code)]
-    AppendEncoded {
-        generation: u64,
-        bytes: Vec<u8>,
-    },
     ClearAndReset,
 }
 
@@ -220,16 +215,6 @@ impl<'a> GenAudioSender<'a> {
                 generation: self.generation,
                 rate,
                 samples,
-            });
-        }
-    }
-
-    #[allow(dead_code)]
-    pub fn send_encoded(&self, bytes: Vec<u8>) {
-        if !self.cancel.is_cancelled() && !bytes.is_empty() {
-            let _ = self.tx.send(AudioThreadCmd::AppendEncoded {
-                generation: self.generation,
-                bytes,
             });
         }
     }
@@ -389,29 +374,6 @@ impl VoiceSpeechQueue {
                                         if let Some(ref s) = rodio_sink {
                                             let source =
                                                 rodio::buffer::SamplesBuffer::new(1, rate, samples);
-                                            s.append(source);
-                                            if s.is_paused() {
-                                                s.play();
-                                            }
-                                            is_playing_audio.store(true, Ordering::SeqCst);
-                                        }
-                                    }
-                                }
-                                AudioThreadCmd::AppendEncoded { generation, bytes } => {
-                                    if generation != active_gen_audio.load(Ordering::SeqCst)
-                                        || bytes.is_empty()
-                                    {
-                                        continue;
-                                    }
-                                    if let Err(e) =
-                                        ensure_rodio_sink(&mut rodio_output, &mut rodio_sink)
-                                    {
-                                        tracing::warn!("{e}");
-                                        continue;
-                                    }
-                                    if let Some(ref s) = rodio_sink {
-                                        let cursor = std::io::Cursor::new(bytes);
-                                        if let Ok(source) = rodio::Decoder::new(cursor) {
                                             s.append(source);
                                             if s.is_paused() {
                                                 s.play();

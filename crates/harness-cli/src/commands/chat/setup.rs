@@ -581,7 +581,6 @@ fn assemble_agent(
     ui: Arc<ChatUi>,
     checkpoints: Arc<CheckpointController>,
     store: Arc<SqliteSessionStore>,
-    display_settings: Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
 ) -> Result<AgentHandles, HarnessError> {
     let mut agent_config = config.agent.clone();
     agent_config.workspace_root = Some(config.paths.workspace_root.clone());
@@ -676,7 +675,6 @@ fn assemble_agent(
             interruptions.clone(),
             session.todo_scope.clone(),
             compacting.clone(),
-            display_settings,
         ));
     if let Some(setup) = compaction {
         agent = agent.with_compaction(setup);
@@ -781,7 +779,6 @@ pub(super) async fn prepare(
         ui.clone(),
         tool_setup.checkpoints,
         store.clone(),
-        display_settings.clone(),
     )?;
 
     crate::startup_trace::mark("prepare_agent_done");

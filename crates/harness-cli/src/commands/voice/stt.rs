@@ -64,14 +64,6 @@ pub async fn resolve_gemini_api_keys(cred_manager: &Arc<CredentialManager>) -> V
     keys
 }
 
-#[allow(dead_code)]
-pub async fn resolve_gemini_api_key(cred_manager: &Arc<CredentialManager>) -> Option<String> {
-    resolve_gemini_api_keys(cred_manager)
-        .await
-        .into_iter()
-        .next()
-}
-
 pub async fn resolve_groq_api_key(cred_manager: &Arc<CredentialManager>) -> Option<String> {
     if let Some(k) = lookup_plain_api_key("groq", cred_manager).await {
         return Some(k);

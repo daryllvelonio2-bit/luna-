@@ -269,15 +269,6 @@ impl PersistentControls {
         self.lock().armed = false;
     }
 
-    /// Re-arm after a pause/resume, keeping usage and stall history but
-    /// clearing the denial counter a human just acted on.
-    pub fn rearm(&self) {
-        let mut inner = self.lock();
-        inner.armed = true;
-        inner.consecutive_denials = 0;
-        inner.consecutive_stalled = 0;
-    }
-
     /// The armed objective, if any.
     pub fn objective(&self) -> String {
         self.lock().objective.clone()

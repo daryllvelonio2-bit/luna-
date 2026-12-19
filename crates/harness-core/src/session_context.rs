@@ -54,19 +54,6 @@ where
     scope_with_channels(session_id, steer_queue, None, None, future).await
 }
 
-/// Run `future` as part of `session_id`, publishing tool events on `observer`.
-pub async fn scope_with_observer<F>(
-    session_id: impl Into<String>,
-    steer_queue: Option<Arc<Mutex<VecDeque<String>>>>,
-    observer: Option<AgentObserver>,
-    future: F,
-) -> F::Output
-where
-    F: Future,
-{
-    scope_with_channels(session_id, steer_queue, observer, None, future).await
-}
-
 /// Run `future` as part of `session_id` with its event observer and its
 /// persistent Work controls (either may be `None`).
 pub async fn scope_with_channels<F>(

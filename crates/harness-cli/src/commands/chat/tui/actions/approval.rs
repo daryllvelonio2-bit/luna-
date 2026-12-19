@@ -501,26 +501,35 @@ pub(crate) fn open_settings_menu(env: &Env<'_>, st: &mut TuiState, selected: usi
         approval_level.as_str(),
         approval_level.description()
     );
+    // Index 14 is the update row. It morphs in place: "Check for updates" while
+    // no newer release is held, "Download update {tag}" once one is. The summary
+    // moves to 15. No second row ever spawns.
+    let updates_label = match &st.update_status {
+        Some(status) => format!("Download update {}", status.latest_label()),
+        None => "Check for updates".to_string(),
+    };
+    let items = vec![
+        format!("Theme · {theme_label}"),
+        format!("Display block limit · {limit}"),
+        format!("Auto-collapse on turn finish · {collapse}"),
+        format!("Auto-collapse thinking while a tool runs · {thinking}"),
+        format!("MCP · {}", feature_status_badge(env, Feature::Mcp)),
+        format!("Skills · {}", feature_status_badge(env, Feature::Skills)),
+        format!("Memory · {}", feature_status_badge(env, Feature::Memory)),
+        format!("Notes · {}", feature_status_badge(env, Feature::Notes)),
+        format!("Memory saver · {saver}"),
+        cards_label,
+        format!("Approval model · {approval_model}"),
+        format!("Image fallback model · {image_fallback_label}"),
+        format!("Voice mode · {voice_label}"),
+        approvals_label,
+        updates_label,
+        "View current settings summary".to_string(),
+    ];
     st.modal = ActiveModal::SelectModal {
         title: "CLI Settings".to_string(),
-        items: vec![
-            format!("Theme · {theme_label}"),
-            format!("Display block limit · {limit}"),
-            format!("Auto-collapse on turn finish · {collapse}"),
-            format!("Auto-collapse thinking while a tool runs · {thinking}"),
-            format!("MCP · {}", feature_status_badge(env, Feature::Mcp)),
-            format!("Skills · {}", feature_status_badge(env, Feature::Skills)),
-            format!("Memory · {}", feature_status_badge(env, Feature::Memory)),
-            format!("Notes · {}", feature_status_badge(env, Feature::Notes)),
-            format!("Memory saver · {saver}"),
-            cards_label,
-            format!("Approval model · {approval_model}"),
-            format!("Image fallback model · {image_fallback_label}"),
-            format!("Voice mode · {voice_label}"),
-            approvals_label,
-            "View current settings summary".to_string(),
-        ],
-        selected: selected.min(14),
+        items,
+        selected: selected.min(15),
         action: SelectAction::SettingsMain,
     };
 }

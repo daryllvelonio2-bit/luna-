@@ -257,7 +257,3 @@ pub fn file_id(path: &str) -> String {
 pub fn symbol_id(symbol: &str) -> String {
     format!("symbol:{}", slug(symbol))
 }
-
-pub fn missing_id(target: &str) -> String {
-    format!("missing:{}", slug(target))
-}

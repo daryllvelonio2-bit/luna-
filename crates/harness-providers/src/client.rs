@@ -523,10 +523,6 @@ impl GenericProviderClient {
         self
     }
 
-    pub fn set_session_id(&mut self, session_id: Option<String>) {
-        self.session_id = session_id;
-    }
-
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }

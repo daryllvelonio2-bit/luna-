@@ -113,10 +113,6 @@ pub enum SelectAction {
         name: String,
         summary: String,
     },
-    #[allow(dead_code)]
-    TaskList {
-        tasks: Vec<(String, String)>,
-    },
     MemoryProject {
         projects: Vec<String>,
     },
@@ -878,7 +874,6 @@ pub enum TranscriptClickTarget {
     ToggleLiveThinking,
     JumpToLatest,
     OpenSubagents,
-    #[allow(dead_code)]
     OpenSubagent(String),
     OpenCredentialPriority(String),
     /// Copy a fenced code block; the payload is the raw code text.
@@ -1099,6 +1094,10 @@ pub struct TuiState {
     pub scroll_anchor_top: Option<usize>,
     pub max_scroll: usize,
     pub modal: ActiveModal,
+    /// The launch-check result, held so the settings row can morph
+    /// Check → Download and so `/update dismiss` knows the offered tag.
+    /// Replaced, never cleared, by later checks; cleared on install/dismiss.
+    pub update_status: Option<crate::commands::update::UpdateStatus>,
     pub slash_popup: SlashPopupState,
     pub queue: VecDeque<String>,
     /// Slash commands deferred because a turn held the agent lock. Drained by the event loop the
@@ -1129,7 +1128,6 @@ pub struct TuiState {
     pub cwd_label: String,
     pub session_pinned_skills: Vec<String>,
     pub version: String,
-    pub update_notice: Option<String>,
     pub last_rendered_rect: (u16, u16),
     /// Provider list shown by the first step of `/models`. Refreshed off-loop so the modal never
     /// waits on credential disk I/O.
@@ -1236,6 +1234,11 @@ pub struct TuiState {
 const DIFF_ROLL_MS: f64 = 640.0;
 
 impl TuiState {
+    /// Whether no modal is currently owning the keyboard.
+    pub fn modal_is_none(&self) -> bool {
+        matches!(self.modal, ActiveModal::None)
+    }
+
     /// Open the next queued modal for the active session when no modal is currently visible.
     pub fn promote_pending_modal(&mut self) -> bool {
         if !matches!(self.modal, ActiveModal::None) {

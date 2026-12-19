@@ -1773,6 +1773,85 @@ pub async fn handle_modal_key(
                 }
             }
         }
+        ActiveModal::UpdateAvailable {
+            status,
+            mut expanded,
+            mut selected,
+            mut scroll,
+        } => {
+            let has_notes = !status.release_notes.trim().is_empty();
+            match key.code {
+                KeyCode::Esc => {
+                    crate::commands::update::dismiss_update_tag(&status.latest_tag);
+                    return Ok(Flow::Continue);
+                }
+                KeyCode::Up => {
+                    selected = if selected == 0 { 1 } else { 0 };
+                    st.modal = ActiveModal::UpdateAvailable {
+                        status,
+                        expanded,
+                        selected,
+                        scroll,
+                    };
+                }
+                KeyCode::Down => {
+                    selected = (selected + 1) % 2;
+                    st.modal = ActiveModal::UpdateAvailable {
+                        status,
+                        expanded,
+                        selected,
+                        scroll,
+                    };
+                }
+                KeyCode::Char(' ') => {
+                    if has_notes {
+                        expanded = !expanded;
+                        if !expanded {
+                            scroll = 0;
+                        }
+                    }
+                    st.modal = ActiveModal::UpdateAvailable {
+                        status,
+                        expanded,
+                        selected,
+                        scroll,
+                    };
+                }
+                KeyCode::PageUp => {
+                    scroll = scroll.saturating_sub(10);
+                    st.modal = ActiveModal::UpdateAvailable {
+                        status,
+                        expanded,
+                        selected,
+                        scroll,
+                    };
+                }
+                KeyCode::PageDown => {
+                    scroll = scroll.saturating_add(10);
+                    st.modal = ActiveModal::UpdateAvailable {
+                        status,
+                        expanded,
+                        selected,
+                        scroll,
+                    };
+                }
+                KeyCode::Enter => {
+                    if selected == 0 {
+                        actions::apply_update_from_popup(env, st, &status).await;
+                    } else {
+                        crate::commands::update::dismiss_update_tag(&status.latest_tag);
+                    }
+                }
+                _ => {
+                    st.modal = ActiveModal::UpdateAvailable {
+                        status,
+                        expanded,
+                        selected,
+                        scroll,
+                    };
+                }
+            }
+        }
     }
     Ok(Flow::Continue)
 }

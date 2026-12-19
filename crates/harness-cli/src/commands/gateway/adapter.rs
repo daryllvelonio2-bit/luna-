@@ -16,9 +16,6 @@ pub struct InboundMessage {
     pub sender_name: Option<String>,
     /// Message body text.
     pub text: String,
-    /// Platform-specific message ID (used for quotes / replies).
-    #[allow(dead_code)]
-    pub message_id: Option<String>,
 }
 
 /// Common trait for all messaging platform adapters.

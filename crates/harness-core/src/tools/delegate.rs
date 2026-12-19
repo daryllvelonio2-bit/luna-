@@ -962,20 +962,6 @@ impl DelegateTaskTool {
         self
     }
 
-    pub fn with_notifier(self, notifier: SubagentCompletionNotifier) -> Self {
-        if let Ok(mut lock) = self.notifier.try_write() {
-            *lock = Some(notifier);
-        }
-        self
-    }
-
-    pub fn with_steer_handle(self, steer_handle: Arc<Mutex<VecDeque<String>>>) -> Self {
-        if let Ok(mut lock) = self.steer_handle.try_write() {
-            *lock = Some(steer_handle);
-        }
-        self
-    }
-
     pub async fn list_tasks(&self) -> Vec<SubagentTaskRecord> {
         self.tasks_state.read().await.values().cloned().collect()
     }

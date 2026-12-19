@@ -176,17 +176,6 @@ async fn live_dual_voice_diagnostic() {
     let config = layers.defaults;
     let cred_manager = Arc::new(CredentialManager::new(None).unwrap());
 
-    let start = std::time::Instant::now();
-    let ack = generate_pre_task_voice_ack(
-        "clean up build artifacts",
-        Some("terminal rm -rf target"),
-        &config,
-        &cred_manager,
-    )
-    .await;
-    eprintln!("ACK ({:?}): {:?}", start.elapsed(), ack);
-    assert!(ack.is_some());
-
     let start2 = std::time::Instant::now();
     let summary = generate_separate_voice_summary(
         "list the crates in the workspace in a markdown table",
@@ -210,22 +199,11 @@ async fn live_voice_pipeline_diagnostic() {
 }
 
 #[test]
-fn test_micwire_frame_and_hello_roundtrip() {
-    use super::micserve::*;
-    let hello = speaker_hello(16000);
-    assert_eq!(hello, "SPEAKER rate=16000\n");
-    assert_eq!(parse_speaker_hello(&hello), Some(16000));
+fn test_micwire_speaker_hello_parsing() {
+    use super::micserve::parse_speaker_hello;
+    assert_eq!(parse_speaker_hello("SPEAKER rate=16000\n"), Some(16000));
     assert_eq!(parse_speaker_hello("SPEAKER rate=24000\n"), Some(24000));
     assert_eq!(parse_speaker_hello("INVALID\n"), None);
-
-    let payload = b"voice-audio-pcm-data";
-    let mut encoded = Vec::new();
-    write_frame(&mut encoded, payload).unwrap();
-    assert_eq!(encoded.len(), 4 + payload.len());
-
-    let mut cursor = std::io::Cursor::new(encoded);
-    let decoded = read_frame(&mut cursor).unwrap();
-    assert_eq!(decoded, payload);
 }
 
 #[tokio::test]

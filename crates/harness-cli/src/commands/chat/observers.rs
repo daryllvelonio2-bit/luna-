@@ -32,7 +32,6 @@ pub(super) fn agent_observer(
     interruptions: Arc<Mutex<Vec<turn::InterruptNotice>>>,
     todo_scope: harness_core::tools::TodoScope,
     compacting: Arc<AtomicBool>,
-    display_settings: Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
 ) -> Arc<dyn Fn(harness_core::AgentEvent) + Send + Sync> {
     let state = ObserverState {
         ui,
@@ -40,7 +39,6 @@ pub(super) fn agent_observer(
         interruptions,
         todo_scope,
         compacting,
-        display_settings,
     };
     Arc::new(move |event| state.handle(event))
 }
@@ -52,8 +50,6 @@ struct ObserverState {
     interruptions: Arc<Mutex<Vec<turn::InterruptNotice>>>,
     todo_scope: harness_core::tools::TodoScope,
     compacting: Arc<AtomicBool>,
-    #[allow(dead_code)]
-    display_settings: Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
 }
 
 impl ObserverState {

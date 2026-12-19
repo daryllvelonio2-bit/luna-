@@ -411,7 +411,17 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             maybe_update = update_rx.recv(), if update_rx_open => {
                 update_rx_open = false;
                 if let Some(status) = maybe_update {
-                    st.update_notice = Some(status.latest_label());
+                    st.update_status = Some(status.clone());
+                    // Auto-check on open: offer the popup in place of the old
+                    // landing/chrome notice line, but never over a live turn.
+                    if st.modal_is_none() && !st.is_turn_active() && !st.remote_turn_active {
+                        st.modal = ActiveModal::UpdateAvailable {
+                            status,
+                            expanded: false,
+                            selected: 0,
+                            scroll: 0,
+                        };
+                    }
                     needs_redraw = true;
                 }
             }
@@ -546,7 +556,18 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 actions::drain_active_queue(&env, &mut st);
                 for slot in st.background_sessions.values_mut() {
                     slot.prune_stale_notices();
-                    if slot.active_turn.is_none() && !slot.compacting.load(Ordering::SeqCst) {
+                    // A parked session parked mid-remote-turn drains its queue
+                    // remotely on reselection, never locally here (see
+                    // `handle_background_turn_end`).
+                    let remote_still_running = slot.remote_turn_active
+                        && st
+                            .web_bridge
+                            .as_ref()
+                            .is_some_and(|b| b.is_session_busy(&slot.session_id));
+                    if slot.active_turn.is_none()
+                        && !remote_still_running
+                        && !slot.compacting.load(Ordering::SeqCst)
+                    {
                         if !slot.queue.is_empty() {
                             slot.has_unread_done = false;
                             drain_queue(
@@ -1119,7 +1140,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
             .await
             .unwrap_or_default(),
         version: env!("CARGO_PKG_VERSION").to_string(),
-        update_notice: None,
+        update_status: None,
         last_rendered_rect: (120, 34),
         // Filled in by a background task right after init (see `run`): the picker rows need
         // a credential-file re-read and a usage-ledger aggregation, neither of which should

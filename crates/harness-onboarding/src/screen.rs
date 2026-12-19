@@ -56,11 +56,6 @@ impl Size {
             rows: FALLBACK_ROWS,
         }
     }
-
-    /// Rows left for a body once `chrome` lines are spent on headers, prompts and hints.
-    pub fn body_rows(self, chrome: u16) -> usize {
-        (self.rows.saturating_sub(chrome)).max(4) as usize
-    }
 }
 
 impl Default for Size {

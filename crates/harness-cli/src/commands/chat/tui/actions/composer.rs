@@ -439,13 +439,16 @@ pub async fn run_slash_command(
             return Ok(Flow::Continue);
         }
         "/update" if arg == Some("dismiss") => {
-            let dismissed = match &st.update_notice {
-                Some(tag) => crate::commands::update::dismiss_update_tag(tag),
+            let dismissed = match &st.update_status {
+                Some(status) => crate::commands::update::dismiss_update_tag(&status.latest_tag),
                 None => crate::commands::update::dismiss_update(),
             };
             match dismissed {
                 Some(tag) => {
-                    st.update_notice = None;
+                    st.update_status = None;
+                    if matches!(st.modal, ActiveModal::UpdateAvailable { .. }) {
+                        st.modal = ActiveModal::None;
+                    }
                     env.ui.emit_above(&format!(
                         "{} Won't remind you about {} again.",
                         "✔".green().bold(),
@@ -470,7 +473,7 @@ pub async fn run_slash_command(
                         from,
                         to
                     ));
-                    st.update_notice = None;
+                    st.update_status = None;
                 }
                 Ok(None) => {
                     env.ui.emit_above(&format!(
@@ -1018,21 +1021,7 @@ pub async fn run_slash_command(
             )));
             if st.active_turn.is_none() && !st.remote_turn_active && agent_is_free(&env.agent) {
                 let display = format!("/work {objective}");
-                launch_turn(
-                    &objective,
-                    Some(&display),
-                    &env.ui,
-                    &st.turns,
-                    st.process_expanded,
-                    &st.pending_images,
-                    &env.plan_mode,
-                    &env.agent,
-                    &env.in_flight_tools,
-                    &mut st.current_cancel,
-                    &mut st.current_query,
-                    &mut st.turn_start,
-                    &mut st.active_turn,
-                );
+                super::launch_remote_or_local_turn(&objective, Some(&display), env, st);
             } else {
                 st.system_notices.push(SystemNotice::new(
                     "Work starts when the current turn finishes",
@@ -1237,21 +1226,7 @@ pub async fn run_slash_command(
             st.active_goal = Some(state);
             env.ui.set_goal_status(Some((iter, max_iter)));
             st.jump_to_latest();
-            launch_turn(
-                &prompt,
-                Some(&display),
-                &env.ui,
-                &st.turns,
-                st.process_expanded,
-                &st.pending_images,
-                &env.plan_mode,
-                &env.agent,
-                &env.in_flight_tools,
-                &mut st.current_cancel,
-                &mut st.current_query,
-                &mut st.turn_start,
-                &mut st.active_turn,
-            );
+            super::launch_remote_or_local_turn(&prompt, Some(&display), env, st);
             Ok(Flow::Continue)
         }
         SlashOutcome::WorkerSpawned(info) => {

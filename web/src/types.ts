@@ -607,6 +607,8 @@ export interface UpdateCheckResponse {
   latest_version: string;
   has_update: boolean;
   release_url: string;
+  /** The release's published notes, shown in the update popup's expansion. */
+  release_notes: string;
 }
 
 export interface UpdateApplyResponse {

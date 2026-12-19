@@ -24,8 +24,8 @@ use harness_plugins::{
 use harness_providers::{CredentialManager, ModelDiscovery};
 use harness_scheduler::{
     automation_skill, ensure_scheduler_plugin, register_schedule_tools_with_service,
-    CancellableDeliveryHandler, DeliveryReceipt, DeliveryTarget, ExecutionMode,
-    ScheduleDeliveryHandler, ScheduleStore, ScheduleTask, SchedulerService, AUTOMATION_SKILL_NAME,
+    CancellableDeliveryHandler, DeliveryReceipt, DeliveryTarget, ExecutionMode, ScheduleStore,
+    ScheduleTask, SchedulerService, AUTOMATION_SKILL_NAME,
 };
 
 use crate::auth::WebAuthState;
@@ -359,6 +359,14 @@ impl WebState {
                 arguments,
             } => {
                 if let Some(snap) = map.get_mut(session_id) {
+                    // Close the narration segment at the tool boundary, exactly like the
+                    // agent's `handle_tool_executing`: the prose and reasoning streamed
+                    // before a tool call become settled `assistant_text` rows, and only the
+                    // final segment (after the last tool) is the live reply a client
+                    // hydrates. Leaving earlier segments accumulated here made every
+                    // segment replay as live content when the TUI reattached mid-turn.
+                    snap.reasoning.clear();
+                    snap.content.clear();
                     snap.tool_calls.push(LiveToolCallSnapshot {
                         name: name.clone(),
                         arguments: arguments.clone(),
@@ -1222,18 +1230,6 @@ impl WebState {
         }
     }
 
-    /// Build the background delivery handler consumed by `SchedulerService::spawn_loop`.
-    pub fn schedule_delivery_handler(self: &Arc<Self>) -> ScheduleDeliveryHandler {
-        let state = Arc::clone(self);
-        Arc::new(move |task: ScheduleTask| {
-            let state = Arc::clone(&state);
-            Box::pin(async move {
-                let session_id = state.resolve_schedule_session(&task).await?;
-                state.execute_schedule_in_session(&task, session_id).await
-            })
-        })
-    }
-
     /// Build the cancellable background delivery handler consumed by `SchedulerService::spawn_loop_cancellable`.
     pub fn cancellable_schedule_delivery_handler(self: &Arc<Self>) -> CancellableDeliveryHandler {
         let state = Arc::clone(self);
@@ -1681,6 +1677,10 @@ mod tests {
             session_id: "s_prog".to_string(),
             delta: "checking files".to_string(),
         });
+        state.emit_event(AppEvent::ContentDelta {
+            session_id: "s_prog".to_string(),
+            delta: "Looking at your project.".to_string(),
+        });
         state.emit_event(AppEvent::ToolExecuting {
             session_id: "s_prog".to_string(),
             name: "read_file".to_string(),
@@ -1706,7 +1706,9 @@ mod tests {
         let snap = state.active_turn_snapshot("s_prog");
         assert!(snap.active);
         assert_eq!(snap.query, "inspect repo");
-        assert_eq!(snap.reasoning, "checking files");
+        // The narration before the tool call was consumed at the `ToolExecuting`
+        // boundary: only the post-tool segment stays live.
+        assert_eq!(snap.reasoning, "");
         assert_eq!(snap.content, "Found workspace");
         assert_eq!(snap.tool_calls.len(), 1);
         assert!(snap.tool_calls[0].finished);

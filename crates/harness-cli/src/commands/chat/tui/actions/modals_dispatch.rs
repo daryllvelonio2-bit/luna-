@@ -1,6 +1,54 @@
 //! modals_dispatch
 
+use colored::Colorize;
+
 use super::*;
+
+/// Install the release a popup offered, from the TUI event loop: close the
+/// popup, clear the notice, and run the same headless check-and-install the
+/// `/update` command uses (which re-fetches and verifies the exact tag).
+/// Mirrors the `/update` arm's notices.
+pub(crate) async fn apply_update_from_popup(
+    env: &mut Env<'_>,
+    st: &mut TuiState,
+    status: &crate::commands::update::UpdateStatus,
+) {
+    st.modal = ActiveModal::None;
+    if st
+        .update_status
+        .as_ref()
+        .is_some_and(|s| s.latest_tag == status.latest_tag)
+    {
+        st.update_status = None;
+    }
+    let config_clone = env.config.clone();
+    env.ui.emit_above(&format!(
+        "{} Updating to {}…",
+        "•".cyan(),
+        status.latest_label()
+    ));
+    match crate::commands::update::run_update_headless(&config_clone, false).await {
+        Ok(Some((from, to))) => {
+            env.ui.emit_above(&format!(
+                "{} Successfully updated from {} to {}! Restart luna to apply.",
+                "✔".green().bold(),
+                from,
+                to
+            ));
+        }
+        Ok(None) => {
+            env.ui.emit_above(&format!(
+                "{} No update installed (already up to date or dismissed) ({}).",
+                "•".cyan(),
+                crate::commands::update::CURRENT_DISPLAY
+            ));
+        }
+        Err(e) => {
+            env.ui
+                .emit_above(&format!("{} Update failed: {}", "✖".red().bold(), e));
+        }
+    }
+}
 
 pub async fn run_select_action(
     env: &mut Env<'_>,
@@ -52,6 +100,47 @@ pub async fn run_select_action(
             11 => open_provider_picker_for(env, st, ModelTarget::ImageFallback).await,
             12 => open_settings_voice_menu(env, st, 0),
             13 => toggle_settings_main_item(env, st, 13).await,
+            14 => {
+                // The update row: morphs Check → Download in place.
+                if let Some(status) = st.update_status.clone() {
+                    apply_update_from_popup(env, st, &status).await;
+                } else {
+                    // Explicit check: close the menu, force a fresh lookup, and
+                    // open the popup only when something newer exists.
+                    st.modal = ActiveModal::None;
+                    let config_clone = env.config.clone();
+                    env.ui
+                        .emit_above(&format!("{} Checking for updates…", "•".cyan()));
+                    match crate::commands::update::force_check(&config_clone).await {
+                        Ok(Some(status)) => {
+                            let label = status.latest_label();
+                            st.update_status = Some(status.clone());
+                            st.modal = ActiveModal::UpdateAvailable {
+                                status,
+                                expanded: false,
+                                selected: 0,
+                                scroll: 0,
+                            };
+                            env.ui.emit_above(&format!(
+                                "{} Update available: {}",
+                                "•".cyan(),
+                                label
+                            ));
+                        }
+                        Ok(None) => {
+                            env.ui.emit_above(&format!(
+                                "{} Luna is already up to date ({}).",
+                                "✔".green().bold(),
+                                crate::commands::update::CURRENT_DISPLAY
+                            ));
+                        }
+                        Err(e) => {
+                            env.ui
+                                .set_transient_error(Some(format!("Update check failed: {e}")));
+                        }
+                    }
+                }
+            }
             _ => {
                 let summary = format_settings_summary(env.config, Some(env.feature_toggles));
                 show_text_modal(st, "Current CLI Settings", &summary);
@@ -674,14 +763,6 @@ pub async fn run_select_action(
                     .ui
                     .set_transient_error(Some(format!("Create failed: {error}"))),
             }
-        }
-        SelectAction::TaskList { tasks } => {
-            let Some((id, log_path)) = tasks.get(choice) else {
-                return;
-            };
-            let body = std::fs::read_to_string(log_path)
-                .unwrap_or_else(|_| format!("No log yet for {id}."));
-            show_text_modal(st, &format!("Task {id}"), &body);
         }
         SelectAction::MemoryProject { projects } => {
             if choice == 0 {

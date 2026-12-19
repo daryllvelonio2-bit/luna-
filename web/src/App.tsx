@@ -22,10 +22,12 @@ import type {
   SudoRequestPayload,
   TodoItem,
   TranscriptMessageDto,
+  UpdateCheckResponse,
   WorkerProfile,
 } from './types';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
+import { UpdateAvailableModal } from './components/UpdateAvailableModal';
 import { AutomationsView } from './components/AutomationsView';
 import { PluginsView } from './components/PluginsView';
 import { MemoryNotesView } from './components/MemoryNotesView';
@@ -46,7 +48,11 @@ export const App: React.FC = () => {
 
   const [isSkillPinOpen, setIsSkillPinOpen] = useState(false);
   const [globalPinnedSkills, setGlobalPinnedSkills] = useState<string[]>([]);
-  const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+  // The launch-check result. Held (not just shown) so the Settings button can
+  // morph Check → Download in place; the popup opens from it on app open.
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
   const [sessions, setSessions] = useState<GuiSessionItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [composerPrefill, setComposerPrefill] = useState<string | null>(null);
@@ -324,9 +330,11 @@ export const App: React.FC = () => {
 
     api.listSchedules().then(setSchedules).catch(() => {});
     api.listPlugins().then(setPlugins).catch(() => {});
+    // Auto check on open: offer the popup in place of a spawned chip.
     api.checkUpdate().then((res) => {
       if (res.has_update) {
-        setUpdateNotice(res.latest_version);
+        setUpdateInfo(res);
+        setIsUpdateModalOpen(true);
       }
     }).catch(() => {});
   }, [loadTranscript, showError]);
@@ -886,19 +894,50 @@ export const App: React.FC = () => {
   }, [pushNotice, showError]);
 
   const handleTriggerUpdate = useCallback(async () => {
+    setIsUpdating(true);
     pushNotice('Downloading and installing update...', 'info');
     try {
       const res = await api.applyUpdate();
       if (res.success) {
         pushNotice(res.message, 'info');
-        setUpdateNotice(null);
+        setUpdateInfo(null);
       } else {
         showError(res.message);
       }
     } catch (e) {
       showError(`Update failed: ${String(e)}`);
+    } finally {
+      setIsUpdating(false);
+      setIsUpdateModalOpen(false);
     }
   }, [pushNotice, showError]);
+
+  // "Update later": close for this open, keep `updateInfo` so the Settings
+  // button stays morphed to Download. Reopening the app re-offers it.
+  const handleUpdateLater = useCallback(() => {
+    setIsUpdateModalOpen(false);
+  }, []);
+
+  // Settings row: when nothing is held, force a fresh check; when a newer
+  // release is held, (re)open its popup.
+  const handleCheckForUpdates = useCallback(async () => {
+    if (updateInfo?.has_update) {
+      setIsUpdateModalOpen(true);
+      return;
+    }
+    pushNotice('Checking for updates…', 'info');
+    try {
+      const res = await api.checkUpdate();
+      if (res.has_update) {
+        setUpdateInfo(res);
+        setIsUpdateModalOpen(true);
+      } else {
+        pushNotice(`Luna is up to date (${res.current_version}).`, 'info');
+      }
+    } catch (e) {
+      showError(`Update check failed: ${String(e)}`);
+    }
+  }, [updateInfo, pushNotice, showError]);
 
   const handleSlashCommand = useCallback(
     (raw: string, images?: string[]): boolean => {
@@ -1722,8 +1761,6 @@ export const App: React.FC = () => {
             onAskApprovalQuestion={api.askApprovalQuestion.bind(api)}
             pinnedSkills={effectivePinnedSkills}
             onOpenSkillPin={() => setIsSkillPinOpen(true)}
-            updateNotice={updateNotice}
-            onTriggerUpdate={handleTriggerUpdate}
           />
         )}
 
@@ -1889,6 +1926,16 @@ export const App: React.FC = () => {
           setMemoryProjectFilter(project);
         }}
         onWorkersChange={setWorkers}
+        updateInfo={updateInfo}
+        onCheckForUpdates={handleCheckForUpdates}
+      />
+
+      <UpdateAvailableModal
+        isOpen={isUpdateModalOpen}
+        update={updateInfo}
+        installing={isUpdating}
+        onUpdateNow={handleTriggerUpdate}
+        onUpdateLater={handleUpdateLater}
       />
     </div>
   );

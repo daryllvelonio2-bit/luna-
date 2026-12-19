@@ -829,6 +829,7 @@ fn make_bg_slot(
         queue: VecDeque::new(),
         current_cancel: tokio_util::sync::CancellationToken::new(),
         active_turn: None,
+        remote_turn_active: false,
         active_goal: None,
         active_work: None,
         work_wake_at: None,

@@ -1025,7 +1025,20 @@ pub async fn handle_background_turn_end(
     // Same rule as the foreground path: a cancelled parked turn keeps its
     // steers. They drain into the slot queue below and run on reselection
     // instead of being cleared under the redirect they carried.
-    if slot.active_turn.is_none() && !slot.compacting.load(Ordering::SeqCst) {
+    //
+    // A parked session that was parked mid-remote-turn must not drain its
+    // queue locally while `luna web` still runs that turn: the bridge is the
+    // execution host, and a second local turn would fork the session. The
+    // queue drains remotely on reselection via `drain_active_queue`.
+    let remote_still_running = slot.remote_turn_active
+        && st
+            .web_bridge
+            .as_ref()
+            .is_some_and(|b| b.is_session_busy(&slot.session_id));
+    if slot.active_turn.is_none()
+        && !remote_still_running
+        && !slot.compacting.load(Ordering::SeqCst)
+    {
         let has_subagent_steer =
             crate::commands::chat::turn::drain_leftover_steers(&slot.steer_handle, &mut slot.queue);
         drain_queue(

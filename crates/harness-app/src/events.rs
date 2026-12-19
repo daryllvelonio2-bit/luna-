@@ -1,7 +1,5 @@
 //! Structured application event stream for headless, TUI, and desktop GUI consumers.
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
@@ -415,14 +413,4 @@ pub fn from_subagent_event(session_id: &str, event: SubagentTaskEvent) -> AppEve
             }
         }
     }
-}
-
-/// Build an [`harness_core::AgentObserver`] that forwards events onto a broadcast sender.
-pub fn broadcast_agent_observer(
-    session_id: String,
-    tx: broadcast::Sender<AppEvent>,
-) -> harness_core::AgentObserver {
-    Arc::new(move |event| {
-        let _ = tx.send(from_agent_event(&session_id, event));
-    })
 }

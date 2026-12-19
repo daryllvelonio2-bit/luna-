@@ -10,23 +10,8 @@ pub(crate) fn build_chrome_lines(
     width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    // A newer release found at launch: also shown here so a resumed session (which
-    // never sees the landing screen) still surfaces it, above the composer.
-    if let Some(ref version_label) = st.update_notice {
-        lines.push(Line::from(vec![
-            Span::styled(
-                "/update",
-                Style::default().fg(accent_coral()).bg(bg_canvas()),
-            ),
-            Span::styled(
-                truncate_str(
-                    &format!(" to install {version_label} — /update dismiss to skip"),
-                    width.saturating_sub(8),
-                ),
-                Style::default().fg(text_muted()).bg(bg_canvas()),
-            ),
-        ]));
-    }
+    // The launch-time update no longer spawns a landing/chrome line: it opens
+    // the `UpdateAvailable` popup, and the settings row morphs in place.
     if let Some(ref err) = snap.transient_error {
         lines.push(Line::from(vec![
             Span::styled("✖ ", Style::default().fg(red_err()).bg(bg_canvas())),

@@ -13,9 +13,6 @@ pub fn screenshot_dir(config: &harness_core::Config) -> PathBuf {
 pub struct ClipboardImage {
     /// PNG-encoded bytes of the image.
     pub png_bytes: Vec<u8>,
-    /// Where the PNG was persisted (a session-scoped temp file), for logging and replay.
-    #[allow(dead_code)]
-    pub saved_path: PathBuf,
     /// Width and height in pixels.
     pub width: usize,
     pub height: usize,
@@ -318,11 +315,11 @@ fn try_arboard(screenshots_dir: &Path) -> Result<Option<ClipboardImage>, String>
     let png_bytes = encode_png_rgba(&img.bytes, width, height)
         .map_err(|e| format!("png encode failed: {e}"))?;
 
-    let saved_path = save_image_file(screenshots_dir, &png_bytes)?;
+    // Persisted for replay/logging; the path itself is not read back.
+    save_image_file(screenshots_dir, &png_bytes)?;
 
     Ok(Some(ClipboardImage {
         png_bytes,
-        saved_path,
         width,
         height,
     }))
@@ -394,10 +391,10 @@ fn clipboard_image_from_png(
     png: Vec<u8>,
 ) -> Result<ClipboardImage, String> {
     let (width, height) = png_dimensions(&png).ok_or("clipboard image is not a valid PNG")?;
-    let saved_path = save_image_file(screenshots_dir, &png)?;
+    // Persisted for replay/logging; the path itself is not read back.
+    save_image_file(screenshots_dir, &png)?;
     Ok(ClipboardImage {
         png_bytes: png,
-        saved_path,
         width,
         height,
     })

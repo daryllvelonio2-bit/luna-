@@ -754,10 +754,6 @@ pub enum ThemeMode {
 }
 
 impl ThemeMode {
-    pub fn is_light(self) -> bool {
-        matches!(self, Self::Light)
-    }
-
     pub fn label(self) -> &'static str {
         match self {
             Self::Dark => "dark",

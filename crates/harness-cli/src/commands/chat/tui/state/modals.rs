@@ -116,6 +116,9 @@ pub struct BackgroundSession {
     pub queue: VecDeque<String>,
     pub current_cancel: CancellationToken,
     pub active_turn: Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>>,
+    /// Whether this parked session had a `luna web`-hosted turn in flight when
+    /// parked. The queue must not drain locally while it is still running.
+    pub remote_turn_active: bool,
     pub active_goal: Option<harness_core::GoalRunState>,
     /// Armed Work run for this parked session, if any.
     pub active_work: Option<harness_core::WorkRunState>,
@@ -444,6 +447,14 @@ pub enum ActiveModal {
     SkillsList {
         entries: Vec<SkillListEntry>,
         selected: usize,
+    },
+    /// The launch-time "update available" popup. `expanded` reveals the release
+    /// notes; `selected` is 0 = Update now, 1 = Update later.
+    UpdateAvailable {
+        status: crate::commands::update::UpdateStatus,
+        expanded: bool,
+        selected: usize,
+        scroll: usize,
     },
 }
 

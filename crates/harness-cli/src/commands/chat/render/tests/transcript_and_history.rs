@@ -1,13 +1,6 @@
 use super::super::*;
 use serde_json::json;
 
-#[allow(dead_code)]
-fn plain_rows(rows: &[String]) -> Vec<String> {
-    rows.iter()
-        .map(|row| dialoguer::console::strip_ansi_codes(row).to_string())
-        .collect()
-}
-
 #[test]
 fn parse_turns_from_history_handles_multistep_and_empty_queries() {
     use harness_core::Message;

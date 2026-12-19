@@ -46,8 +46,6 @@ const MAX_CONCURRENT_CONNECTIONS: usize = 32;
 pub struct WhatsAppAdapter {
     token: String,
     phone_number_id: String,
-    #[allow(dead_code)]
-    verify_token: String,
     client: Client,
     inbound_rx: UnboundedReceiver<InboundMessage>,
     _server_task: Option<tokio::task::JoinHandle<()>>,
@@ -80,7 +78,6 @@ impl WhatsAppAdapter {
         Ok(Self {
             token,
             phone_number_id,
-            verify_token,
             client: Client::builder()
                 .timeout(std::time::Duration::from_secs(API_TIMEOUT_SECS))
                 .build()
@@ -408,7 +405,6 @@ fn parse_and_enqueue_whatsapp_messages(
 
             for msg in messages {
                 let from = msg.get("from").and_then(|f| f.as_str()).unwrap_or("");
-                let msg_id = msg.get("id").and_then(|i| i.as_str()).map(str::to_string);
                 let text = msg
                     .get("text")
                     .and_then(|t| t.get("body"))
@@ -432,7 +428,6 @@ fn parse_and_enqueue_whatsapp_messages(
                     sender_id: from.to_string(),
                     sender_name: Some(from.to_string()),
                     text: text.to_string(),
-                    message_id: msg_id,
                 });
             }
         }

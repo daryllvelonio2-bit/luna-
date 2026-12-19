@@ -292,6 +292,7 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         queue: std::mem::take(&mut st.queue),
         current_cancel: std::mem::take(&mut st.current_cancel),
         active_turn: st.active_turn.take(),
+        remote_turn_active: st.remote_turn_active,
         active_goal: st.active_goal.take(),
         active_work: st.active_work.take(),
         work_wake_at: st.work_wake_at.take(),
@@ -401,7 +402,7 @@ pub(crate) async fn restore_background_session(
     st.diff_anim_start = None;
     st.pending_modals = slot.pending_modals;
     st.session_lock = slot.session_lock;
-    st.remote_turn_active = false;
+    st.remote_turn_active = slot.remote_turn_active;
     if let Some(ref bridge) = st.web_bridge {
         bridge.set_session(env.session_id.as_str());
     }
@@ -534,7 +535,6 @@ pub(crate) fn instantiate_session_runtime(
         interruptions.clone(),
         todo_scope,
         compacting.clone(),
-        env.display_settings.clone(),
     );
 
     let mut ag = st.template_agent.fork_for_session(

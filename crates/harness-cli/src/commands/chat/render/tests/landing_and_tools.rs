@@ -609,7 +609,7 @@ fn bounded_output_keeps_the_newest_lines_and_counts_the_dropped_ones() {
         .map(|i| format!("line {i}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let (kept, dropped) = bounded_tool_output(&output);
+    let (kept, dropped) = bounded_tool_output_for(None, &output);
 
     assert_eq!(dropped, 100 - MAX_RETAINED_OUTPUT_LINES);
     assert!(kept.starts_with(&format!("line {dropped}")), "{kept}");

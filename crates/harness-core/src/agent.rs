@@ -777,11 +777,6 @@ where
         self.config.auto_compact_threshold = threshold;
     }
 
-    /// Update the number of turns to compact at runtime.
-    pub fn set_auto_compact_turns(&mut self, turns: usize) {
-        self.config.auto_compact_turns = turns;
-    }
-
     /// Update the percentage of transcript to compact at runtime.
     pub fn set_auto_compact_percent(&mut self, percent: usize) {
         self.config.auto_compact_percent = Some(percent.clamp(
@@ -1004,12 +999,6 @@ where
         self.permissions = permissions;
     }
 
-    /// Swap the approver at runtime — the interactive chat's "approve all for this session"
-    /// answer replaces the ask-every-time approver with an allow-all one.
-    pub fn set_approval(&mut self, approver: Arc<dyn Approver>) {
-        self.approver = approver;
-    }
-
     /// Serve the summarising call through a provider other than the session's.
     pub fn with_compaction(mut self, setup: CompactionSetup) -> Self {
         self.compaction = Some(setup);
@@ -1039,23 +1028,12 @@ where
         self
     }
 
-    pub fn set_checkpoints(&mut self, controller: Option<Arc<CheckpointController>>) {
-        self.checkpoints = controller;
-    }
-
     /// Point the per-round todo injection at the same scope the `todo_list`
     /// tool was registered with. Hosts that register the tool but never call
     /// this keep the old behaviour (schema only, no injection).
     pub fn with_todo_scope(mut self, scope: crate::tools::TodoScope) -> Self {
         self.todo_scope = Some(scope);
         self
-    }
-
-    /// Replace (or clear) the todo scope at runtime — a session switch points
-    /// the injection at the new session's list, exactly as the tool's own
-    /// shared scope handle follows it.
-    pub fn set_todo_scope(&mut self, scope: Option<crate::tools::TodoScope>) {
-        self.todo_scope = scope;
     }
 
     /// Arm (or clear) persistent Work mode for this agent's session.
@@ -1067,11 +1045,6 @@ where
     /// (`None`) restores ordinary turn ending immediately.
     pub fn set_persistent(&mut self, controls: Option<crate::work::PersistentControls>) {
         self.persistent = controls;
-    }
-
-    /// The persistent controls currently armed on this agent, if any.
-    pub fn persistent_controls(&self) -> Option<crate::work::PersistentControls> {
-        self.persistent.clone()
     }
 
     /// Disarm an armed persistent run without clearing the controls: the

@@ -247,16 +247,6 @@ impl ApprovalLevel {
             ApprovalLevel::Ask | ApprovalLevel::Deny => false,
         }
     }
-
-    /// [`Self::decides_run`] for a bare tool call, without an
-    /// [`ApprovalRequest`] (the gate has a `ToolCall`, approvers have a request).
-    pub fn decides_run_for(self, tool: &str, arguments: &serde_json::Value) -> bool {
-        match self {
-            ApprovalLevel::Yolo => true,
-            ApprovalLevel::Auto => !is_destructive_call(tool, arguments),
-            ApprovalLevel::Ask | ApprovalLevel::Deny => false,
-        }
-    }
 }
 
 impl std::fmt::Display for ApprovalLevel {

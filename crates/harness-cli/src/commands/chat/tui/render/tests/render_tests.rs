@@ -884,7 +884,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         cwd_label: "/workspace".to_string(),
         session_pinned_skills: Vec::new(),
         version: "0.1.8".to_string(),
-        update_notice: None,
+        update_status: None,
         last_rendered_rect: (100, 30),
         provider_items: Vec::new(),
         picker_loading: None,

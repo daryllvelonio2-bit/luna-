@@ -30,8 +30,8 @@ use super::super::render::{
 use super::super::status::{refresh_antigravity_quota_owned, refresh_antigravity_status_if_needed};
 use super::super::todo;
 use super::super::turn::{
-    cancel_running_turn, drain_queue, handle_composer_command, launch_internal_turn, launch_turn,
-    turn_records, InterruptNotice,
+    cancel_running_turn, drain_queue, handle_composer_command, launch_internal_turn, turn_records,
+    InterruptNotice,
 };
 use super::super::ui::ChatUi;
 use super::markdown::strip_ansi;

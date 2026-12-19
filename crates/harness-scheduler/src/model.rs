@@ -1,7 +1,7 @@
 //! Schedule data model, recurrence parsing, active working-time windows,
 //! execution modes, and delivery targets.
 
-use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Timelike, Utc, Weekday};
+use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Timelike, Utc};
 use serde::{Deserialize, Serialize};
 
 pub const MAX_DELIVERY_HISTORY: usize = 25;
@@ -568,22 +568,10 @@ fn parse_cron_field(expr: &str, min: u32, max: u32) -> Result<Vec<u32>, String> 
     Ok(vals)
 }
 
-pub fn weekday_name_hint(w: Weekday) -> &'static str {
-    match w {
-        Weekday::Mon => "Mon",
-        Weekday::Tue => "Tue",
-        Weekday::Wed => "Wed",
-        Weekday::Thu => "Thu",
-        Weekday::Fri => "Fri",
-        Weekday::Sat => "Sat",
-        Weekday::Sun => "Sun",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
+    use chrono::{TimeZone, Weekday};
 
     #[test]
     fn parses_local_and_continuous_rules() {
