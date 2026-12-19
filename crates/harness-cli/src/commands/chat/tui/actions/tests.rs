@@ -255,3 +255,97 @@ fn transient_queue_notices_include_remote_queue_banner() {
         "⏸ Queued (1) — sent when the current turn finishes"
     ));
 }
+
+#[test]
+fn parking_with_a_stale_picker_does_not_block_promotion_on_the_next_session() {
+    // Regression: the SessionPicker was left in `st.modal` across a park, so when
+    // the user switched back the restored session's queued Clarify could never be
+    // promoted (`promote_pending_modal` only fires from `ActiveModal::None`).
+    let mut st = crate::commands::chat::tui::render::tests::test_dummy_tui_state();
+    st.modal = ActiveModal::SessionPicker {
+        query: String::new(),
+        sessions: Vec::new(),
+        selected: 0,
+    };
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    st.pending_modals
+        .push_back(crate::commands::chat::tui::state::PendingModal::Clarify {
+            req: harness_core::ClarifyRequest {
+                questions: vec![harness_core::ClarifyItem {
+                    question: "Pick one".to_string(),
+                    choices: vec!["A".to_string(), "B".to_string()],
+                }],
+            },
+            resp_tx: tx,
+        });
+
+    // Simulate the park half without an `Env`: a non-interactive modal is dropped.
+    // (Full `park_current_session` needs an `Env`; this pins the modal-clearing rule
+    // the fix relies on.)
+    let modal = std::mem::replace(&mut st.modal, ActiveModal::None);
+    assert!(matches!(modal, ActiveModal::SessionPicker { .. }));
+    drop(modal);
+
+    // Restore half: promotion now succeeds and opens the Clarify.
+    assert!(st.promote_pending_modal());
+    assert!(matches!(st.modal, ActiveModal::Clarify { .. }));
+    drop(rx);
+}
+
+#[test]
+fn parking_an_open_clarify_requeues_it_at_the_front() {
+    let mut st = crate::commands::chat::tui::render::tests::test_dummy_tui_state();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    st.modal = ActiveModal::Clarify {
+        req: harness_core::ClarifyRequest {
+            questions: vec![harness_core::ClarifyItem {
+                question: "Pick one".to_string(),
+                choices: vec!["A".to_string(), "B".to_string()],
+            }],
+        },
+        resp_tx: tx,
+        question_idx: 0,
+        answers: Vec::new(),
+        selected: 1,
+        custom: String::new(),
+        editing_custom: false,
+        scroll: 0,
+        follow_selection: true,
+    };
+
+    // A later-created pending (e.g. an Approval that arrived behind the Clarify) sits
+    // in the queue; parking must put the Clarify ahead of it, not behind.
+    let (tx2, rx2) = tokio::sync::oneshot::channel();
+    st.pending_modals
+        .push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+            req: harness_core::ApprovalRequest::default(),
+            resp_tx: tx2,
+        });
+
+    // Same modal-to-pending move `park_current_session` performs for interactive modals.
+    let mut pending = std::mem::take(&mut st.pending_modals);
+    let modal = std::mem::replace(&mut st.modal, ActiveModal::None);
+    match modal {
+        ActiveModal::Clarify { req, resp_tx, .. } => {
+            pending.push_front(crate::commands::chat::tui::state::PendingModal::Clarify {
+                req,
+                resp_tx,
+            });
+        }
+        other => {
+            let _ = other;
+            panic!("expected Clarify, got a different modal")
+        }
+    }
+    st.pending_modals = pending;
+
+    assert!(matches!(
+        st.pending_modals.front(),
+        Some(crate::commands::chat::tui::state::PendingModal::Clarify { .. })
+    ));
+    assert!(st.promote_pending_modal());
+    assert!(matches!(st.modal, ActiveModal::Clarify { .. }));
+    drop(rx);
+    drop(rx2);
+}

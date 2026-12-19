@@ -27,22 +27,13 @@ pub(crate) const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼"
 /// shown, truncated, rather than the row collapsing to a bare spinner.
 pub const LIVE_CALL_MIN_CHARS: usize = 12;
 
-/// Floor for the compaction label. Lower than [`LIVE_CALL_MIN_CHARS`] because this row also carries
-/// a bar and a reason: on a narrow terminal the label gives way before they do, and the row still
-/// has to fit one physical line.
+/// Floor for the compaction label, in cells. Below this the label is dropped entirely in favour
+/// of the reason and elapsed time, so the row still fits one physical line on a narrow terminal.
 pub const MIN_COMPACTION_LABEL_CELLS: usize = 4;
 
-/// Cells in the compaction sweep bar.
-pub const COMPACTION_BAR_CELLS: usize = 14;
-/// Cells of that bar lit at once. A wider head reads as a pulse; a narrower one disappears at a
-/// glance between frames.
-pub const COMPACTION_BAR_SWEEP: usize = 5;
-/// Narrowest the bar may shrink to before it is dropped altogether: fewer cells than the lit run
-/// and the bar says less than the words beside it.
-pub const COMPACTION_BAR_MIN_CELLS: usize = 6;
-/// Frames each step of the sweep holds. The bar moves one cell per two ticks, so the eye follows a
-/// travelling highlight instead of a flicker.
-pub const COMPACTION_BAR_HOLD: usize = 2;
+/// Frames each step of the compaction spinner holds. The glyph advances one frame every this many
+/// ticks, so a long wait reads as a pulse rather than a flicker.
+pub const COMPACTION_SPIN_HOLD: usize = 2;
 
 /// Share of the terminal the user's own message may occupy. Staying below 100% is what puts the
 /// message — including every wrapped row — visibly on the user's side of the transcript.
@@ -238,66 +229,28 @@ pub fn activity_line(
     format!("  {} {} {}", glyph, label.dimmed(), tail.dimmed())
 }
 
-/// One frame of the compaction sweep bar: a track of `cells` with [`COMPACTION_BAR_SWEEP`] cells
-/// lit, travelling left to right and wrapping around the right edge.
+/// One animation frame of the compaction line: a slow braille spinner, then a single muted row —
+/// `Compaction in progress — automatic/requested · Ss`. No sweep bar and no fold explainer.
 ///
-/// Returned as plain text — the lit cells are `█` and the rest `░` — so the caller styles it and a
-/// test can assert on the shape without stripping colour. The head walks one cell every
-/// [`COMPACTION_BAR_HOLD`] frames and starts off the left edge, so the first frames show the bar
-/// filling in rather than a highlight already mid-track.
-pub fn compaction_bar(frame: usize, cells: usize) -> String {
-    if cells == 0 {
-        return String::new();
-    }
-    let sweep = COMPACTION_BAR_SWEEP.min(cells);
-    let head = (frame / COMPACTION_BAR_HOLD.max(1)) % cells;
-    (0..cells)
-        .map(|cell| {
-            // Distance ahead of the head, wrapping: the head leads and the sweep trails it.
-            let offset = (cell + cells - head) % cells;
-            if offset < sweep {
-                '█'
-            } else {
-                '░'
-            }
-        })
-        .collect()
-}
-
-/// One animation frame of the compaction line: a spinner, what is being folded and why, the sweep
-/// bar, and the elapsed time.
-///
-/// Compaction is the one operation that both rewrites the transcript under the user and takes
-/// seconds to do, so it gets its own row: the tool spinner is for work the user can see the shape
-/// of, and a fold has none. The row is budgeted in cells for the same reason as [`activity_line`] —
-/// wrapping inside the live region breaks the erase arithmetic.
+/// Compaction takes seconds, so the row gets its own live-region line. It is budgeted in cells for
+/// the same reason as [`activity_line`] — wrapping inside the live region breaks the erase
+/// arithmetic. On a narrow terminal the label gives way first; the reason and elapsed time stay.
 pub fn compaction_line(frame: usize, forced: bool, elapsed: Duration, width: usize) -> String {
     // Slower than the tool spinner: a fold is a long wait, and a fast spinner on a long wait reads
     // as a hang.
-    let glyph = SPINNER_FRAMES[(frame / COMPACTION_BAR_HOLD) % SPINNER_FRAMES.len()].cyan();
+    let glyph = SPINNER_FRAMES[(frame / COMPACTION_SPIN_HOLD) % SPINNER_FRAMES.len()].dimmed();
     let why = if forced { "requested" } else { "automatic" };
     let when = format!("{:.1}s", elapsed.as_secs_f32());
-
-    // The bar is the widest part of the row, so it is what gives way first on a narrow terminal: it
-    // shrinks to the room left after the words, and is dropped when there is no room for it at all.
-    // The words stay — a fold with no words is a mystery.
-    let words = format!("{why} {when}");
-    let bar_room = width.saturating_sub(6 + dialoguer::console::measure_text_width(&words));
-    let bar_cells = if bar_room >= COMPACTION_BAR_MIN_CELLS {
-        COMPACTION_BAR_CELLS.min(bar_room)
-    } else {
-        0
-    };
-    let tail = if bar_cells > 0 {
-        format!("{}  {}", compaction_bar(frame, bar_cells).cyan(), words)
-    } else {
-        words
-    };
-    // "  ", the glyph cell, " <label> ", then the tail: measured in cells because this row lives in
-    // the live region, where a wrap breaks the erase arithmetic.
+    let tail = format!("{why} · {when}");
+    // "  ", the glyph (2 cells on the terminal, like `activity_line`), " ", then the tail:
+    // measured in cells because this row lives in the live region, where a wrap breaks the
+    // erase arithmetic.
     let fixed = 5 + dialoguer::console::measure_text_width(&tail);
-    let budget = width.saturating_sub(fixed).max(MIN_COMPACTION_LABEL_CELLS);
-    let label = truncate_to_cells("compacting context — folding the oldest turns", budget);
+    let budget = width.saturating_sub(fixed);
+    if budget < MIN_COMPACTION_LABEL_CELLS {
+        return format!("  {} {}", glyph, tail.dimmed());
+    }
+    let label = truncate_to_cells("Compaction in progress —", budget);
     format!("  {} {} {}", glyph, label.dimmed(), tail.dimmed())
 }
 

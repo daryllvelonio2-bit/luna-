@@ -229,10 +229,15 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
     let old_id = env.session_id.clone();
     let fresh_idle = IdleMemoryPass::new(0);
     let mut pending_modals = std::mem::take(&mut st.pending_modals);
-    if matches!(
-        st.modal,
-        ActiveModal::Approval { .. } | ActiveModal::Clarify { .. } | ActiveModal::Sudo { .. }
-    ) {
+    // Park any open modal for handoff to the backend slot: interactive
+    // (Approval/Clarify/Sudo) go to `pending_modals` so the blocked oneshot
+    // survives the switch; anything else (SessionPicker, CommandPalette, ...)
+    // is transient picker state belonging to the old session and is dropped.
+    // Leaving a picker in `st.modal` after parking would block
+    // `promote_pending_modal()` on the next session forever: guard checks
+    // `ActiveModal::None`, so a stale picker hides the restored session's
+    // queued popup (the "no popup appeared when I got back" bug).
+    {
         let modal = std::mem::replace(&mut st.modal, ActiveModal::None);
         match modal {
             ActiveModal::Approval { req, resp_tx, .. } => {
@@ -628,6 +633,7 @@ pub async fn switch_to_session(
     if let Some(existing) = st.background_sessions.remove(target_id) {
         park_or_discard_current_session(env, st).await;
         restore_background_session(env, st, existing).await;
+        st.promote_pending_modal();
         sync_delegate_wiring(env).await;
         let ui_bg = env.ui.clone();
         let prov_bg = env.current_provider.clone();
@@ -750,6 +756,7 @@ pub async fn switch_to_session(
     env.ui.set_session_name(&record.name);
     env.ui.clear_live_state();
     env.ui.clear_transient_error();
+    st.promote_pending_modal();
     super::hydrate_remote_active_turn(env, st).await;
 
     let ui_tokens = env.ui.clone();
@@ -861,6 +868,7 @@ pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<
     env.ui.set_session_name("");
     env.ui.clear_live_state();
     env.ui.clear_transient_error();
+    st.promote_pending_modal();
     {
         let ui_bg = env.ui.clone();
         let prov_bg = provider;

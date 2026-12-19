@@ -191,6 +191,14 @@ pub async fn handle_modal_key(
                         if let Err(e) = switch_to_session(env, st, id).await {
                             env.ui
                                 .set_transient_error(Some(format!("Session switch failed: {e}")));
+                            // The handler already took the picker out of `st.modal`;
+                            // put it back so the user can retry instead of landing
+                            // on a bare composer with no picker.
+                            st.modal = ActiveModal::SessionPicker {
+                                query,
+                                sessions,
+                                selected,
+                            };
                         }
                     }
                 }

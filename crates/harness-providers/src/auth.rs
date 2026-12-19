@@ -708,9 +708,10 @@ impl CredentialManager {
         }
     }
 
-    /// Persist the rotation state after an acquire: `usage_count`, `last_used` and the per-provider
-    /// round-robin position must survive a restart (t_29ea5d7c) or `LeastUsed` restarts from the
-    /// same key in every new process and `luna auth list` shows `Used: 0` forever.
+    /// Persist the rotation state: the per-provider round-robin position must survive a
+    /// restart (t_29ea5d7c) or rotation restarts from the same key in every new process, and
+    /// the `usage_count`/`last_used` recorded by [`Self::note_credential_success`] must reach
+    /// disk or `luna auth list` shows `Used: 0` forever.
     ///
     /// The file is the source of truth for the credential set and the priority flags; only the
     /// rotation counters come from memory. Writing this process's whole view back instead is
@@ -1272,18 +1273,63 @@ impl CredentialManager {
             select_credential_index(provider_state, &active_credentials)
         };
 
-        let cred = &mut provider_state.credentials[selected_index];
-        cred.usage_count += 1;
-        cred.last_used = Some(Utc::now());
-        let raw_key = cred.api_key.clone();
+        // Acquiring picks a credential; it does not count as using it. `usage_count` and
+        // `last_used` move only on a successful request ([`Self::note_credential_success`]):
+        // counting here charged every failed attempt, retry, and discovery probe as usage
+        // even when no turn ever completed.
+        let raw_key = provider_state.credentials[selected_index].api_key.clone();
 
         // The write lock guards the whole read-modify-write, so acquires cannot interleave.
-        // Persist after dropping it: the snapshot on disk reflects this selection (or a newer one
-        // from a concurrent acquire), and `luna auth list` reads exactly these fields (t_29ea5d7c).
+        // Persist after dropping it so the round-robin position survives a restart
+        // (t_29ea5d7c); the usage counters are no longer written here.
         drop(state);
         self.persist_state().await;
 
         Ok(SecretString::new(raw_key))
+    }
+
+    /// Whether the pool for `provider` currently holds a credential an acquire could hand
+    /// out, without handing one out: no rotation advance, no usage tick, no write.
+    ///
+    /// Discovery's "worth asking?" probe used to acquire a credential just to test this,
+    /// which counted phantom usage for requests that never happened — and, on the free
+    /// route, could tick the shared `public` token on every catalog refresh.
+    pub async fn has_usable_credential(&self, provider: &str) -> bool {
+        if let Err(error) = self.absorb_disk_state().await {
+            tracing::warn!("could not absorb credential disk state: {error}");
+        }
+        let state = self.state.read().await;
+        let pool_key = pool_key_with_fallback(&state.providers, &canonical_key(provider));
+        let now = Utc::now();
+        state
+            .providers
+            .get(&pool_key)
+            .is_some_and(|p| p.credentials.iter().any(|c| credential_usable(c, now)))
+    }
+
+    /// Count one successful use of the credential carrying `api_key`.
+    ///
+    /// The caller only ever holds the secret it was handed, so the row is matched by key
+    /// value — the same match [`Self::mark_credential_failed_with_cooldown`] retires by.
+    /// This is the one place `usage_count`/`last_used` move; acquires, probes, retries and
+    /// rejected attempts leave them alone.
+    pub async fn note_credential_success(&self, provider: &str, api_key: &str) {
+        if api_key.is_empty() {
+            return;
+        }
+        {
+            let mut state = self.state.write().await;
+            let pool_key = pool_key_with_fallback(&state.providers, &canonical_key(provider));
+            let Some(p) = state.providers.get_mut(&pool_key) else {
+                return;
+            };
+            let Some(cred) = p.credentials.iter_mut().find(|c| c.api_key == api_key) else {
+                return;
+            };
+            cred.usage_count = cred.usage_count.saturating_add(1);
+            cred.last_used = Some(Utc::now());
+        }
+        self.persist_state().await;
     }
 
     /// Retire the credential that just failed so the next [`acquire_credential`] fails over.
@@ -1902,6 +1948,51 @@ mod tests {
             .await
             .expect("the free token is still reachable");
         assert_eq!(secret.expose_secret(), "public");
+    }
+
+    /// Acquiring — and peeking — must not charge the credential: only a request the
+    /// provider accepted counts, via `note_credential_success`. This was the mechanism
+    /// behind "credential used up with no turns done": every failed attempt, retry, and
+    /// discovery probe ticked `usage_count` before any outcome was known.
+    #[tokio::test]
+    async fn acquire_and_peek_do_not_count_usage_only_success_does() {
+        let mgr = CredentialManager::new(Some(temp_store_path())).expect("manager");
+        mgr.add_credential("openai", "first", "sk-11111", false)
+            .await
+            .expect("first");
+        mgr.add_credential("openai", "second", "sk-22222", false)
+            .await
+            .expect("second");
+
+        assert!(mgr.has_usable_credential("openai").await);
+        let secret = mgr.acquire_credential("openai").await.expect("acquire");
+        let counts: Vec<u64> = mgr
+            .get_credentials("openai")
+            .await
+            .iter()
+            .map(|c| c.usage_count)
+            .collect();
+        assert_eq!(
+            counts,
+            vec![0, 0],
+            "neither peek nor acquire may tick usage"
+        );
+
+        mgr.note_credential_success("openai", secret.expose_secret())
+            .await;
+        let rows = mgr.get_credentials("openai").await;
+        let total: u64 = rows.iter().map(|c| c.usage_count).sum();
+        assert_eq!(total, 1, "one accepted request counts exactly once");
+        assert!(
+            rows.iter().any(|c| c.last_used.is_some()),
+            "the successful credential records when it was used"
+        );
+    }
+
+    #[tokio::test]
+    async fn has_usable_credential_is_false_for_an_unknown_provider() {
+        let mgr = CredentialManager::new(Some(temp_store_path())).expect("manager");
+        assert!(!mgr.has_usable_credential("openai").await);
     }
 
     fn temp_store_path() -> std::path::PathBuf {

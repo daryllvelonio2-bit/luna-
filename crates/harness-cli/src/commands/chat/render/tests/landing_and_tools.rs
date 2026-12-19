@@ -746,57 +746,26 @@ fn activity_line_never_exceeds_the_terminal_width() {
 }
 
 #[test]
-fn the_compaction_bar_keeps_its_length_and_its_lit_run() {
-    for cells in [1usize, 5, COMPACTION_BAR_CELLS, 40] {
-        for frame in 0..64 {
-            let bar = compaction_bar(frame, cells);
-            assert_eq!(
-                bar.chars().count(),
-                cells,
-                "frame {frame} of {cells} cells: {bar}"
-            );
-            let lit = bar.chars().filter(|c| *c == '█').count();
-            assert_eq!(
-                lit,
-                COMPACTION_BAR_SWEEP.min(cells),
-                "frame {frame} of {cells} cells: {bar}"
-            );
-        }
-    }
-    assert_eq!(compaction_bar(0, 0), "", "no cells, no bar");
-}
-
-/// The sweep is the animation: a bar that does not move is a static row, and a user watching a
-/// fold would have no way to tell a slow summary from a hung process.
-#[test]
-fn the_compaction_bar_sweeps_and_wraps() {
-    let cells = COMPACTION_BAR_CELLS;
-    let first = compaction_bar(0, cells);
-    assert_ne!(first, compaction_bar(3, cells), "the head moved");
-    assert_eq!(
-        first,
-        compaction_bar(COMPACTION_BAR_HOLD * cells, cells),
-        "the sweep wraps back to where it started"
-    );
-    // Every position is visited: the head walks the whole track.
-    let positions: std::collections::HashSet<String> = (0..cells)
-        .map(|step| compaction_bar(step * COMPACTION_BAR_HOLD, cells))
-        .collect();
-    assert_eq!(positions.len(), cells, "one distinct frame per cell");
-}
-
-#[test]
-fn the_compaction_line_animates_and_says_why_the_fold_is_happening() {
+fn the_compaction_line_animates_and_says_why_it_is_happening() {
     let automatic = compaction_line(0, false, Duration::from_millis(4200), 100);
-    assert!(automatic.contains("compacting context"), "got: {automatic}");
+    assert!(
+        automatic.contains("Compaction in progress"),
+        "got: {automatic}"
+    );
     assert!(automatic.contains("automatic"), "got: {automatic}");
     assert!(automatic.contains("4.2s"), "got: {automatic}");
+    assert!(!automatic.contains('█'), "no sweep bar: {automatic}");
+    assert!(!automatic.contains('░'), "no sweep bar: {automatic}");
+    assert!(
+        !automatic.contains("folding"),
+        "no fold explainer copy: {automatic}"
+    );
 
     let requested = compaction_line(0, true, Duration::from_millis(0), 100);
     assert!(requested.contains("requested"), "got: {requested}");
     assert_ne!(
         compaction_line(0, true, Duration::from_millis(0), 100),
-        compaction_line(COMPACTION_BAR_HOLD, true, Duration::from_millis(0), 100),
+        compaction_line(COMPACTION_SPIN_HOLD, true, Duration::from_millis(0), 100),
         "each frame must differ, or nothing animates"
     );
 }
@@ -816,7 +785,7 @@ fn the_compaction_line_never_exceeds_the_terminal_width() {
             }
         }
     }
-    // The bar is what gives way first, and the words survive the squeeze.
+    // The label is what gives way first, and the words survive the squeeze.
     let narrow = dialoguer::console::strip_ansi_codes(&compaction_line(
         0,
         true,

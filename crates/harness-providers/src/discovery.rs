@@ -375,11 +375,18 @@ impl ModelDiscovery {
 
                 // OpenCode listings are read locally (daemon/CLI/state file) and never need a
                 // credential: probing one here would fail on a machine whose import created
-                // only the `opencode` pool, and would burn a usage tick on refresh.
+                // only the `opencode` pool, and would burn a usage tick on refresh. The free
+                // route's model set is likewise declared in its catalog descriptor, so it
+                // needs no probe and no fetch either.
                 let canonical = crate::catalog::canonical_provider_key(&provider);
-                let local_listing = matches!(canonical.as_str(), "opencode" | "opencode-cli");
+                let local_listing = matches!(
+                    canonical.as_str(),
+                    "opencode" | "opencode-cli" | "opencode-free"
+                );
+                // A peek, not an acquire: testing "worth asking?" must not spend a
+                // credential hand-out (rotation advance included) to answer it.
                 let has_creds =
-                    local_listing || cred_manager.acquire_credential(&provider).await.is_ok();
+                    local_listing || cred_manager.has_usable_credential(&provider).await;
                 let is_auto = local_listing
                     || matches!(
                         canonical.as_str(),
@@ -453,6 +460,31 @@ impl ModelDiscovery {
             // recording it is what lets a session bound its fold bar to the real window
             // instead of the 1M fallback.
             return crate::opencode::fetch_opencode_model_listing().await;
+        }
+
+        if provider_id == "opencode-free" {
+            // The free route's model set is fixed by the gateway and already declared in
+            // the descriptor (bare ids — the route strips the `opencode/` prefix before
+            // sending). Listing it needs no credential and no network call: a live fetch
+            // would acquire the shared `public` token and retire it on any non-2xx, for a
+            // model list the catalog already has.
+            let bare = |id: &str| id.strip_prefix("opencode/").unwrap_or(id).to_string();
+            let mut models: Vec<String> = descriptor
+                .context_windows
+                .keys()
+                .map(|id| bare(id))
+                .collect();
+            models.sort();
+            models.dedup();
+            let context_windows = descriptor
+                .context_windows
+                .iter()
+                .map(|(id, window)| (bare(id), *window))
+                .collect();
+            return Ok(ModelListing {
+                models,
+                context_windows,
+            });
         }
 
         if provider_id == "kiro" || provider_id == "kiro-cli" {
@@ -825,5 +857,35 @@ mod tests {
             Some(1_048_576)
         );
         assert_eq!(discovery.cross_provider_context_window("unknown"), None);
+    }
+
+    /// The free route's listing is its catalog descriptor's declared set: fetching it must
+    /// work with no credential in the store at all (and therefore cannot acquire — and tick
+    /// or retire — the shared `public` token, which is what a live `/models` fetch did).
+    #[tokio::test]
+    async fn opencode_free_listing_needs_no_credential() {
+        let (_dir, discovery) = temp_discovery("");
+        let creds = crate::CredentialManager::new(Some(
+            std::env::temp_dir().join(format!("luna-test-{}.json", uuid::Uuid::new_v4())),
+        ))
+        .expect("manager");
+        assert!(!creds.has_usable_credential("opencode-free").await);
+
+        let models = discovery
+            .get_models("opencode-free", &creds, true)
+            .await
+            .expect("the declared free catalog lists without any credential");
+        assert!(
+            models.contains(&"deepseek-v4.1-flash-free".to_string()),
+            "the descriptor's free models are listed bare: {models:?}"
+        );
+        assert!(
+            models.iter().all(|m| !m.starts_with("opencode/")),
+            "listing ids are bare, matching what the route sends: {models:?}"
+        );
+        assert_eq!(
+            discovery.context_window("opencode-free", "deepseek-v4.1-flash-free"),
+            Some(200_000)
+        );
     }
 }

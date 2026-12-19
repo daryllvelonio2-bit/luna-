@@ -10,8 +10,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use harness_core::ReasoningEffort;
 
 use super::super::render::{
-    compaction_bar, format_elapsed_secs, reply_for_display, shorten_path, shorten_paths_in_text,
-    truncate_to_cells, SPINNER_FRAMES,
+    format_elapsed_secs, reply_for_display, shorten_path, shorten_paths_in_text, truncate_to_cells,
+    SPINNER_FRAMES,
 };
 use super::super::ui::{TuiLiveSnapshot, TuiPtyPane, MAX_CHROME_ROWS};
 use super::markdown::{

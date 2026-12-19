@@ -31,6 +31,7 @@ pub use credentials::{
 };
 pub use ids::{
     get_or_create_opencode_session_id, new_opencode_request_id, new_opencode_session_id,
+    rotate_opencode_session_id,
 };
 pub use models::{
     fetch_opencode_cli_models, fetch_opencode_model_listing, fetch_opencode_models,

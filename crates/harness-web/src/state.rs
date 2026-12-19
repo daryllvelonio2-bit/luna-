@@ -1311,6 +1311,27 @@ pub(crate) async fn pop_next_turn_prompt(handle: &ActiveSessionHandle) -> Option
     }
 }
 
+/// Move everything still waiting after a hard cancel — held redirect lines in the
+/// runtime's interrupt handle, queued messages and unconsumed steers — into the
+/// follow-up queue so the next turn sends it instead of swallowing it.
+///
+/// The core turn loop deliberately leaves the interrupt and steer channels intact
+/// when a cancel lands (see `conclude_turn` in harness-core): the caller owns
+/// whatever they hold. This is the web route's half of that contract — the local
+/// TUI requeues held lines in `cancel_running_turn` on the same cancel, and the
+/// web route clearing them instead is what made Esc drop the user's message.
+pub(crate) async fn preserve_pending_for_cancel(handle: &ActiveSessionHandle) {
+    let held = {
+        let rt = handle.runtime.lock().await;
+        rt.interrupt_handle.take_leftover()
+    };
+    if !held.is_empty() {
+        handle.queued_messages.lock().await.extend(held);
+    }
+    // Steers stay in `steer_handle`: `pop_next_turn_prompt` picks them up behind
+    // the queued messages, exactly as it does at a normal turn end.
+}
+
 /// Wake an idle session with `resume_prompt`, or steer an already-running turn
 /// immediately with `steer_prompt` so completions arrive at the time they finish
 /// without queuing duplicate post-turn notifications.
@@ -1570,6 +1591,58 @@ mod tests {
         assert_eq!(
             pop_next_turn_prompt(&handle).await.as_deref(),
             Some("from steer")
+        );
+        assert_eq!(pop_next_turn_prompt(&handle).await, None);
+    }
+
+    #[tokio::test]
+    async fn preserve_pending_for_cancel_keeps_queued_and_steer_messages_for_the_next_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("luna");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.paths.workspace_root = ws_dir;
+        cfg.paths.sessions_db = data_dir.join("sessions.db");
+        cfg.paths.credentials = data_dir.join("credentials.json");
+        cfg.paths.models_cache = data_dir.join("models_cache.json");
+        cfg.paths.skills_dir = data_dir.join("skills");
+        cfg.paths.todos_dir = data_dir.join("todos");
+
+        let state = WebState::new(
+            cfg,
+            "127.0.0.1".to_string(),
+            Vec::new(),
+            Some("tok".into()),
+            false,
+        )
+        .await
+        .unwrap();
+        let handle = state.get_or_open_session("s_preserve", None).await.unwrap();
+        handle
+            .queued_messages
+            .lock()
+            .await
+            .push_back("from queue".to_string());
+        handle
+            .steer_handle
+            .lock()
+            .unwrap()
+            .push_back("steer note".to_string());
+
+        // A hard cancel keeps both instead of clearing them: the queued entry goes
+        // out first, the steer behind it, and the follow-up turn launches with them
+        // instead of the cancel swallowing what the user had already asked for.
+        preserve_pending_for_cancel(&handle).await;
+        assert_eq!(
+            pop_next_turn_prompt(&handle).await.as_deref(),
+            Some("from queue")
+        );
+        assert_eq!(
+            pop_next_turn_prompt(&handle).await.as_deref(),
+            Some("steer note")
         );
         assert_eq!(pop_next_turn_prompt(&handle).await, None);
     }
