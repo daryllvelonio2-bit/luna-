@@ -442,6 +442,18 @@ fn zen_free_limit_shape_is_detected_and_fails_non_retryable() {
         );
     }
 
+    // A dropped connection (device IP changed mid-turn) must be retryable so the core
+    // loop recovers on its own instead of failing the turn for a manual resend: reqwest's
+    // own error text matches none of is_retryable's substrings, which is why
+    // transport_error names it explicitly.
+    let transport = HarnessError::ProviderError {
+        provider: "opencode-free".to_string(),
+        message: "transport error: error sending request for url (https://opencode.ai/)"
+            .to_string(),
+    };
+    assert!(transport.is_retryable(), "{transport}");
+    assert!(transport.is_provider_failure(), "{transport}");
+
     let message = match free_usage_limit_error("opencode-free", Some(57_819)) {
         HarnessError::ProviderError { message, .. } => message,
         other => panic!("expected ProviderError, got {other:?}"),

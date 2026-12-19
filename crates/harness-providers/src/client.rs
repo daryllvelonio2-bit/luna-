@@ -286,6 +286,24 @@ pub(crate) fn cap_error_text(mut text: String) -> String {
 /// one, and a cap of 4 handed the caller a rate-limit error with live keys still untried.
 const MAX_CREDENTIAL_FAILOVER_ATTEMPTS: usize = 16;
 
+/// How many times the Zen free route rotates its session id and re-sends after a 503
+/// before the error is handed back. Three fresh affinity backends are enough to escape a
+/// single unavailable one; more would just hammer a genuinely down upstream.
+const MAX_ZEN_SESSION_ROTATIONS: usize = 3;
+
+/// A failed send (connect reset, DNS, route gone — e.g. the device's IP changed under it
+/// mid-turn) as the retryable provider error it is. The message wording matters:
+/// `HarnessError::is_retryable` keys on substrings, and reqwest's own display text
+/// ("error sending request for url …") matches none of them, so a dropped connection
+/// used to fail the turn outright for the user to resend by hand. Naming it a transport
+/// error makes the core loop's automatic retry engage instead.
+fn transport_error(provider: &str, e: &reqwest::Error) -> HarnessError {
+    HarnessError::ProviderError {
+        provider: provider.to_string(),
+        message: format!("transport error: {e}"),
+    }
+}
+
 /// How long a 429 says to wait, from the response itself.
 ///
 /// The header is the provider's own statement about its limiter, so it beats any guess. A
@@ -1023,12 +1041,7 @@ impl GenericProviderClient {
                 .await
             {
                 Ok(r) => r,
-                Err(e) => {
-                    return Err(HarnessError::ProviderError {
-                        provider: self.provider_id.clone(),
-                        message: format!("HTTP error: {}", e),
-                    })
-                }
+                Err(e) => return Err(transport_error(&self.provider_id, &e)),
             };
 
             retry_without_reasoning_effort(&self.http_client, &url, &headers, &mut body, &mut resp)
@@ -1137,10 +1150,7 @@ impl GenericProviderClient {
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| HarnessError::ProviderError {
-                    provider: self.provider_id.clone(),
-                    message: format!("HTTP error: {}", e),
-                })?;
+                .map_err(|e| transport_error(&self.provider_id, &e))?;
 
             retry_without_reasoning_effort(&self.http_client, &url, &headers, &mut body, &mut resp)
                 .await;
@@ -1181,6 +1191,25 @@ impl GenericProviderClient {
                 });
             }
             if !status.is_success() {
+                // Zen free route + 503: the affinity backend for this session id is down
+                // ("Endpoint is unavailable"), not the key. Every retry carrying the same
+                // session id lands on the same dead backend, which is why the user had to
+                // resend by hand (or restart Luna) to escape it. Rotate the session id and
+                // re-send at once — the next loop iteration rebuilds headers with the fresh
+                // id — bounded, then fall through to the credential failover below.
+                if is_zen_free
+                    && status.as_u16() == 503
+                    && failover_attempts < MAX_ZEN_SESSION_ROTATIONS
+                {
+                    failover_attempts += 1;
+                    let fresh = crate::opencode::rotate_opencode_session_id();
+                    warn!(
+                        provider = %self.provider_id,
+                        session = %fresh,
+                        "Zen endpoint unavailable for this session; rotated Zen session and retrying"
+                    );
+                    continue;
+                }
                 // 401/403/503: the key itself is dead (revoked, quota-cancelled account) or overloaded,
                 // so retire it and let another key serve the request when the pool holds one.
                 if matches!(status.as_u16(), 401 | 403 | 503)
@@ -1670,10 +1699,19 @@ impl GenericProviderClient {
         let mapped = event_source.flat_map(move |event_result| {
             let events: Vec<Result<StreamEvent, HarnessError>> = match event_result {
                 Ok(event) => sse_data_events(&event.data),
-                Err(e) => vec![Err(HarnessError::ProviderError {
-                    provider: provider_id.clone(),
-                    message: format!("SSE stream error: {}", e),
-                })],
+                Err(e) => {
+                    // A cut stream on the free route (connection dropped, IP changed
+                    // mid-turn): rotate the Zen session now so the core loop's automatic
+                    // retry rebuilds headers against a fresh affinity backend instead of
+                    // re-hitting the dead one.
+                    if provider_id.eq_ignore_ascii_case("opencode-free") {
+                        crate::opencode::rotate_opencode_session_id();
+                    }
+                    vec![Err(HarnessError::ProviderError {
+                        provider: provider_id.clone(),
+                        message: format!("SSE stream error: {}", e),
+                    })]
+                }
             };
             futures_util::stream::iter(events)
         });
@@ -1700,10 +1738,7 @@ impl GenericProviderClient {
             .json(&body)
             .send()
             .await
-            .map_err(|e| HarnessError::ProviderError {
-                provider: self.provider_id.clone(),
-                message: format!("HTTP error: {}", e),
-            })?;
+            .map_err(|e| transport_error(&self.provider_id, &e))?;
 
         let json_val: serde_json::Value =
             crate::client::read_json_capped(resp, crate::client::MAX_RESPONSE_BODY_BYTES)
