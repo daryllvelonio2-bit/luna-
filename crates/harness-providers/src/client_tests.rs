@@ -417,3 +417,35 @@ fn the_direct_free_route_sends_bare_model_ids_to_zen() {
     );
     assert_eq!(body["model"], "opencode/deepseek-v4.1-flash-free");
 }
+
+#[test]
+fn zen_free_limit_shape_is_detected_and_fails_non_retryable() {
+    // The exact body Zen returns on a free-limit rejection (captured live).
+    let body = r#"{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going"}}"#;
+    assert!(is_free_usage_limit_body(body));
+    assert!(!is_free_usage_limit_body(
+        r#"{"error":"rate limited, slow down"}"#
+    ));
+
+    // The error must not be retryable or a provider failure the core loop rotates on:
+    // re-sending the identical request before the reset cannot succeed, and every retry
+    // used to re-acquire (and tick) a credential for nothing.
+    for retry_after in [None, Some(30), Some(57_819), Some(86_400)] {
+        let err = free_usage_limit_error("opencode-free", retry_after);
+        assert!(
+            !err.is_retryable(),
+            "free-limit error with retry_after={retry_after:?} must not retry: {err}"
+        );
+        assert!(
+            !err.is_provider_failure(),
+            "free-limit error with retry_after={retry_after:?} must not rotate models: {err}"
+        );
+    }
+
+    let message = match free_usage_limit_error("opencode-free", Some(57_819)) {
+        HarnessError::ProviderError { message, .. } => message,
+        other => panic!("expected ProviderError, got {other:?}"),
+    };
+    assert!(message.contains("Free usage limit reached"), "{message}");
+    assert!(message.contains("hours"), "{message}");
+}

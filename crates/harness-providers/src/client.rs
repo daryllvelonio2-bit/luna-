@@ -299,10 +299,43 @@ fn retry_after_secs(resp: &reqwest::Response) -> Option<u64> {
         .and_then(|value| value.to_str().ok());
 
     // The header is either a delay in seconds or an HTTP date. Only the numeric form is
-    // actionable here.
+    // actionable here. The cap is a day, not minutes: Zen's free-limit reset is hours away
+    // (`retryAfterMs` in the tens of thousands of seconds), and clamping that to 600s made
+    // the caller wake up, re-acquire a credential, and re-hit a quota that had not reset —
+    // up to the core loop's retry limit, every time.
     match header.and_then(|value| value.trim().parse::<u64>().ok()) {
-        Some(seconds) => Some(seconds.clamp(1, 600)),
+        Some(seconds) => Some(seconds.clamp(1, 86_400)),
         None => Some(DEFAULT_RETRY_AFTER_SECS),
+    }
+}
+
+/// Whether a rejection body is Zen's free-tier limit shape. The gateway returns this same
+/// error for a genuinely spent free allowance and for a request it refuses for other
+/// reasons, but either way re-sending the identical request cannot succeed before the
+/// reset — which is what makes it non-retryable below, unlike a transient 429.
+fn is_free_usage_limit_body(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    lower.contains("freeusagelimiterror") || lower.contains("free usage limit")
+}
+
+/// The non-retryable error for a Zen free-limit rejection.
+///
+/// Deliberately a `ProviderError` whose message avoids every overloaded keyword
+/// (`HarnessError::is_overloaded` matches substrings like "429", "quota", "500"):
+/// a `RateLimited` here would be retried by the core loop up to its limit, re-acquiring a
+/// credential and re-hitting Zen each time, and a message containing "500"-like digits from
+/// a raw seconds count would re-arm that path. The reset is therefore stated in hours.
+fn free_usage_limit_error(provider: &str, retry_after_secs: Option<u64>) -> HarnessError {
+    let reset = match retry_after_secs {
+        Some(secs) if secs >= 3600 => {
+            format!(" It resets in about {} hours.", secs.div_ceil(3600))
+        }
+        Some(_) => " It resets within the hour.".to_string(),
+        None => String::new(),
+    };
+    HarnessError::ProviderError {
+        provider: provider.to_string(),
+        message: format!("Free usage limit reached for this route.{reset}"),
     }
 }
 
@@ -588,18 +621,13 @@ impl GenericProviderClient {
     /// `None` for every other provider and every other rejection shape.
     async fn tokenharbor_quota_cooldown(
         &self,
-        resp: reqwest::Response,
+        body_text: &str,
         secret: &SecretString,
     ) -> Option<chrono::DateTime<chrono::Utc>> {
         if !self.provider_id.eq_ignore_ascii_case("tokenharbor") {
             return None;
         }
-        let body_text = String::from_utf8_lossy(
-            &crate::client::read_body_capped(resp, 8192)
-                .await
-                .unwrap_or_default(),
-        )
-        .into_owned();
+        let body_text = body_text.to_string();
         if !crate::tokenharbor::is_quota_exhaustion_body(&body_text) {
             return None;
         }
@@ -707,19 +735,24 @@ impl GenericProviderClient {
         }
     }
 
-    /// Retire the credential that just failed, when the failure says the key itself is bad.
+    /// Retire the credential that just failed, when the failure says the key itself is bad;
+    /// on success, count the use. Acquiring never counts — only a request the provider
+    /// accepted moves `usage_count`.
     async fn retire_if_auth_failure<T>(
         &self,
         secret: &SecretString,
         result: Result<T, HarnessError>,
     ) -> Result<T, HarnessError> {
-        if let Err(ref err) = result {
-            if matches!(
-                err,
-                HarnessError::AuthenticationFailed { .. } | HarnessError::RateLimited { .. }
-            ) {
+        match &result {
+            Ok(_) => {
+                self.cred_manager
+                    .note_credential_success(&self.provider_id, secret.expose_secret())
+                    .await;
+            }
+            Err(HarnessError::AuthenticationFailed { .. } | HarnessError::RateLimited { .. }) => {
                 self.retire_failed_credential(secret).await;
             }
+            _ => {}
         }
         result
     }
@@ -1004,7 +1037,19 @@ impl GenericProviderClient {
             let status = resp.status();
             if status.as_u16() == 429 {
                 let retry_after = retry_after_secs(&resp);
-                let quota_cooldown = self.tokenharbor_quota_cooldown(resp, &secret).await;
+                // Read the rejection once, here: it decides both the TokenHarbor cooldown
+                // below and whether this is Zen's free-limit shape, which no credential
+                // failover and no core retry can fix — the reset is hours out.
+                let body_text = String::from_utf8_lossy(
+                    &crate::client::read_body_capped(resp, 8192)
+                        .await
+                        .unwrap_or_default(),
+                )
+                .into_owned();
+                if is_free_usage_limit_body(&body_text) {
+                    return Err(free_usage_limit_error(&self.provider_id, retry_after));
+                }
+                let quota_cooldown = self.tokenharbor_quota_cooldown(&body_text, &secret).await;
                 if self
                     .fail_over_to_another_credential(&secret, failover_attempts, quota_cooldown)
                     .await
@@ -1051,6 +1096,10 @@ impl GenericProviderClient {
                 });
             }
 
+            // The request was accepted: this is the one moment usage counts.
+            self.cred_manager
+                .note_credential_success(&self.provider_id, secret.expose_secret())
+                .await;
             break resp;
         };
         Ok(resp)
@@ -1099,7 +1148,21 @@ impl GenericProviderClient {
             let status = resp.status();
             if status.as_u16() == 429 {
                 let retry_after = retry_after_secs(&resp);
-                let quota_cooldown = self.tokenharbor_quota_cooldown(resp, &secret).await;
+                // Read the rejection once, here: it decides both the TokenHarbor cooldown
+                // below and whether this is Zen's free-limit shape, which no credential
+                // failover and no core retry can fix — the reset is hours out. This is
+                // checked before the zen-free no-failover return so the free route fails
+                // fast and non-retryable instead of re-acquiring through core retries.
+                let body_text = String::from_utf8_lossy(
+                    &crate::client::read_body_capped(resp, 8192)
+                        .await
+                        .unwrap_or_default(),
+                )
+                .into_owned();
+                if is_free_usage_limit_body(&body_text) {
+                    return Err(free_usage_limit_error(&self.provider_id, retry_after));
+                }
+                let quota_cooldown = self.tokenharbor_quota_cooldown(&body_text, &secret).await;
                 if !is_zen_free
                     && self
                         .fail_over_to_another_credential(&secret, failover_attempts, quota_cooldown)
@@ -1152,6 +1215,10 @@ impl GenericProviderClient {
                 });
             }
 
+            // The request was accepted: this is the one moment usage counts.
+            self.cred_manager
+                .note_credential_success(&self.provider_id, secret.expose_secret())
+                .await;
             break resp;
         };
         Ok(resp)
@@ -1615,7 +1682,7 @@ impl GenericProviderClient {
     }
 
     async fn embed_inner(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, HarnessError> {
-        let (headers, query_param, _secret) = self.build_auth_headers().await?;
+        let (headers, query_param, secret) = self.build_auth_headers().await?;
         let mut url = format!("{}/embeddings", self.base_url);
         if let Some(q) = query_param {
             url = format!("{}?{}", url, q);
@@ -1645,6 +1712,10 @@ impl GenericProviderClient {
                     provider: self.provider_id.clone(),
                     message: format!("Failed to parse embeddings JSON: {}", e),
                 })?;
+
+        self.cred_manager
+            .note_credential_success(&self.provider_id, secret.expose_secret())
+            .await;
 
         let mut embeddings = Vec::new();
         if let Some(data) = json_val.get("data").and_then(|d| d.as_array()) {
