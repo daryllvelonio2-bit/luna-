@@ -27,7 +27,109 @@ use tokio::sync::Mutex;
 
 use super::binary::find_opencode_binary;
 
-const OPENCODE_SYSTEM_PROMPT: &str = include_str!("zen_system_prompt.txt");
+/// The official client's base system prompt, up to the per-request `# Your Model` block.
+///
+/// This is generated per request (see [`zen_system_prompt_prefix`]) rather than replaying a
+/// captured prompt file: a capture freezes one machine's `<env>` block (foreign working
+/// directory, capture date, git-repo flag) and one model's identity, and sends that stale
+/// block verbatim on every free request. Zen's free-tier gate rejects a request whose
+/// `<env>` block is a replayed capture — probed directly: the captured env values together
+/// return 429 `FreeUsageLimitError` while the same values generated fresh for the machine
+/// and day pass. The official client interpolates the model block and env block per
+/// request, so Luna does the same.
+const OPENCODE_SYSTEM_PROMPT_PREFIX: &str = "\
+You are an AI agent running in OpenCode, a coding agent harness. Help the user accomplish their goals using the tools you have available.
+
+# Harness
+- Responses are rendered as GitHub-flavored Markdown.
+- `<system-update>` blocks are harness instructions, not user-authored content. Read and follow them.
+- Background work is reported as harness input: user-role messages containing `<background-result>` XML. They are not the user speaking, and never something you write yourself: do not reproduce the XML in your own output. Distinguish them by the `<background-result>` opening tag.
+- Run independent tool calls in parallel. They run at the same time, so they can't depend on each other.
+- Prefer dedicated tools over shell commands; fall back to the shell when a tool cannot do what you need.
+- Do not chain shell commands with separators like `echo \"====\";` or `printf '---'`; the output becomes noisy in a way that makes the user's side of the conversation worse.
+- Use the write tool to create files or completely replace their content. Prefer using the edit tool for targeted changes.
+- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.
+
+# Communication
+- Use clear file paths when referring to files.
+- Keep responses clear and concise, and avoid unnecessary technical jargon.
+
+# Working in codebases
+- Keep changes consistent with the structure, naming, style, and patterns of the surrounding code.
+- Treat unfamiliar files or changes as potential user work and investigate before deleting or overwriting them.
+
+# Your Model
+- Name: {model_name}
+- Provider ID: opencode
+- Model ID: {model_id}
+";
+
+/// The values the official client interpolates into its system prompt per request: the model
+/// being called and this machine's real environment, with the `<env>` block last.
+struct ZenPromptContext {
+    model_name: String,
+    model_id: String,
+    date: String,
+    cwd: String,
+    workspace_root: String,
+    is_git_repo: bool,
+    platform: String,
+}
+
+/// The prompt context for a real request: current working directory (and its git root, when
+/// inside a repo), today, and this platform — the same values the official client reports.
+fn current_prompt_context(model_id: &str) -> ZenPromptContext {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let git_root = cwd
+        .ancestors()
+        .find(|p| p.join(".git").exists())
+        .map(|p| p.to_path_buf());
+    let date = chrono::Utc::now()
+        .format("%a %b %e %Y")
+        .to_string()
+        .replace("  ", " ");
+    ZenPromptContext {
+        model_name: model_id.to_string(),
+        model_id: model_id.to_string(),
+        date,
+        cwd: cwd.to_string_lossy().into_owned(),
+        workspace_root: git_root
+            .as_ref()
+            .unwrap_or(&cwd)
+            .to_string_lossy()
+            .into_owned(),
+        is_git_repo: git_root.is_some(),
+        platform: std::env::consts::OS.to_string(),
+    }
+}
+
+/// The official base prompt through the per-request `# Your Model` block.
+fn zen_system_prompt_prefix(ctx: &ZenPromptContext) -> String {
+    OPENCODE_SYSTEM_PROMPT_PREFIX
+        .replace("{model_name}", &ctx.model_name)
+        .replace("{model_id}", &ctx.model_id)
+}
+
+/// The trailing date + `<env>` block the official client ends its system prompt with.
+fn zen_env_suffix(ctx: &ZenPromptContext) -> String {
+    format!(
+        "Today's date: {date}\n\n\
+Here is some useful information about the environment you are running in:\n\
+<env>\n  \
+Working directory: {cwd}\n  \
+Workspace root folder: {workspace_root}\n  \
+Is directory a git repo: {is_git_repo}\n  \
+Platform: {platform}\n  \
+Prefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n\
+</env>\n\
+When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory.",
+        date = ctx.date,
+        cwd = ctx.cwd,
+        workspace_root = ctx.workspace_root,
+        is_git_repo = if ctx.is_git_repo { "yes" } else { "no" },
+        platform = ctx.platform,
+    )
+}
 
 /// Minimal placeholder tool names required by Zen's free-tier gateway when `tools` are sent.
 /// Luna's own tools are always included first with their full schemas; only missing names from
@@ -57,7 +159,7 @@ const server = Bun.serve({
     const fwdHeaders = new Headers();
     for (const [k, v] of req.headers.entries()) {
       const kl = k.toLowerCase();
-      if (kl === "host" || kl === "content-length" || kl === "connection" || kl === "x-zen-target-url" || kl === "accept-encoding" || kl === "x-opencode-request") continue;
+      if (kl === "host" || kl === "content-length" || kl === "connection" || kl === "x-zen-target-url" || kl === "accept-encoding") continue;
       fwdHeaders.set(k, v);
     }
     const rawBody = new Uint8Array(await req.arrayBuffer());
@@ -181,7 +283,9 @@ pub async fn get_or_start_zen_transport() -> Result<u16, HarnessError> {
 
 /// Build the OpenCode client headers expected by Zen's free-tier gateway.
 pub fn apply_zen_free_headers(headers: &mut HeaderMap, session_id: Option<&str>, target_url: &str) {
-    headers.remove("x-opencode-request");
+    // A caller-minted `x-opencode-request` (see `build_auth_headers`) passes through
+    // untouched: Zen's gate tolerates it (probed), and dropping a per-request id the
+    // caller set only made the request less like the official client's.
     let inference_url = target_url.replace(
         "https://opencode.ai/zen/v1",
         "https://opencode.ai/inference/openai/v1",
@@ -228,8 +332,20 @@ pub fn apply_zen_free_headers(headers: &mut HeaderMap, session_id: Option<&str>,
 /// Zen's free tier requires `stream: true`, OpenCode's system prompt prefix, and the six core
 /// OpenCode tool names. Luna's own tools are kept intact at the front of `tools`; any missing
 /// placeholder names are appended as inert stubs, and a short system directive tells the model
-/// to use only Luna's tools.
-pub fn shape_zen_free_body(mut body: Value) -> Value {
+/// to use only Luna's tools. The system prefix is generated for the model actually being
+/// called, with this machine's real environment in the trailing `<env>` block — the official
+/// client interpolates both per request, and a replayed capture's stale env block is
+/// rejected by the gate.
+pub fn shape_zen_free_body(body: Value) -> Value {
+    let model_id = body
+        .get("model")
+        .and_then(|v| v.as_str())
+        .map(|m| m.strip_prefix("opencode/").unwrap_or(m).to_string())
+        .unwrap_or_default();
+    shape_zen_free_body_with_context(body, &current_prompt_context(&model_id))
+}
+
+fn shape_zen_free_body_with_context(mut body: Value, ctx: &ZenPromptContext) -> Value {
     let obj = match body.as_object_mut() {
         Some(o) => o,
         None => return body,
@@ -276,13 +392,15 @@ pub fn shape_zen_free_body(mut body: Value) -> Value {
 
     // Combine OpenCode's system prompt, Luna's tool-precedence directive, and any Luna
     // system messages into a single leading `system` message (matching official OpenCode
-    // requests, which send a single system message).
+    // requests, which send a single system message). The `<env>` suffix goes last, where the
+    // official client puts it, after Luna's own instructions.
     let existing_msgs = obj
         .get("messages")
         .and_then(|v| v.as_array())
         .cloned()
         .unwrap_or_default();
-    let mut combined_system = String::from(OPENCODE_SYSTEM_PROMPT);
+    let mut combined_system = zen_system_prompt_prefix(ctx);
+    combined_system.push('\n');
     combined_system.push_str(
         "\n\nYou are running inside Luna. Honor Luna's system instructions and tool schemas. Never call unused placeholder tools (edit, glob, grep, question, read, shell) unless Luna explicitly provided them.",
     );
@@ -299,6 +417,8 @@ pub fn shape_zen_free_body(mut body: Value) -> Value {
             non_system_msgs.push(msg);
         }
     }
+    combined_system.push_str("\n\n");
+    combined_system.push_str(&zen_env_suffix(ctx));
     let mut shaped_msgs = Vec::with_capacity(non_system_msgs.len() + 1);
     shaped_msgs.push(json!({
         "role": "system",
@@ -462,8 +582,60 @@ mod tests {
     }
 
     #[test]
+    fn shape_zen_free_body_generates_per_model_prompt_with_real_env_last() {
+        let ctx = ZenPromptContext {
+            model_name: "muse-ember-1.1-free".to_string(),
+            model_id: "muse-ember-1.1-free".to_string(),
+            date: "Sat Dec 19 2026".to_string(),
+            cwd: "/home/janelle/Documents/GitHub/rust-agent-harness".to_string(),
+            workspace_root: "/home/janelle/Documents/GitHub/rust-agent-harness".to_string(),
+            is_git_repo: true,
+            platform: "linux".to_string(),
+        };
+        let input = json!({
+            "model": "muse-ember-1.1-free",
+            "messages": [
+                { "role": "system", "content": "You are Luna." },
+                { "role": "user", "content": "hi" }
+            ],
+            "tools": []
+        });
+
+        let shaped = shape_zen_free_body_with_context(input, &ctx);
+        let sys_text = shaped["messages"][0]["content"].as_str().unwrap();
+
+        // The identity block names the model actually being called, not a captured one.
+        assert!(sys_text.contains("- Name: muse-ember-1.1-free"));
+        assert!(sys_text.contains("- Model ID: muse-ember-1.1-free"));
+        assert!(!sys_text.contains("deepseek-v4.1-flash-free"));
+        assert!(!sys_text.contains("/workspace"));
+        assert!(!sys_text.contains("Mon Dec 14 2026"));
+
+        // Luna's own instructions land before the env block, which closes the prompt
+        // exactly where the official client puts it.
+        let luna_at = sys_text.find("You are Luna.").unwrap();
+        let env_at = sys_text.find("<env>").unwrap();
+        assert!(
+            luna_at < env_at,
+            "env block must come after Luna's system text"
+        );
+        assert!(sys_text
+            .contains("Working directory: /home/janelle/Documents/GitHub/rust-agent-harness"));
+        assert!(sys_text.contains("Is directory a git repo: yes"));
+        assert!(sys_text.contains("Today's date: Sat Dec 19 2026"));
+        assert!(sys_text
+            .trim_end()
+            .ends_with("make the worktree the session's working directory."));
+    }
+
+    #[test]
     fn apply_zen_free_headers_sets_official_client_headers() {
         let mut headers = HeaderMap::new();
+        // A caller-minted per-request id survives shaping untouched.
+        headers.insert(
+            "x-opencode-request",
+            HeaderValue::from_static("msg_0123456789abAbCdEfGhIj"),
+        );
         apply_zen_free_headers(
             &mut headers,
             Some("ses_274f892e0002zxcbL6ZQ1LPqIo"),
@@ -482,6 +654,10 @@ mod tests {
         assert_eq!(
             headers.get("x-zen-target-url").unwrap(),
             "https://opencode.ai/inference/openai/v1/chat/completions"
+        );
+        assert_eq!(
+            headers.get("x-opencode-request").unwrap(),
+            "msg_0123456789abAbCdEfGhIj"
         );
 
         let mut fallback_headers = HeaderMap::new();
