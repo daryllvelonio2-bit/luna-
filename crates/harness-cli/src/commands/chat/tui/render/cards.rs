@@ -250,8 +250,10 @@ pub(crate) fn render_single_settled_turn(
     } else {
         meta.map(|m| m.mode.as_str()).unwrap_or(fallback_mode)
     };
+    // The footer keeps the mode's coral instead of the warning yellow: the divider above is
+    // muted, and a yellow "Compacted" would reintroduce the alarm the redesign removed.
     let mode_color = if is_compaction {
-        yellow_warn()
+        accent_coral()
     } else {
         mode_accent(mode_str)
     };
@@ -1874,8 +1876,10 @@ pub(crate) fn push_running_tool_card(
     out.push(Line::default());
 }
 
-/// The settled compaction card: one bordered block in the conversation holding the
-/// header, what the fold did, and the summary it produced. The turn footer below it
+/// The settled compaction divider: OpenCode's message-divider — a thin rule either side of a
+/// centered `⋮· Compaction` label — drawn below an optional empty canvas row in the conversation.
+/// The rule and label are muted on the canvas (never the warning yellow, never a bordered box);
+/// the fold's summary follows as plain transcript text. The turn footer below it
 /// (`Compacted · model · duration`) stays the provenance line, as for every turn.
 pub(crate) fn push_compaction_card(
     out: &mut Vec<Line<'static>>,
@@ -1884,49 +1888,18 @@ pub(crate) fn push_compaction_card(
     width: usize,
     card_inner_w: usize,
 ) {
-    let border = yellow_warn();
-    push_card_blank_row(out, None, None, border, width);
-    push_card_row(
-        out,
-        None,
-        None,
-        border,
-        width,
-        vec![
-            Span::styled("⚡ ", Style::default().fg(border).bg(bg_surface())),
-            Span::styled(
-                "Context Compacted",
-                Style::default()
-                    .fg(border)
-                    .bg(bg_surface())
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ],
-    );
-    push_card_row(
-        out,
-        None,
-        None,
-        border,
-        width,
-        vec![Span::styled(
-            "Earlier turns folded into one summary",
-            Style::default().fg(text_muted()).bg(bg_surface()),
-        )],
-    );
+    out.push(Line::default());
+    push_compaction_divider(out, width);
+    out.push(Line::default());
     let summary = summary.trim();
     if !summary.is_empty() {
-        push_card_blank_row(out, None, None, border, width);
-        let wrap_w = card_inner_w.saturating_sub(2).max(8);
+        let wrap_w = card_inner_w.max(8);
         let (rendered, code_blocks) = render_markdown_with_code(summary, wrap_w);
         let md_base = out.len();
         for mline in rendered {
-            let spans: Vec<Span<'static>> = mline
-                .spans
-                .into_iter()
-                .map(|s| Span::styled(s.content, s.style.bg(bg_surface())))
-                .collect();
-            push_card_row(out, None, None, border, width, spans);
+            let mut spans = vec![Span::styled("  ", Style::default().bg(bg_canvas()))];
+            spans.extend(mline.spans);
+            out.push(Line::from(spans));
         }
         for block in code_blocks {
             hit_targets.push((
@@ -1935,12 +1908,38 @@ pub(crate) fn push_compaction_card(
             ));
         }
     }
-    push_card_blank_row(out, None, None, border, width);
 }
 
-/// The in-flight compaction card: the same bordered block the settled card replaces,
-/// drawn in the conversation while the fold runs. Spinner, sweep bar, why the fold is
-/// happening, and elapsed time — the fold's whole story, in place.
+/// One divider row: a muted `─` rule either side of the centered `⋮· Compaction` label.
+/// The whole row is drawn with [`bg_canvas`], so it never reads as a raised or warning box.
+/// Falls back to a lone label on a very narrow terminal where no rule fits.
+fn push_compaction_divider(out: &mut Vec<Line<'static>>, width: usize) {
+    let label = "⋮· Compaction";
+    let label_w = label.width();
+    let gap = 2usize;
+    let avail = width.saturating_sub(label_w + gap * 2);
+    let fg = text_muted();
+    if avail == 0 {
+        out.push(Line::from(Span::styled(
+            label.to_string(),
+            Style::default().fg(fg).bg(bg_canvas()),
+        )));
+        return;
+    }
+    let left = avail / 2;
+    let right = avail - left;
+    out.push(Line::from(vec![
+        Span::styled("─".repeat(left), Style::default().fg(fg).bg(bg_canvas())),
+        Span::styled(" ".repeat(gap), Style::default().fg(fg).bg(bg_canvas())),
+        Span::styled(label.to_string(), Style::default().fg(fg).bg(bg_canvas())),
+        Span::styled(" ".repeat(gap), Style::default().fg(fg).bg(bg_canvas())),
+        Span::styled("─".repeat(right), Style::default().fg(fg).bg(bg_canvas())),
+    ]));
+}
+
+/// The in-flight compaction divider: the same rule, drawn in the conversation while the fold
+/// runs (never as chrome above the composer), with one plain muted status row below it —
+/// spinner, what is being folded and why, and the elapsed time. No bordered box replaces it.
 pub(crate) fn push_compaction_running_card(
     out: &mut Vec<Line<'static>>,
     forced: bool,
@@ -1948,71 +1947,22 @@ pub(crate) fn push_compaction_running_card(
     spinner_tick: usize,
     width: usize,
 ) {
-    let border = yellow_warn();
     let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
-    let (title, why) = if forced {
-        ("Compacting context", "requested")
-    } else {
-        ("Auto-compacting context", "automatic")
-    };
-    let bar_cells = (width / 4).clamp(8, 24);
-    push_card_blank_row(out, None, None, border, width);
-    push_card_row(
-        out,
-        None,
-        None,
-        border,
-        width,
-        vec![
-            Span::styled(
-                format!("{spinner} "),
-                Style::default()
-                    .fg(border)
-                    .bg(bg_surface())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("{title}…"),
-                Style::default()
-                    .fg(border)
-                    .bg(bg_surface())
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("  ({secs:.1}s)"),
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            ),
-        ],
-    );
-    push_card_row(
-        out,
-        None,
-        None,
-        border,
-        width,
-        vec![
-            Span::styled(
-                compaction_bar(spinner_tick, bar_cells),
-                Style::default().fg(border).bg(bg_surface()),
-            ),
-            Span::styled(
-                format!("  {why}"),
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            ),
-        ],
-    );
-    push_card_row(
-        out,
-        None,
-        None,
-        border,
-        width,
-        vec![Span::styled(
-            "Folding older turns into one summary",
-            Style::default().fg(text_muted()).bg(bg_surface()),
-        )],
-    );
-    push_card_blank_row(out, None, None, border, width);
+    let why = if forced { "requested" } else { "automatic" };
+    out.push(Line::default());
+    push_compaction_divider(out, width);
+    out.push(Line::default());
+    out.push(Line::from(vec![
+        Span::styled("  ", Style::default().bg(bg_canvas())),
+        Span::styled(
+            format!("{spinner} "),
+            Style::default().fg(accent_coral()).bg(bg_canvas()),
+        ),
+        Span::styled(
+            format!("Compaction in progress — {why} · {secs:.1}s"),
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        ),
+    ]));
 }
 
 pub(crate) fn push_user_card(

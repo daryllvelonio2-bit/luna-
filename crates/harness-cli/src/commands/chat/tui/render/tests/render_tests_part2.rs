@@ -132,7 +132,7 @@ fn compaction_is_not_chrome_above_the_composer() {
 }
 
 #[test]
-fn a_running_fold_is_a_card_in_the_conversation() {
+fn a_running_fold_is_a_divider_in_the_conversation() {
     let mut st = test_dummy_tui_state();
     let snap = TuiLiveSnapshot {
         compacting: Some((false, 2.5)),
@@ -151,25 +151,24 @@ fn a_running_fold_is_a_card_in_the_conversation() {
 
     let (notice_lines, active_lines, _hits) =
         build_active_and_notice_lines(&mut st, &snap, &info, 80, 76, false);
-    let all_text = notice_lines
-        .iter()
-        .map(line_text)
-        .collect::<Vec<_>>()
-        .join("\n");
+    let text: Vec<String> = notice_lines.iter().map(line_text).collect();
+    let all_text = text.join("\n");
     assert!(
-        all_text.contains("Auto-compacting context"),
-        "the running fold card must be in the conversation: {all_text}"
+        text.iter().any(|line| {
+            let t = line.trim();
+            t.starts_with('─') && t.contains("⋮· Compaction") && t.ends_with('─')
+        }),
+        "the running fold divider must be in the conversation: {all_text}"
+    );
+    assert!(!all_text.contains('│'), "no bordered box: {all_text}");
+    assert!(!all_text.contains('█'), "no sweep bar: {all_text}");
+    assert!(!all_text.contains('░'), "no sweep bar: {all_text}");
+    assert!(
+        all_text.contains("Compaction in progress"),
+        "got: {all_text}"
     );
     assert!(all_text.contains("automatic"), "got: {all_text}");
     assert!(all_text.contains("2.5s"), "got: {all_text}");
-    assert!(
-        all_text.contains("Folding older turns into one summary"),
-        "got: {all_text}"
-    );
-    assert!(
-        all_text.contains('█') || all_text.contains('░'),
-        "the sweep bar must be drawn: {all_text}"
-    );
     assert!(
         active_lines.is_empty(),
         "a fold between turns must not pose as an active turn"

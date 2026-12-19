@@ -375,7 +375,7 @@ fn collapsed_thinking_header_keeps_the_coral_accent() {
 }
 
 #[test]
-fn compaction_turn_renders_yellow_card_and_compacted_footer() {
+fn compaction_turn_renders_divider_and_compacted_footer() {
     let turn = TurnRecord {
         user_query: "Compaction".to_string(),
         reasoning: None,
@@ -410,17 +410,30 @@ fn compaction_turn_renders_yellow_card_and_compacted_footer() {
     let text: Vec<String> = out.iter().map(line_text).collect();
     let all_text = text.join("\n");
     assert!(
-        all_text.contains("⚡ Context Compacted"),
-        "expected banner in {all_text}"
+        text.iter().any(|line| {
+            let t = line.trim();
+            t.starts_with('─') && t.contains("⋮· Compaction") && t.ends_with('─')
+        }),
+        "expected a centered Compaction divider, got: {all_text}"
     );
     assert!(
-        all_text.contains("Earlier turns folded into one summary"),
-        "expected the fold subline in {all_text}"
+        !all_text.contains('│'),
+        "the summary must not sit inside a bordered box: {all_text}"
     );
-    assert!(
-        text.iter().any(|line| line.contains('│')),
-        "the summary must sit inside the bordered card: {all_text}"
-    );
+    for line in &out {
+        for span in &line.spans {
+            assert_ne!(
+                span.style.fg,
+                Some(yellow_warn()),
+                "no span may carry the warning yellow: {all_text}"
+            );
+            assert_ne!(
+                span.style.bg,
+                Some(bg_surface()),
+                "the divider and summary stay on the canvas, not a raised surface: {all_text}"
+            );
+        }
+    }
     assert!(
         all_text.contains("Compacted ·"),
         "expected footer in {all_text}"
