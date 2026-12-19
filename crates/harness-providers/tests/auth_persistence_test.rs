@@ -3,6 +3,8 @@
 //! `acquire_credential` used to bump `usage_count` and the round-robin position in memory only, so
 //! the on-disk store never moved: `LeastUsed` restarted from the first key in every new process,
 //! `current_round_robin_index` was dead weight, and `luna auth list` printed `Used: 0` forever.
+//! Usage now counts at `note_credential_success` (acquiring alone must not charge a credential),
+//! and it persists exactly like the round-robin position still does at acquire.
 
 use std::fs;
 use std::path::Path;
@@ -15,9 +17,11 @@ fn manager(path: &Path) -> Arc<CredentialManager> {
     CredentialManager::new(Some(path.to_path_buf())).expect("a fresh temp store path always loads")
 }
 
-/// Three acquires under `LeastUsed` in one process, then a fresh manager on the same file: the
-/// persisted counts are [2, 1], so the next pick must be the second key. A process-local counter
-/// restarts from all-zeros and picks the first key every time — the bug this pins.
+/// Three successful uses under `LeastUsed` in one process, then a fresh manager on the same
+/// file: the persisted counts are [2, 1], so the next pick must be the second key. A
+/// process-local counter restarts from all-zeros and picks the first key every time — the
+/// bug this pins. (Each acquire is followed by its success note, as the client does after a
+/// request the provider accepted.)
 #[tokio::test]
 async fn least_used_spreads_load_across_processes() {
     let dir = tempfile::tempdir().unwrap();
@@ -38,6 +42,8 @@ async fn least_used_spreads_load_across_processes() {
         for expected in ["sk-11111", "sk-22222", "sk-11111"] {
             let key = mgr.acquire_credential("openai").await.unwrap();
             assert_eq!(key.expose_secret(), expected);
+            mgr.note_credential_success("openai", key.expose_secret())
+                .await;
         }
     } // the first "process" ends here
 
@@ -63,9 +69,12 @@ async fn usage_counts_survive_a_reload() {
         mgr.add_credential("openai", "second", "sk-22222", false)
             .await
             .unwrap();
-        // Default strategy is round_robin: three picks hit first, second, first.
+        // Default strategy is round_robin: three successful uses hit first, second, first.
+        // Acquires alone no longer count — only the success notes do.
         for _ in 0..3 {
-            mgr.acquire_credential("openai").await.unwrap();
+            let key = mgr.acquire_credential("openai").await.unwrap();
+            mgr.note_credential_success("openai", key.expose_secret())
+                .await;
         }
     }
 
