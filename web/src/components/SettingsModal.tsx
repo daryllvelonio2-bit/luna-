@@ -632,7 +632,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             checked={item.active}
                             title={item.active ? 'Enforced' : 'Not enforced'}
                             onChange={async (e) => {
-                              await api.updateInstruction(item.id, item.body, e.target.checked);
+                              await api.updateInstruction(item.id, { body: item.body, active: e.target.checked });
                               loadInstructions();
                               onInstructionsChanged();
                             }}
