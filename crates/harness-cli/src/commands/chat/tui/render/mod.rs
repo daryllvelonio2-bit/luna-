@@ -144,17 +144,10 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
         height: area.height.saturating_sub(1),
     };
 
-    let now = std::time::Instant::now();
-    let queue_empty = st.queue.is_empty();
     let turn_active = st.is_turn_active();
-    let has_visible_notices = st
-        .system_notices
-        .iter()
-        .any(|n| !n.is_stale(now, queue_empty, turn_active));
 
     let show_landing = st.turns.is_empty()
         && !turn_active
-        && !has_visible_notices
         && snap.compacting.is_none()
         && snap.transient_error.is_none();
 

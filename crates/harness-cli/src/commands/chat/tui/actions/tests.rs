@@ -45,39 +45,6 @@ fn the_remote_bg_model_pair_is_the_pinned_one_or_the_active_model() {
 }
 
 #[test]
-fn transient_queue_notices_are_properly_detected() {
-    use super::is_transient_queue_notice;
-    assert!(is_transient_queue_notice(
-        "⏸ Queued (1 waiting) — sent when the turn in flight finishes"
-    ));
-    assert!(is_transient_queue_notice(
-        "↳ Held until the running tool finishes, then sent"
-    ));
-    assert!(is_transient_queue_notice(
-        "↳ Redirecting — stopping this reply to take your message"
-    ));
-    assert!(!is_transient_queue_notice(
-        "✓ Deleted session sa889751a and started fresh session s5227ec12"
-    ));
-    assert!(!is_transient_queue_notice(
-        "Build · Nemotron 3.5 Super VL 120B A12b · 0.0s"
-    ));
-}
-
-#[test]
-fn compaction_notice_expires_after_ttl() {
-    use super::SystemNotice;
-    let notice = SystemNotice {
-        text: "✓ Compacted 1 turns (10 messages) into 1 summary".to_string(),
-        created_at: std::time::Instant::now() - std::time::Duration::from_secs(6),
-    };
-    assert!(notice.is_stale(std::time::Instant::now(), true, false));
-
-    let fresh_notice = SystemNotice::new("✓ Compacted 1 turns (10 messages) into 1 summary");
-    assert!(!fresh_notice.is_stale(std::time::Instant::now(), true, false));
-}
-
-#[test]
 fn agent_free_probe_never_blocks_and_sees_a_held_lock() {
     let agent = std::sync::Arc::new(tokio::sync::Mutex::new(0u8));
     assert!(agent_is_free(&agent), "a released mutex reads as free");
@@ -247,13 +214,6 @@ fn remote_working_mode_maps_all_variants() {
     assert_eq!(remote_working_mode(AgentMode::Default), "default");
     assert_eq!(remote_working_mode(AgentMode::Work), "work");
     assert_eq!(remote_working_mode(AgentMode::Plan), "plan");
-}
-
-#[test]
-fn transient_queue_notices_include_remote_queue_banner() {
-    assert!(is_transient_queue_notice(
-        "⏸ Queued (1) — sent when the current turn finishes"
-    ));
 }
 
 #[test]

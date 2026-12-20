@@ -11,7 +11,7 @@ use colored::Colorize;
 use harness_core::tools::delegate::SubagentTaskEventNotifier;
 
 use super::render::{
-    bounded_tool_output_for, clean_user_query_for_transcript, compaction_report, extract_tool_diff,
+    bounded_tool_output_for, clean_user_query_for_transcript, extract_tool_diff,
     format_delegate_duration, format_delegate_notification, format_delegate_title,
     format_live_tool_output, format_tool_call, format_tool_result, format_tool_result_for,
     has_verdict, is_diff_or_write_tool, is_non_tool_event, is_pty_tool, right_aligned_user_message,
@@ -407,11 +407,10 @@ impl ObserverState {
         if let Some(err) = error {
             self.ui.finish_compaction();
             self.ui
-                .emit_above(&format!("{} Compaction failed: {}", "✖".red(), err));
+                .set_transient_error(Some(format!("Compaction failed: {err}")));
         } else if let Some(notice) = folded {
             self.ui.finish_compaction_with_result(notice.clone());
             self.ui.defer_context_drop();
-            self.ui.emit_above(&compaction_report(&notice));
         } else {
             self.ui.finish_compaction();
         }

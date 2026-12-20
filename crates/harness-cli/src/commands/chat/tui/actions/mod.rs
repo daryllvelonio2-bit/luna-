@@ -24,9 +24,7 @@ use super::super::helpers::{finish_slash_command, IdleMemoryPass};
 use super::super::history::append_prompt_history;
 use super::super::interactive::state::{Env, Flow};
 use super::super::observers::agent_observer;
-use super::super::render::{
-    compaction_report, parse_turns_from_history, TurnProcessItem, TurnRecord,
-};
+use super::super::render::{parse_turns_from_history, TurnProcessItem, TurnRecord};
 use super::super::status::{refresh_antigravity_quota_owned, refresh_antigravity_status_if_needed};
 use super::super::todo;
 use super::super::turn::{
@@ -34,11 +32,10 @@ use super::super::turn::{
     InterruptNotice,
 };
 use super::super::ui::ChatUi;
-use super::markdown::strip_ansi;
 use super::state::{
     ActiveModal, AgentMode, ApprovalReply, BackgroundSession, InputAction, LiveThinkingView,
     ModelPickerItem, ModelTarget, PaletteAction, ProviderPickerItem, SelectAction, SessionTab,
-    SubagentUiEntry, SystemNotice, TuiState, TurnMeta,
+    SubagentUiEntry, TuiState, TurnMeta,
 };
 use super::theme::{friendly_model_name, friendly_provider_name};
 use super::trace_event;

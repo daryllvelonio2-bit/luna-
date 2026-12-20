@@ -11,7 +11,7 @@ use super::super::super::interactive::state::Env;
 use super::super::super::observers::agent_observer;
 use super::super::super::render::{parse_turns_from_history, TurnProcessItem};
 use super::super::super::turn::launch_turn;
-use super::super::state::{ActiveModal, AgentMode, PendingModal, SystemNotice, TuiState};
+use super::super::state::{ActiveModal, AgentMode, PendingModal, TuiState};
 use super::{refresh_tabs, sync_turn_meta_len};
 use crate::commands::context_window::context_window;
 
@@ -48,7 +48,7 @@ pub(crate) fn send_remote_mid_turn_message(
     text: String,
     images: Vec<String>,
     send_mode: &'static str,
-    notice: String,
+    _notice: String,
     process_label: &str,
     env: &Env<'_>,
     st: &mut TuiState,
@@ -61,7 +61,6 @@ pub(crate) fn send_remote_mid_turn_message(
         .unwrap_or_else(|e| e.into_inner())
         .push(TurnProcessItem::user_message(process_label));
     st.jump_to_latest();
-    st.system_notices.push(SystemNotice::new(notice));
     let sid = env.session_id.clone();
     let ui = env.ui.clone();
     tokio::spawn(async move {
@@ -449,7 +448,6 @@ pub(crate) fn drain_active_queue(env: &Env<'_>, st: &mut TuiState) -> bool {
     };
     env.ui.set_queue_depth(st.queue.len());
     launch_remote_or_local_turn_with_mode(&next_query, None, Some("queue"), env, st);
-    st.prune_stale_notices();
     true
 }
 
@@ -481,10 +479,11 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             }
         }
         AppEvent::TurnFinished { .. } | AppEvent::TurnFailed { .. } => {
-            let err_msg = match &evt {
-                AppEvent::TurnFailed { error, .. } => Some(error.clone()),
-                _ => None,
-            };
+            if let AppEvent::TurnFailed { error, .. } = &evt {
+                env.ui.set_transient_error(Some(
+                    error.to_string().trim_start_matches("✖ ").to_string(),
+                ));
+            }
             st.remote_turn_active = false;
             env.ui.set_turn_active(false);
             env.ui.clear_live_state();
@@ -507,11 +506,6 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 st.jump_to_latest();
             }
             refresh_tabs(env, st).await;
-            if let Some(msg) = err_msg {
-                st.system_notices
-                    .push(SystemNotice::new(format!("⚠ {msg}")));
-            }
-            st.prune_stale_notices();
             drain_active_queue(env, st);
         }
         AppEvent::ModelChanged {
@@ -636,16 +630,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 st.pending_modals.remove(pos);
             }
         }
-        AppEvent::JobCompleted {
-            job_id,
-            command,
-            status,
-            ..
-        } => {
-            st.system_notices.push(SystemNotice::new(format!(
-                "Job {job_id} ({status}): {command}"
-            )));
-        }
+        AppEvent::JobCompleted { .. } => {}
         AppEvent::SubagentStarted { id, goal, .. } => {
             env.ui.start_delegate_task(&id, &goal);
         }

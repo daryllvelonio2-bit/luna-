@@ -111,11 +111,6 @@ pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
         if let Some(mut run) = st.active_work.take() {
             run.phase = harness_core::WorkPhase::Stopped;
             st.work_wake_at = None;
-            st.system_notices.push(SystemNotice::new(format!(
-                "◼ Work stopped (mode → {}): {}",
-                mode.label(),
-                run.objective
-            )));
             // Disarm the in-turn persistent controls too: a running persistent
             // turn then ends on its next plain answer instead of being kept
             // open by a run the user just stopped. Try-lock only — this
@@ -278,7 +273,6 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         turns: std::mem::take(&mut st.turns),
         turn_meta: std::mem::take(&mut st.turn_meta),
         settled_cache: std::mem::take(&mut st.settled_cache),
-        system_notices: std::mem::take(&mut st.system_notices),
         expanded_thinking: std::mem::take(&mut st.expanded_thinking),
         expanded_tools: std::mem::take(&mut st.expanded_tools),
         expanded_turns: std::mem::take(&mut st.expanded_turns),
@@ -363,8 +357,6 @@ pub(crate) async fn restore_background_session(
     st.live_content_cache = crate::commands::chat::tui::state::LiveContentCache::default();
     st.live_reasoning_cache = crate::commands::chat::tui::state::LiveReasoningCache::default();
     st.active_item_cache.clear();
-    st.system_notices = slot.system_notices;
-    st.prune_stale_notices();
     st.expanded_thinking = slot.expanded_thinking;
     st.expanded_tools = slot.expanded_tools;
     st.expanded_turns = slot.expanded_turns;
@@ -734,7 +726,6 @@ pub async fn switch_to_session(
     st.live_content_cache = Default::default();
     st.live_reasoning_cache = Default::default();
     st.active_item_cache.clear();
-    st.system_notices.clear();
     st.expanded_thinking.clear();
     st.expanded_tools.clear();
     st.expanded_turns.clear();
@@ -846,7 +837,6 @@ pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<
     st.turns.clear();
     st.turn_meta.clear();
     st.settled_cache.clear();
-    st.system_notices.clear();
     st.expanded_thinking.clear();
     st.expanded_tools.clear();
     st.expanded_turns.clear();

@@ -24,11 +24,11 @@ mod transcript;
 /// called from outside the binary's own paths, hence the unused-import allowance.
 #[allow(unused_imports)]
 pub use blocks::{
-    activity_line, compaction_line, compaction_report, needs_separator, reasoning_rows,
-    right_aligned_user_message, truncate_to_cells, truncate_visible, user_block_width, wrap_rows,
-    OutputBlockKind, COMPACTION_SPIN_HOLD, LIVE_CALL_MIN_CHARS, LUNA_LABEL,
-    MAX_INLINE_RESULT_LINES, MAX_TOOL_ARG_CHARS, MAX_TOOL_RESULT_CHARS, MIN_COMPACTION_LABEL_CELLS,
-    USER_BLOCK_MIN_CHARS, USER_BLOCK_PERCENT,
+    activity_line, compaction_line, needs_separator, reasoning_rows, right_aligned_user_message,
+    truncate_to_cells, truncate_visible, user_block_width, wrap_rows, OutputBlockKind,
+    COMPACTION_SPIN_HOLD, LIVE_CALL_MIN_CHARS, LUNA_LABEL, MAX_INLINE_RESULT_LINES,
+    MAX_TOOL_ARG_CHARS, MAX_TOOL_RESULT_CHARS, MIN_COMPACTION_LABEL_CELLS, USER_BLOCK_MIN_CHARS,
+    USER_BLOCK_PERCENT,
 };
 #[allow(unused_imports)]
 pub use diff::{

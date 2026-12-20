@@ -445,7 +445,6 @@ pub async fn handle_turn_end(
                 "Hand-off limit reached ({} in one turn); the chain was stopped.",
                 super::orchestrator::MAX_HANDOFFS_PER_TURN
             );
-            st.system_notices.push(SystemNotice::new(error.clone()));
             env.ui.set_transient_error(Some(error));
             st.handoff_streak = 0;
         } else {
@@ -463,21 +462,6 @@ pub async fn handle_turn_end(
                 .unwrap_or_default();
             let prompt = super::orchestrator::HANDOFF_CONTINUE_PROMPT;
             let block = super::orchestrator::build_handoff_block(&preset, &orch, &target);
-            let (label, model) = match &target {
-                harness_core::TurnHandoff::Executor { .. } => (
-                    "executor",
-                    orch.subagents
-                        .first()
-                        .map(|sub| sub.model.clone())
-                        .unwrap_or_else(|| orch.orchestrator.model.clone()),
-                ),
-                harness_core::TurnHandoff::Planner { .. } => {
-                    ("planner", orch.orchestrator.model.clone())
-                }
-            };
-            st.system_notices.push(SystemNotice::new(format!(
-                "↪ Hand-off: {label} takes over ({model})"
-            )));
             let phase: super::orchestrator::Phase = target.clone().into();
             match super::orchestrator::enter_phase(env, st, phase, 0, block).await {
                 Err(error) => {
@@ -497,7 +481,6 @@ pub async fn handle_turn_end(
                     );
                 }
             }
-            st.prune_stale_notices();
             return;
         }
     } else {
@@ -585,12 +568,9 @@ pub async fn handle_turn_end(
                     Some((env.session_id.clone(), std::time::Instant::now()));
             }
         }
-        st.prune_stale_notices();
     }
 
     refresh_tabs(env, st).await;
-    drain_tui_notices(env, st);
-    st.prune_stale_notices();
 }
 
 /// Handle completion of a turn running in a background session (not currently viewed).
@@ -821,7 +801,6 @@ pub async fn handle_background_turn_end(
                 "Hand-off limit reached ({} in one turn); the chain was stopped.",
                 super::orchestrator::MAX_HANDOFFS_PER_TURN
             );
-            slot.system_notices.push(SystemNotice::new(error.clone()));
             slot.ui.set_transient_error(Some(error));
             slot.handoff_streak = 0;
         } else if let Some(preset) = slot.active_orchestrator.clone() {
@@ -830,18 +809,6 @@ pub async fn handle_background_turn_end(
                 let prompt = super::orchestrator::HANDOFF_CONTINUE_PROMPT;
                 let block = super::orchestrator::build_handoff_block(&preset, &orch, &target);
                 let phase: super::orchestrator::Phase = target.clone().into();
-                let (label, model) = match &target {
-                    harness_core::TurnHandoff::Executor { .. } => (
-                        "executor",
-                        orch.subagents
-                            .first()
-                            .map(|sub| sub.model.clone())
-                            .unwrap_or_else(|| orch.orchestrator.model.clone()),
-                    ),
-                    harness_core::TurnHandoff::Planner { .. } => {
-                        ("planner", orch.orchestrator.model.clone())
-                    }
-                };
                 let spec = super::orchestrator::phase_spec(&orch, phase, 0);
                 match super::orchestrator::switch_agent_phase(
                     &slot.agent,
@@ -866,9 +833,6 @@ pub async fn handle_background_turn_end(
                             slot.ui.current_context_used(),
                             switched.ctx_max,
                         );
-                        slot.system_notices.push(SystemNotice::new(format!(
-                            "↪ Hand-off: {label} takes over ({model})"
-                        )));
                         slot.current_query.clear();
                         launch_internal_turn(
                             prompt,
@@ -886,18 +850,15 @@ pub async fn handle_background_turn_end(
                             .set_transient_error(Some(format!("Hand-off failed: {error}")));
                     }
                 }
-                slot.prune_stale_notices();
                 return;
             } else {
                 let error =
                     format!("Hand-off failed: preset '{preset}' is no longer in the config");
-                slot.system_notices.push(SystemNotice::new(error.clone()));
                 slot.ui.set_transient_error(Some(error));
             }
         } else {
             let error =
                 "Hand-off failed: no active orchestrator preset for this session".to_string();
-            slot.system_notices.push(SystemNotice::new(error.clone()));
             slot.ui.set_transient_error(Some(error));
         }
     } else {
@@ -909,27 +870,15 @@ pub async fn handle_background_turn_end(
         if let Some(ref mut goal) = slot.active_goal {
             match harness_core::GoalRunState::evaluate_reply(&reply) {
                 harness_core::GoalVerdict::Complete(_) => {
-                    slot.system_notices.push(SystemNotice::new(format!(
-                        "✔ Goal achieved in {} iteration(s).",
-                        goal.iteration
-                    )));
                     slot.active_goal = None;
                     slot.ui.set_goal_status(None);
                 }
-                harness_core::GoalVerdict::Blocked(reason) => {
-                    slot.system_notices.push(SystemNotice::new(format!(
-                        "✖ Goal blocked ({}/{}): {reason}",
-                        goal.iteration, goal.max_iterations
-                    )));
+                harness_core::GoalVerdict::Blocked(_) => {
                     slot.active_goal = None;
                     slot.ui.set_goal_status(None);
                 }
                 harness_core::GoalVerdict::Continue => {
                     if !goal.advance() {
-                        slot.system_notices.push(SystemNotice::new(format!(
-                            "■ Goal stopped: max iterations ({}) reached",
-                            goal.max_iterations
-                        )));
                         slot.active_goal = None;
                         slot.ui.set_goal_status(None);
                     } else if let Ok(prompt) = goal.prompt_for_current_iteration() {
@@ -960,9 +909,6 @@ pub async fn handle_background_turn_end(
                 run.phase = harness_core::WorkPhase::Paused;
             }
             slot.work_wake_at = None;
-            slot.system_notices.push(SystemNotice::new(
-                "⏸ Work turn cancelled — loop paused. /work resume to continue.",
-            ));
         } else {
             let verdict = {
                 let run = slot.active_work.as_mut().expect("checked above");
@@ -976,41 +922,22 @@ pub async fn handle_background_turn_end(
                 }
             };
             match verdict {
-                harness_core::WorkVerdict::Complete { summary } => {
-                    let objective = slot
-                        .active_work
-                        .take()
-                        .map(|r| r.objective)
-                        .unwrap_or_default();
+                harness_core::WorkVerdict::Complete { .. } => {
+                    slot.active_work.take();
                     slot.work_wake_at = None;
                     slot.mode = AgentMode::Default;
-                    slot.system_notices.push(SystemNotice::new(format!(
-                        "✔ Work complete: {objective} — {summary}"
-                    )));
                 }
-                harness_core::WorkVerdict::Blocked { reason }
-                | harness_core::WorkVerdict::Failed { reason } => {
+                harness_core::WorkVerdict::Blocked { .. }
+                | harness_core::WorkVerdict::Failed { .. } => {
                     slot.work_wake_at = None;
-                    slot.system_notices
-                        .push(SystemNotice::new(format!("⛔ Work blocked: {reason}")));
                 }
-                harness_core::WorkVerdict::Paused { reason } => {
+                harness_core::WorkVerdict::Paused { .. } => {
                     slot.work_wake_at = None;
-                    slot.system_notices
-                        .push(SystemNotice::new(format!("⏸ Work paused: {reason}")));
                 }
-                harness_core::WorkVerdict::Yielded {
-                    cooldown_secs,
-                    iteration,
-                    reason,
-                } => {
+                harness_core::WorkVerdict::Yielded { cooldown_secs, .. } => {
                     slot.work_wake_at = Some(
                         std::time::Instant::now() + std::time::Duration::from_secs(cooldown_secs),
                     );
-                    slot.system_notices.push(SystemNotice::new(format!(
-                        "▶ Work yielded ({reason}) — sleeping {cooldown_secs}s, \
-                         iteration {iteration} next (reselect this session to wake it)"
-                    )));
                 }
             }
         }
@@ -1075,10 +1002,8 @@ pub async fn handle_background_turn_end(
                     Some((bg_session_id.to_string(), std::time::Instant::now()));
             }
         }
-        slot.prune_stale_notices();
     }
 
-    slot.prune_stale_notices();
     refresh_tabs(env, st).await;
 }
 
@@ -1088,27 +1013,15 @@ pub(crate) fn advance_goal_tui(env: &Env<'_>, st: &mut TuiState, reply: &str) {
     };
     match harness_core::GoalRunState::evaluate_reply(reply) {
         harness_core::GoalVerdict::Complete(_) => {
-            st.system_notices.push(SystemNotice::new(format!(
-                "✔ Goal achieved in {} iteration(s).",
-                goal.iteration
-            )));
             st.active_goal = None;
             env.ui.set_goal_status(None);
         }
-        harness_core::GoalVerdict::Blocked(reason) => {
-            st.system_notices.push(SystemNotice::new(format!(
-                "✖ Goal blocked ({}/{}): {reason}",
-                goal.iteration, goal.max_iterations
-            )));
+        harness_core::GoalVerdict::Blocked(_) => {
             st.active_goal = None;
             env.ui.set_goal_status(None);
         }
         harness_core::GoalVerdict::Continue => {
             if !goal.advance() {
-                st.system_notices.push(SystemNotice::new(format!(
-                    "■ Goal stopped: max iterations ({}) reached",
-                    goal.max_iterations
-                )));
                 st.active_goal = None;
                 env.ui.set_goal_status(None);
             } else if let Ok(prompt) = goal.prompt_for_current_iteration() {
@@ -1162,9 +1075,6 @@ pub(crate) async fn advance_work_tui(
         // A cancelled persistent turn must not stay armed; `/work resume`
         // re-arms it explicitly.
         env.agent.lock().await.set_persistent(None);
-        st.system_notices.push(SystemNotice::new(
-            "⏸ Work turn cancelled — loop paused. /work resume to continue, /work off to stop.",
-        ));
         return;
     }
 
@@ -1186,10 +1096,6 @@ pub(crate) async fn advance_work_tui(
             });
         match objective.and_then(|o| harness_core::WorkRunState::new(o).ok()) {
             Some(run) => {
-                st.system_notices.push(SystemNotice::new(format!(
-                    "▶ Work armed from submitted prompt: {}",
-                    run.objective
-                )));
                 // Implicit arming (Tabbed into Work, then prompted): the
                 // turn that just ended was ordinary; arm persistent
                 // controls now so the *next* turn stays open. The wake time
@@ -1221,48 +1127,26 @@ pub(crate) async fn advance_work_tui(
     };
 
     match verdict {
-        harness_core::WorkVerdict::Complete { summary } => {
-            let objective = st
-                .active_work
-                .take()
-                .map(|r| r.objective)
-                .unwrap_or_default();
+        harness_core::WorkVerdict::Complete { .. } => {
+            st.active_work.take();
             st.work_wake_at = None;
             // The persistent controls self-disarm on completion; clear them
             // so the next ordinary turn is not gated by a finished run.
             env.agent.lock().await.set_persistent(None);
-            st.system_notices.push(SystemNotice::new(format!(
-                "✔ Work complete: {objective} — {summary}"
-            )));
             apply_agent_mode(env, st, AgentMode::Default);
         }
-        harness_core::WorkVerdict::Blocked { reason } => {
+        harness_core::WorkVerdict::Blocked { .. } => {
             st.work_wake_at = None;
-            st.system_notices.push(SystemNotice::new(format!(
-                "⛔ Work blocked: {reason} — /work resume to retry, /work off to stop"
-            )));
         }
-        harness_core::WorkVerdict::Failed { reason } => {
+        harness_core::WorkVerdict::Failed { .. } => {
             st.work_wake_at = None;
-            st.system_notices
-                .push(SystemNotice::new(format!("⛔ Work blocked: {reason}")));
         }
-        harness_core::WorkVerdict::Paused { reason } => {
+        harness_core::WorkVerdict::Paused { .. } => {
             st.work_wake_at = None;
-            st.system_notices
-                .push(SystemNotice::new(format!("⏸ Work paused: {reason}")));
         }
-        harness_core::WorkVerdict::Yielded {
-            cooldown_secs,
-            iteration,
-            reason,
-        } => {
+        harness_core::WorkVerdict::Yielded { cooldown_secs, .. } => {
             st.work_wake_at =
                 Some(std::time::Instant::now() + std::time::Duration::from_secs(cooldown_secs));
-            st.system_notices.push(SystemNotice::new(format!(
-                "▶ Work yielded ({reason}) — sleeping {cooldown_secs}s, \
-                 iteration {iteration} next (/work off to stop; a message wakes it early)"
-            )));
         }
     }
 }
@@ -1317,28 +1201,6 @@ pub(crate) fn maybe_wake_work(env: &Env<'_>, st: &mut TuiState) -> bool {
         &mut st.active_turn,
     );
     true
-}
-
-pub(crate) fn is_transient_queue_notice(s: &str) -> bool {
-    let plain = strip_ansi(s);
-    plain.contains("Queued")
-        || plain.contains("waiting)")
-        || plain.contains("sent when the turn in flight finishes")
-        || plain.contains("Held until the running tool finishes")
-        || plain.contains("Redirecting — stopping this reply")
-}
-
-pub fn drain_tui_notices(env: &Env<'_>, st: &mut TuiState) {
-    let notices = env.ui.take_tui_notices();
-    for n in notices {
-        if !n.trim().is_empty() {
-            if is_transient_queue_notice(&n) && st.queue.is_empty() && !st.is_turn_active() {
-                continue;
-            }
-            st.system_notices.push(SystemNotice::new(n));
-        }
-    }
-    st.prune_stale_notices();
 }
 
 pub fn sync_turn_meta_len(env: &Env<'_>, st: &mut TuiState) {
@@ -1401,8 +1263,6 @@ pub async fn apply_compaction_completed(env: &Env<'_>, st: &mut TuiState) {
                 });
             }
         }
-        let report = compaction_report(&notice);
-        st.system_notices.push(SystemNotice::new(report));
     }
     st.settled_cache.clear();
     sync_turn_meta_len(env, st);

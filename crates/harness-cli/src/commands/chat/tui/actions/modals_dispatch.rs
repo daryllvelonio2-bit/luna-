@@ -768,9 +768,6 @@ pub async fn run_select_action(
             if choice == 0 {
                 st.memory_project_filter = None;
                 env.agent.lock().await.set_memory_project_filter(None);
-                st.system_notices.push(SystemNotice::new(
-                    "✓ Memory scope reset to all projects (default)",
-                ));
             } else if choice <= projects.len() {
                 let project = projects[choice - 1].clone();
                 st.memory_project_filter = Some(project.clone());
@@ -778,9 +775,6 @@ pub async fn run_select_action(
                     .lock()
                     .await
                     .set_memory_project_filter(Some(project.clone()));
-                st.system_notices.push(SystemNotice::new(format!(
-                    "✓ Memory scoped to '{project}' for this session"
-                )));
             } else {
                 st.modal = ActiveModal::InputModal {
                     title: "Filter Memory by Project".to_string(),
@@ -1183,9 +1177,6 @@ pub async fn run_input_action(
             {
                 st.memory_project_filter = None;
                 env.agent.lock().await.set_memory_project_filter(None);
-                st.system_notices.push(SystemNotice::new(
-                    "✓ Memory scope reset to all projects (default)",
-                ));
             } else {
                 let project = trimmed.to_string();
                 st.memory_project_filter = Some(project.clone());
@@ -1193,9 +1184,6 @@ pub async fn run_input_action(
                     .lock()
                     .await
                     .set_memory_project_filter(Some(project.clone()));
-                st.system_notices.push(SystemNotice::new(format!(
-                    "✓ Memory scoped to '{project}' for this session"
-                )));
             }
         }
         InputAction::VoiceCustomName => {

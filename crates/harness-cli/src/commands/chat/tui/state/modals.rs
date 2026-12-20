@@ -19,7 +19,6 @@ use super::super::super::render::{TurnProcessItem, TurnRecord};
 use super::super::super::turn::InterruptNotice;
 use super::super::super::ui::ChatUi;
 use super::super::super::ChatAgent;
-use super::super::actions;
 use super::{
     AgentMode, InputAction, LiveThinkingView, ModelTarget, SelectAction, SettledTranscriptCache,
 };
@@ -102,7 +101,6 @@ pub struct BackgroundSession {
     pub turns: Vec<TurnRecord>,
     pub turn_meta: Vec<TurnMeta>,
     pub settled_cache: SettledTranscriptCache,
-    pub system_notices: Vec<SystemNotice>,
     pub expanded_thinking: HashSet<(usize, usize)>,
     pub expanded_tools: HashSet<(usize, usize)>,
     pub expanded_turns: HashSet<usize>,
@@ -148,64 +146,9 @@ pub struct BackgroundSession {
     pub(crate) session_lock: Option<crate::commands::chat::tui::session_lock::TuiSessionLock>,
 }
 
-/// A transient notice in the TUI transcript (compaction reports, queue notices, goal updates).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SystemNotice {
-    pub text: String,
-    pub created_at: std::time::Instant,
-}
-
-impl SystemNotice {
-    pub fn new(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            created_at: std::time::Instant::now(),
-        }
-    }
-
-    pub fn is_stale(&self, now: std::time::Instant, queue_empty: bool, turn_active: bool) -> bool {
-        if actions::is_transient_queue_notice(&self.text) {
-            queue_empty && !turn_active
-        } else {
-            now.duration_since(self.created_at).as_secs() >= 5
-        }
-    }
-}
-
-impl From<String> for SystemNotice {
-    fn from(text: String) -> Self {
-        Self::new(text)
-    }
-}
-
-impl From<&str> for SystemNotice {
-    fn from(text: &str) -> Self {
-        Self::new(text)
-    }
-}
-
-impl std::ops::Deref for SystemNotice {
-    type Target = str;
-    fn deref(&self) -> &Self::Target {
-        &self.text
-    }
-}
-
 impl BackgroundSession {
     pub fn has_pending_popup(&self) -> bool {
         self.pending_modals.iter().any(|m| !m.is_closed())
-    }
-
-    pub fn prune_stale_notices(&mut self) {
-        let now = std::time::Instant::now();
-        let queue_empty = self.queue.is_empty();
-        let turn_active = self.active_turn.is_some();
-        self.system_notices
-            .retain(|n| !n.is_stale(now, queue_empty, turn_active));
-        if self.system_notices.len() > 20 {
-            let excess = self.system_notices.len() - 20;
-            self.system_notices.drain(..excess);
-        }
     }
 }
 

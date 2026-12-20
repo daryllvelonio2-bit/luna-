@@ -825,7 +825,6 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
             model: "gpt-4".to_string(),
             output_tokens: Some(10),
         }],
-        system_notices: Vec::new(),
         process_expanded: false,
         auto_hide_thinking: true,
         block_limit: None,

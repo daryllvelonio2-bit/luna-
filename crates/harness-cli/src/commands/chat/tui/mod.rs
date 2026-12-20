@@ -60,8 +60,8 @@ use super::turn::{can_auto_resume, drain_queue, launch_internal_turn};
 use super::ui::ANIMATION_INTERVAL;
 use crate::commands::context_window::context_window;
 use actions::{
-    agent_is_free, drain_tui_notices, handle_background_turn_end, handle_turn_end, maybe_wake_work,
-    refresh_tabs, run_slash_command,
+    agent_is_free, handle_background_turn_end, handle_turn_end, maybe_wake_work, refresh_tabs,
+    run_slash_command,
 };
 use render::{draw, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
 use state::{
@@ -152,7 +152,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     .await
     {
         if let Some(warning) = bridge.take_startup_warning() {
-            st.system_notices.push(state::SystemNotice::new(warning));
+            env.ui.set_transient_error(Some(warning));
         }
         st.web_bridge = Some(bridge);
         st.remote_event_rx = Some(remote_rx);
@@ -351,7 +351,6 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             _ = tui_notifier.notified() => {
                 needs_redraw = true;
                 actions::pump_voice_streaming_tts(&env, &mut st);
-                drain_tui_notices(&env, &mut st);
                 if last_worker_sync
                     .is_none_or(|t| t.elapsed() >= Duration::from_millis(WORKER_SYNC_INTERVAL_MS))
                 {
@@ -501,7 +500,6 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 ) {
                     env.approval_activity.notify_one();
                 }
-                st.prune_stale_notices();
                 if last_worker_sync
                     .is_none_or(|t| t.elapsed() >= Duration::from_millis(WORKER_SYNC_INTERVAL_MS))
                 {
@@ -536,7 +534,6 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 ) {
                     env.approval_activity.notify_one();
                 }
-                st.prune_stale_notices();
                 if last_worker_sync
                     .is_none_or(|t| t.elapsed() >= Duration::from_millis(WORKER_SYNC_INTERVAL_MS))
                 {
@@ -555,7 +552,6 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
                 actions::drain_active_queue(&env, &mut st);
                 for slot in st.background_sessions.values_mut() {
-                    slot.prune_stale_notices();
                     // A parked session parked mid-remote-turn drains its queue
                     // remotely on reselection, never locally here (see
                     // `handle_background_turn_end`).
@@ -584,8 +580,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                                 &mut slot.turn_start,
                                 &mut slot.active_turn,
                             );
-                            slot.prune_stale_notices();
-                        } else if let Some((pending_session, at)) = slot.pending_delegate_turn.take() {
+                                } else if let Some((pending_session, at)) = slot.pending_delegate_turn.take() {
                             if pending_session == slot.session_id
                                 && slot.active_goal.is_none()
                                 && slot.active_work.is_none()
@@ -729,9 +724,6 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                             // Queue its request here: dropping the modal would drop the oneshot
                             // and silently deny the child instead of asking the human. The notice
                             // makes it clear who is asking when the prompt appears.
-                            st.system_notices.push(state::SystemNotice::new(format!(
-                                "Subagent {origin} is requesting approval"
-                            )));
                             st.pending_modals.push_back(modal);
                             st.promote_pending_modal();
                             needs_redraw = true;
@@ -790,23 +782,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                         if let Err(e) = env.store.append(&owner, &msg, false).await {
                             tracing::warn!("failed to record background job notice: {e}");
                         } else if let Some(slot) = st.background_sessions.get_mut(&owner) {
-                            slot.system_notices.push(state::SystemNotice::new(format!(
-                                "Job {} ({}): {}",
-                                comp.id,
-                                comp.status,
-                                comp.command
-                            )));
                             slot.pending_job_turn =
                                 Some((owner.clone(), std::time::Instant::now()));
                         }
                     } else {
                         needs_redraw = true;
-                        st.system_notices.push(state::SystemNotice::new(format!(
-                            "Job {} ({}): {}",
-                            comp.id,
-                            comp.status,
-                            comp.command
-                        )));
                         if let Err(e) = env.store.append(env.session_id, &msg, false).await {
                             tracing::warn!("failed to record background job notice: {e}");
                         } else {
@@ -829,21 +809,10 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                         .unwrap_or_else(|| env.session_id.clone());
                     let steer_text = format_subagent_system_message(&record);
                     let msg = harness_core::Message::system(&steer_text);
-                    let status_label = match &record.status {
-                        harness_core::tools::delegate::SubagentStatus::Completed { .. } => {
-                            "completed"
-                        }
-                        harness_core::tools::delegate::SubagentStatus::Failed { .. } => "failed",
-                        harness_core::tools::delegate::SubagentStatus::Running => "finished",
-                    };
                     if owner != *env.session_id {
                         if let Err(e) = env.store.append(&owner, &msg, false).await {
                             tracing::warn!("failed to record subagent completion: {e}");
                         } else if let Some(slot) = st.background_sessions.get_mut(&owner) {
-                            slot.system_notices.push(state::SystemNotice::new(format!(
-                                "Subagent {} {}: {}",
-                                record.id, status_label, record.goal
-                            )));
                             if slot.active_turn.is_some() {
                                 slot.steer_handle
                                     .lock()
@@ -873,10 +842,6 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                         }
                     } else {
                         needs_redraw = true;
-                        st.system_notices.push(state::SystemNotice::new(format!(
-                            "Subagent {} {}: {}",
-                            record.id, status_label, record.goal
-                        )));
                         if let Err(e) = env.store.append(env.session_id, &msg, false).await {
                             tracing::warn!("failed to record subagent completion: {e}");
                         } else if st.active_turn.is_some() {
@@ -1073,7 +1038,6 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     let mut st = TuiState {
         turns,
         turn_meta,
-        system_notices: Vec::new(),
         process_expanded: !env.config.display.auto_collapse,
         auto_hide_thinking: env.config.display.auto_hide_thinking,
         block_limit: env.config.display.block_limit,

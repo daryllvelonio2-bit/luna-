@@ -815,7 +815,6 @@ fn make_bg_slot(
         turns: Vec::new(),
         turn_meta: Vec::new(),
         settled_cache: Default::default(),
-        system_notices: Vec::new(),
         expanded_thinking: HashSet::new(),
         expanded_tools: HashSet::new(),
         expanded_turns: HashSet::new(),

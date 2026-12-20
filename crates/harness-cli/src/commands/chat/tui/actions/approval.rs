@@ -369,7 +369,7 @@ pub(crate) fn open_model_scope(
 
 pub(crate) fn apply_worker_target(
     env: &mut Env<'_>,
-    st: &mut TuiState,
+    _st: &mut TuiState,
     name: &str,
     provider: &str,
     model: &str,
@@ -386,9 +386,6 @@ pub(crate) fn apply_worker_target(
     let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
     harness_core::config::set_worker_in_file(&layers, name, &profile)?;
     env.config.workers.insert(name.to_string(), profile);
-    st.system_notices.push(SystemNotice::new(format!(
-        "✔ Worker /{name} → {model} ({provider}) · invoke with /{name} <task>"
-    )));
     Ok(())
 }
 
@@ -409,12 +406,9 @@ pub(crate) fn show_text_modal(st: &mut TuiState, title: &str, body: &str) {
 }
 
 pub(crate) fn notify_setting_change(st: &mut TuiState, msg: impl Into<String>) {
-    let text = msg.into();
-    if st.turns.is_empty() {
-        st.selection_notice = Some((text, std::time::Instant::now()));
-    } else {
-        st.system_notices.push(SystemNotice::new(text));
-    }
+    // Setting confirmations surface on the chrome status line only — never as
+    // transcript rows in the conversation.
+    st.selection_notice = Some((msg.into(), std::time::Instant::now()));
 }
 
 pub(crate) fn feature_status_badge(env: &Env<'_>, feature: Feature) -> String {

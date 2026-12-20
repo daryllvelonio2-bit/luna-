@@ -69,7 +69,6 @@ pub struct ChatUi {
     pub(super) command_capture: Arc<Mutex<Option<Vec<String>>>>,
     pub(super) tui_mode: Arc<AtomicBool>,
     pub(super) tui_notify: Arc<tokio::sync::Notify>,
-    pub(super) tui_notices: Arc<Mutex<Vec<String>>>,
     pub(super) compaction_completed: Arc<AtomicBool>,
     pub(super) compaction_result:
         Arc<Mutex<Option<(harness_core::CompactionNotice, std::time::Duration)>>>,
@@ -172,7 +171,6 @@ impl ChatUi {
             command_capture: Arc::new(Mutex::new(None)),
             tui_mode: Arc::new(AtomicBool::new(false)),
             tui_notify,
-            tui_notices: Arc::new(Mutex::new(Vec::new())),
             compaction_completed: Arc::new(AtomicBool::new(false)),
             compaction_result: Arc::new(Mutex::new(None)),
             is_attended,
@@ -191,9 +189,6 @@ impl ChatUi {
         if self.is_tui_mode() {
             self.tui_notify.notify_one();
         }
-    }
-    pub fn take_tui_notices(&self) -> Vec<String> {
-        std::mem::take(&mut *self.tui_notices.lock().unwrap_or_else(|e| e.into_inner()))
     }
     pub fn active_delegate_tasks(&self) -> Vec<(String, String, String)> {
         let tasks = self

@@ -228,13 +228,6 @@ pub async fn save_orchestrator(
 
     if st.active_orchestrator.as_deref() == Some(name) {
         apply_orchestrator(env, st, name).await?;
-    } else {
-        st.system_notices.push(SystemNotice::new(format!(
-            "Saved orchestrator '{name}' ({}/{} · {} subagents)",
-            draft.orchestrator.provider,
-            draft.orchestrator.model,
-            draft.subagents.len()
-        )));
     }
     Ok(())
 }
@@ -287,12 +280,6 @@ pub async fn apply_orchestrator(
     st.active_orchestrator = Some(name.to_string());
     st.phase = Phase::Planner;
     save_session_orchestrator(env.config, env.session_id, Some(name));
-    st.system_notices.push(SystemNotice::new(format!(
-        "Active orchestrator: {name} ({}/{} · {} subagents)",
-        orch.orchestrator.provider,
-        orch.orchestrator.model,
-        orch.subagents.len()
-    )));
     Ok(())
 }
 

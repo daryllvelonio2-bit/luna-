@@ -252,15 +252,3 @@ pub fn compaction_line(frame: usize, forced: bool, elapsed: Duration, width: usi
     let label = truncate_to_cells("Compaction in progress —", budget);
     format!("  {} {} {}", glyph, label.dimmed(), tail.dimmed())
 }
-
-/// The line a finished fold leaves in the transcript: what it folded, in the terms the fold itself
-/// happened in. `.turns` is zero for a fold that took no whole turn — one huge message — and saying
-/// "0 turns" there would read as if nothing had happened.
-pub fn compaction_report(notice: &harness_core::CompactionNotice) -> String {
-    let folded = if notice.turns > 0 {
-        format!("{} turns ({} messages)", notice.turns, notice.messages)
-    } else {
-        format!("{} messages", notice.messages)
-    };
-    format!("{} Compacted {} into 1 summary", "✔".green().bold(), folded)
-}

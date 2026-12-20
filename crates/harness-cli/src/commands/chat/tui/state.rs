@@ -1037,7 +1037,6 @@ pub struct SlashPopupState {
 pub struct TuiState {
     pub turns: Vec<TurnRecord>,
     pub turn_meta: Vec<TurnMeta>,
-    pub system_notices: Vec<SystemNotice>,
     pub process_expanded: bool,
     /// Collapse a thinking block as soon as the next tool call starts (mirrors
     /// `display.auto_hide_thinking`; the settings modal keeps it in sync).
@@ -1489,18 +1488,6 @@ impl TuiState {
 
     pub(crate) fn has_any_remote_busy(&self) -> bool {
         self.web_bridge.as_ref().is_some_and(|b| b.has_any_busy())
-    }
-
-    pub fn prune_stale_notices(&mut self) {
-        let now = std::time::Instant::now();
-        let queue_empty = self.queue.is_empty();
-        let turn_active = self.is_turn_active();
-        self.system_notices
-            .retain(|n| !n.is_stale(now, queue_empty, turn_active));
-        if self.system_notices.len() > 20 {
-            let excess = self.system_notices.len() - 20;
-            self.system_notices.drain(..excess);
-        }
     }
 }
 

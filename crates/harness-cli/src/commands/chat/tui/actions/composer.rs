@@ -107,16 +107,8 @@ pub async fn submit_composer(
             .push(TurnProcessItem::user_message(&text));
         st.jump_to_latest();
         match env.interrupt_handle.interrupt(&text) {
-            harness_core::InterruptOutcome::Streaming => {
-                st.system_notices.push(SystemNotice::new(
-                    "↳ Redirecting — stopping this reply to take your message",
-                ));
-            }
-            harness_core::InterruptOutcome::Queued => {
-                st.system_notices.push(SystemNotice::new(
-                    "↳ Held until the running tool finishes, then sent",
-                ));
-            }
+            harness_core::InterruptOutcome::Streaming => {}
+            harness_core::InterruptOutcome::Queued => {}
             harness_core::InterruptOutcome::Idle => {
                 st.queue.push_back(text);
                 env.ui.set_queue_depth(st.queue.len());
@@ -129,16 +121,12 @@ pub async fn submit_composer(
         .then_some(submitted.display_text.as_str());
     env.ui.clear_transient_error();
     st.jump_to_latest();
-    st.system_notices.clear();
     // A fresh user message starts a fresh hand-off chain.
     st.handoff_streak = 0;
     if let Some(ref orch_name) = st.active_orchestrator.clone() {
         if !env.config.orchestrators.contains_key(orch_name.as_str()) {
             // The preset vanished from the config: deactivate loudly instead of launching the
             // turn on a stale phase's prompt and tool bans.
-            st.system_notices.push(SystemNotice::new(format!(
-                "Orchestrator preset '{orch_name}' no longer exists; deactivated."
-            )));
             st.active_orchestrator = None;
             if let Ok(mut ag) = env.agent.try_lock() {
                 ag.set_orchestrator_prompt(None);
@@ -857,21 +845,9 @@ pub async fn run_slash_command(
         "/approvals" | "/approval" => {
             let trimmed = arg.map(str::trim).unwrap_or("");
             let lower = trimmed.to_ascii_lowercase();
-            // `status` is an explicit query, so it answers in the conversation.
-            // A switch (cycle/set/on/off) is silent — the level token beside
-            // the thinking level already shows the new level.
+            // `status` and switches are silent — the level token beside the
+            // thinking level already shows the current level.
             if lower == "status" {
-                let policy = harness_core::approval_policy_of(&env.approval_policy);
-                let level = env.approval_level();
-                st.system_notices.push(SystemNotice::new(format!(
-                    "Approvals: {} — {} (session policy {}, config tools.approval={} \
-                     — /approvals ask|auto|yolo|on|off|status; independent of working mode {})",
-                    level.as_str(),
-                    level.description(),
-                    policy.as_str(),
-                    env.config.tools.approval.as_str(),
-                    st.mode.label(),
-                )));
                 return Ok(Flow::Continue);
             }
             let result = match lower.as_str() {
@@ -895,26 +871,9 @@ pub async fn run_slash_command(
             let lower = trimmed.to_ascii_lowercase();
             if matches!(lower.as_str(), "off" | "stop" | "exit") {
                 apply_agent_mode(env, st, AgentMode::Default);
-                st.system_notices
-                    .push(SystemNotice::new("◼ Work mode OFF — approvals unchanged"));
                 return Ok(Flow::Continue);
             }
-            if matches!(lower.as_str(), "status" | "") && lower == "status" {
-                let msg = match &st.active_work {
-                    Some(run) => format!(
-                        "Work: {} iteration {} — {} (approvals {})",
-                        run.phase.as_str(),
-                        run.iteration,
-                        run.objective,
-                        env.approval_level(),
-                    ),
-                    None => format!(
-                        "Work: no active run (mode {}, approvals {}) — /work <objective> to start",
-                        st.mode.label(),
-                        env.approval_level(),
-                    ),
-                };
-                st.system_notices.push(SystemNotice::new(msg));
+            if lower == "status" {
                 return Ok(Flow::Continue);
             }
             if matches!(lower.as_str(), "resume" | "restart") {
@@ -970,9 +929,6 @@ pub async fn run_slash_command(
                         &mut st.active_turn,
                     );
                 }
-                st.system_notices.push(SystemNotice::new(
-                    "▶ Work resumed — fresh persistent turn launched (/work off to stop)",
-                ));
                 return Ok(Flow::Continue);
             }
             // Bare "/work" or "/work <objective>".
@@ -1015,17 +971,9 @@ pub async fn run_slash_command(
                     super::sessions::persistent_controls_for(&env.config.work, &objective);
                 env.agent.lock().await.set_persistent(Some(controls));
             }
-            st.system_notices.push(SystemNotice::new(format!(
-                "▶ Work armed: {objective} (approvals {}; /work off to stop)",
-                env.approval_level(),
-            )));
             if st.active_turn.is_none() && !st.remote_turn_active && agent_is_free(&env.agent) {
                 let display = format!("/work {objective}");
                 super::launch_remote_or_local_turn(&objective, Some(&display), env, st);
-            } else {
-                st.system_notices.push(SystemNotice::new(
-                    "Work starts when the current turn finishes",
-                ));
             }
             return Ok(Flow::Continue);
         }
@@ -1033,7 +981,6 @@ pub async fn run_slash_command(
             st.turns.clear();
             st.turn_meta.clear();
             st.settled_cache.clear();
-            st.system_notices.clear();
             st.jump_to_latest();
             return Ok(Flow::Continue);
         }
@@ -1051,16 +998,9 @@ pub async fn run_slash_command(
                 return Ok(Flow::Continue);
             }
             Some(crate::commands::chat::turn::ComposerCommand::GoalStop) => {
-                if let Some(goal) = st.active_goal.take() {
+                if st.active_goal.take().is_some() {
                     env.ui.set_goal_status(None);
                     super::interrupt_turn(env, st).await;
-                    st.system_notices.push(SystemNotice::new(format!(
-                        "✔ Goal loop stopped after iteration {}/{}: {}",
-                        goal.iteration, goal.max_iterations, goal.objective
-                    )));
-                } else {
-                    st.system_notices
-                        .push(SystemNotice::new("• No active goal loop."));
                 }
                 return Ok(Flow::Continue);
             }
@@ -1083,10 +1023,6 @@ pub async fn run_slash_command(
             _ => {}
         }
     }
-    let was_queue_cmd = matches!(
-        crate::commands::chat::turn::composer_command(cmd),
-        Some(crate::commands::chat::turn::ComposerCommand::Queue(_))
-    );
     if handle_composer_command(
         cmd,
         &mut st.queue,
@@ -1112,14 +1048,7 @@ pub async fn run_slash_command(
     )
     .await
     {
-        if was_queue_cmd && st.is_turn_active() && !st.queue.is_empty() {
-            st.system_notices.push(SystemNotice::new(format!(
-                "⏸ Queued ({}) — sent when the current turn finishes",
-                st.queue.len()
-            )));
-        }
         sync_turn_meta_len(env, st);
-        drain_tui_notices(env, st);
         super::drain_active_queue(env, st);
         return Ok(Flow::Continue);
     }
@@ -1130,9 +1059,6 @@ pub async fn run_slash_command(
     // command waits in the queue and the event loop runs it as soon as the turn is free.
     if !agent_is_free(&env.agent) || st.is_turn_active() {
         st.deferred_commands.push_back(cmd.to_string());
-        st.system_notices.push(SystemNotice::new(format!(
-            "⏸ Queued {name} — runs when the current turn finishes"
-        )));
         return Ok(Flow::Continue);
     }
 
@@ -1181,7 +1107,6 @@ pub async fn run_slash_command(
                 }
             }
             sync_turn_meta_len(env, st);
-            drain_tui_notices(env, st);
             // `/bg-model reset` (and `/compact-model reset`) rebound compaction here to the
             // session's active model; the runtime that folds `/compact` needs the same pair,
             // since nothing else tells it. A plain `/bg-model` goes through the picker instead.
@@ -1269,7 +1194,6 @@ pub async fn run_slash_command(
             });
             sync_turn_meta_len(env, st);
             st.settled_cache.clear();
-            drain_tui_notices(env, st);
             st.jump_to_latest();
             Ok(Flow::Continue)
         }
