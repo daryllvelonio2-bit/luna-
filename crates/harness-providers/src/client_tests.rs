@@ -419,7 +419,7 @@ fn the_direct_free_route_sends_bare_model_ids_to_zen() {
 }
 
 #[test]
-fn zen_free_limit_shape_is_detected_and_fails_non_retryable() {
+fn zen_free_limit_shape_is_detected_and_retries_with_capped_wait() {
     // The exact body Zen returns on a free-limit rejection (captured live).
     let body = r#"{"type":"error","error":{"type":"FreeUsageLimitError","message":"Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going"}}"#;
     assert!(is_free_usage_limit_body(body));
@@ -427,19 +427,27 @@ fn zen_free_limit_shape_is_detected_and_fails_non_retryable() {
         r#"{"error":"rate limited, slow down"}"#
     ));
 
-    // The error must not be retryable or a provider failure the core loop rotates on:
-    // re-sending the identical request before the reset cannot succeed, and every retry
-    // used to re-acquire (and tick) a credential for nothing.
+    // The free allowance is per-IP: an automatic retry after the user resets their
+    // connection (fresh IP, fresh bucket) succeeds with no manual resend — the Shiina
+    // behaviour. So the error is retryable, but its stated wait is capped at 30s: the
+    // reset is hours out, and honoring it would park the turn past the point where a
+    // network reset can help. The core loop's attempt limit bounds the re-sends.
     for retry_after in [None, Some(30), Some(57_819), Some(86_400)] {
         let err = free_usage_limit_error("opencode-free", retry_after);
         assert!(
-            !err.is_retryable(),
-            "free-limit error with retry_after={retry_after:?} must not retry: {err}"
+            err.is_retryable(),
+            "free-limit error with retry_after={retry_after:?} must retry: {err}"
         );
-        assert!(
-            !err.is_provider_failure(),
-            "free-limit error with retry_after={retry_after:?} must not rotate models: {err}"
-        );
+        match &err {
+            HarnessError::RateLimited {
+                retry_after_secs, ..
+            } => assert_eq!(
+                *retry_after_secs,
+                Some(30),
+                "the wait is capped at 30s whatever the provider stated"
+            ),
+            other => panic!("expected RateLimited, got {other:?}"),
+        }
     }
 
     // A dropped connection (device IP changed mid-turn) must be retryable so the core
@@ -453,11 +461,4 @@ fn zen_free_limit_shape_is_detected_and_fails_non_retryable() {
     };
     assert!(transport.is_retryable(), "{transport}");
     assert!(transport.is_provider_failure(), "{transport}");
-
-    let message = match free_usage_limit_error("opencode-free", Some(57_819)) {
-        HarnessError::ProviderError { message, .. } => message,
-        other => panic!("expected ProviderError, got {other:?}"),
-    };
-    assert!(message.contains("Free usage limit reached"), "{message}");
-    assert!(message.contains("hours"), "{message}");
 }

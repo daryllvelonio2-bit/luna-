@@ -1,67 +1,64 @@
-//! The retry schedule for a failed model request.
+//! The retry schedule for a failed model request: fixed waits of 5s, 10s, 15s, then 20s.
 //!
-//! A provider that answers `429` says how long to wait. The harness has to honour it: retrying
-//! earlier is the same request that just failed, and hammering a rate limit is how one 429
-//! becomes a ban.
+//! One schedule for every retryable error, whatever `Retry-After` the provider stated. A
+//! stated window can be hours long (Zen's free-limit reset), and honoring it parks the turn
+//! past the point where a network reset (fresh IP, fresh per-IP bucket) could land a retry
+//! on its own. The 50s total window plus the attempt limit in the turn loop bound the
+//! re-sends: automatic recovery when the network changes underneath, a clean failure
+//! within a minute when nothing changes.
 
 use harness_core::agent::{retry_delay_secs, retry_delay_with_jitter};
 use harness_core::HarnessError;
 
-/// The provider's own `Retry-After` is the delay, not the exponential floor.
+/// Every retryable error waits out the same fixed schedule, by attempt.
 #[test]
-fn a_rate_limit_waits_as_long_as_the_provider_said() {
-    let error = HarnessError::RateLimited {
-        provider: "nvidia".to_string(),
+fn retry_waits_follow_the_fixed_schedule() {
+    let rate_limited = HarnessError::RateLimited {
+        provider: "opencode-free".to_string(),
         retry_after_secs: Some(30),
     };
-
-    assert_eq!(
-        retry_delay_secs(&error, 0),
-        30,
-        "the first retry waits the full window the provider asked for"
-    );
-}
-
-/// The backoff still grows across attempts, and never below the provider's floor.
-#[test]
-fn the_backoff_grows_but_never_undercuts_the_provider() {
-    let error = HarnessError::RateLimited {
-        provider: "nvidia".to_string(),
-        retry_after_secs: Some(5),
-    };
-
-    assert_eq!(retry_delay_secs(&error, 0), 5);
-    assert_eq!(
-        retry_delay_secs(&error, 3),
-        8,
-        "exponential backoff takes over once it exceeds the provider's window"
-    );
-}
-
-/// An error with no timing of its own gets the plain exponential backoff.
-#[test]
-fn an_untimed_error_backs_off_exponentially() {
-    let error = HarnessError::ProviderError {
+    let untimed = HarnessError::ProviderError {
         provider: "nvidia".to_string(),
         message: "connection reset".to_string(),
     };
+    let windowless = HarnessError::RateLimited {
+        provider: "nvidia".to_string(),
+        retry_after_secs: None,
+    };
 
-    assert_eq!(retry_delay_secs(&error, 0), 1);
-    assert_eq!(retry_delay_secs(&error, 1), 2);
-    assert_eq!(retry_delay_secs(&error, 2), 4);
-    assert_eq!(retry_delay_secs(&error, 3), 8);
+    for error in [&rate_limited, &untimed, &windowless] {
+        assert_eq!(retry_delay_secs(error, 0), 5);
+        assert_eq!(retry_delay_secs(error, 1), 10);
+        assert_eq!(retry_delay_secs(error, 2), 15);
+        assert_eq!(retry_delay_secs(error, 3), 20);
+    }
 }
 
-/// A rate limit with no stated window still backs off rather than retrying instantly.
+/// A stated window of hours does not extend the schedule: the waits stay 5/10/15/20.
 #[test]
-fn a_windowless_rate_limit_still_backs_off() {
+fn an_hours_long_window_does_not_extend_the_schedule() {
+    let error = HarnessError::RateLimited {
+        provider: "opencode-free".to_string(),
+        retry_after_secs: Some(57_819),
+    };
+
+    assert_eq!(retry_delay_secs(&error, 0), 5);
+    assert_eq!(retry_delay_secs(&error, 1), 10);
+    assert_eq!(retry_delay_secs(&error, 2), 15);
+    assert_eq!(retry_delay_secs(&error, 3), 20);
+}
+
+/// Past the end of the schedule the last wait repeats (the turn loop's own limit stops
+/// well before this; the schedule function itself stays total).
+#[test]
+fn waits_past_the_schedule_repeat_the_last_wait() {
     let error = HarnessError::RateLimited {
         provider: "nvidia".to_string(),
         retry_after_secs: None,
     };
 
-    assert_eq!(retry_delay_secs(&error, 0), 1);
-    assert_eq!(retry_delay_secs(&error, 2), 4);
+    assert_eq!(retry_delay_secs(&error, 4), 20);
+    assert_eq!(retry_delay_secs(&error, 9), 20);
 }
 
 #[test]

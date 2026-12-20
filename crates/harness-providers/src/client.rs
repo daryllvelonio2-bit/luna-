@@ -329,31 +329,28 @@ fn retry_after_secs(resp: &reqwest::Response) -> Option<u64> {
 
 /// Whether a rejection body is Zen's free-tier limit shape. The gateway returns this same
 /// error for a genuinely spent free allowance and for a request it refuses for other
-/// reasons, but either way re-sending the identical request cannot succeed before the
-/// reset — which is what makes it non-retryable below, unlike a transient 429.
+/// reasons. The allowance is metered per network (public IP), so the identical request
+/// re-sent from a fresh IP succeeds — which is why this shape retries (below) instead of
+/// failing the turn at once: the user resetting their connection during the retry window
+/// is the common way out, and Shiina's mobile app already recovers exactly that way.
 fn is_free_usage_limit_body(text: &str) -> bool {
     let lower = text.to_lowercase();
     lower.contains("freeusagelimiterror") || lower.contains("free usage limit")
 }
 
-/// The non-retryable error for a Zen free-limit rejection.
+/// The retryable rate-limit error for a Zen free-limit rejection.
 ///
-/// Deliberately a `ProviderError` whose message avoids every overloaded keyword
-/// (`HarnessError::is_overloaded` matches substrings like "429", "quota", "500"):
-/// a `RateLimited` here would be retried by the core loop up to its limit, re-acquiring a
-/// credential and re-hitting Zen each time, and a message containing "500"-like digits from
-/// a raw seconds count would re-arm that path. The reset is therefore stated in hours.
+/// The core loop re-sends on its fixed 5/10/15/20s schedule (see
+/// `harness_core::agent::retry_delay_secs`); the stated reset is hours away, and honoring
+/// it would park the turn past any point where a network reset could help. Across that
+/// ~50s window, if the user's IP has been reset, the fresh bucket lets the turn complete
+/// with no manual resend; if not, the bounded attempts fail the turn as before. The
+/// carried `retry_after_secs` is capped at 30s for display/other consumers; the actual
+/// waits come from the core schedule.
 fn free_usage_limit_error(provider: &str, retry_after_secs: Option<u64>) -> HarnessError {
-    let reset = match retry_after_secs {
-        Some(secs) if secs >= 3600 => {
-            format!(" It resets in about {} hours.", secs.div_ceil(3600))
-        }
-        Some(_) => " It resets within the hour.".to_string(),
-        None => String::new(),
-    };
-    HarnessError::ProviderError {
+    HarnessError::RateLimited {
         provider: provider.to_string(),
-        message: format!("Free usage limit reached for this route.{reset}"),
+        retry_after_secs: Some(retry_after_secs.unwrap_or(30).min(30)),
     }
 }
 

@@ -30,9 +30,11 @@ const FAILED_REPLY_MARKER: &str = "\n\n[reply cut off: model request failed]";
 
 /// How many times one model call is re-sent after a retryable failure.
 ///
-/// Three retries covers a short 429/503 burst (the provider's own `Retry-After` still wins) while
-/// bounding how long a turn can sit in backoff before the error reaches the user.
-const MODEL_RETRY_LIMIT: u32 = 3;
+/// Four retries ride out the fixed 5/10/15/20s wait schedule (see
+/// `agent::retry_delay_secs`): long enough for a network reset to land a retry on a fresh
+/// IP bucket on its own, bounded enough that a genuinely down provider still surfaces its
+/// error within a minute instead of parking the turn.
+const MODEL_RETRY_LIMIT: u32 = 4;
 
 /// One model call's output, and whether a soft interrupt cut it short.
 struct Streamed {

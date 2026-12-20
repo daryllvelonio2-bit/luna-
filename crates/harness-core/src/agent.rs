@@ -226,21 +226,24 @@ fn default_true() -> bool {
     true
 }
 
-/// How long to wait before retrying a failed model request.
+/// The fixed waits between automatic retries of one model call: 5s, then 10s, then 15s,
+/// then 20s (see `MODEL_RETRY_LIMIT` in `agent::turn`, which is this schedule's length).
 ///
-/// A provider that says how long to wait says it for a reason: retrying earlier is the same
-/// request that just failed, and hammering a rate limit is how one 429 becomes a ban. So the
-/// provider's `Retry-After` wins, and the exponential backoff is only the floor for errors that
-/// carry no timing of their own.
-pub fn retry_delay_secs(error: &HarnessError, attempt: u32) -> u64 {
-    let exponential_floor = 2u64.pow(attempt);
-    match error {
-        HarnessError::RateLimited {
-            retry_after_secs: Some(seconds),
-            ..
-        } => (*seconds).max(exponential_floor),
-        _ => exponential_floor,
-    }
+/// One schedule for every retryable error, whatever `Retry-After` the provider stated: a
+/// stated window can be hours long (Zen's free-limit reset is ~9–16h out), and honoring it
+/// parks the turn — and the user — past the point where anything can change. The 50s total
+/// window is long enough for a network reset on the user's side (data toggle → fresh IP →
+/// fresh per-IP rate bucket) to land a retry on its own, and the attempt limit is what
+/// bounds the hammering when nothing changes.
+const RETRY_WAIT_SCHEDULE_SECS: [u64; 4] = [5, 10, 15, 20];
+
+/// How long to wait before retrying a failed model request: the fixed
+/// [`RETRY_WAIT_SCHEDULE_SECS`] entry for this attempt (past the end of the schedule the
+/// last wait repeats). The provider's stated `Retry-After` deliberately does not extend
+/// it — see the schedule's rationale above.
+pub fn retry_delay_secs(_error: &HarnessError, attempt: u32) -> u64 {
+    let index = (attempt as usize).min(RETRY_WAIT_SCHEDULE_SECS.len() - 1);
+    RETRY_WAIT_SCHEDULE_SECS[index]
 }
 
 /// Jitter is a quarter of the base delay, bounded so a short backoff still spreads out and a long
