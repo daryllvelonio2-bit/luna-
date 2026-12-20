@@ -1,4 +1,5 @@
 use rand::Rng;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::RwLock;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -7,6 +8,9 @@ const BASE62_CHARS: &[u8] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmn
 const ID_CEILING: u64 = 1 << 48;
 
 static CACHED_SESSION_ID: RwLock<Option<String>> = RwLock::new(None);
+
+/// Per-Luna-session Zen session ids, minted lazily per key and stable for that session.
+static SESSION_IDS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 static COUNTER: AtomicUsize = AtomicUsize::new(1);
 
 /// Mint a SessionID in the exact shape OpenCode v2's id generator emits.
@@ -52,6 +56,44 @@ pub fn rotate_opencode_session_id() -> String {
     fresh
 }
 
+/// The Zen session id for one Luna session: minted on first use for `key`, stable after
+/// that, distinct per Luna session. An empty key falls back to the process-global id.
+///
+/// The process-global id was the failure mode behind "Luna triggers the limit but a
+/// fresh exec/Shiina chat works": one long-lived TUI process carried a single session id
+/// for every tab and every call, so whatever budget/affinity attached to that id was
+/// spent by the whole process and stranded it — while every fresh process or app run
+/// minted a new id and worked. Per-session ids confine that to the one session, the way
+/// the official client mints one per its own session.
+pub fn session_id_for(key: &str) -> String {
+    let key = key.trim();
+    if key.is_empty() {
+        return get_or_create_opencode_session_id();
+    }
+    let mut guard = SESSION_IDS.write().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .entry(key.to_string())
+        .or_insert_with(new_opencode_session_id)
+        .clone()
+}
+
+/// Replace one Luna session's Zen session id with a freshly minted one and return it
+/// (the process-global id when `key` is empty). See [`rotate_opencode_session_id`] for
+/// why rotation escapes a dead/spent affinity backend.
+pub fn rotate_session_id_for(key: &str) -> String {
+    let key = key.trim();
+    if key.is_empty() {
+        return rotate_opencode_session_id();
+    }
+    let fresh = new_opencode_session_id();
+    let mut guard = SESSION_IDS.write().unwrap_or_else(|e| e.into_inner());
+    guard
+        .get_or_insert_with(HashMap::new)
+        .insert(key.to_string(), fresh.clone());
+    fresh
+}
+
 /// Mint a RequestID in the exact shape OpenCode v2's id generator emits.
 pub fn new_opencode_request_id() -> String {
     let now_ms = SystemTime::now()
@@ -88,5 +130,25 @@ mod tests {
             rotated,
             "subsequent acquires must hand out the rotated id, not the dead one"
         );
+    }
+
+    #[test]
+    fn per_session_ids_are_stable_distinct_and_rotatable() {
+        let a1 = session_id_for("luna-session-a-test");
+        let a2 = session_id_for("luna-session-a-test");
+        let b = session_id_for("luna-session-b-test");
+        assert_eq!(a1, a2, "one Luna session keeps one Zen session id");
+        assert_ne!(a1, b, "distinct Luna sessions get distinct Zen session ids");
+        assert!(a1.starts_with("ses_") && a1.len() == 4 + 12 + 14);
+
+        let rotated = rotate_session_id_for("luna-session-a-test");
+        assert_ne!(rotated, a1);
+        assert_eq!(session_id_for("luna-session-a-test"), rotated);
+        assert_eq!(
+            session_id_for("luna-session-b-test"),
+            b,
+            "rotating one session must not disturb another"
+        );
+        assert_eq!(session_id_for(""), get_or_create_opencode_session_id());
     }
 }

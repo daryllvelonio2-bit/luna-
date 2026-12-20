@@ -290,15 +290,19 @@ pub fn apply_zen_free_headers(headers: &mut HeaderMap, session_id: Option<&str>,
         "https://opencode.ai/zen/v1",
         "https://opencode.ai/inference/openai/v1",
     );
-    let fallback_ses;
-    let ses = match session_id
-        .map(str::trim)
-        .filter(|s| s.starts_with("ses_") && s.len() >= 30)
-    {
-        Some(s) => s,
-        None => {
-            fallback_ses = super::ids::get_or_create_opencode_session_id();
-            &fallback_ses
+    // A caller-supplied v2-shaped id wins; otherwise derive a stable per-Luna-session id
+    // (one Zen session per Luna session, not one per process — see `session_id_for`);
+    // only a caller with no session at all shares the process-global fallback.
+    let owned_ses;
+    let ses: &str = match session_id.map(str::trim) {
+        Some(s) if s.starts_with("ses_") && s.len() >= 30 => s,
+        Some(s) if !s.is_empty() => {
+            owned_ses = super::ids::session_id_for(s);
+            &owned_ses
+        }
+        _ => {
+            owned_ses = super::ids::get_or_create_opencode_session_id();
+            &owned_ses
         }
     };
 
@@ -673,6 +677,31 @@ mod tests {
             .unwrap();
         assert!(generated.starts_with("ses_"));
         assert!(generated.len() >= 30);
+    }
+
+    #[test]
+    fn apply_zen_free_headers_derives_one_session_id_per_luna_session() {
+        let session_header = |luna_session: &str| {
+            let mut headers = HeaderMap::new();
+            apply_zen_free_headers(
+                &mut headers,
+                Some(luna_session),
+                "https://opencode.ai/zen/v1/chat/completions",
+            );
+            headers
+                .get("x-opencode-session")
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+
+        let a1 = session_header("luna-session-a-zen-test");
+        let a2 = session_header("luna-session-a-zen-test");
+        let b = session_header("luna-session-b-zen-test");
+        assert_eq!(a1, a2, "the same Luna session keeps one Zen session id");
+        assert_ne!(a1, b, "distinct Luna sessions get distinct Zen session ids");
+        assert!(a1.starts_with("ses_") && a1.len() >= 30);
     }
 
     #[tokio::test]

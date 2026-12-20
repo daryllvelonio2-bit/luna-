@@ -1048,8 +1048,7 @@ impl GenericProviderClient {
             if status.as_u16() == 429 {
                 let retry_after = retry_after_secs(&resp);
                 // Read the rejection once, here: it decides both the TokenHarbor cooldown
-                // below and whether this is Zen's free-limit shape, which no credential
-                // failover and no core retry can fix — the reset is hours out.
+                // below and whether this is Zen's free-limit shape.
                 let body_text = String::from_utf8_lossy(
                     &crate::client::read_body_capped(resp, 8192)
                         .await
@@ -1057,6 +1056,19 @@ impl GenericProviderClient {
                 )
                 .into_owned();
                 if is_free_usage_limit_body(&body_text) {
+                    // Same rotation as the streaming path: a spent Zen session bucket
+                    // strands this session while fresh ones work. This path's headers
+                    // come from the process-global cache, so rotate that one.
+                    if failover_attempts < MAX_ZEN_SESSION_ROTATIONS {
+                        failover_attempts += 1;
+                        let fresh = crate::opencode::rotate_opencode_session_id();
+                        warn!(
+                            provider = %self.provider_id,
+                            session = %fresh,
+                            "Zen free limit for this session; rotated Zen session and retrying"
+                        );
+                        continue;
+                    }
                     return Err(free_usage_limit_error(&self.provider_id, retry_after));
                 }
                 let quota_cooldown = self.tokenharbor_quota_cooldown(&body_text, &secret).await;
@@ -1156,10 +1168,7 @@ impl GenericProviderClient {
             if status.as_u16() == 429 {
                 let retry_after = retry_after_secs(&resp);
                 // Read the rejection once, here: it decides both the TokenHarbor cooldown
-                // below and whether this is Zen's free-limit shape, which no credential
-                // failover and no core retry can fix — the reset is hours out. This is
-                // checked before the zen-free no-failover return so the free route fails
-                // fast and non-retryable instead of re-acquiring through core retries.
+                // below and whether this is Zen's free-limit shape.
                 let body_text = String::from_utf8_lossy(
                     &crate::client::read_body_capped(resp, 8192)
                         .await
@@ -1167,6 +1176,23 @@ impl GenericProviderClient {
                 )
                 .into_owned();
                 if is_free_usage_limit_body(&body_text) {
+                    // A spent Zen session bucket strands this Luna session while fresh
+                    // sessions work (probed: identical bodies pass with a fresh session
+                    // id). Rotate this session's id and re-send at once, bounded; once
+                    // rotations are spent, the retryable error hands over to the core
+                    // loop's 5/10/15/20s waits, inside which an IP reset also lands.
+                    if failover_attempts < MAX_ZEN_SESSION_ROTATIONS {
+                        failover_attempts += 1;
+                        let fresh = crate::opencode::rotate_session_id_for(
+                            self.session_id.as_deref().unwrap_or_default(),
+                        );
+                        warn!(
+                            provider = %self.provider_id,
+                            session = %fresh,
+                            "Zen free limit for this session; rotated Zen session and retrying"
+                        );
+                        continue;
+                    }
                     return Err(free_usage_limit_error(&self.provider_id, retry_after));
                 }
                 let quota_cooldown = self.tokenharbor_quota_cooldown(&body_text, &secret).await;
