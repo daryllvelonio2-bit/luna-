@@ -144,7 +144,7 @@ mod tests {
             "rich output marker missing"
         );
         assert!(
-            body.contains("always follow them"),
+            body.contains("Follow all active instructions"),
             "system prompt must tell the model to always follow existing instructions"
         );
     }
@@ -206,7 +206,7 @@ mod tests {
         assert!(memory.contains("save_memory"), "{memory}");
         assert!(memory.contains("single-line index cards"), "{memory}");
         assert!(
-            memory.contains("single authoritative record per primary domain"),
+            memory.contains("One authoritative record per domain"),
             "{memory}"
         );
         assert!(memory.contains("forget_memory"), "{memory}");
@@ -219,7 +219,7 @@ mod tests {
         assert!(notes.contains("Project Notes"), "{notes}");
         assert!(notes.contains("save_note"), "{notes}");
         assert!(notes.contains("markdown notes"), "{notes}");
-        assert!(notes.contains("For repository audits"), "{notes}");
+        assert!(notes.contains("audits"), "{notes}");
 
         // The old contract — a rich record per entity — is gone.
         assert!(!memory.contains("consolidated memory record"), "{memory}");

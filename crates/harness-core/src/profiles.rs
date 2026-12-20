@@ -672,8 +672,8 @@ mod tests {
         let default = default_profile().expect("built-in profile loads");
         assert_eq!(default.name, DEFAULT_PROFILE);
         assert!(default.builtin);
-        assert!(default.persona.contains("Neutral assistant"));
-        assert!(default.behavior.contains("Output Rules"));
+        assert!(default.persona.contains("assistant named Luna"));
+        assert!(default.behavior.contains("Output:"));
         assert!(!default.persona.to_ascii_lowercase().contains("tsundere"));
     }
 
