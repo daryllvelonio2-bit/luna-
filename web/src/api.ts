@@ -187,7 +187,7 @@ class ApiClient {
               instructions: !!body.needs.instructions,
             });
           }
-          errMsg = body.error || body.message || text;
+          errMsg = body.message || body.error || text;
         } catch (e) {
           if (e instanceof DecisionModelNotConfiguredError) throw e;
           errMsg = text;

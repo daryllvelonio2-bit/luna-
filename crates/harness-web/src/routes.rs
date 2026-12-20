@@ -1051,18 +1051,41 @@ async fn send_message(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
+    // A decider picked in another Luna surface (TUI `/models` → Approval, `/connect`, a
+    // `/instructions` edit) lands in the config file, not in this daemon's memory. Re-read it
+    // first so a configured pair is never reported missing.
+    state.sync_config_from_disk().await;
+
     // `auto` without a decision model: never start (or queue/steer into) a turn — the
     // frontend holds the text, walks the user through /connect or the approval picker,
     // then auto-sends. Checked before any state is claimed.
     {
         let rt = handle.runtime.lock().await;
         if rt.approval_level() == harness_core::ApprovalLevel::Auto && rt.decider().is_none() {
+            let pair = rt.config.tools.explicit_approval_model();
+            let no_instructions =
+                harness_core::active_bodies(&harness_core::load_instructions(&rt.config))
+                    .is_empty();
+            // Configured but unavailable: the client could not be built (unknown provider id,
+            // missing catalog entry). Saying "not configured" here sent the user to re-pick a
+            // model that was already picked.
+            let (code, message) = match (&pair, no_instructions) {
+                (Some((provider, model)), false) => (
+                    "decision_model_unavailable",
+                    format!("Decision model {provider}/{model} could not be initialized."),
+                ),
+                _ => (
+                    "decision_model_not_configured",
+                    "Auto mode needs a decision model and at least one active /instructions entry."
+                        .to_string(),
+                ),
+            };
             let body = serde_json::json!({
-                "error": "decision_model_not_configured",
-                "message": "Auto mode needs a decision model and at least one active /instructions entry.",
+                "error": code,
+                "message": message,
                 "needs": {
-                    "decision_model": rt.config.tools.explicit_approval_model().is_none(),
-                    "instructions": harness_core::active_bodies(&harness_core::load_instructions(&rt.config)).is_empty(),
+                    "decision_model": pair.is_none(),
+                    "instructions": no_instructions,
                 },
             })
             .to_string();
