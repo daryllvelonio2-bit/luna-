@@ -864,6 +864,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         modal: ActiveModal::None,
         slash_popup: crate::commands::chat::tui::state::SlashPopupState::default(),
         queue: std::collections::VecDeque::new(),
+        decision_gate: None,
         current_cancel: tokio_util::sync::CancellationToken::new(),
         active_turn: None,
         active_goal: None,

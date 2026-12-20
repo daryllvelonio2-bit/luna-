@@ -749,6 +749,7 @@ mod render_tests {
             target: Some("ls -la && head -100 README.md agents.md 2>/dev/null".to_string()),
             diff: None,
             arguments: serde_json::json!({"command": "ls -la"}),
+            fallback_reason: None,
         };
         let text = render_approval_box(&request, 0, 74);
         print!("\n{}", text);
@@ -778,6 +779,7 @@ mod render_tests {
             target: Some("/tmp/report.md".to_string()),
             diff: Some("--- a/report.md\n+++ b/report.md\n@@ -1 +1 @@\n-old\n+new\n".to_string()),
             arguments: serde_json::json!({}),
+            fallback_reason: None,
         };
         for selected in 0..3 {
             let text = render_approval_box(&request, selected, 74);
@@ -803,6 +805,7 @@ mod render_tests {
             ),
             diff: None,
             arguments: serde_json::json!({"command": "ls -la"}),
+            fallback_reason: None,
         };
         for width in [36, 42, 50, 60] {
             let text = render_approval_box(&request, 0, width);

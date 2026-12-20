@@ -229,7 +229,7 @@ async fn handle_decision_gate(
             ));
             let _ = super::prompt_gate(&env.ui, false, false, active).await;
             restore_line(st, query);
-            return Ok(());
+            Ok(())
         }
         super::GateChoice::PickModel => {
             env.ui.emit_above(&format!(
@@ -239,7 +239,7 @@ async fn handle_decision_gate(
                 "Approval".bold()
             ));
             restore_line(st, query);
-            return Ok(());
+            Ok(())
         }
         super::GateChoice::AddInstruction => {
             env.ui.emit_above(&format!(
@@ -248,12 +248,12 @@ async fn handle_decision_gate(
                 "/instructions".bold()
             ));
             restore_line(st, query);
-            return Ok(());
+            Ok(())
         }
         super::GateChoice::Cancel => {
             restore_line(st, query);
             env.ui.emit_above("Your message is back in the input line.");
-            return Ok(());
+            Ok(())
         }
     }
 }

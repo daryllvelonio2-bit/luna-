@@ -114,6 +114,7 @@ fn build_approval_question_prompt_includes_diff_and_question() {
         target: Some("src/main.rs".to_string()),
         diff: Some("--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old\n+new\n".to_string()),
         arguments: serde_json::json!({ "path": "src/main.rs" }),
+        fallback_reason: None,
     };
     let prompt = super::build_approval_question_prompt(&req, "Is +new safe?");
     assert!(prompt.contains("Pending tool call: patch"));
@@ -130,6 +131,7 @@ fn suggestion_feedback_names_the_tool_the_target_and_the_suggestion() {
         target: Some("cargo test".to_string()),
         diff: None,
         arguments: serde_json::json!({ "command": "cargo test" }),
+        fallback_reason: None,
     };
     let feedback = super::build_suggestion_feedback(&req, "  use pytest instead  ");
     // The model must learn what was suggested and where it was suggested.
@@ -147,6 +149,7 @@ fn suggestion_feedback_without_a_target_still_names_the_tool() {
         target: None,
         diff: None,
         arguments: serde_json::Value::Null,
+        fallback_reason: None,
     };
     let feedback = super::build_suggestion_feedback(&req, "keep the old name");
     assert!(feedback.contains("patch"), "{feedback}");
