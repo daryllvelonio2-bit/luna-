@@ -96,3 +96,85 @@ async fn channel_approver_yolo_never_prompts_but_config_deny_still_denies() {
         "a hard config deny beats a session yolo"
     );
 }
+
+#[tokio::test]
+async fn auto_with_a_decider_judges_a_build_before_the_level_rules() {
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let allow_all = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let plan_mode = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cell = harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Auto);
+    let approver = ChannelApprover::new(tx, allow_all, plan_mode)
+        .with_config_mode(harness_core::ApprovalMode::Ask)
+        .with_policy(cell)
+        .with_decider(
+            crate::decider::test_support::decider_denying("local builds are blocked")
+                .await
+                .into(),
+        );
+
+    let request = harness_core::ApprovalRequest {
+        tool: "terminal".to_string(),
+        call_id: "c1".to_string(),
+        target: Some("cargo build".to_string()),
+        diff: None,
+        arguments: serde_json::json!({"command": "cargo build"}),
+        fallback_reason: None,
+    };
+    // The decider's denial reaches the agent as feedback, and never becomes a prompt.
+    assert_eq!(
+        approver.approve(&request).await.unwrap(),
+        harness_core::ApprovalDecision::DenyWithFeedback("local builds are blocked".to_string())
+    );
+}
+
+#[tokio::test]
+async fn a_decider_fallback_prompts_the_human_with_the_reason_attached() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let allow_all = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let plan_mode = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cell = harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Auto);
+    let seen: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let seen_clone = seen.clone();
+    let approver = ChannelApprover::new(tx, allow_all, plan_mode)
+        .with_config_mode(harness_core::ApprovalMode::Ask)
+        .with_policy(cell)
+        .with_decider(
+            crate::decider::test_support::decider_timing_out()
+                .await
+                .into(),
+        )
+        .with_fallback_notifier(std::sync::Arc::new(move |reason: String| {
+            seen_clone.lock().unwrap().push(reason);
+        }));
+
+    tokio::spawn(async move {
+        if let Some((req, reply)) = rx.recv().await {
+            // The popup (and the phone push) can say why the decider gave up.
+            assert!(
+                req.fallback_reason
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("did not answer"),
+                "{:?}",
+                req.fallback_reason
+            );
+            let _ = reply.send(harness_core::ApprovalDecision::Run);
+        }
+    });
+
+    let request = harness_core::ApprovalRequest {
+        tool: "terminal".to_string(),
+        call_id: "c2".to_string(),
+        target: Some("cargo test".to_string()),
+        diff: None,
+        arguments: serde_json::json!({"command": "cargo test"}),
+        fallback_reason: None,
+    };
+    assert_eq!(
+        approver.approve(&request).await.unwrap(),
+        harness_core::ApprovalDecision::Run
+    );
+    // The host hook fired, so the OS/device notification can be raised.
+    assert_eq!(seen.lock().unwrap().len(), 1);
+    assert!(seen.lock().unwrap()[0].contains("did not answer"));
+}

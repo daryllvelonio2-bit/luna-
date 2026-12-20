@@ -97,6 +97,14 @@ where
                     debug!(tool = %call.name, "allowed by rule but destructive: needs human");
                     return GateVerdict::NeedsHuman;
                 }
+                // In `auto` with a decision model, an allow rule must not skip judging either:
+                // "allow terminal" would otherwise waved through a local build the user's
+                // instructions forbid. The approver decides — `auto`+decider judges, `auto`
+                // without one runs (legacy), `yolo` runs. Read-only calls stay free.
+                if self.approval.auto_decider_active && self.needs_approval(call).await {
+                    debug!(tool = %call.name, "allowed by rule but auto decider active: judged by approver");
+                    return GateVerdict::NeedsHuman;
+                }
                 debug!(tool = %call.name, "allowed by permission rule");
                 return GateVerdict::Run;
             }
@@ -120,6 +128,7 @@ where
             target: preview.target,
             diff: preview.diff,
             arguments: call.arguments.clone(),
+            fallback_reason: None,
         };
 
         // Tool name and target only: never file contents, never the argument blob.

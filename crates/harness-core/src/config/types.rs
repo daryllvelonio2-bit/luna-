@@ -619,6 +619,33 @@ pub struct ToolsSettings {
     pub web: WebSettings,
 }
 
+impl ToolsSettings {
+    /// The explicitly chosen decision (approval) model pair, when both halves are set and
+    /// non-blank. This is the `auto` decider's identity: unlike the settings badge, it does NOT
+    /// fall back to the session/default model — `auto` configured means the user picked one.
+    pub fn explicit_approval_model(&self) -> Option<(String, String)> {
+        let provider = self
+            .approval_provider
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        let model = self
+            .approval_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())?;
+        Some((provider.to_string(), model.to_string()))
+    }
+
+    /// Whether `auto` can judge mutating calls without a human: an explicit decision model is
+    /// chosen AND at least one priority instruction is given to judge against. Both halves are
+    /// required — a decider with no instruction judges nothing, and instructions with no model
+    /// cannot be enforced.
+    pub fn auto_decider_configured(&self, active_instructions: usize) -> bool {
+        self.explicit_approval_model().is_some() && active_instructions > 0
+    }
+}
+
 impl Default for ToolsSettings {
     fn default() -> Self {
         Self {

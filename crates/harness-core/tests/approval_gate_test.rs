@@ -356,6 +356,7 @@ async fn no_answer_within_the_timeout_is_a_denial() {
         ApprovalSettings {
             timeout: Duration::from_millis(50),
             mutating_overrides: vec![],
+            auto_decider_active: false,
         },
         Arc::new(NeverAnswers),
         true,
@@ -419,6 +420,7 @@ async fn mutating_overrides_gate_a_tool_that_claims_to_be_read_only() {
         ApprovalSettings {
             timeout: Duration::from_secs(120),
             mutating_overrides: vec![TOOL.to_string()],
+            auto_decider_active: false,
         },
         Arc::new(ScriptedApprover {
             prompts: prompts.clone(),
@@ -494,6 +496,7 @@ async fn activity_notifier_keeps_approval_alive_past_idle_timeout() {
         ApprovalSettings {
             timeout: Duration::from_millis(80),
             mutating_overrides: vec![],
+            auto_decider_active: false,
         },
         approver,
         true,

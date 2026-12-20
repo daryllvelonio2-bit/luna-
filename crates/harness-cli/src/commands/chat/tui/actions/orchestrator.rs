@@ -49,6 +49,7 @@ pub async fn open_orchestrator_create(env: &Env<'_>, st: &mut TuiState, name: Op
             title: "Create Orchestrator".to_string(),
             prompt: "Orchestrator name (lowercase letters, digits, '-' or '_'):".to_string(),
             value: String::new(),
+            placeholder: None,
             secret: false,
             action: InputAction::CreateOrchestrator,
         };

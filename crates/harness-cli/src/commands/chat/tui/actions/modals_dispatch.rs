@@ -211,6 +211,7 @@ pub async fn run_select_action(
                     prompt: "Enter any voice ID (e.g. voice_..., ja-JP-NanamiNeural, Aoede):"
                         .to_string(),
                     value: env.config.voice.voice_name.clone(),
+                    placeholder: None,
                     secret: false,
                     action: InputAction::VoiceCustomName,
                 };
@@ -328,6 +329,32 @@ pub async fn run_select_action(
                     .set_transient_error(Some(format!("Model switch failed: {error}")));
             }
         }
+        SelectAction::DecisionGate => {
+            // Rows are built from what is missing, so resolve them against the same gate.
+            let (needs_model, needs_instructions) = super::decision_gate::gate_needs(st);
+            let mut index = 0usize;
+            let mut chose = false;
+            if needs_model {
+                if choice == index {
+                    super::open_connect_menu(st);
+                    chose = true;
+                }
+                index += 1;
+                if !chose && choice == index {
+                    super::open_provider_picker_for(env, st, ModelTarget::Approval).await;
+                    chose = true;
+                }
+                index += 1;
+            }
+            if !chose && needs_instructions && choice == index {
+                super::instructions::open_instruction_add_method(st);
+                chose = true;
+            }
+            if !chose {
+                // Every other row (and Esc) is cancel: give the text back.
+                super::decision_gate::cancel_decision_gate(st);
+            }
+        }
         SelectAction::ConnectMenu => match choice {
             0 => open_connect_add_provider(env, st).await,
             1 => {
@@ -364,6 +391,7 @@ pub async fn run_select_action(
                         title: "Add Custom Provider — Name".to_string(),
                         prompt: "Custom provider name (e.g. coarena, vllm, local)".to_string(),
                         value: String::new(),
+                        placeholder: None,
                         secret: false,
                         action: InputAction::CustomProviderName,
                     };
@@ -372,6 +400,7 @@ pub async fn run_select_action(
                         title: "Add Provider — Label".to_string(),
                         prompt: format!("Credential label (blank uses '{provider}-primary')"),
                         value: String::new(),
+                        placeholder: None,
                         secret: false,
                         action: InputAction::ApiKeyLabel {
                             provider: provider.clone(),
@@ -780,6 +809,7 @@ pub async fn run_select_action(
                     title: "Filter Memory by Project".to_string(),
                     prompt: "Project name / slug (blank resets to all projects)".to_string(),
                     value: st.memory_project_filter.clone().unwrap_or_default(),
+                    placeholder: None,
                     secret: false,
                     action: InputAction::MemoryCustomProject,
                 };
@@ -943,6 +973,7 @@ pub async fn run_input_action(
                 title: "Add Provider — API Key".to_string(),
                 prompt: format!("API key for {provider} (masked)"),
                 value: String::new(),
+                placeholder: None,
                 secret: true,
                 action: InputAction::ApiKeySecret { provider, label },
             };
@@ -1007,6 +1038,7 @@ pub async fn run_input_action(
                     title: "Add Custom Provider — Name".to_string(),
                     prompt: "Invalid characters. Use alphanumeric, hyphen, underscore:".to_string(),
                     value: name,
+                    placeholder: None,
                     secret: false,
                     action: InputAction::CustomProviderName,
                 };
@@ -1016,6 +1048,7 @@ pub async fn run_input_action(
                 title: format!("Add Custom Provider [{name}] — Endpoint"),
                 prompt: format!("Base URL endpoint for {name} (e.g. https://api.example.com/v1)"),
                 value: "http://localhost:8000/v1".to_string(),
+                placeholder: None,
                 secret: false,
                 action: InputAction::CustomProviderEndpoint { provider: name },
             };
@@ -1031,6 +1064,7 @@ pub async fn run_input_action(
                 title: format!("Add Custom Provider [{provider}] — API Key"),
                 prompt: format!("API key for {provider} (masked, leave blank if unauthenticated)"),
                 value: String::new(),
+                placeholder: None,
                 secret: true,
                 action: InputAction::CustomProviderApiKey { provider, endpoint },
             };
@@ -1113,6 +1147,7 @@ pub async fn run_input_action(
                         title: "Auto-compact — Threshold".to_string(),
                         prompt: format!("{message}. Blank keeps the default"),
                         value: typed,
+                        placeholder: None,
                         secret: false,
                         action: InputAction::AutoCompactThreshold,
                     };
@@ -1137,6 +1172,7 @@ pub async fn run_input_action(
                         title: "Auto-compact — Percentage".to_string(),
                         prompt: format!("{message}. Enter 1–100"),
                         value: typed,
+                        placeholder: None,
                         secret: false,
                         action: InputAction::AutoCompactPercent { threshold },
                     };
@@ -1152,6 +1188,7 @@ pub async fn run_input_action(
                     title: "Create Profile — Name".to_string(),
                     prompt: "Lowercase letters, digits and '-'".to_string(),
                     value,
+                    placeholder: None,
                     secret: false,
                     action: InputAction::ProfileCreateName,
                 };
@@ -1212,6 +1249,10 @@ pub async fn run_input_action(
         InputAction::InstructionCreate => {
             if let Err(e) = super::instructions::upsert_instruction(env, None, value).await {
                 env.ui.set_transient_error(Some(e.to_string()));
+            }
+            // A held `auto` gate releases on the first active instruction.
+            if st.decision_gate.is_some() && super::decision_gate::flush_decision_gate(env, st) {
+                return;
             }
             super::instructions::open_instructions_list(env.config, st);
         }

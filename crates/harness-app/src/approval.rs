@@ -13,6 +13,8 @@ use harness_core::{
     DenyAll, HarnessError, NonInteractive, SessionApprovalPolicy,
 };
 
+use crate::decider::AutoDecider;
+
 /// Approver for interactive sessions (TUI or GUI): routes approval requests through a channel.
 ///
 /// Two independent gates, in order:
@@ -29,6 +31,15 @@ pub struct ChannelApprover {
     config_mode: ApprovalMode,
     stats: ApprovalStats,
     activity: Arc<Notify>,
+    /// The `auto` decision model, when one is configured. `None` keeps the pre-decider
+    /// behaviour: ordinary calls run, destructive calls prompt.
+    decider: Option<Arc<AutoDecider>>,
+    /// Shared decider cell: the runtime rebuilds the decider here when Settings changes the
+    /// approval pair, so a live session picks it up without a reopen.
+    decider_cell: Option<Arc<std::sync::Mutex<Option<Arc<AutoDecider>>>>>,
+    /// Fired when the decider could not answer and the request falls back to the human, so the
+    /// host can push a device/OS notification. Receives the fallback reason.
+    fallback_notifier: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
 impl ChannelApprover {
@@ -45,6 +56,9 @@ impl ChannelApprover {
             config_mode: ApprovalMode::Ask,
             stats: ApprovalStats::default(),
             activity: Arc::new(Notify::new()),
+            decider: None,
+            decider_cell: None,
+            fallback_notifier: None,
         }
     }
 
@@ -64,6 +78,43 @@ impl ChannelApprover {
     /// consecutive denials at turn end).
     pub fn with_stats(mut self, stats: ApprovalStats) -> Self {
         self.stats = stats;
+        self
+    }
+
+    /// Wire the `auto` decision model: mutating calls are judged against the user's priority
+    /// instructions before the level rules apply.
+    pub fn with_decider(mut self, decider: Arc<AutoDecider>) -> Self {
+        self.decider = Some(decider);
+        self
+    }
+
+    /// Wire the shared decider cell (the runtime's rebuild target). The cell
+    /// wins over `with_decider` whenever it holds a value.
+    pub fn with_decider_cell(
+        mut self,
+        cell: Arc<std::sync::Mutex<Option<Arc<AutoDecider>>>>,
+    ) -> Self {
+        self.decider_cell = Some(cell);
+        self
+    }
+
+    fn current_decider(&self) -> Option<Arc<AutoDecider>> {
+        if let Some(cell) = &self.decider_cell {
+            if let Some(d) = cell.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                return Some(d);
+            }
+        }
+        self.decider.clone()
+    }
+
+    pub fn decider_handle(&self) -> Option<Arc<AutoDecider>> {
+        self.current_decider()
+    }
+
+    /// Hook fired on every decider fallback (timeout/error/unconfigured), before the human
+    /// prompt goes out — the host's cue to raise a device/OS notification.
+    pub fn with_fallback_notifier(mut self, notifier: Arc<dyn Fn(String) + Send + Sync>) -> Self {
+        self.fallback_notifier = Some(notifier);
         self
     }
 
@@ -122,18 +173,69 @@ impl Approver for ChannelApprover {
             self.stats.record(harness_core::ApprovalOutcome::Deny);
             return Ok(ApprovalDecision::Deny);
         }
-        // Level decides without asking: yolo always, auto only for ordinary
-        // calls. Ask (and auto+destructive) fall through to the prompt.
-        if self.effective_level(policy).decides_run(request) {
+        let level = self.effective_level(policy);
+        // Yolo never asks — not the human, not the decider.
+        if level == ApprovalLevel::Yolo {
             self.stats.record(harness_core::ApprovalOutcome::Run);
             return Ok(ApprovalDecision::Run);
         }
+        // `auto` with a configured decider: every mutating call is judged against the user's
+        // priority instructions first. Only an undecided call (timeout/error/gibberish) — or a
+        // destructive call the decider approved, which still deserves human eyes — falls
+        // through to the prompt below. Read-only calls never reach this approver.
+        if level == ApprovalLevel::Auto {
+            if let Some(decider) = self.current_decider() {
+                match decider.decide(request).await {
+                    Ok(decision) => {
+                        self.stats.record(outcome_of(&decision));
+                        if matches!(
+                            decision,
+                            ApprovalDecision::Deny | ApprovalDecision::DenyWithFeedback(_)
+                        ) {
+                            return Ok(decision);
+                        }
+                        if !harness_core::is_destructive_call(&request.tool, &request.arguments) {
+                            return Ok(decision);
+                        }
+                        // Destructive but decider-approved: ask the human, unmarked — the
+                        // decider said run, the human still gets the final word.
+                        return self.ask_human(request, None).await;
+                    }
+                    Err(reason) => {
+                        self.notify_fallback(&reason);
+                        return self.ask_human(request, Some(reason)).await;
+                    }
+                }
+            }
+            // No decider wired (unconfigured): legacy behaviour — ordinary calls run,
+            // destructive calls prompt.
+            if level.decides_run(request) {
+                self.stats.record(harness_core::ApprovalOutcome::Run);
+                return Ok(ApprovalDecision::Run);
+            }
+        }
+        self.ask_human(request, None).await
+    }
+}
+
+impl ChannelApprover {
+    fn notify_fallback(&self, reason: &str) {
+        if let Some(notifier) = &self.fallback_notifier {
+            notifier(reason.to_string());
+        }
+    }
+
+    /// Send the request to the human over the channel, optionally tagged with why the decider
+    /// gave up (`fallback_reason` rides along so popups and phone pushes can say so).
+    async fn ask_human(
+        &self,
+        request: &ApprovalRequest,
+        fallback_reason: Option<String>,
+    ) -> Result<ApprovalDecision, HarnessError> {
+        let mut request = request.clone();
+        request.fallback_reason = fallback_reason;
         let (decision_tx, decision_rx) = oneshot::channel();
-        if self
-            .request_tx
-            .send((request.clone(), decision_tx))
-            .is_err()
-        {
+        if self.request_tx.send((request, decision_tx)).is_err() {
             self.stats.record(harness_core::ApprovalOutcome::Deny);
             return Ok(ApprovalDecision::Deny);
         }
@@ -164,6 +266,16 @@ pub fn approval_settings(config: &Config) -> ApprovalSettings {
     ApprovalSettings {
         timeout: Duration::from_secs(config.tools.approval_timeout_secs),
         mutating_overrides: config.tools.mutating_overrides.clone(),
+        auto_decider_active: false,
+    }
+}
+
+/// Gate knobs for a session whose approver carries an `auto` decider.
+pub fn approval_settings_with_decider(config: &Config, decider_active: bool) -> ApprovalSettings {
+    ApprovalSettings {
+        timeout: Duration::from_secs(config.tools.approval_timeout_secs),
+        mutating_overrides: config.tools.mutating_overrides.clone(),
+        auto_decider_active: decider_active,
     }
 }
 

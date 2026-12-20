@@ -1721,6 +1721,7 @@ async fn submit_permission_decision(
             target,
             diff,
             arguments,
+            fallback_reason: None,
         };
 
         let (dec_tx, dec_rx) = tokio::sync::oneshot::channel();

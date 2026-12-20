@@ -1283,6 +1283,14 @@ fn build_schedule_execution_prompt(task: &ScheduleTask) -> String {
 /// entries in `steer_handle`, or any unconsumed `interrupt_handle` redirect
 /// that arrived right as a turn was ending.
 pub(crate) async fn pop_next_turn_prompt(handle: &ActiveSessionHandle) -> Option<String> {
+    // `auto` unconfigured: queued/steered text stays parked until the setup flow
+    // configures the decider, so a finished turn cannot leak past the send gate.
+    {
+        let rt = handle.runtime.lock().await;
+        if rt.approval_level() == harness_core::ApprovalLevel::Auto && !rt.auto_decider_ready() {
+            return None;
+        }
+    }
     if let Some(msg) = handle.queued_messages.lock().await.pop_front() {
         return Some(msg);
     }

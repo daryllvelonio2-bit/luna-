@@ -5,6 +5,8 @@
 //! [`ReplState`].
 
 mod command;
+mod gate;
+pub(super) use gate::{prompt_gate, GateChoice};
 mod enter;
 mod keys;
 mod startup;

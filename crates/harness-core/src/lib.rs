@@ -8,6 +8,7 @@ pub mod fsutil;
 pub mod glob;
 pub mod goal;
 pub mod hooks;
+pub mod instructions;
 pub mod json;
 pub mod permission;
 pub mod profiles;
@@ -30,11 +31,13 @@ pub use agent::{
     TurnToolCall,
 };
 pub use approval::{
-    approval_policy_of, is_destructive_call, is_destructive_command, new_approval_policy_cell,
-    outcome_of, set_approval_level, set_approvals_enabled, unified_diff, AllowAll,
-    ApprovalDecision, ApprovalLevel, ApprovalMode, ApprovalOutcome, ApprovalPolicyCell,
-    ApprovalRequest, ApprovalSettings, ApprovalStats, Approver, DenyAll, FnApprover,
-    NonInteractive, SessionApprovalPolicy, ToolPreview, DEFAULT_APPROVAL_TIMEOUT_SECS,
+    approval_policy_of, build_decision_prompt, is_destructive_call, is_destructive_command,
+    new_approval_policy_cell, outcome_of, parse_decision_reply, set_approval_level,
+    set_approvals_enabled, unified_diff, AllowAll, ApprovalDecision, ApprovalLevel, ApprovalMode,
+    ApprovalOutcome, ApprovalPolicyCell, ApprovalRequest, ApprovalSettings, ApprovalStats,
+    Approver, DecisionVerdict, DenyAll, FnApprover, NonInteractive, SessionApprovalPolicy,
+    ToolPreview, APPROVAL_DECISION_TIMEOUT_SECS, DECIDER_SYSTEM_PROMPT,
+    DEFAULT_APPROVAL_TIMEOUT_SECS,
 };
 pub use capability::ModelCapabilities;
 pub use checkpoint::{
@@ -57,6 +60,10 @@ pub use goal::{
 pub use hooks::{
     HookContext, HookEvent, HookOutcome, HookRunner, HookSpec, HookVerdict,
     DEFAULT_HOOK_TIMEOUT_SECS,
+};
+pub use instructions::{
+    active_bodies, active_instruction_bodies, instructions_path, load_instructions,
+    next_instruction_id, save_instructions, PriorityInstruction,
 };
 pub use permission::{PermissionEngine, PermissionRule, RuleAction, RuleVerdict};
 pub use registry::DefaultToolRegistry;

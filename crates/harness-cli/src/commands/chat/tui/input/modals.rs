@@ -534,6 +534,7 @@ pub async fn handle_modal_key(
             title,
             prompt,
             mut value,
+            placeholder,
             secret,
             action,
         } => match key.code {
@@ -547,6 +548,7 @@ pub async fn handle_modal_key(
                     title,
                     prompt,
                     value,
+                    placeholder,
                     secret,
                     action,
                 };
@@ -557,6 +559,7 @@ pub async fn handle_modal_key(
                     title,
                     prompt,
                     value,
+                    placeholder,
                     secret,
                     action,
                 };
@@ -566,6 +569,7 @@ pub async fn handle_modal_key(
                     title,
                     prompt,
                     value,
+                    placeholder,
                     secret,
                     action,
                 };

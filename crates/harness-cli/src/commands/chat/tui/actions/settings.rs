@@ -317,6 +317,7 @@ pub(crate) fn open_dir_input(st: &mut TuiState, scope: Option<bool>) {
         title: "Change Workspace".to_string(),
         prompt: "Path to use as the workspace root (blank cancels)".to_string(),
         value: String::new(),
+        placeholder: None,
         secret: false,
         action: InputAction::DirPath { scope },
     };

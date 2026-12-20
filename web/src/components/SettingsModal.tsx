@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { api } from '../api';
 import type {
+  PriorityInstructionItem,
   AutoCompactSettings,
   DisplaySettings,
   FeatureFlags,
@@ -56,6 +57,10 @@ interface SettingsModalProps {
   backgroundModel?: string | null;
   approvalProvider?: string | null;
   approvalModel?: string | null;
+  /** Active priority instructions the `auto` decider enforces. */
+  instructionsActive: number;
+  /** Called after any instruction mutation so the caller can refresh counts + flush. */
+  onInstructionsChanged: () => void;
   workspaceRoot: string;
   launchWorkspaceRoot?: string;
   display: DisplaySettings;
@@ -110,6 +115,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   backgroundModel,
   approvalProvider,
   approvalModel,
+  instructionsActive,
+  onInstructionsChanged,
   workspaceRoot,
   launchWorkspaceRoot,
   display,
@@ -162,6 +169,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [newProfSummary, setNewProfSummary] = useState('');
 
   const [usage, setUsage] = useState<UsagePayload | null>(null);
+  const [instructions, setInstructions] = useState<PriorityInstructionItem[]>([]);
+  const [newInstruction, setNewInstruction] = useState('');
+
+  const loadInstructions = useCallback(() => {
+    api
+      .listInstructions()
+      .then(setInstructions)
+      .catch(() => {});
+  }, []);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -195,6 +211,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
+    if (tab === 'models') loadInstructions();
     if (tab === 'workers') loadProfiles();
     if (tab === 'usage') {
       api
@@ -202,7 +219,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         .then(setUsage)
         .catch(() => {});
     }
-  }, [isOpen, tab, sessionId, loadProfiles]);
+  }, [isOpen, tab, sessionId, loadProfiles, loadInstructions]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -594,6 +611,72 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                   <ChevronRight size={15} className="text-muted" />
                 </button>
+
+                <div className="setting-row setting-row-block">
+                  <div className="setting-row-info">
+                    <div className="setting-row-label">
+                      Priority instructions ({instructions.length === 0 ? 'none' : `${instructions.filter((i) => i.active).length} active`})
+                    </div>
+                    <div className="setting-row-desc">
+                      In <strong>auto</strong>, the decision model judges every mutating call
+                      against these. With none active, auto mode holds your message until you add
+                      one.
+                    </div>
+                  </div>
+                  {instructions.length > 0 && (
+                    <div className="instruction-list">
+                      {instructions.map((item) => (
+                        <div key={item.id} className="instruction-row">
+                          <input
+                            type="checkbox"
+                            checked={item.active}
+                            title={item.active ? 'Enforced' : 'Not enforced'}
+                            onChange={async (e) => {
+                              await api.updateInstruction(item.id, item.body, e.target.checked);
+                              loadInstructions();
+                              onInstructionsChanged();
+                            }}
+                          />
+                          <span className="instruction-body">{item.body}</span>
+                          <button
+                            type="button"
+                            className="picker-mini-btn"
+                            title="Delete instruction"
+                            onClick={async () => {
+                              await api.deleteInstruction(item.id);
+                              loadInstructions();
+                              onInstructionsChanged();
+                            }}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <div className="inline-row">
+                    <input
+                      type="text"
+                      className="form-input"
+                      value={newInstruction}
+                      placeholder="Describe a rule the decision model must enforce"
+                      onChange={(e) => setNewInstruction(e.target.value)}
+                    />
+                    <button
+                      type="button"
+                      className="btn-primary"
+                      disabled={!newInstruction.trim()}
+                      onClick={async () => {
+                        await api.addInstruction(newInstruction.trim());
+                        setNewInstruction('');
+                        loadInstructions();
+                        onInstructionsChanged();
+                      }}
+                    >
+                      Add
+                    </button>
+                  </div>
+                </div>
 
                 <div className="setting-row">
                   <div className="setting-row-info">

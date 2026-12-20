@@ -24,6 +24,7 @@ pub(crate) mod interactive;
 pub(crate) mod keys;
 pub(crate) mod memory_writer;
 pub(crate) mod modal;
+pub(crate) mod notify;
 pub(crate) mod observers;
 pub(crate) mod piped;
 pub(crate) mod prompts;
@@ -47,6 +48,7 @@ pub(crate) use helpers::{
 };
 pub(crate) use history::clear_on_exit;
 pub(crate) use keys::AppKey;
+pub(crate) use notify::notify_fallback;
 #[cfg(test)]
 use turn::Submission;
 

@@ -434,6 +434,11 @@ pub(crate) fn launch_remote_or_local_turn_with_mode(
 /// Whether the foreground queue has a waiting message and nothing (local turn,
 /// remote turn, or compaction) is blocking its launch.
 pub(crate) fn can_drain_active_queue(st: &TuiState, compacting: bool) -> bool {
+    // A held `auto` setup gate parks every queued message: sending one would run a turn whose
+    // mutating calls nothing judges. The gate is cleared once the decider is configured.
+    if st.decision_gate.is_some() {
+        return false;
+    }
     !st.is_turn_active() && !compacting && !st.queue.is_empty()
 }
 

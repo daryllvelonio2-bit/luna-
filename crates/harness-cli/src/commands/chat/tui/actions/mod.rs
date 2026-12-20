@@ -44,6 +44,7 @@ use crate::commands::sessions::{resolve_session, SessionSelection};
 
 pub mod approval;
 pub mod composer;
+pub mod decision_gate;
 pub mod instructions;
 pub mod mcp;
 pub mod modals_dispatch;
@@ -63,6 +64,7 @@ mod tests;
 
 pub use approval::*;
 pub use composer::*;
+pub(crate) use decision_gate::*;
 pub use mcp::*;
 pub use modals_dispatch::*;
 pub use orchestrator::*;

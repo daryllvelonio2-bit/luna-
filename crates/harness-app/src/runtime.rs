@@ -27,9 +27,10 @@ use harness_notes::{
 use harness_providers::{CredentialManager, GenericProviderClient, ModelDiscovery};
 use tokio::sync::{mpsc, oneshot};
 
-use crate::approval::{approval_settings, build_headless_approver, ChannelApprover};
+use crate::approval::{approval_settings_with_decider, build_headless_approver, ChannelApprover};
 use crate::clarify::{ClarifyRequest, ClarifyResponse, ClarifyTool};
 use crate::context_window::context_window;
+use crate::decider::AutoDecider;
 use crate::features::FeatureToggles;
 use crate::memory_writer;
 use crate::prompts::ChannelSudoPrompter;
@@ -98,10 +99,42 @@ pub struct AppRuntime {
     pub approval_policy: harness_core::ApprovalPolicyCell,
     /// Approval outcome counters shared with the approver (Work loop input).
     pub approval_stats: harness_core::ApprovalStats,
+    /// The `auto` decision model for this session, when configured. Shared with the approver
+    /// through a cell (see [`Self::refresh_decider`]) so a Settings save applies live.
+    pub decider_cell: Arc<std::sync::Mutex<Option<Arc<crate::decider::AutoDecider>>>>,
     pub agent: Arc<tokio::sync::Mutex<AppAgent>>,
     pub steer_handle: Arc<Mutex<VecDeque<String>>>,
     pub interrupt_handle: Arc<InterruptHandle>,
     pub channels: AppSessionChannels,
+}
+
+/// Build the `auto` decision model from config: explicit approval pair plus at least one
+/// active priority instruction. `None` in every other case (legacy `auto`).
+pub fn build_auto_decider(
+    config: &Config,
+    cred_manager: &Arc<CredentialManager>,
+    discovery: &Arc<ModelDiscovery>,
+    session_id: &str,
+) -> Option<Arc<AutoDecider>> {
+    let (provider, model) = config.tools.explicit_approval_model()?;
+    let bodies = harness_core::active_instruction_bodies(config);
+    if !config.tools.auto_decider_configured(bodies.len()) {
+        return None;
+    }
+    let client = GenericProviderClient::new(
+        provider.clone(),
+        model.clone(),
+        cred_manager.clone(),
+        discovery.clone(),
+        config.providers.get(&provider),
+    )
+    .ok()?;
+    Some(Arc::new(AutoDecider::new(
+        Arc::new(client.with_session_id(session_id)),
+        model,
+        config.tools.approval_reasoning_effort,
+        bodies,
+    )))
 }
 
 impl AppRuntime {
@@ -147,6 +180,49 @@ impl AppRuntime {
     pub fn approval_level(&self) -> harness_core::ApprovalLevel {
         harness_core::approval_policy_of(&self.approval_policy)
             .effective_level(self.config.tools.approval)
+    }
+
+    /// Whether `auto` has everything it needs to judge mutating calls: an
+    /// explicit decision model with at least one active priority instruction.
+    /// The web send gate and the queue drain both consult this so parked text
+    /// cannot leak out before the setup flow finishes.
+    pub fn auto_decider_ready(&self) -> bool {
+        self.approval_level() != harness_core::ApprovalLevel::Auto
+            || self
+                .decider_cell
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_some()
+    }
+
+    /// The live decider, if one is configured.
+    pub fn decider(&self) -> Option<Arc<crate::decider::AutoDecider>> {
+        self.decider_cell
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Rebuild the live session's decider after the global approval pair or
+    /// the priority-instruction list changed in Settings. Rebuilds from the
+    /// shared config cell value the web layer wrote, so a Settings save
+    /// takes effect without a reopen; the agent's gate flag follows the cell.
+    pub fn refresh_decider(&self, config: &Config) {
+        let next = build_auto_decider(
+            config,
+            &self.cred_manager,
+            &self.discovery,
+            &self.session_id,
+        );
+        *self.decider_cell.lock().unwrap_or_else(|e| e.into_inner()) = next;
+    }
+
+    /// Refresh what the decider enforces (in place on the live decider) after
+    /// `/instructions` (or the web Settings editor) changed the active list.
+    pub fn refresh_decider_instructions(&self, bodies: Vec<String>) {
+        if let Some(decider) = self.decider() {
+            decider.set_instructions(bodies);
+        }
     }
 
     /// Set the approval level for this session. The web layer persists the
@@ -454,20 +530,36 @@ impl AppRuntime {
         // before the column existed carry `Inherited`.
         let approval_policy = harness_core::new_approval_policy_cell(record.approval_policy);
         let approval_stats = harness_core::ApprovalStats::default();
+        // The `auto` decision model: explicit approval pair + active priority instructions.
+        // Either half missing means no decider (legacy `auto`); the web send gate prompts the
+        // user to configure whichever half is missing. Held in a shared cell so a Settings
+        // save can rebuild it live (see `refresh_decider`).
+        let priority_instructions = harness_core::active_instruction_bodies(&config);
+        let decider: Option<Arc<crate::decider::AutoDecider>> =
+            if options.interactive && effective_approval != harness_core::ApprovalMode::Deny {
+                build_auto_decider(&config, &cred_manager, &discovery, &session_id)
+            } else {
+                None
+            };
+        let decider_cell: Arc<std::sync::Mutex<Option<Arc<crate::decider::AutoDecider>>>> =
+            Arc::new(std::sync::Mutex::new(decider.clone()));
         let (approver, approval_activity): (
             Arc<dyn harness_core::Approver>,
             Arc<tokio::sync::Notify>,
         ) = if options.interactive && effective_approval != harness_core::ApprovalMode::Deny {
-            let ch = Arc::new(
-                ChannelApprover::new(
-                    approval_tx.clone(),
-                    allow_all_session.clone(),
-                    plan_mode.clone(),
-                )
-                .with_config_mode(effective_approval)
-                .with_policy(approval_policy.clone())
-                .with_stats(approval_stats.clone()),
-            );
+            let mut ch = ChannelApprover::new(
+                approval_tx.clone(),
+                allow_all_session.clone(),
+                plan_mode.clone(),
+            )
+            .with_config_mode(effective_approval)
+            .with_policy(approval_policy.clone())
+            .with_stats(approval_stats.clone());
+            if let Some(decider) = &decider {
+                ch = ch.with_decider_cell(decider_cell.clone());
+                let _ = decider;
+            }
+            let ch = Arc::new(ch);
             let act = ch.activity_handle();
             (ch, act)
         } else {
@@ -533,6 +625,10 @@ impl AppRuntime {
                 Some(&config.paths.skills_dir),
             );
         }
+        // Priority instructions reach the web agent too — the CLI has always loaded them, the
+        // headless runtime silently never did, which also meant `auto` judging had nothing to
+        // enforce against here.
+        agent_config.priority_instructions = priority_instructions.clone();
 
         let mut agent = Agent::new(
             provider,
@@ -545,7 +641,10 @@ impl AppRuntime {
         .with_permissions(harness_core::PermissionEngine::validate(
             config.tools.permissions.clone(),
         )?)
-        .with_approval(approver.clone(), approval_settings(&config))
+        .with_approval(
+            approver.clone(),
+            approval_settings_with_decider(&config, decider.is_some()),
+        )
         .with_session(SessionBinding {
             store: store.clone(),
             session_id: session_id.clone(),
@@ -608,6 +707,7 @@ impl AppRuntime {
             work_mode,
             approval_policy,
             approval_stats,
+            decider_cell,
             agent,
             steer_handle,
             interrupt_handle,

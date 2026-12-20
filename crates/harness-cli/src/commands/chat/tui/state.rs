@@ -69,6 +69,9 @@ pub enum SelectAction {
         model: String,
     },
     ConnectMenu,
+    /// The `auto` setup gate popup: connect, pick the approval model, add an instruction, or
+    /// cancel back to the composer.
+    DecisionGate,
     ConnectAddProvider {
         ids: Vec<String>,
     },
@@ -1034,6 +1037,19 @@ pub struct SlashPopupState {
 }
 
 /// All UI & session loop state for the TUI.
+/// A message parked by the `auto` setup gate, plus what is still missing before it can send.
+#[derive(Debug, Clone, Default)]
+pub struct DecisionGate {
+    /// What the user submitted, restored verbatim on cancel.
+    pub query: String,
+    /// Attached images submitted with it.
+    pub images: Vec<String>,
+    /// No explicit decision model configured.
+    pub needs_model: bool,
+    /// No active priority instruction to enforce.
+    pub needs_instructions: bool,
+}
+
 pub struct TuiState {
     pub turns: Vec<TurnRecord>,
     pub turn_meta: Vec<TurnMeta>,
@@ -1099,6 +1115,10 @@ pub struct TuiState {
     pub update_status: Option<crate::commands::update::UpdateStatus>,
     pub slash_popup: SlashPopupState,
     pub queue: VecDeque<String>,
+    /// A message held by the `auto` setup gate: `auto` is on but no decision model (or no
+    /// active priority instruction) exists, so sending would judge nothing. `None` = no gate.
+    /// Cancel puts the text back in the composer; configuring sends it.
+    pub decision_gate: Option<DecisionGate>,
     /// Slash commands deferred because a turn held the agent lock. Drained by the event loop the
     /// moment the lock is free, so a command never blocks the UI.
     pub deferred_commands: VecDeque<String>,

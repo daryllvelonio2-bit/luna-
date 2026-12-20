@@ -70,6 +70,8 @@ pub struct GuiBootstrapPayload {
     pub background_model: Option<String>,
     pub approval_provider: Option<String>,
     pub approval_model: Option<String>,
+    /// Active priority instructions the `auto` decider enforces (0 = `auto` is gated).
+    pub instructions_active: usize,
     pub sessions: Vec<GuiSessionItem>,
     pub sidebar_agents: Vec<PluginAgentEntry>,
     pub providers: Vec<GuiProviderInfo>,
@@ -589,6 +591,8 @@ async fn bootstrap(
         background_model: cfg.memory.background_model.clone(),
         approval_provider: cfg.tools.approval_provider.clone(),
         approval_model: cfg.tools.approval_model.clone(),
+        instructions_active: harness_core::active_bodies(&harness_core::load_instructions(&cfg))
+            .len(),
         sessions,
         sidebar_agents,
         providers,
@@ -1046,6 +1050,25 @@ async fn send_message(
         .get_or_open_session(&session_id, payload.plugin_agent_id)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    // `auto` without a decision model: never start (or queue/steer into) a turn — the
+    // frontend holds the text, walks the user through /connect or the approval picker,
+    // then auto-sends. Checked before any state is claimed.
+    {
+        let rt = handle.runtime.lock().await;
+        if rt.approval_level() == harness_core::ApprovalLevel::Auto && rt.decider().is_none() {
+            let body = serde_json::json!({
+                "error": "decision_model_not_configured",
+                "message": "Auto mode needs a decision model and at least one active /instructions entry.",
+                "needs": {
+                    "decision_model": rt.config.tools.explicit_approval_model().is_none(),
+                    "instructions": harness_core::active_bodies(&harness_core::load_instructions(&rt.config)).is_empty(),
+                },
+            })
+            .to_string();
+            return Err((StatusCode::FAILED_DEPENDENCY, body));
+        }
+    }
 
     let mut composed = payload.message.clone();
     if let Some(images) = payload.images.as_ref().filter(|v| !v.is_empty()) {
@@ -1593,7 +1616,24 @@ async fn set_default_model(
                     }
                 }
             }
-            "approval" => {}
+            "approval" => {
+                if let Some(h) = state.sessions.lock().await.get(sid).cloned() {
+                    // Rebuild the live decider from the just-saved global pair so `auto`
+                    // judging starts working without a reopen, then wake anything parked
+                    // behind the send gate.
+                    let rt_inner = h.runtime.lock().await;
+                    rt_inner.refresh_decider(&cfg_snap);
+                    drop(rt_inner);
+                    if let Some(next) = crate::state::pop_next_turn_prompt(&h).await {
+                        if h.turn_running
+                            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                            .is_ok()
+                        {
+                            spawn_session_turn(state.clone(), sid.to_string(), h.clone(), next);
+                        }
+                    }
+                }
+            }
             _ => {
                 let _ = state
                     .store

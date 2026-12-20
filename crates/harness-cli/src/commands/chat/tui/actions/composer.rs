@@ -75,6 +75,27 @@ pub async fn submit_composer(
         st.voice_ack_sent = false;
     }
 
+    // `auto` setup gate: in auto the decision model judges every mutating call against the
+    // active priority instructions. With either half missing there is nothing to enforce, so the
+    // message is held and the popup offers /connect or the approval-model picker. It sends the
+    // moment both exist (`drain_active_queue` also refuses to leak it early).
+    if super::needs_decision_gate(env) {
+        let text = submitted.expanded_text;
+        let images =
+            std::mem::take(&mut *st.pending_images.lock().unwrap_or_else(|e| e.into_inner()));
+        st.decision_gate = Some(crate::commands::chat::tui::state::DecisionGate {
+            query: text,
+            images,
+            needs_model: env.config.tools.explicit_approval_model().is_none(),
+            needs_instructions: harness_core::active_bodies(&harness_core::load_instructions(
+                env.config,
+            ))
+            .is_empty(),
+        });
+        super::open_decision_gate_popup(env, st);
+        return Ok(Flow::Continue);
+    }
+
     // Normal user prompt: queue/steer if a turn is active, else launch turn immediately.
     if env.compacting.load(Ordering::SeqCst) {
         st.queue.push_back(submitted.expanded_text);

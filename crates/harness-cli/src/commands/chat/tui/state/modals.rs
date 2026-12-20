@@ -322,6 +322,9 @@ pub enum ActiveModal {
         title: String,
         prompt: String,
         value: String,
+        /// Dimmed hint shown only while the field is empty; it disappears on the first keystroke
+        /// and is never pre-filled into the value.
+        placeholder: Option<String>,
         secret: bool,
         action: InputAction,
     },

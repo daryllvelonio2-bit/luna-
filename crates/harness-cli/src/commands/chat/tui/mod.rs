@@ -1080,6 +1080,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         modal: ActiveModal::None,
         slash_popup: SlashPopupState::default(),
         queue: VecDeque::new(),
+        decision_gate: None,
         deferred_commands: VecDeque::new(),
         current_cancel: CancellationToken::new(),
         active_turn: None,

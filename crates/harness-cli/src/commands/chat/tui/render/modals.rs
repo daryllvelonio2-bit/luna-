@@ -373,6 +373,7 @@ pub(crate) fn render_modal(
             title,
             prompt,
             value,
+            placeholder,
             secret,
             ..
         } => {
@@ -387,8 +388,13 @@ pub(crate) fn render_modal(
             let inner = draw_modal_frame(frame, rect, title, "enter · esc");
             let actual_w = inner.width as usize;
             let actual_h = inner.height as usize;
+            // Hint-only: an empty field shows the dimmed placeholder, and the first keystroke
+            // replaces it. The value itself is never pre-filled.
+            let showing_hint = value.is_empty() && placeholder.is_some();
             let masked = if *secret {
                 "*".repeat(value.chars().count())
+            } else if showing_hint {
+                placeholder.clone().unwrap_or_default()
             } else {
                 value.clone()
             };
@@ -415,9 +421,16 @@ pub(crate) fn render_modal(
             if lines.len() + 2 <= actual_h {
                 lines.push(Line::default());
             }
+            // The hint reads as a placeholder: dim text with a dim caret, not the coral caret a
+            // real (typed) value gets.
+            let (field_color, caret) = if showing_hint {
+                (text_muted(), " ")
+            } else {
+                (accent_coral(), "_")
+            };
             lines.push(Line::from(Span::styled(
-                format!(" {}_", shown),
-                Style::default().fg(accent_coral()).bg(bg_elevated()),
+                format!(" {shown}{caret}"),
+                Style::default().fg(field_color).bg(bg_elevated()),
             )));
             if actual_h > 0 {
                 let cur_x = (inner.x + 1 + shown.width() as u16)

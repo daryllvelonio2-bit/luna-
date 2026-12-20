@@ -351,6 +351,8 @@ export interface ApprovalRequestPayload {
   target?: string | null;
   diff?: string | null;
   arguments: unknown;
+  /** Why this reached you instead of the auto decider (timeout/error/unconfigured). */
+  fallback_reason?: string | null;
 }
 
 export interface ClarifyItem {
@@ -562,6 +564,13 @@ export interface HeartbeatPayload {
   context_tokens: number;
 }
 
+/** One priority instruction (`instructions.json`; shared with the TUI `/instructions`). */
+export interface PriorityInstructionItem {
+  id: string;
+  body: string;
+  active: boolean;
+}
+
 export interface BootstrapPayload {
   workspace_root: string;
   launch_workspace_root?: string;
@@ -573,6 +582,8 @@ export interface BootstrapPayload {
   background_model?: string | null;
   approval_provider?: string | null;
   approval_model?: string | null;
+  /** Active priority instructions the `auto` decider enforces (0 = `auto` is gated). */
+  instructions_active?: number;
   sessions: GuiSessionItem[];
   sidebar_agents: PluginAgentEntry[];
   providers: ProviderInfo[];

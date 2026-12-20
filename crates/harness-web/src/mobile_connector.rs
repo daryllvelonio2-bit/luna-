@@ -741,10 +741,17 @@ pub fn notification_for_event(event: &serde_json::Value) -> Option<MobileNotific
                 .cloned()
                 .unwrap_or(serde_json::Value::Null);
             let tool = req.get("tool").and_then(|v| v.as_str()).unwrap_or("a tool");
-            let body = match req.get("target").and_then(|v| v.as_str()) {
+            let mut body = match req.get("target").and_then(|v| v.as_str()) {
                 Some(target) if !target.trim().is_empty() => format!("{tool}: {target}"),
                 _ => format!("Luna wants to run {tool}"),
             };
+            // An `auto` fallback (decider timed out / errored / unconfigured) must say so on
+            // the phone, not look like a routine prompt.
+            if let Some(reason) = req.get("fallback_reason").and_then(|v| v.as_str()) {
+                if !reason.trim().is_empty() {
+                    body = format!("Decision model didn't answer. {reason}\n{body}");
+                }
+            }
             Some(base(
                 "approval_needed",
                 session_id(),

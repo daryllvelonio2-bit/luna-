@@ -20,6 +20,7 @@ use harness_core::profiles::{
 };
 use harness_core::tools::todo::{read_snapshot as read_todo_snapshot, TodoListTool};
 use harness_core::usage::{GroupBy, UsageFilter, UsageLedger};
+use harness_core::PriorityInstruction;
 use harness_core::{
     CompactionSetup, GoalRunState, GoalVerdict, MemoryEngine, ModelProvider, NotesEngine,
     ReasoningEffort, SessionStore, Tool,
@@ -110,6 +111,14 @@ pub fn extra_router() -> Router<Arc<WebState>> {
             get(get_tokenharbor_usage),
         )
         .route("/api/settings", get(get_settings).post(update_settings))
+        .route(
+            "/api/instructions",
+            get(list_instructions).post(upsert_instruction),
+        )
+        .route(
+            "/api/instructions/{id}",
+            put(update_instruction_handler).delete(delete_instruction_handler),
+        )
         .route("/api/workers", post(upsert_worker))
         .route("/api/workers/{name}", delete(delete_worker))
         .route("/api/profiles", get(list_profiles).post(create_profile))
@@ -124,6 +133,119 @@ pub fn extra_router() -> Router<Arc<WebState>> {
         .route("/api/skills/unpin", post(unpin_skill))
         // Updates
         .route("/api/update", get(get_update_status).post(apply_update))
+}
+
+// --- Priority instructions (web Settings editor; same store as TUI /instructions) ---
+
+#[derive(Serialize)]
+struct InstructionDto {
+    id: String,
+    body: String,
+    active: bool,
+}
+
+#[derive(Deserialize)]
+struct InstructionReq {
+    body: String,
+    active: Option<bool>,
+}
+
+async fn list_instructions(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<Vec<InstructionDto>>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let items = harness_core::load_instructions(&cfg)
+        .into_iter()
+        .map(|i| InstructionDto {
+            id: i.id,
+            body: i.body,
+            active: i.active,
+        })
+        .collect();
+    Ok(Json(items))
+}
+
+async fn upsert_instruction(
+    State(state): State<Arc<WebState>>,
+    Json(payload): Json<InstructionReq>,
+) -> Result<Json<InstructionDto>, (StatusCode, String)> {
+    let body = payload.body.trim().to_string();
+    if body.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "instruction body is empty".into()));
+    }
+    let cfg = state.config.read().await.clone();
+    let mut items = harness_core::load_instructions(&cfg);
+    let item = PriorityInstruction {
+        id: harness_core::next_instruction_id(),
+        body: body.clone(),
+        active: payload.active.unwrap_or(true),
+    };
+    items.push(item.clone());
+    harness_core::save_instructions(&cfg, &items)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sync_instructions_live(&state, &cfg).await;
+    Ok(Json(InstructionDto {
+        id: item.id,
+        body: item.body,
+        active: item.active,
+    }))
+}
+
+async fn update_instruction_handler(
+    State(state): State<Arc<WebState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<InstructionReq>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let mut items = harness_core::load_instructions(&cfg);
+    let mut found = false;
+    for it in items.iter_mut() {
+        if it.id == id {
+            found = true;
+            let trimmed = payload.body.trim();
+            if !trimmed.is_empty() {
+                it.body = trimmed.to_string();
+            }
+            if let Some(active) = payload.active {
+                it.active = active;
+            }
+        }
+    }
+    if !found {
+        return Err((StatusCode::NOT_FOUND, "instruction not found".into()));
+    }
+    harness_core::save_instructions(&cfg, &items)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sync_instructions_live(&state, &cfg).await;
+    Ok(StatusCode::OK)
+}
+
+async fn delete_instruction_handler(
+    State(state): State<Arc<WebState>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let mut items = harness_core::load_instructions(&cfg);
+    items.retain(|i| i.id != id);
+    harness_core::save_instructions(&cfg, &items)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    sync_instructions_live(&state, &cfg).await;
+    Ok(StatusCode::OK)
+}
+
+/// Push the active list into every live session (agent prompt + decider), rebuilding deciders
+/// so a first instruction can arm `auto` judging without a reopen.
+async fn sync_instructions_live(state: &Arc<WebState>, cfg: &harness_core::Config) {
+    let active = harness_core::active_bodies(&harness_core::load_instructions(cfg));
+    let sessions: Vec<_> = state.sessions.lock().await.values().cloned().collect();
+    for h in sessions {
+        let rt = h.runtime.lock().await;
+        rt.agent
+            .lock()
+            .await
+            .set_priority_instructions(active.clone());
+        rt.refresh_decider(cfg);
+    }
 }
 
 fn persist_config(cfg: &harness_core::Config) -> Result<(), (StatusCode, String)> {

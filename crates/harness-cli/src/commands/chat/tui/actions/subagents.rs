@@ -368,6 +368,7 @@ pub(crate) async fn open_auto_compact_threshold(env: &Env<'_>, st: &mut TuiState
         title: "Auto-compact — Threshold".to_string(),
         prompt: "Token threshold, e.g. 200k. Blank keeps the default".to_string(),
         value: threshold.to_string(),
+        placeholder: None,
         secret: false,
         action: InputAction::AutoCompactThreshold,
     };
@@ -378,6 +379,7 @@ pub(crate) fn open_auto_compact_percent(st: &mut TuiState, threshold: usize, cur
         title: "Auto-compact — Percentage".to_string(),
         prompt: "Percent of context to compact, 1–100".to_string(),
         value: current.to_string(),
+        placeholder: None,
         secret: false,
         action: InputAction::AutoCompactPercent { threshold },
     };
@@ -388,6 +390,7 @@ pub(crate) fn open_profile_create_name(st: &mut TuiState) {
         title: "Create Profile — Name".to_string(),
         prompt: "Lowercase letters, digits and '-'".to_string(),
         value: String::new(),
+        placeholder: None,
         secret: false,
         action: InputAction::ProfileCreateName,
     };
@@ -398,6 +401,7 @@ pub(crate) fn open_profile_create_summary(st: &mut TuiState, name: String) {
         title: "Create Profile — Summary".to_string(),
         prompt: "One line describing what this profile is for".to_string(),
         value: "Custom profile".to_string(),
+        placeholder: None,
         secret: false,
         action: InputAction::ProfileCreateSummary { name },
     };

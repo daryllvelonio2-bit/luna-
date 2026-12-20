@@ -33,7 +33,7 @@ use super::render::TurnProcessItem;
 use super::turn;
 use super::ui::ChatUi;
 use super::ChatAgent;
-use crate::commands::approval::{approval_settings, build_approver, ChatApprover};
+use crate::commands::approval::{approval_settings_with_decider, build_approver, ChatApprover};
 use crate::commands::context_window::context_window;
 use crate::commands::sessions::{open_store, resolve_session, SessionSelection};
 use crate::commands::usage::UsageRecorder;
@@ -98,6 +98,9 @@ pub(super) struct ChatRuntime {
     pub(super) interruptions: Arc<Mutex<Vec<turn::InterruptNotice>>>,
     pub(super) compacting: Arc<AtomicBool>,
     pub(super) display_settings: Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
+    /// The `auto` decision model for this session, when configured. The loops refresh its
+    /// instruction list after `/instructions` edits and consult it for the send-time gate.
+    pub(super) decider: Option<Arc<harness_app::AutoDecider>>,
 }
 
 /// The registry and the shared handles it was built with.
@@ -154,6 +157,9 @@ struct ApprovalState {
     approval_policy: harness_core::ApprovalPolicyCell,
     approval_stats: harness_core::ApprovalStats,
     approver: Arc<dyn harness_core::Approver>,
+    /// The `auto` decision model for this session, when configured. Kept so `/instructions`
+    /// edits can refresh what the decider enforces without rebuilding the session.
+    decider: Option<Arc<harness_app::AutoDecider>>,
 }
 
 struct AgentHandles {
@@ -436,7 +442,11 @@ fn start_job_notifications(
     job_rx
 }
 
-fn build_approval_state(config: &Config, is_attended: bool) -> ApprovalState {
+fn build_approval_state(
+    config: &Config,
+    is_attended: bool,
+    decider: Option<Arc<harness_app::AutoDecider>>,
+) -> ApprovalState {
     let (approval_tx, approval_rx) = mpsc::unbounded_channel::<(
         Option<String>,
         ApprovalRequest,
@@ -459,15 +469,19 @@ fn build_approval_state(config: &Config, is_attended: bool) -> ApprovalState {
         Arc<tokio::sync::Notify>,
         harness_core::ApprovalStats,
     ) = if is_attended {
-        let chat_approver = Arc::new(
-            ChatApprover::new(
-                approval_tx.clone(),
-                allow_all_session.clone(),
-                plan_mode.clone(),
-            )
-            .with_config_mode(config.tools.approval)
-            .with_policy(approval_policy.clone()),
-        );
+        let mut chat_approver = ChatApprover::new(
+            approval_tx.clone(),
+            allow_all_session.clone(),
+            plan_mode.clone(),
+        )
+        .with_config_mode(config.tools.approval)
+        .with_policy(approval_policy.clone());
+        if let Some(decider) = &decider {
+            chat_approver = chat_approver
+                .with_decider(decider.clone())
+                .with_fallback_notifier(decider_fallback_notifier());
+        }
+        let chat_approver = Arc::new(chat_approver);
         let activity = chat_approver.activity_handle();
         let stats = chat_approver.stats_handle();
         (chat_approver, activity, stats)
@@ -489,7 +503,47 @@ fn build_approval_state(config: &Config, is_attended: bool) -> ApprovalState {
         approval_policy,
         approval_stats,
         approver,
+        decider,
     }
+}
+
+/// Build the `auto` decision model for a session: the explicit approval pair from config plus
+/// the active priority instructions. Either half missing means no decider (legacy `auto`
+/// behaviour) — the send-time gate is what prompts the user to configure it.
+fn build_auto_decider(
+    config: &Config,
+    cred_manager: &Arc<CredentialManager>,
+    discovery: &Arc<ModelDiscovery>,
+    session_id: &str,
+) -> Option<Arc<harness_app::AutoDecider>> {
+    let (provider, model) = config.tools.explicit_approval_model()?;
+    let instructions = harness_core::active_instruction_bodies(config);
+    if !config.tools.auto_decider_configured(instructions.len()) {
+        return None;
+    }
+    let client = harness_providers::GenericProviderClient::new(
+        provider.clone(),
+        model.clone(),
+        cred_manager.clone(),
+        discovery.clone(),
+        config.providers.get(&provider),
+    )
+    .ok()?
+    .with_session_id(session_id);
+    Some(Arc::new(harness_app::AutoDecider::new(
+        Arc::new(client),
+        model,
+        config.tools.approval_reasoning_effort,
+        instructions,
+    )))
+}
+
+/// OS toast for a decider fallback in the terminal surfaces. Fire-and-forget: a missing
+/// notification tool must never break or delay the approval prompt.
+fn decider_fallback_notifier() -> Arc<dyn Fn(String) + Send + Sync> {
+    Arc::new(|reason: String| {
+        crate::commands::chat::notify_fallback(&reason);
+    })
 }
 
 #[allow(clippy::type_complexity)]
@@ -575,6 +629,7 @@ fn assemble_agent(
     notes: Arc<FileNotesEngine>,
     registry: Arc<DefaultToolRegistry>,
     approver: Arc<dyn harness_core::Approver>,
+    decider_active: bool,
     delegate_tool: &Arc<harness_core::tools::DelegateTaskTool>,
     memory_saver: Option<Arc<harness_memory::MemorySaver>>,
     compaction: Option<harness_core::CompactionSetup>,
@@ -632,7 +687,10 @@ fn assemble_agent(
         .with_permissions(harness_core::PermissionEngine::validate(
             config.tools.permissions.clone(),
         )?)
-        .with_approval(approver.clone(), approval_settings(config))
+        .with_approval(
+            approver.clone(),
+            approval_settings_with_decider(config, decider_active),
+        )
         .with_session(SessionBinding {
             store: store.clone(),
             session_id: session.session_id.clone(),
@@ -755,7 +813,12 @@ pub(super) async fn prepare(
     let ui = Arc::new(ChatUi::new(is_attended));
     ui.set_display_block_limit(config.display.block_limit);
     let display_settings = Arc::new(std::sync::RwLock::new(config.display.clone()));
-    let approval = build_approval_state(&config, is_attended);
+    let decider = if is_attended {
+        build_auto_decider(&config, &cred_manager, &discovery, &session.session_id)
+    } else {
+        None
+    };
+    let approval = build_approval_state(&config, is_attended, decider);
 
     let (clarify_tx, clarify_rx) = register_clarify_tool(&tooling.registry).await?;
     install_ui_bridge(
@@ -773,6 +836,7 @@ pub(super) async fn prepare(
         tooling.notes,
         tooling.registry,
         approval.approver,
+        approval.decider.is_some(),
         &tool_setup.delegate_tool,
         tooling.memory_saver,
         compaction,
@@ -835,6 +899,7 @@ pub(super) async fn prepare(
         interruptions: handles.interruptions,
         compacting: handles.compacting,
         display_settings,
+        decider: approval.decider.clone(),
     })
 }
 

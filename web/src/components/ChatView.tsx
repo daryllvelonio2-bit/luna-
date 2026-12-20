@@ -1655,6 +1655,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
 
             <div className="modal-body">
+              {pendingApproval.fallback_reason && (
+                <div className="form-group">
+                  <span className="form-label">Decision model didn't answer</span>
+                  <div className="code-inline-block">
+                    {pendingApproval.fallback_reason}
+                  </div>
+                </div>
+              )}
+
               {pendingApproval.target && (
                 <div className="form-group">
                   <span className="form-label">Target</span>

@@ -210,6 +210,33 @@ fn can_drain_active_queue_blocks_while_remote_turn_active() {
 }
 
 #[test]
+fn a_held_auto_gate_parks_every_queued_message() {
+    let mut st = crate::commands::chat::tui::render::tests::test_dummy_tui_state();
+    st.queue
+        .push_back("queued while auto was unset".to_string());
+    assert!(can_drain_active_queue(&st, false), "baseline: drainable");
+
+    // `auto` has no decision model: nothing may launch behind the gate, or a turn would run
+    // with no judge for its mutating calls.
+    st.decision_gate = Some(crate::commands::chat::tui::state::DecisionGate {
+        query: "cargo build".to_string(),
+        images: Vec::new(),
+        needs_model: true,
+        needs_instructions: false,
+    });
+    assert!(
+        !can_drain_active_queue(&st, false),
+        "a held gate must keep the queue parked"
+    );
+
+    st.decision_gate = None;
+    assert!(
+        can_drain_active_queue(&st, false),
+        "released once configured"
+    );
+}
+
+#[test]
 fn remote_working_mode_maps_all_variants() {
     assert_eq!(remote_working_mode(AgentMode::Default), "default");
     assert_eq!(remote_working_mode(AgentMode::Work), "work");

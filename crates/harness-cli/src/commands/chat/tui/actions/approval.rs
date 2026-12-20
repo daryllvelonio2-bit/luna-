@@ -113,6 +113,11 @@ pub fn apply_approval_model_choice(
             effort_label
         ),
     );
+    // A held `auto` setup gate releases the moment the decision model exists: the message the
+    // user typed is not theirs to retype.
+    if st.decision_gate.is_some() && super::decision_gate::flush_decision_gate(env, st) {
+        return Ok(());
+    }
     open_settings_menu(env, st, 10);
     Ok(())
 }
