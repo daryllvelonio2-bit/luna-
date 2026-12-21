@@ -284,7 +284,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                             it.call_formatted.len(),
                             it.result_formatted.len(),
                             it.output.len(),
-                            it.duration_secs.map(|s| s.to_bits() as u64).unwrap_or(u64::MAX),
+                            it.duration_secs
+                                .map(|s| s.to_bits() as u64)
+                                .unwrap_or(u64::MAX),
                             it.is_error,
                             it.diff_lines.len(),
                         )

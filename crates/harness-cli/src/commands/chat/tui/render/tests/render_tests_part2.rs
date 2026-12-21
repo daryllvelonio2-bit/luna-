@@ -636,9 +636,18 @@ fn command_output_turn_bypasses_stats_footer() {
     );
     let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(text.contains("help output"), "command output: {text}");
-    assert!(!text.contains("123"), "slash output must hide prompt tokens: {text}");
-    assert!(!text.contains("$1.2500"), "slash output must hide cost: {text}");
-    assert!(!text.contains("9 rounds"), "slash output must hide rounds: {text}");
+    assert!(
+        !text.contains("123"),
+        "slash output must hide prompt tokens: {text}"
+    );
+    assert!(
+        !text.contains("$1.2500"),
+        "slash output must hide cost: {text}"
+    );
+    assert!(
+        !text.contains("9 rounds"),
+        "slash output must hide rounds: {text}"
+    );
 }
 
 #[test]
