@@ -1012,14 +1012,28 @@ pub(crate) fn render_conversation(
         card_inner_w,
         pty_pane_open,
     );
-    // Resize remap: the anchor is an absolute line index into the settled
-    // cache, but a width change rewraps every turn. Capture (turn, offset)
-    // from the OLD cache before the rebuild, then re-derive the absolute
-    // anchor from the NEW cache so the same text stays on top.
+    // Full-rebuild remap: the anchor is an absolute line index into the settled
+    // cache, but a rebuild rewraps every turn. Any cache-validity dimension in
+    // `ensure_settled_transcript` (width, card width, process/thinking/tool
+    // expansion, auto-hide, block limit, theme) forces that rebuild, so capture
+    // (turn, offset) from the OLD cache whenever any of them changed, then
+    // re-derive the absolute anchor from the NEW cache so the same text stays
+    // on top. (Append-only and `invalidate_from_turn` paths keep earlier turns'
+    // line indices intact, so no remap is needed there.)
     let anchor_turn_pos: Option<(usize, usize)> = match st.scroll_anchor_top {
         Some(top)
-            if st.settled_cache.width != content_w as usize
-                || st.settled_cache.card_inner_w != card_inner_w =>
+            if st.settled_cache.session_id != info.session_id
+                || st.settled_cache.width != content_w as usize
+                || st.settled_cache.card_inner_w != card_inner_w
+                || st.settled_cache.process_expanded != st.process_expanded
+                || st.settled_cache.auto_hide_thinking != st.auto_hide_thinking
+                || st.settled_cache.block_limit != st.block_limit
+                || st.settled_cache.theme
+                    != crate::commands::chat::tui::theme::active_theme()
+                || st.settled_cache.expanded_thinking != st.expanded_thinking
+                || st.settled_cache.expanded_tools != st.expanded_tools
+                || st.settled_cache.expanded_turns != st.expanded_turns
+                || st.settled_cache.collapsed_turns != st.collapsed_turns =>
         {
             let starts = &st.settled_cache.turn_starts;
             match starts.partition_point(|&s| s <= top) {

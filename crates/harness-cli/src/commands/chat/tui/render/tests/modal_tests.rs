@@ -616,3 +616,94 @@ async fn scrolled_up_viewport_stays_pinned_while_agent_streams_at_bottom() {
         .iter()
         .any(|l| l.contains("Line C")));
 }
+
+#[tokio::test]
+async fn full_rebuild_remaps_scroll_anchor_without_resize() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let mut st = test_dummy_tui_state();
+    st.active_turn = Some(tokio::spawn(std::future::pending()));
+    // 8 settled turns, each with a reasoning body so expanding the process
+    // section grows every earlier turn's rendered height.
+    for i in 0..8 {
+        st.turns.push(TurnRecord {
+            user_query: format!("Question {i}"),
+            reasoning: Some(format!(
+                "Thinking line {i}\nmore thinking {i}\neven more {i}\nfinal thought {i}"
+            )),
+            tools: Vec::new(),
+            tool_items: Vec::new(),
+            duration: std::time::Duration::from_secs(1),
+            reply: format!("Answer paragraph {i}\nwith detail line {i}"),
+            command_output: false,
+            stats: None,
+        });
+        st.turn_meta.push(TurnMeta {
+            mode: "Build".to_string(),
+            model: "gpt-4o".to_string(),
+            output_tokens: None,
+            stats: None,
+        });
+    }
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot {
+        content: "Initial streamed line".to_string(),
+        ..Default::default()
+    };
+    let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
+
+    // Draw collapsed (process sections folded) and pin the viewport at a
+    // turn boundary (the start of the last settled turn's user card), so the
+    // rebuild remap lands on exactly the same text.
+    term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    assert!(st.transcript_start > 0);
+    let last_turn_start = st.settled_cache.turn_starts[7];
+    st.scroll_anchor_top = Some(last_turn_start);
+    st.scroll_from_bottom = st.max_scroll.saturating_sub(last_turn_start).max(1);
+    term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    let pinned_text = st.transcript_visible_text.clone();
+    let pinned_start = st.transcript_start;
+    let pinned_anchor = st.scroll_anchor_top.unwrap();
+    assert!(pinned_start > 0, "viewport must be pinned mid-transcript");
+
+    // Expand every process section at the SAME terminal width: the settled
+    // cache full-rebuilds and every turn above the anchor grows, so only a
+    // turn+offset remap keeps the same text on top. (With the old
+    // width-only guard the absolute anchor would now point inside an earlier
+    // turn's expanded process body.)
+    st.process_expanded = true;
+    st.expanded_turns.clear();
+    st.collapsed_turns.clear();
+    term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    assert_eq!(
+        st.scroll_anchor_top,
+        st.settled_cache.turn_starts.get(7).copied(),
+        "anchor must remap to the same turn after the full rebuild"
+    );
+    assert_ne!(
+        st.scroll_anchor_top,
+        Some(pinned_anchor),
+        "anchor must move when earlier turns grow"
+    );
+    assert_eq!(
+        st.transcript_visible_text[..5],
+        pinned_text[..5],
+        "same text must stay on top after process expansion rebuild"
+    );
+
+    // Collapse again: the anchor remaps back to the original lines.
+    st.process_expanded = false;
+    term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    assert_eq!(st.scroll_anchor_top, Some(pinned_anchor));
+    assert_eq!(st.transcript_start, pinned_start);
+    assert_eq!(st.transcript_visible_text[..5], pinned_text[..5]);
+}
