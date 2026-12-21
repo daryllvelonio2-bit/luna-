@@ -131,6 +131,10 @@ fn error_delta_events(
     }
 }
 
+/// The free-limit callback: invoked with (segment_key, ip) the moment Zen answers the
+/// free-limit shape, so the runtime can start the IP-reset recovery cycle.
+pub type QuotaHitCallback = Arc<dyn Fn(String, Option<String>) + Send + Sync>;
+
 /// Expand one `choices` entry into the events its delta carries.
 fn append_choice_events(
     choice: &serde_json::Value,
@@ -497,7 +501,7 @@ pub struct GenericProviderClient {
     ip_store: Option<Arc<dyn harness_core::usage::IpSegmentStore>>,
     /// Called synchronously when Zen answers the free-limit shape, so the runtime can
     /// start the IP-reset recovery cycle without the client knowing about recovery.
-    on_quota_hit: Option<Arc<dyn Fn(String, Option<String>) + Send + Sync>>,
+    on_quota_hit: Option<QuotaHitCallback>,
     /// `provider`/`model` asked to describe an image when this client's model turns out not to
     /// accept one. Empty means no fallback: an image rejection surfaces as an error.
     image_fallback: Option<(String, String)>,
@@ -583,10 +587,7 @@ impl GenericProviderClient {
 
     /// Register the free-limit callback: invoked with (segment_key, ip) the moment Zen
     /// answers the free-limit shape on this route.
-    pub fn with_quota_hit_callback(
-        mut self,
-        callback: Option<Arc<dyn Fn(String, Option<String>) + Send + Sync>>,
-    ) -> Self {
+    pub fn with_quota_hit_callback(mut self, callback: Option<QuotaHitCallback>) -> Self {
         self.on_quota_hit = callback;
         self
     }
@@ -602,12 +603,8 @@ impl GenericProviderClient {
         if !is_zen_free_route(&self.provider_id) {
             return None;
         }
-        let Some(store) = self.ip_store.as_ref() else {
-            return None;
-        };
-        let Some(key) = crate::ip_segment::current_segment_key(&self.http_client).await else {
-            return None;
-        };
+        let store = self.ip_store.as_ref()?;
+        let key = crate::ip_segment::current_segment_key(&self.http_client).await?;
         if let Err(error) = store
             .record_ip_attempt(&key, outcome, &chrono::Utc::now().to_rfc3339())
             .await

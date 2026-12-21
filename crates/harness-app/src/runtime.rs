@@ -251,7 +251,7 @@ impl AppRuntime {
         // (no device serial) simply accumulate unconsumed until the session ends.
         let (quota_hits_tx, mut quota_hits_rx) =
             tokio::sync::mpsc::unbounded_channel::<(String, Option<String>)>();
-        let quota_hit_callback: Arc<dyn Fn(String, Option<String>) + Send + Sync> =
+        let quota_hit_callback: harness_providers::client::QuotaHitCallback =
             Arc::new(move |segment, ip| {
                 let _ = quota_hits_tx.send((segment, ip));
             });
