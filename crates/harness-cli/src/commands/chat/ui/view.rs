@@ -352,7 +352,7 @@ impl ChatUi {
         drop(live);
         self.notify_tui();
     }
-    pub fn tui_snapshot(&self, width: usize) -> TuiLiveSnapshot {
+    pub fn tui_snapshot(&self, _width: usize) -> TuiLiveSnapshot {
         let mut snap = TuiLiveSnapshot::default();
         {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
