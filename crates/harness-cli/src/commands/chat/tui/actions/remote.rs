@@ -48,7 +48,12 @@ pub(crate) fn sync_working_mode_remote(env: &Env<'_>, st: &TuiState) {
 /// the replay, and attached to the last rebuilt turn afterwards. Clock
 /// range derives as `now − duration_ms … now`, the same convention as the
 /// classic REPL's `turn_stats`.
-fn settled_turn_stats(evt: &AppEvent) -> Option<crate::commands::chat::render::TurnStats> {
+fn settled_turn_stats(
+    evt: &AppEvent,
+    provider: &str,
+    model: &str,
+    prices: &harness_core::PriceTable,
+) -> Option<crate::commands::chat::render::TurnStats> {
     let AppEvent::TurnFinished {
         duration_ms,
         prompt_tokens,
@@ -64,6 +69,12 @@ fn settled_turn_stats(evt: &AppEvent) -> Option<crate::commands::chat::render::T
     let finished_at = chrono::Local::now();
     let started_at =
         finished_at.checked_sub_signed(chrono::Duration::from_std(duration).unwrap_or_default());
+    let usage = harness_core::TokenUsage {
+        prompt_tokens: *prompt_tokens,
+        completion_tokens: *completion_tokens,
+        total_tokens: prompt_tokens.saturating_add(*completion_tokens),
+        cached_tokens: *cached_tokens,
+    };
     Some(crate::commands::chat::render::TurnStats {
         started_at,
         finished_at: Some(finished_at),
@@ -74,6 +85,7 @@ fn settled_turn_stats(evt: &AppEvent) -> Option<crate::commands::chat::render::T
         rounds: (*model_calls > 0).then_some(*model_calls),
         tool_count: 0,
         tool_time: std::time::Duration::ZERO,
+        cost_usd: prices.cost(provider, model, &usage),
     })
 }
 
@@ -530,7 +542,12 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 .unwrap_or_else(|e| e.into_inner())
                 .clear();
 
-            let pending_stats = settled_turn_stats(&evt);
+            let pending_stats = settled_turn_stats(
+                &evt,
+                env.current_provider.as_str(),
+                env.current_model.as_str(),
+                &env.config.usage.price_table(),
+            );
             let previous_turns_len = st.turns.len();
             if let Ok(new_turns) = super::replay_and_parse(
                 env.store.as_ref(),

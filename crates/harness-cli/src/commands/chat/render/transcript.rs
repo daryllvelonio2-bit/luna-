@@ -250,6 +250,11 @@ pub struct TurnStats {
     pub tool_count: usize,
     /// Sum of measured per-item tool durations (live items only).
     pub tool_time: Duration,
+    /// Priced cost for this turn in USD, captured at settle from the
+    /// configured price table. `None` means pricing is unknown (or usage
+    /// was not reported): the footer hides it rather than claiming $0.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cost_usd: Option<f64>,
 }
 
 impl TurnStats {
@@ -336,6 +341,8 @@ pub enum FooterPart {
     AvgPerTool(String),
     /// `27.4 tok/s` — completion-only generation rate.
     TokensPerSecond(f64),
+    /// `$0.0123` — only when the model's price is known.
+    Cost(f64),
 }
 
 impl FooterPart {
@@ -365,6 +372,7 @@ impl FooterPart {
                 }
             }
             FooterPart::TokensPerSecond(tps) => format!("{tps:.1} tok/s"),
+            FooterPart::Cost(cost) => format!("${cost:.4}"),
         }
     }
 }
@@ -500,6 +508,9 @@ pub fn turn_footer_parts(stats: &TurnStats) -> Vec<FooterPart> {
     }
     if let Some(tps) = stats.tokens_per_second() {
         parts.push(FooterPart::TokensPerSecond(tps));
+    }
+    if let Some(cost) = stats.cost_usd.filter(|c| c.is_finite() && *c >= 0.0) {
+        parts.push(FooterPart::Cost(cost));
     }
     parts
 }

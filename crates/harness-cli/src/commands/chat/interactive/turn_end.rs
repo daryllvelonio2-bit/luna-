@@ -358,6 +358,12 @@ async fn handle_success(
             outcome.usage.as_ref(),
             (outcome.model_calls > 0).then_some(outcome.model_calls),
             &current_tools,
+            outcome.usage.as_ref().and_then(|usage| {
+                env.config
+                    .usage
+                    .price_table()
+                    .cost(env.current_provider, env.current_model, usage)
+            }),
         )),
     ));
 
@@ -412,6 +418,7 @@ async fn handle_cancelled(
             None,
             None,
             &current_tools,
+            None,
         )),
     ));
 
@@ -462,6 +469,7 @@ async fn handle_failure(
                 None,
                 None,
                 &current_tools,
+                None,
             )),
         ));
         *env.ui.input_buf.lock().unwrap_or_else(|e| e.into_inner()) = "continue".to_string();

@@ -55,6 +55,7 @@ pub(super) fn turn_stats(
     usage: Option<&harness_core::TokenUsage>,
     rounds: Option<u32>,
     tool_items: &[TurnProcessItem],
+    cost_usd: Option<f64>,
 ) -> TurnStats {
     let tool_count = tool_items
         .iter()
@@ -80,6 +81,7 @@ pub(super) fn turn_stats(
         rounds,
         tool_count,
         tool_time,
+        cost_usd,
     }
 }
 
@@ -445,7 +447,7 @@ pub(super) async fn cancel_running_turn(
         Vec::new(),
         current_tools.clone(),
         "✖ Cancelled".to_string(),
-        Some(turn_stats(turn_dur, None, None, &current_tools)),
+        Some(turn_stats(turn_dur, None, None, &current_tools, None)),
     ));
 
     // Delivered-but-unacted message + empty queue: queue one internal resume

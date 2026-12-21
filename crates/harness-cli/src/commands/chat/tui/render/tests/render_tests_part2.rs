@@ -539,6 +539,7 @@ fn test_turn_footer_renders_additions_and_deletions() {
             rounds: Some(5),
             tool_count: 1,
             tool_time: std::time::Duration::from_millis(1200),
+            cost_usd: None,
         }),
     };
     let mut out_narrow = Vec::new();

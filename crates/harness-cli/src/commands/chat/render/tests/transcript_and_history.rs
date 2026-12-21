@@ -12,6 +12,7 @@ fn stats_fixture() -> TurnStats {
         rounds: Some(5),
         tool_count: 3,
         tool_time: Duration::from_secs_f32(5.4),
+        cost_usd: None,
     }
 }
 
@@ -43,6 +44,7 @@ fn footer_hides_fake_zeros_and_guards_tps_and_averages() {
         rounds: None,
         tool_count: 0,
         tool_time: Duration::ZERO,
+        cost_usd: None,
     };
     assert!(format_turn_footer(&empty, 200).is_none());
 
@@ -69,9 +71,19 @@ fn footer_hides_fake_zeros_and_guards_tps_and_averages() {
         rounds: None,
         tool_count: 1,
         tool_time: Duration::ZERO,
+        cost_usd: None,
     };
     let footer = format_turn_footer(&cancelled, 200).expect("footer present");
     assert_eq!(footer, "3.0s · 1 tool");
+}
+
+#[test]
+fn footer_shows_cost_only_when_pricing_is_known() {
+    let mut priced = stats_fixture();
+    priced.cost_usd = Some(0.012_34);
+    let footer = format_turn_footer(&priced, 200).expect("footer present");
+    assert!(footer.contains("$0.0123"), "known cost: {footer}");
+    assert!(!format_turn_footer(&stats_fixture(), 200).expect("footer present").contains('$'));
 }
 
 #[test]

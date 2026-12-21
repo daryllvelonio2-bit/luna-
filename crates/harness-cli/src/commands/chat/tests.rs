@@ -149,6 +149,7 @@ fn turn_stats_land_on_the_final_segment_only() {
         rounds: Some(2),
         tool_count: 0,
         tool_time: Duration::ZERO,
+        cost_usd: None,
     };
     let records = turn_records(
         "write the parser",
