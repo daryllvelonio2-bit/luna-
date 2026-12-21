@@ -457,6 +457,9 @@ pub struct GenericProviderClient {
     session_id: Option<String>,
     /// Per-IP attempt accounting for the Zen free route; `None` records nothing.
     ip_store: Option<Arc<dyn harness_core::usage::IpSegmentStore>>,
+    /// Called synchronously when Zen answers the free-limit shape, so the runtime can
+    /// start the IP-reset recovery cycle without the client knowing about recovery.
+    on_quota_hit: Option<Arc<dyn Fn(String, Option<String>) + Send + Sync>>,
     /// `provider`/`model` asked to describe an image when this client's model turns out not to
     /// accept one. Empty means no fallback: an image rejection surfaces as an error.
     image_fallback: Option<(String, String)>,
@@ -493,6 +496,7 @@ impl GenericProviderClient {
                 default_model: default_model.into(),
                 session_id: None,
                 ip_store: None,
+                on_quota_hit: None,
                 image_fallback: None,
                 images_must_be_described: std::sync::atomic::AtomicBool::new(false),
                 image_descriptions: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -512,6 +516,7 @@ impl GenericProviderClient {
             default_model: default_model.into(),
             session_id: None,
             ip_store: None,
+            on_quota_hit: None,
             image_fallback: None,
             images_must_be_described: std::sync::atomic::AtomicBool::new(false),
             image_descriptions: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -538,20 +543,54 @@ impl GenericProviderClient {
         self
     }
 
+    /// Register the free-limit callback: invoked with (segment_key, ip) the moment Zen
+    /// answers the free-limit shape on this route.
+    pub fn with_quota_hit_callback(
+        mut self,
+        callback: Option<Arc<dyn Fn(String, Option<String>) + Send + Sync>>,
+    ) -> Self {
+        self.on_quota_hit = callback;
+        self
+    }
+
     /// Record one free-route attempt on the current IP segment. Best-effort: accounting
     /// never fails a turn, and with no detected IP the attempt is simply not segmented.
-    async fn record_ip_attempt(&self, outcome: harness_core::usage::IpAttemptOutcome) {
+    /// Returns the segment key used, when one was recorded.
+    async fn record_ip_attempt(
+        &self,
+        outcome: harness_core::usage::IpAttemptOutcome,
+    ) -> Option<String> {
         let Some(store) = self.ip_store.as_ref() else {
-            return;
+            return None;
         };
         let Some(key) = crate::ip_segment::current_segment_key(&self.http_client).await else {
-            return;
+            return None;
         };
         if let Err(error) = store
             .record_ip_attempt(&key, outcome, &chrono::Utc::now().to_rfc3339())
             .await
         {
             tracing::warn!("could not record IP segment usage ({error})");
+            return None;
+        }
+        Some(key)
+    }
+
+    /// Record a free-limit hit and notify the recovery callback (segment key + IP at hit
+    /// time). The callback is synchronous and must not block; the runtime spawns the
+    /// cycle from it.
+    async fn note_quota_hit(&self) {
+        let key = self
+            .record_ip_attempt(harness_core::usage::IpAttemptOutcome::QuotaHit)
+            .await;
+        if let Some(callback) = self.on_quota_hit.as_ref() {
+            let ip = crate::ip_segment::detect_public_ip(&self.http_client).await;
+            let segment = key.unwrap_or_else(|| {
+                ip.as_deref()
+                    .map(crate::ip_segment::segment_key)
+                    .unwrap_or_default()
+            });
+            callback(segment, ip);
         }
     }
 
@@ -1099,8 +1138,7 @@ impl GenericProviderClient {
                 .into_owned();
                 if is_free_usage_limit_body(&body_text) {
                     if is_zen_free_route(&self.provider_id) {
-                        self.record_ip_attempt(harness_core::usage::IpAttemptOutcome::QuotaHit)
-                            .await;
+                        self.note_quota_hit().await;
                     }
                     // Same rotation as the streaming path: a spent Zen session bucket
                     // strands this session while fresh ones work. This path's headers

@@ -274,6 +274,11 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
             "Free-tier usage per IP: /opencode-free usage lists turns, requests and tokens per public IP",
     },
     SlashCommand {
+        name: "/opencode-free-bypass",
+        details:
+            "Arm/disarm the data-toggle recovery: on a Zen free-limit hit, toggle mobile data (0.5s) to a fresh IP and continue the turn",
+    },
+    SlashCommand {
         name: "/todo",
         details: "Fold or unfold the todo list (Ctrl+T)",
     },

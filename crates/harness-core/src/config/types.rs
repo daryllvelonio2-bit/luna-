@@ -681,6 +681,9 @@ impl Default for TelemetrySettings {
 pub struct UsageSettings {
     pub enabled: bool,
     pub prices: BTreeMap<String, crate::usage::ModelPrice>,
+    /// Zen free-limit IP recovery (`/opencode-free-bypass`): when armed, a free-limit hit
+    /// toggles mobile data on `device_serial` to mint a fresh IP, then continues the turn.
+    pub ip_reset: IpResetSettings,
 }
 
 impl Default for UsageSettings {
@@ -688,6 +691,34 @@ impl Default for UsageSettings {
         Self {
             enabled: true,
             prices: BTreeMap::new(),
+            ip_reset: IpResetSettings::default(),
+        }
+    }
+}
+
+/// Settings for the free-limit IP-reset recovery. The toggle talks to the phone over adb
+/// (`svc data disable`, 0.5s, `svc data enable`), so a device must be named before the
+/// bypass can do anything; without one the command arms but the cycle reports why it
+/// cannot run. Default off: arming `/opencode-free-bypass` is the user's explicit opt-in
+/// per session, and the serial is machine-specific config.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct IpResetSettings {
+    /// adb serial of the phone whose mobile data is toggled (e.g. "192.168.43.1:5555").
+    /// Empty disables the toggle driver entirely.
+    pub device_serial: String,
+    /// Path to the adb binary (PATH lookup when empty).
+    pub adb_path: String,
+    /// Seconds to leave mobile data off during the toggle (0.5 as specified).
+    pub off_seconds: f64,
+}
+
+impl Default for IpResetSettings {
+    fn default() -> Self {
+        Self {
+            device_serial: String::new(),
+            adb_path: String::new(),
+            off_seconds: 0.5,
         }
     }
 }

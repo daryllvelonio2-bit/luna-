@@ -12,6 +12,7 @@ pub mod json;
 pub mod permission;
 pub mod profiles;
 pub mod prompts;
+pub mod quota_recovery;
 pub mod registry;
 pub mod saver;
 pub mod session;

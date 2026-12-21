@@ -134,3 +134,56 @@ fn is_plausible_ip(text: &str) -> bool {
 pub async fn current_segment_key(http: &reqwest::Client) -> Option<String> {
     detect_public_ip(http).await.map(|ip| segment_key(&ip))
 }
+
+/// The adb-backed [`DataToggle`](harness_core::quota_recovery::DataToggle) for the
+/// free-limit recovery: `svc data disable`, wait, `svc data enable`, settle, re-detect
+/// the public IP. This is the same mechanism as the user's toggle scripts
+/// (`adb -s <serial> shell svc data …`), driven from inside Luna instead of Python.
+pub struct AdbDataToggle {
+    pub adb_path: String,
+    pub device_serial: String,
+    pub http: reqwest::Client,
+}
+
+impl AdbDataToggle {
+    async fn adb_shell(&self, command: &str) -> Result<String, String> {
+        let adb = if self.adb_path.trim().is_empty() {
+            "adb".to_string()
+        } else {
+            self.adb_path.clone()
+        };
+        let output = tokio::process::Command::new(&adb)
+            .args(["-s", &self.device_serial, "shell", command])
+            .output()
+            .await
+            .map_err(|e| format!("run adb: {e}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "adb shell {command} failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    }
+}
+
+#[async_trait::async_trait]
+impl harness_core::quota_recovery::DataToggle for AdbDataToggle {
+    async fn toggle_and_detect_ip(&self, off_ms: u64) -> Option<String> {
+        if self.device_serial.trim().is_empty() {
+            tracing::warn!("quota recovery: no device serial configured; cannot toggle data");
+            return None;
+        }
+        if let Err(error) = self.adb_shell("svc data disable").await {
+            tracing::warn!("quota recovery: {error}");
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(off_ms)).await;
+        if let Err(error) = self.adb_shell("svc data enable").await {
+            tracing::warn!("quota recovery: {error}");
+            return None;
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+        refresh_public_ip(&self.http).await
+    }
+}

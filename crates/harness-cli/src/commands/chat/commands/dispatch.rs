@@ -205,6 +205,7 @@ impl<'a> SlashContext<'a> {
             "/heartbeat" | "/hb" => self.cmd_heartbeat(arg).await,
             "/usage" => self.cmd_usage().await,
             "/opencode-free" => self.cmd_opencode_free(arg).await,
+            "/opencode-free-bypass" => self.cmd_opencode_free_bypass().await,
             "/delete" => self.cmd_delete().await,
             "/plan" => self.cmd_plan().await,
             "/goal" => self.cmd_goal(arg).await,

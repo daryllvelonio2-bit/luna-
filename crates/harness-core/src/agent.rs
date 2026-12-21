@@ -553,6 +553,15 @@ pub enum AgentEvent {
     /// work remained, so the harness kept it open with a hint instead. The
     /// UI can show why the turn is still running.
     PersistentHint { text: String },
+    /// Zen's free route answered its free-limit shape for this turn's segment.
+    /// Emitted by the provider client (via a registered quota callback) at the moment
+    /// the limit is hit, so the recovery loop can toggle data and continue the turn.
+    QuotaLimitHit {
+        /// sha256 hex of the public IP at hit time (the segment key).
+        segment_key: String,
+        /// The public IP at hit time, when detection had one.
+        ip: Option<String>,
+    },
 }
 
 pub type AgentObserver = Arc<dyn Fn(AgentEvent) + Send + Sync>;

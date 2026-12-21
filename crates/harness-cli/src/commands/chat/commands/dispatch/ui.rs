@@ -86,6 +86,39 @@ impl<'a> SlashContext<'a> {
         Ok(SlashOutcome::Continue)
     }
 
+    pub(super) async fn cmd_opencode_free_bypass(&mut self) -> Result<SlashOutcome, HarnessError> {
+        let bypass = harness_core::quota_recovery::global_bypass();
+        let armed = bypass.toggle();
+        if armed {
+            if self.config.usage.ip_reset.device_serial.trim().is_empty() {
+                let msg = format!(
+                    "{} {} armed, but no device is configured — set {} in config.yaml (e.g. {}) and it will toggle data on the next limit hit. Until then the cycle cannot run.",
+                    "•".cyan(),
+                    "/opencode-free-bypass".bold(),
+                    "usage.ip_reset.device_serial".bold(),
+                    "192.168.43.1:5555".bold(),
+                );
+                self.ui.emit_above(&msg);
+            } else {
+                let msg = format!(
+                    "{} {} armed — on the next Zen free-limit hit Luna will toggle mobile data for {}s on {} to mint a fresh IP, then continue automatically.",
+                    "•".cyan(),
+                    "/opencode-free-bypass".bold(),
+                    harness_core::quota_recovery::DATA_OFF_MS as f64 / 1000.0,
+                    self.config.usage.ip_reset.device_serial.bold(),
+                );
+                self.ui.emit_above(&msg);
+            }
+        } else {
+            self.ui.emit_above(&format!(
+                "{} {} disarmed — free-limit hits fail the turn as before.",
+                "•".cyan(),
+                "/opencode-free-bypass".bold(),
+            ));
+        }
+        Ok(SlashOutcome::Continue)
+    }
+
     pub(super) async fn cmd_usage(&mut self) -> Result<SlashOutcome, HarnessError> {
         if let Err(e) = handle_usage_command(
             self.ui,
