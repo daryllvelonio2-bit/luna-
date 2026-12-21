@@ -82,6 +82,9 @@ pub(crate) fn render_modal(
                     Style::default().fg(text_muted()).bg(bg_elevated()),
                 )));
             }
+            if let Some(badge) = picker_range_badge(scroll, list_h, items.len(), inner_w) {
+                lines.push(badge);
+            }
             frame.render_widget(Paragraph::new(lines), inner);
         }
         ActiveModal::SessionPicker {
@@ -157,6 +160,9 @@ pub(crate) fn render_modal(
                     truncate_str(" No sessions match", inner_w),
                     Style::default().fg(text_muted()).bg(bg_elevated()),
                 )));
+            }
+            if let Some(badge) = picker_range_badge(scroll, list_h, filtered.len(), inner_w) {
+                lines.push(badge);
             }
             frame.render_widget(Paragraph::new(lines), inner);
         }
@@ -1807,6 +1813,25 @@ pub(crate) fn update_popup_lines(
         ]));
     }
     lines
+}
+
+/// Right-aligned `start-end/total` scroll badge for windowed picker lists,
+/// appended as a dim footer line only when the list actually scrolls.
+pub(crate) fn picker_range_badge(
+    scroll: usize,
+    visible: usize,
+    total: usize,
+    inner_w: usize,
+) -> Option<Line<'static>> {
+    if total <= visible || total == 0 {
+        return None;
+    }
+    let end = (scroll + visible).min(total);
+    let text = format!("{}-{} / {}", scroll + 1, end, total);
+    Some(Line::from(Span::styled(
+        truncate_str(&format!("{}{}", " ".repeat(inner_w.saturating_sub(text.width())), text), inner_w),
+        Style::default().fg(text_dim()).bg(bg_elevated()),
+    )))
 }
 
 pub(crate) fn draw_modal_frame(frame: &mut Frame, rect: Rect, title: &str, hint: &str) -> Rect {
