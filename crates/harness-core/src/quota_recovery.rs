@@ -289,6 +289,11 @@ impl ProgressWatch {
         self.fired.store(true, Ordering::SeqCst);
     }
 
+    /// Wrap in an `Arc` for sharing with the observer tap.
+    pub fn shared(self: Arc<Self>) -> Arc<Self> {
+        self
+    }
+
     /// Clear the flag (called before each continue is sent).
     pub fn reset(&self) {
         self.fired.store(false, Ordering::SeqCst);
@@ -322,7 +327,8 @@ pub fn is_progress_event(event: &AgentEvent) -> bool {
         AgentEvent::ReasoningDelta(text) => !text.is_empty(),
         AgentEvent::ToolExecuting { .. }
         | AgentEvent::ToolExecuted { .. }
-        | AgentEvent::ToolOutput { .. } => true,
+        | AgentEvent::ToolOutput { .. }
+        | AgentEvent::ThinkingEncrypted => true,
         _ => false,
     }
 }

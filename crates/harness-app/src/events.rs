@@ -31,6 +31,17 @@ pub enum AppEvent {
         session_id: String,
         delta: String,
     },
+    /// The model is thinking on an encrypted reasoning channel (no readable text);
+    /// UIs show a thinking indicator from this.
+    ThinkingEncrypted {
+        session_id: String,
+    },
+    /// Zen's free route hit its per-IP limit on this session.
+    QuotaLimitHit {
+        session_id: String,
+        segment_key: String,
+        ip: Option<String>,
+    },
     ContentDelta {
         session_id: String,
         delta: String,
@@ -227,6 +238,12 @@ pub fn from_agent_event(session_id: &str, event: AgentEvent) -> AppEvent {
         AgentEvent::ReasoningDelta(delta) => AppEvent::ReasoningDelta {
             session_id: sid,
             delta,
+        },
+        AgentEvent::ThinkingEncrypted => AppEvent::ThinkingEncrypted { session_id: sid },
+        AgentEvent::QuotaLimitHit { segment_key, ip } => AppEvent::QuotaLimitHit {
+            session_id: sid,
+            segment_key,
+            ip,
         },
         AgentEvent::ContentDelta(delta) => AppEvent::ContentDelta {
             session_id: sid,

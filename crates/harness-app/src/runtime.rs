@@ -592,8 +592,7 @@ impl AppRuntime {
                     Arc::new(harness_providers::ip_segment::AdbDataToggle {
                         adb_path: config.usage.ip_reset.adb_path.clone(),
                         device_serial: config.usage.ip_reset.device_serial.clone(),
-                        http: harness_providers::build_http_client(10)
-                            .unwrap_or_else(|_| reqwest::Client::new()),
+                        http: harness_providers::build_http_client(10).unwrap_or_default(),
                     });
                 let coordinator = harness_core::quota_recovery::QuotaRecovery::new(
                     agent.interrupt_handle(),
