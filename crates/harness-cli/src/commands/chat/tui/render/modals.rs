@@ -368,7 +368,7 @@ pub(crate) fn render_modal(
             let list_h = (inner.height as usize).max(1);
             let sel = (*selected).min(items.len().saturating_sub(1));
             let scroll = sel.saturating_sub(list_h.saturating_sub(1));
-            let lines: Vec<Line<'static>> = if items.is_empty() {
+            let mut lines: Vec<Line<'static>> = if items.is_empty() {
                 vec![Line::from(Span::styled(
                     truncate_str("  No items", (inner.width as usize).saturating_sub(1)),
                     Style::default().fg(text_muted()).bg(bg_elevated()),
@@ -404,6 +404,9 @@ pub(crate) fn render_modal(
                     })
                     .collect()
             };
+            if let Some(badge) = picker_range_badge(scroll, list_h, items.len(), inner.width as usize) {
+                lines.push(badge);
+            }
             frame.render_widget(Paragraph::new(lines), inner);
         }
         ActiveModal::InputModal {
@@ -523,7 +526,7 @@ pub(crate) fn render_modal(
             let list_h = (inner.height as usize).max(1);
             let sel = (*selected).min(options.len().saturating_sub(1));
             let scroll = sel.saturating_sub(list_h.saturating_sub(1));
-            let lines: Vec<Line<'static>> = options
+            let mut lines: Vec<Line<'static>> = options
                 .iter()
                 .enumerate()
                 .skip(scroll)
@@ -550,6 +553,9 @@ pub(crate) fn render_modal(
                     ])
                 })
                 .collect();
+            if let Some(badge) = picker_range_badge(scroll, list_h, options.len(), inner.width as usize) {
+                lines.push(badge);
+            }
             frame.render_widget(Paragraph::new(lines), inner);
         }
         ActiveModal::OrchestratorEditor {
@@ -1622,6 +1628,9 @@ pub(crate) fn render_modal(
                 };
                 lines.push(Line::from(Span::styled(truncate_str(&row, inner_w), style)));
             }
+            if let Some(badge) = picker_range_badge(start, list_h, entries.len(), inner_w) {
+                lines.push(badge);
+            }
             frame.render_widget(Paragraph::new(lines), inner);
         }
         ActiveModal::McpList { entries, selected } => {
@@ -1673,6 +1682,9 @@ pub(crate) fn render_modal(
                     name_w = name_w
                 );
                 lines.push(Line::from(Span::styled(truncate_str(&row, inner_w), style)));
+            }
+            if let Some(badge) = picker_range_badge(start, list_h, entries.len(), inner_w) {
+                lines.push(badge);
             }
             frame.render_widget(Paragraph::new(lines), inner);
         }
