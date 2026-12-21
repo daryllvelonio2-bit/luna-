@@ -90,3 +90,9 @@ debug = 0
 [profile.test.package."*"]
 opt-level = 0
 debug = 0
+
+# Faster release compiles on CI: many small codegen units parallelize the
+# 93k-line harness-cli crate. Binary-size/perf impact is negligible for this
+# tool; mold (see .github/workflows) handles the link step.
+[profile.release]
+codegen-units = 256
