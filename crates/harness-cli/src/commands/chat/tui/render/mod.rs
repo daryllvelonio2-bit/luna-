@@ -1012,7 +1012,29 @@ pub(crate) fn render_conversation(
         card_inner_w,
         pty_pane_open,
     );
+    // Resize remap: the anchor is an absolute line index into the settled
+    // cache, but a width change rewraps every turn. Capture (turn, offset)
+    // from the OLD cache before the rebuild, then re-derive the absolute
+    // anchor from the NEW cache so the same text stays on top.
+    let anchor_turn_pos: Option<(usize, usize)> = match st.scroll_anchor_top {
+        Some(top)
+            if st.settled_cache.width != content_w as usize
+                || st.settled_cache.card_inner_w != card_inner_w =>
+        {
+            let starts = &st.settled_cache.turn_starts;
+            match starts.partition_point(|&s| s <= top) {
+                0 => None,
+                n => Some((n - 1, top - starts[n - 1])),
+            }
+        }
+        _ => None,
+    };
     ensure_settled_transcript(st, info, content_w as usize, card_inner_w);
+    if let Some((turn_idx, offset_in_turn)) = anchor_turn_pos {
+        if let Some(&new_start) = st.settled_cache.turn_starts.get(turn_idx) {
+            st.scroll_anchor_top = Some(new_start + offset_in_turn);
+        }
+    }
 
     let settled_len = st.settled_cache.lines.len();
     let notice_len = notice_lines.len();
