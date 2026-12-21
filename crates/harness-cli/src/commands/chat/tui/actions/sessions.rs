@@ -163,9 +163,41 @@ pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
         }
     }
     super::sync_working_mode_remote(env, st);
-    if mode != previous {
-        env.ui
-            .set_transient_error(Some(format!("Working mode changed to {}", mode.label())));
+    if let Some(notice) = mode_change_notice(previous, mode) {
+        env.ui.set_transient_error(Some(notice));
+    }
+}
+
+/// The announcement for a mode transition: `Some` only when the mode
+/// actually changed (user-initiated), `None` on same-mode reapplies
+/// (session restore/switch/new). Pure so the invariant is unit-testable
+/// without a full `Env`.
+fn mode_change_notice(previous: AgentMode, next: AgentMode) -> Option<String> {
+    if next != previous {
+        Some(format!("Working mode changed to {}", next.label()))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod mode_notice_tests {
+    use super::*;
+
+    #[test]
+    fn mode_change_announces_exactly_once_and_reapply_is_silent() {
+        assert_eq!(
+            mode_change_notice(AgentMode::Default, AgentMode::Plan).as_deref(),
+            Some("Working mode changed to Plan")
+        );
+        assert_eq!(
+            mode_change_notice(AgentMode::Plan, AgentMode::Work).as_deref(),
+            Some("Working mode changed to Work")
+        );
+        // Restore/switch/new reapply paths pass the current mode: silent.
+        for mode in [AgentMode::Default, AgentMode::Work, AgentMode::Plan] {
+            assert_eq!(mode_change_notice(mode, mode), None, "{mode:?} reapply");
+        }
     }
 }
 
