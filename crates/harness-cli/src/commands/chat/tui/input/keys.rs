@@ -367,7 +367,19 @@ pub async fn handle_key(
                     }
                     _ => {}
                 }
-            } else if !key.modifiers.contains(KeyModifiers::ALT) {
+            } else if key.modifiers.contains(KeyModifiers::ALT) {
+                match c {
+                    'b' | 'B' => {
+                        let target = word_left_cursor(&st.composer.text, st.composer.cursor);
+                        st.composer.cursor = target;
+                    }
+                    'f' | 'F' => {
+                        let target = word_right_cursor(&st.composer.text, st.composer.cursor);
+                        st.composer.cursor = target;
+                    }
+                    _ => {}
+                }
+            } else {
                 st.composer.insert_char(c);
                 sync_slash_popup(env, st);
             }
@@ -376,6 +388,29 @@ pub async fn handle_key(
     }
 
     Ok(Flow::Continue)
+}
+
+/// Byte index one word to the left of `cursor`, using the same boundary as
+/// `ComposerState::delete_word_back`: skip trailing whitespace, then stop
+/// just past the previous whitespace (or at start).
+fn word_left_cursor(text: &str, cursor: usize) -> usize {
+    let before = &text[..cursor];
+    let trimmed_len = before.trim_end().len();
+    before[..trimmed_len]
+        .rfind(char::is_whitespace)
+        .map(|i| i + 1)
+        .unwrap_or(0)
+}
+
+/// Byte index one word to the right of `cursor`: skip leading whitespace, then move
+/// to just past the next whitespace (or to end). Mirrors the left boundary in reverse.
+fn word_right_cursor(text: &str, cursor: usize) -> usize {
+    let after = &text[cursor..];
+    let trimmed_start = after.len() - after.trim_start().len();
+    match after[trimmed_start..].find(char::is_whitespace) {
+        Some(off) => cursor + trimmed_start + off,
+        None => text.len(),
+    }
 }
 
 fn handle_ctrl_v(env: &Env<'_>, st: &mut TuiState) {
