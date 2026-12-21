@@ -742,9 +742,13 @@ pub async fn apply_session_load(
             env.ui
                 .set_transient_error(Some(format!("Working mode: {}", st.mode.label())));
         }
-        SessionLoad::Failed { error, .. } => {
-            env.ui
-                .set_transient_error(Some(format!("Session switch failed: {error}")));
+        SessionLoad::Failed { target_id, error } => {
+            // A stale failure (a newer switch superseded this one) must not
+            // clobber the pending switch's flag or error text.
+            let stale = switching.as_ref().is_some_and(|s| s.target_id != target_id);
+            if !stale {
+                env.ui.set_transient_error(Some(format!("Session switch failed: {error}")));
+            }
         }
     }
 }
