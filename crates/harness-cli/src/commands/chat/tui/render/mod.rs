@@ -736,37 +736,37 @@ pub(crate) fn render_landing(
             },
         );
     } else if logo_h == 3 {
-    let logo_w = (LUNA_LOGO_LEFT[0].width() + LUNA_LOGO_RIGHT[0].width()) as u16;
-    let logo_x = area.x + area.width.saturating_sub(logo_w) / 2;
-    for (row_idx, (left, right)) in LUNA_LOGO_LEFT
-        .iter()
-        .zip(LUNA_LOGO_RIGHT.iter())
-        .enumerate()
-    {
-        let y = top_y + row_idx as u16;
-        if y >= area.y + area.height {
-            break;
+        let logo_w = (LUNA_LOGO_LEFT[0].width() + LUNA_LOGO_RIGHT[0].width()) as u16;
+        let logo_x = area.x + area.width.saturating_sub(logo_w) / 2;
+        for (row_idx, (left, right)) in LUNA_LOGO_LEFT
+            .iter()
+            .zip(LUNA_LOGO_RIGHT.iter())
+            .enumerate()
+        {
+            let y = top_y + row_idx as u16;
+            if y >= area.y + area.height {
+                break;
+            }
+            let line = Line::from(vec![
+                Span::styled(*left, Style::default().fg(logo_gray()).bg(bg_canvas())),
+                Span::styled(
+                    *right,
+                    Style::default()
+                        .fg(text_primary())
+                        .bg(bg_canvas())
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]);
+            frame.render_widget(
+                Paragraph::new(line),
+                Rect {
+                    x: logo_x,
+                    y,
+                    width: logo_w.min(area.width.saturating_sub(logo_x - area.x)),
+                    height: 1,
+                },
+            );
         }
-        let line = Line::from(vec![
-            Span::styled(*left, Style::default().fg(logo_gray()).bg(bg_canvas())),
-            Span::styled(
-                *right,
-                Style::default()
-                    .fg(text_primary())
-                    .bg(bg_canvas())
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]);
-        frame.render_widget(
-            Paragraph::new(line),
-            Rect {
-                x: logo_x,
-                y,
-                width: logo_w.min(area.width.saturating_sub(logo_x - area.x)),
-                height: 1,
-            },
-        );
-    }
     }
 
     let mut cur_y = top_y + logo_h;

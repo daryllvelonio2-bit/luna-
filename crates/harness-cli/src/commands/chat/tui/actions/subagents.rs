@@ -337,8 +337,7 @@ pub async fn pause_or_resume_subagent(env: &Env<'_>, st: &mut TuiState, id: &str
 }
 
 pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
-    let (items, _sub_records) =
-        collect_subagent_entries(env, env.web_bridge.as_ref()).await;
+    let (items, _sub_records) = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
     let jobs = drawer_jobs(env, st).await;
     if items.is_empty() && jobs.is_empty() {
         env.ui
@@ -359,8 +358,7 @@ pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
 }
 
 pub async fn open_subagent_inspector(env: &Env<'_>, st: &mut TuiState, target_id: &str) {
-    let (items, _sub_records) =
-        collect_subagent_entries(env, env.web_bridge.as_ref()).await;
+    let (items, _sub_records) = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
     if items.is_empty() {
         env.ui.emit_above("No subagents found");
         return;
@@ -415,8 +413,7 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
     ) {
         return;
     }
-    let (fresh_items, sub_records) =
-        collect_subagent_entries(env, env.web_bridge.as_ref()).await;
+    let (fresh_items, sub_records) = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
     let fresh_jobs = drawer_jobs(env, st).await;
     let now = chrono::Utc::now();
     match &mut st.modal {

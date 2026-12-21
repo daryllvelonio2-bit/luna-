@@ -344,7 +344,9 @@ pub(crate) fn render_single_settled_turn(
         }
     }
     while total > max_w && footer_spans.len() > 3 {
-        let Some(dropped) = footer_spans.pop() else { break };
+        let Some(dropped) = footer_spans.pop() else {
+            break;
+        };
         total -= dropped.content.width();
         if matches!(footer_spans.last().map(|s| s.content.as_ref()), Some(" · ")) {
             if let Some(sep) = footer_spans.pop() {
@@ -1102,8 +1104,7 @@ pub(crate) fn render_active_turn_process(
                 // Mirror the live-content debounce: append-only growth inside a 50ms
                 // window reuses the last render while the user is scrolled up
                 // reading history; following the tail always re-parses for freshness.
-                let append_only =
-                    render_src.starts_with(live_reasoning_cache.reasoning.as_str());
+                let append_only = render_src.starts_with(live_reasoning_cache.reasoning.as_str());
                 let debounced = scrolled_up
                     && live_reasoning_cache
                         .rendered_at
@@ -1170,8 +1171,9 @@ pub(crate) fn render_active_turn_process(
     // the newest lines arrive. Settle replay from the store remains the
     // correctness backstop either way. Width changes always re-parse.
     if !snap.content.trim().is_empty() {
-        let append_only =
-            snap.content.starts_with(live_content_cache.content.as_str());
+        let append_only = snap
+            .content
+            .starts_with(live_content_cache.content.as_str());
         let debounced = scrolled_up
             && live_content_cache
                 .rendered_at

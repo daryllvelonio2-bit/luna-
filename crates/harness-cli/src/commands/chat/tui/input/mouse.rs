@@ -346,7 +346,9 @@ fn drawer_visible_count(
 ) -> usize {
     match tab {
         DrawerTab::Subagents => drawer_visible_subs(items, active_only).len(),
-        DrawerTab::Shell | DrawerTab::Terminals => drawer_visible_jobs(jobs, tab, active_only).len(),
+        DrawerTab::Shell | DrawerTab::Terminals => {
+            drawer_visible_jobs(jobs, tab, active_only).len()
+        }
     }
 }
 

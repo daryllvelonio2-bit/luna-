@@ -196,7 +196,8 @@ fn drawer_footer_line(width: usize) -> Line<'static> {
     ];
     // Drop lowest-value hints from the tail (pause, then queue, then steer)
     // until the row fits, so narrow widths never clip mid-hint.
-    let total_width = |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
+    let total_width =
+        |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
     while spans.len() >= 2 && total_width(&spans) > width {
         spans.truncate(spans.len() - 2);
     }

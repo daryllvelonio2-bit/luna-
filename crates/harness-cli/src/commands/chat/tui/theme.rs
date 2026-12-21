@@ -208,8 +208,7 @@ static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
 fn mono_requested() -> bool {
     static MONO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MONO.get_or_init(|| {
-        std::env::var_os("NO_COLOR").is_some()
-            || std::env::var("TERM").is_ok_and(|t| t == "dumb")
+        std::env::var_os("NO_COLOR").is_some() || std::env::var("TERM").is_ok_and(|t| t == "dumb")
     })
 }
 

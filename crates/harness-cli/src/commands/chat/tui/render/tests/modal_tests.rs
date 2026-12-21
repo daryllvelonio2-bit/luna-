@@ -99,7 +99,10 @@ fn session_loading_elapsed_survives_narrow_width_with_long_title() {
     terminal.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
     let text = buffer_text(&terminal, 34, 12);
     assert!(text.contains("Loading"), "loading line: {text}");
-    assert!(text.contains("2.5s"), "elapsed proof-of-life must not clip: {text}");
+    assert!(
+        text.contains("2.5s"),
+        "elapsed proof-of-life must not clip: {text}"
+    );
 }
 
 #[test]

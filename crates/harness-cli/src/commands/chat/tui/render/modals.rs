@@ -404,7 +404,9 @@ pub(crate) fn render_modal(
                     })
                     .collect()
             };
-            if let Some(badge) = picker_range_badge(scroll, list_h, items.len(), inner.width as usize) {
+            if let Some(badge) =
+                picker_range_badge(scroll, list_h, items.len(), inner.width as usize)
+            {
                 lines.push(badge);
             }
             frame.render_widget(Paragraph::new(lines), inner);
@@ -553,7 +555,9 @@ pub(crate) fn render_modal(
                     ])
                 })
                 .collect();
-            if let Some(badge) = picker_range_badge(scroll, list_h, options.len(), inner.width as usize) {
+            if let Some(badge) =
+                picker_range_badge(scroll, list_h, options.len(), inner.width as usize)
+            {
                 lines.push(badge);
             }
             frame.render_widget(Paragraph::new(lines), inner);
@@ -1856,7 +1860,14 @@ pub(crate) fn picker_range_badge(
     let end = (scroll + visible).min(total);
     let text = format!("{}-{} / {}", scroll + 1, end, total);
     Some(Line::from(Span::styled(
-        truncate_str(&format!("{}{}", " ".repeat(inner_w.saturating_sub(text.width())), text), inner_w),
+        truncate_str(
+            &format!(
+                "{}{}",
+                " ".repeat(inner_w.saturating_sub(text.width())),
+                text
+            ),
+            inner_w,
+        ),
         Style::default().fg(text_dim()).bg(bg_elevated()),
     )))
 }
