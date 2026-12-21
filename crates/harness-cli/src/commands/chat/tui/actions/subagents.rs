@@ -89,7 +89,11 @@ pub async fn collect_subagent_entries(
         let mut turns = Vec::new();
         let mut log_tail = Vec::new();
         if is_sub {
-            if let Ok(outcome) = env.store.replay_transcript(&task.id, usize::MAX).await {
+            if let Ok(outcome) = env
+                .store
+                .replay_transcript(&task.id, env.config.session.resume_max_messages)
+                .await
+            {
                 let parsed = parse_turns_from_history(&outcome.history);
                 turns = if is_worker {
                     worker_turns_from_history(parsed, &title, &task.status)
@@ -137,7 +141,7 @@ pub async fn collect_subagent_entries(
         let (agent, title) = parse_delegate_goal(&rec.goal);
         let turns = if rec.id.starts_with("sub_") {
             env.store
-                .replay_transcript(&rec.id, usize::MAX)
+                .replay_transcript(&rec.id, env.config.session.resume_max_messages)
                 .await
                 .map(|outcome| parse_turns_from_history(&outcome.history))
                 .unwrap_or_default()

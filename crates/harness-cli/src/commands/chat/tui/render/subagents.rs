@@ -27,6 +27,46 @@ fn job_is_active(status: &str) -> bool {
     )
 }
 
+/// The window start `render_drawer` shows for `sel`: the first visible index whose
+/// rows fill the `list_h` data rows, anchored so the selection stays in view.
+pub(crate) fn drawer_window_start(sel: usize, list_h: usize) -> usize {
+    sel.saturating_sub(list_h.saturating_sub(1).max(1))
+}
+
+/// The number of data rows `render_drawer` fits in a drawer of `height`: tab bar,
+/// blank separator, and footer take three inner rows.
+pub(crate) fn drawer_list_height(height: u16) -> usize {
+    (height as usize).saturating_sub(3).max(1)
+}
+
+/// Map a drawer click to a visible-list index, or `None` when the row is the tab
+/// bar (inner row 0), the blank separator (inner row 1), or past the last row.
+///
+/// `rel_row` is relative to the drawer rect's top edge: rect row 0 is the border,
+/// so data starts at rect row 3 (`rect.y + 3`). The visible row offset is added to
+/// the same window start `render_drawer` uses, so scrolled windows still map the
+/// row under the pointer instead of an absolute row.
+pub(crate) fn drawer_visible_index(rel_row: usize, window_start: usize) -> Option<usize> {
+    rel_row.checked_sub(3).map(|row| window_start + row)
+}
+
+/// The visible-list index a drawer click selects, clamped to the list length.
+pub(crate) fn drawer_click_index(
+    rel_row: usize,
+    selected: usize,
+    drawer_height: u16,
+    visible_len: usize,
+) -> Option<usize> {
+    if visible_len == 0 {
+        return None;
+    }
+    let list_h = drawer_list_height(drawer_height.saturating_sub(2));
+    let sel = selected.min(visible_len.saturating_sub(1));
+    let window_start = drawer_window_start(sel, list_h);
+    let idx = drawer_visible_index(rel_row, window_start)?;
+    (idx < visible_len).then_some(idx)
+}
+
 /// Human status word for a drawer row, right-aligned like the screenshot's "Running".
 fn drawer_status_word(status: &str) -> String {
     if status.eq_ignore_ascii_case("running") {
@@ -49,7 +89,7 @@ fn drawer_status_word(status: &str) -> String {
 
 /// The filtered view of one tab's rows: (label, status word, original index) for each
 /// visible row. `selected` movement code indexes into this filtered list.
-fn drawer_visible_subs(
+pub(crate) fn drawer_visible_subs(
 
     items: &[SubagentUiEntry],
     active_only: bool,
@@ -68,7 +108,7 @@ fn drawer_visible_subs(
         .collect()
 }
 
-fn drawer_visible_jobs(
+pub(crate) fn drawer_visible_jobs(
     jobs: &[harness_core::tasks::JobSummary],
     tab: DrawerTab,
     active_only: bool,
@@ -169,7 +209,7 @@ pub(crate) fn render_drawer(
         DrawerTab::Shell | DrawerTab::Terminals => drawer_visible_jobs(jobs, tab, active_only),
     };
     let sel = selected.min(visible.len().saturating_sub(1));
-    let list_h = (inner.height as usize).saturating_sub(3).max(1);
+    let list_h = drawer_list_height(inner.height);
 
     let mut rows: Vec<Line<'static>> = Vec::new();
     rows.push(tab_bar_line(inner.width as usize, tab));
@@ -189,7 +229,7 @@ pub(crate) fn render_drawer(
             Style::default().fg(text_muted()).bg(bg_elevated()),
         )));
     } else {
-        let scroll = sel.saturating_sub(list_h.saturating_sub(1).max(1));
+        let scroll = drawer_window_start(sel, list_h);
         for (vi, (label, status, _)) in visible.iter().enumerate().skip(scroll).take(list_h) {
             rows.push(drawer_row(label, status, vi == sel, inner.width as usize));
         }
@@ -241,7 +281,7 @@ pub(crate) fn render_subagent_inspector(
     rect: Rect,
     items: &[SubagentUiEntry],
     current_idx: usize,
-    scroll: usize,
+    scroll: &mut usize,
     spinner_tick: usize,
 ) {
     let Some(item) = items.get(current_idx) else {
@@ -339,7 +379,8 @@ pub(crate) fn render_subagent_inspector(
     let content_lines = build_subagent_inspector_lines(item, body_rect.width as usize);
     let visible_h = body_rect.height as usize;
     let max_scroll = content_lines.len().saturating_sub(visible_h);
-    let clamped_scroll = scroll.min(max_scroll);
+    let clamped_scroll = (*scroll).min(max_scroll);
+    *scroll = clamped_scroll;
 
     let rows: Vec<Line<'static>> = content_lines
         .into_iter()

@@ -477,6 +477,8 @@ pub(crate) fn render_modal(
             let inner = draw_modal_frame(frame, rect, title, "↑/↓ · pgup/pgdn · esc");
             let visible = (inner.height as usize).max(1);
             let max_scroll = lines.len().saturating_sub(visible);
+            let clamped_scroll = (*scroll).min(max_scroll);
+            *scroll = clamped_scroll;
             let rows: Vec<Line<'static>> = if lines.is_empty() {
                 vec![Line::from(Span::styled(
                     truncate_str("  (empty)", (inner.width as usize).saturating_sub(1)),
@@ -485,7 +487,7 @@ pub(crate) fn render_modal(
             } else {
                 lines
                     .iter()
-                    .skip((*scroll).min(max_scroll))
+                    .skip(clamped_scroll)
                     .take(visible)
                     .map(|line| {
                         Line::from(Span::styled(
@@ -1504,6 +1506,8 @@ pub(crate) fn render_modal(
             ];
             let visible_h = (inner.height as usize).max(1);
             let max_scroll = help_rows.len().saturating_sub(visible_h);
+            let clamped_scroll = (*scroll).min(max_scroll);
+            *scroll = clamped_scroll;
             let inner_w = inner.width as usize;
             let key_col = (inner_w / 3).clamp(8, 28);
             let desc_max = inner_w.saturating_sub(key_col + 2);
@@ -1552,7 +1556,7 @@ pub(crate) fn render_modal(
             let (w, h) = responsive_modal_size(screen, 4, 2, 60, 110, 14, 38);
             let rect = centered_rect(screen, w, h);
             st.modal_rect = Some(rect);
-            render_subagent_inspector(frame, rect, items, *current_idx, *scroll, spinner_tick);
+            render_subagent_inspector(frame, rect, items, *current_idx, scroll, spinner_tick);
         }
         ActiveModal::SkillsList { entries, selected } => {
             let (w, h) = responsive_modal_size(screen, 4, 2, 54, 88, 12, 24);
