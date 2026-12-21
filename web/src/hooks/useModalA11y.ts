@@ -6,7 +6,7 @@ import { useEffect, useRef } from 'react';
  * open, trap Tab inside, close on Escape, and restore focus on unmount.
  *
  * Usage:
- *   const cardRef = useModalA11y(isOpen, onClose);
+ *   const cardRef = useModalA11y<HTMLDivElement>(isOpen, onClose);
  *   <div ref={cardRef} role="dialog" aria-modal="true">…</div>
  */
 export function useModalA11y<T extends HTMLElement>(
