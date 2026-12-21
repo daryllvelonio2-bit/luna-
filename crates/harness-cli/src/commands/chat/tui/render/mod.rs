@@ -704,12 +704,38 @@ pub(crate) fn render_landing(
     let chrome_lines = build_chrome_lines(st, snap, box_width as usize);
     let chrome_h = chrome_lines.len().min(MAX_CHROME_ROWS) as u16;
 
-    // Total vertical lockup: logo (3) + gap (2) + chrome + card + hint (1) + gap (1) + status (2)
+    // Total vertical lockup: logo + gap (2) + chrome + card + hint (1) + gap (1) + status (2).
+    // Short/narrow terminals collapse the 3-row block logo to a 1-row wordmark
+    // (or nothing at all) so the composer card never gets pushed off-frame.
     let status_rows: u16 = if area.width < 58 { 3 } else { 2 };
-    let total_h = 3 + 2 + chrome_h + card_h + 1 + 1 + status_rows;
+    let logo_h: u16 = if area.height < 10 {
+        0
+    } else if area.height < 16 || area.width < 34 {
+        1
+    } else {
+        3
+    };
+    let total_h = logo_h + 2 + chrome_h + card_h + 1 + 1 + status_rows;
     let top_y = area.y + area.height.saturating_sub(total_h + 1) / 2;
 
-    // 1. Centered `luna` block logo
+    // 1. Centered `luna` block logo (or compact wordmark on short frames)
+    if logo_h == 1 {
+        let label = "☾ L U N A";
+        let lw = label.width() as u16;
+        let lx = area.x + area.width.saturating_sub(lw) / 2;
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                label,
+                Style::default().fg(text_primary()).bg(bg_canvas()),
+            ))),
+            Rect {
+                x: lx,
+                y: top_y,
+                width: lw.min(area.width),
+                height: 1,
+            },
+        );
+    } else if logo_h == 3 {
     let logo_w = (LUNA_LOGO_LEFT[0].width() + LUNA_LOGO_RIGHT[0].width()) as u16;
     let logo_x = area.x + area.width.saturating_sub(logo_w) / 2;
     for (row_idx, (left, right)) in LUNA_LOGO_LEFT
@@ -741,8 +767,9 @@ pub(crate) fn render_landing(
             },
         );
     }
+    }
 
-    let mut cur_y = top_y + 4;
+    let mut cur_y = top_y + logo_h;
     cur_y += 1;
 
     if chrome_h > 0 {
