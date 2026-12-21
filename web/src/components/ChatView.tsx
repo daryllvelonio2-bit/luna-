@@ -1063,12 +1063,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     (turn: Extract<RenderTurn, { kind: 'assistant' }>) => {
       const text = turn.finalContents.join('\n\n').trim();
       if (!text) return;
-      copyToClipboard(text).then(() => {
-        setCopiedTurnKey(turn.key);
-        setTimeout(() => setCopiedTurnKey(null), 1800);
-      }).catch(() => {});
+      copyToClipboard(text)
+        .then(() => {
+          setCopiedTurnKey(turn.key);
+          setTimeout(() => setCopiedTurnKey(null), 1800);
+        })
+        .catch(() => {
+          onNotify?.('Copy failed — clipboard unavailable', 'err');
+        });
     },
-    []
+    [onNotify]
   );
 
   const approvalToolName =
