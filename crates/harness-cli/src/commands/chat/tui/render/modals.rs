@@ -245,6 +245,9 @@ pub(crate) fn render_modal(
                     Style::default().fg(fg).bg(bg_elevated()),
                 )));
             }
+            if let Some(badge) = picker_range_badge(scroll, list_h, filtered.len(), inner_w) {
+                lines.push(badge);
+            }
             frame.render_widget(Paragraph::new(lines), inner);
         }
         ActiveModal::ModelPicker {
@@ -331,6 +334,9 @@ pub(crate) fn render_modal(
                     truncate_str(&msg, inner_w),
                     Style::default().fg(fg).bg(bg_elevated()),
                 )));
+            }
+            if let Some(badge) = picker_range_badge(scroll, list_h, filtered.len(), inner_w) {
+                lines.push(badge);
             }
             frame.render_widget(Paragraph::new(lines), inner);
         }
