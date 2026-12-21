@@ -739,10 +739,8 @@ pub async fn apply_session_load(
             }
             // Restored-mode announcement: the switch itself is the user
             // action, so say which mode the session came back in, once.
-            env.ui.set_transient_error(Some(format!(
-                "Working mode: {}",
-                st.mode.label()
-            )));
+            env.ui
+                .set_transient_error(Some(format!("Working mode: {}", st.mode.label())));
         }
         SessionLoad::Failed { error, .. } => {
             env.ui.set_transient_error(Some(format!(
