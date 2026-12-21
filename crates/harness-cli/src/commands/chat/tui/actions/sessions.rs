@@ -593,7 +593,7 @@ fn spawn_session_load(env: &Env<'_>, st: &TuiState, target_id: &str) {
                 .collect();
             Ok::<_, HarnessError>(crate::commands::chat::tui::state::SessionLoad::Prepared {
                 target_id: target.clone(),
-                record,
+                record: Box::new(record),
                 target_provider,
                 target_model,
                 turns,

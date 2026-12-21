@@ -272,7 +272,9 @@ pub struct SessionSwitching {
 pub enum SessionLoad {
     Prepared {
         target_id: String,
-        record: harness_core::SessionRecord,
+        // Boxed: the record alone is ~400 bytes and clippy rightly refuses
+        // a 408-byte enum for a once-per-switch channel message.
+        record: Box<harness_core::SessionRecord>,
         target_provider: String,
         target_model: String,
         turns: Vec<crate::commands::chat::render::TurnRecord>,
