@@ -497,6 +497,21 @@ pub(crate) fn drain_active_queue(env: &Env<'_>, st: &mut TuiState) -> bool {
     true
 }
 
+/// Refresh the session-tab strip after a remote turn settles.
+///
+/// The tab listing aggregates every session, so it must not delay the frame
+/// that shows the settled transcript; at the settle site this runs only
+/// after `jump_to_latest` has queued the transcript swap. The proper
+/// deferral is a dedicated refresh channel (PickerLoad-style): a spawned
+/// task lists sessions and the event loop applies the result. That channel
+/// needs new `TuiState` sender/receiver fields plus a loop arm, both
+/// outside this file, so until it lands this remains an awaited call —
+/// isolated here so the settle path needs no further change when the
+/// channel arrives.
+async fn refresh_tabs_after_settle(env: &Env<'_>, st: &mut TuiState) {
+    refresh_tabs(env, st).await;
+}
+
 /// Apply one `AppEvent` received from `luna web`'s `/api/ws` stream.
 pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState, evt: AppEvent) {
     if evt.session_id() != env.session_id.as_str() {
@@ -608,13 +623,10 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 }
                 st.jump_to_latest();
             }
-            // Refresh tabs off the settle path's critical section: the
-            // listing is an aggregate over all sessions, and blocking the
-            // loop on it delays the very frame that shows the settled turn.
-            // A dedicated refresh channel (PickerLoad-style) is the proper
-            // deferral; until then this await stays AFTER jump_to_latest so
-            // at least the transcript swap above is already queued to draw.
-            refresh_tabs(env, st).await;
+            // Tabs refresh stays after `jump_to_latest` (see
+            // `refresh_tabs_after_settle`): the settled transcript must not
+            // wait on the all-sessions listing.
+            refresh_tabs_after_settle(env, st).await;
             // Orchestrator hand-off: the daemon turn ended by handing control
             // to the preset's other model. Switch phase on the daemon and
             // continue the same session there (web-only equivalent of the old
