@@ -21,7 +21,6 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 rand = { workspace = true }
 secrecy = { workspace = true }
-keyring = { workspace = true }
 rusqlite = { workspace = true }
 sha2 = { workspace = true }
 libc = { workspace = true }
@@ -29,3 +28,8 @@ base64 = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }
+
+# No OS keyring / Secret Service on the Shiina musl sandbox; credentials stay
+# in the owner-only 0600 file (see auth.rs musl stubs).
+[target.'cfg(not(all(target_os = "linux", target_env = "musl")))'.dependencies]
+keyring = { workspace = true }

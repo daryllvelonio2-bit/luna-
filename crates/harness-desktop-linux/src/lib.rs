@@ -10,7 +10,7 @@
 //! and `EditableText`; it knows nothing about refs, snapshots or the JSON
 //! envelope, because those belong to the core.
 
-#![cfg(target_os = "linux")]
+#![cfg(all(target_os = "linux", not(target_env = "musl")))]
 
 pub mod actions;
 pub mod adapter;

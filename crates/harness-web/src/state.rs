@@ -30,6 +30,26 @@ use harness_scheduler::{
 
 use crate::auth::WebAuthState;
 
+/// Stable replacements for `str::floor_char_boundary` / `str::ceil_char_boundary`
+/// (unstable `round_char_boundary` on the sandbox rustc 1.87; env branch).
+fn floor_char_boundary(s: &str, mut index: usize) -> usize {
+    if index >= s.len() {
+        return s.len();
+    }
+    while !s.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+fn ceil_char_boundary(s: &str, index: usize) -> usize {
+    let mut index = index.min(s.len());
+    while index < s.len() && !s.is_char_boundary(index) {
+        index += 1;
+    }
+    index
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct WebGoalStatus {
     pub objective: String,
@@ -425,9 +445,10 @@ impl WebState {
                 if let Some(snap) = map.get_mut(session_id) {
                     snap.reasoning.push_str(delta);
                     if snap.reasoning.len() > MAX_LIVE_TEXT_BYTES {
-                        let drain_to = snap
-                            .reasoning
-                            .floor_char_boundary(snap.reasoning.len() - MAX_LIVE_TEXT_BYTES);
+                        let drain_to = floor_char_boundary(
+                            &snap.reasoning,
+                            snap.reasoning.len() - MAX_LIVE_TEXT_BYTES,
+                        );
                         snap.reasoning.drain(..drain_to);
                     }
                 }
@@ -436,9 +457,10 @@ impl WebState {
                 if let Some(snap) = map.get_mut(session_id) {
                     snap.content.push_str(delta);
                     if snap.content.len() > MAX_LIVE_TEXT_BYTES {
-                        let drain_to = snap
-                            .content
-                            .floor_char_boundary(snap.content.len() - MAX_LIVE_TEXT_BYTES);
+                        let drain_to = floor_char_boundary(
+                            &snap.content,
+                            snap.content.len() - MAX_LIVE_TEXT_BYTES,
+                        );
                         snap.content.drain(..drain_to);
                     }
                 }
@@ -481,9 +503,10 @@ impl WebState {
                     {
                         tool.output.push_str(chunk);
                         if tool.output.len() > MAX_TOOL_OUTPUT_BYTES {
-                            let drain_to = tool
-                                .output
-                                .floor_char_boundary(tool.output.len() - MAX_TOOL_OUTPUT_BYTES);
+                            let drain_to = floor_char_boundary(
+                                &tool.output,
+                                tool.output.len() - MAX_TOOL_OUTPUT_BYTES,
+                            );
                             tool.output.drain(..drain_to);
                         }
                     }
@@ -509,7 +532,7 @@ impl WebState {
                         }
                         if tool.output.is_empty() && !output.is_empty() {
                             let start = output.len().saturating_sub(MAX_TOOL_OUTPUT_BYTES);
-                            let start = output.ceil_char_boundary(start);
+                            let start = ceil_char_boundary(output, start);
                             tool.output = output[start..].to_string();
                         }
                     }

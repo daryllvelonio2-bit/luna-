@@ -4,7 +4,7 @@
 //! while allowing `luna web` and mobile/browser clients to view and interact
 //! with that same session simultaneously.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
@@ -69,9 +69,19 @@ impl TuiSessionLock {
                 ))
             })?;
 
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
+        // env/shiina-aarch64-alpine-musl: `File::try_lock`/`unlock`
+        // (`file_lock`) are unstable on rustc 1.87, so use the same
+        // advisory OS lock (flock) through libc directly. LOCK_NB makes it
+        // non-blocking, exactly like try_lock.
+        let lock_rc = unsafe {
+            libc::flock(
+                std::os::fd::AsRawFd::as_raw_fd(&file),
+                libc::LOCK_EX | libc::LOCK_NB,
+            )
+        };
+        match lock_rc {
+            0 => {}
+            _ if std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock => {
                 let mut pid_str = String::new();
                 let _ = file.seek(SeekFrom::Start(0));
                 let _ = file.read_to_string(&mut pid_str);
@@ -85,7 +95,8 @@ impl TuiSessionLock {
                     "Session '{session_id}' is already open in another terminal TUI{pid_hint}. Only one terminal TUI can open a session at a time (you can still open it in the Luna app simultaneously)."
                 )));
             }
-            Err(TryLockError::Error(err)) => {
+            _ => {
+                let err = std::io::Error::last_os_error();
                 return Err(HarnessError::Io(format!(
                     "failed to lock TUI session {}: {err}",
                     path.display()
@@ -112,7 +123,9 @@ impl TuiSessionLock {
 
 impl Drop for TuiSessionLock {
     fn drop(&mut self) {
-        let _ = self.file.unlock();
+        unsafe {
+            libc::flock(std::os::fd::AsRawFd::as_raw_fd(&self.file), libc::LOCK_UN);
+        }
     }
 }
 

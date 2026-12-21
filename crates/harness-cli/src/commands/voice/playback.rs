@@ -53,7 +53,7 @@ pub fn select_player_tool() -> Option<String> {
             #[cfg(unix)]
             tracing::warn!(
                 "Audio forwarding is configured (PULSE_SERVER) but 'paplay' isn't installed. \
-                 Install with: sudo apt-get install -y pulseaudio-utils"
+                 Install with: apt-get install -y pulseaudio-utils (Debian) or apk add pulseaudio-utils (Alpine)"
             );
         }
     }
@@ -265,10 +265,18 @@ impl VoiceSpeechQueue {
             let player_tool = select_player_tool();
             let mut native_player: Option<NativePlayerProcess> = None;
 
-            // Rodio fallback only if no host CLI audio tool is available
-            let mut rodio_output: Option<(rodio::OutputStream, rodio::OutputStreamHandle)> = None;
+            // Rodio fallback only if no host CLI audio tool is available.
+            // Not linked on the Shiina musl sandbox (no ALSA device access);
+            // native CLI players (pw-cat/paplay/aplay) are the only path there.
+            #[cfg(not(all(target_os = "linux", target_env = "musl")))]
+            let mut rodio_output: Option<(
+                rodio::OutputStream,
+                rodio::OutputStreamHandle,
+            )> = None;
+            #[cfg(not(all(target_os = "linux", target_env = "musl")))]
             let mut rodio_sink: Option<rodio::Sink> = None;
 
+            #[cfg(not(all(target_os = "linux", target_env = "musl")))]
             let ensure_rodio_sink =
                 |output: &mut Option<(rodio::OutputStream, rodio::OutputStreamHandle)>,
                  sink: &mut Option<rodio::Sink>|
@@ -318,10 +326,14 @@ impl VoiceSpeechQueue {
                                     if let Some(mut p) = native_player.take() {
                                         p.kill();
                                     }
+                                    #[cfg(not(all(target_os = "linux", target_env = "musl")))]
                                     if let Some(ref s) = rodio_sink {
                                         s.stop();
                                     }
-                                    rodio_sink = None;
+                                    #[cfg(not(all(target_os = "linux", target_env = "musl")))]
+                                    {
+                                        rodio_sink = None;
+                                    }
                                     is_playing_audio.store(false, Ordering::SeqCst);
                                 }
                                 AudioThreadCmd::AppendPcm {
@@ -364,7 +376,15 @@ impl VoiceSpeechQueue {
                                             }
                                             is_playing_audio.store(true, Ordering::SeqCst);
                                         }
-                                    } else {
+                                    }
+                                    #[cfg(all(target_os = "linux", target_env = "musl"))]
+                                    if native_player.is_none() && player_tool.is_none() {
+                                        tracing::warn!(
+                                            "No native audio player (pw-cat/paplay/aplay) found; rodio/ALSA playback is unavailable in the Shiina musl sandbox"
+                                        );
+                                    }
+                                    #[cfg(not(all(target_os = "linux", target_env = "musl")))]
+                                    if native_player.is_none() {
                                         if let Err(e) =
                                             ensure_rodio_sink(&mut rodio_output, &mut rodio_sink)
                                         {
@@ -391,6 +411,7 @@ impl VoiceSpeechQueue {
 
                 // Check whether playback has settled
                 let streaming = stream_busy_thread.load(Ordering::SeqCst);
+                #[cfg(not(all(target_os = "linux", target_env = "musl")))]
                 let audio_busy = if let Some(ref mut p) = native_player {
                     p.is_playing()
                 } else if let Some(ref s) = rodio_sink {
@@ -398,6 +419,11 @@ impl VoiceSpeechQueue {
                 } else {
                     false
                 };
+                #[cfg(all(target_os = "linux", target_env = "musl"))]
+                let audio_busy = native_player
+                    .as_mut()
+                    .map(|p| p.is_playing())
+                    .unwrap_or(false);
 
                 is_playing_audio.store(streaming || audio_busy, Ordering::SeqCst);
 

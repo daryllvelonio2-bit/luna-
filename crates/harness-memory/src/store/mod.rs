@@ -449,8 +449,10 @@ fn decode_vector(bytes: &[u8]) -> Option<Vec<f32>> {
         return None;
     }
     let mut out = Vec::with_capacity(embed::DIM);
-    for chunk in bytes.as_chunks::<4>().0 {
-        out.push(f32::from_le_bytes(*chunk));
+    // env branch: `slice::as_chunks` is unstable on rustc 1.87; length is
+    // checked above, so `chunks_exact(4)` covers exactly the same bytes.
+    for chunk in bytes.chunks_exact(4) {
+        out.push(f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
     }
     Some(out)
 }

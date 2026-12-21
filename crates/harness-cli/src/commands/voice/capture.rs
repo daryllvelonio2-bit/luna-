@@ -1,6 +1,7 @@
 //! Background microphone audio capture via native CLI (pw-record / parec / arecord) or CPAL.
 //! Reconstructed from binary analysis of agy audio subsystem (`google3/third_party/jetski/cli/audio`).
 
+#[cfg(not(all(target_os = "linux", target_env = "musl")))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::io::Read;
@@ -168,146 +169,160 @@ pub async fn run_background_voice_listener(
             return;
         }
 
-        // CPAL fallback if no native CLI recorder is found on host
-        let host = cpal::default_host();
-        let Some(device) = host.default_input_device() else {
-            tracing::warn!("No default audio input device found for voice listener");
-            let _ = err_tx.send(VoiceEvent::Error(
+        #[cfg(not(all(target_os = "linux", target_env = "musl")))]
+        {
+            // CPAL fallback if no native CLI recorder is found on host
+            let host = cpal::default_host();
+            let Some(device) = host.default_input_device() else {
+                tracing::warn!("No default audio input device found for voice listener");
+                let _ = err_tx.send(VoiceEvent::Error(
                 if cfg!(unix) {
                     "No microphone recorder found. Install one with: sudo apt-get install -y alsa-utils (arecord), or use PipeWire's pw-record.".to_string()
                 } else {
                     "No default microphone found. Check that a recording device is enabled in Windows sound settings.".to_string()
                 },
             ));
-            return;
-        };
+                return;
+            };
 
-        let dev_name = device
-            .name()
-            .unwrap_or_else(|_| "default microphone".to_string());
-        let supported_config = match device.default_input_config() {
-            Ok(cfg) => cfg,
-            Err(err) => {
-                tracing::warn!("Failed to query default input config for {dev_name}: {err}");
+            let dev_name = device
+                .name()
+                .unwrap_or_else(|_| "default microphone".to_string());
+            let supported_config = match device.default_input_config() {
+                Ok(cfg) => cfg,
+                Err(err) => {
+                    tracing::warn!("Failed to query default input config for {dev_name}: {err}");
+                    let _ = err_tx.send(VoiceEvent::Error(format!(
+                        "Microphone '{dev_name}' configuration failed: {err}"
+                    )));
+                    return;
+                }
+            };
+
+            let sample_rate = supported_config.sample_rate().0;
+            let channels = supported_config.channels() as usize;
+            let sample_format = supported_config.sample_format();
+            let stream_config: cpal::StreamConfig = supported_config.into();
+
+            let stream_result = match sample_format {
+                cpal::SampleFormat::I16 => device.build_input_stream(
+                    &stream_config,
+                    move |data: &[i16], _: &cpal::InputCallbackInfo| {
+                        let mono: Vec<i16> = if channels > 1 {
+                            data.chunks_exact(channels).map(|c| c[0]).collect()
+                        } else {
+                            data.to_vec()
+                        };
+                        let _ = audio_sample_tx.send(mono);
+                    },
+                    move |err| {
+                        tracing::warn!("Audio input stream error: {}", err);
+                    },
+                    None,
+                ),
+                cpal::SampleFormat::F32 => device.build_input_stream(
+                    &stream_config,
+                    move |data: &[f32], _: &cpal::InputCallbackInfo| {
+                        let mono: Vec<i16> = if channels > 1 {
+                            data.chunks_exact(channels)
+                                .map(|c| (c[0].clamp(-1.0, 1.0) * 32767.0) as i16)
+                                .collect()
+                        } else {
+                            data.iter()
+                                .map(|&s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
+                                .collect()
+                        };
+                        let _ = audio_sample_tx.send(mono);
+                    },
+                    move |err| {
+                        tracing::warn!("Audio input stream error: {}", err);
+                    },
+                    None,
+                ),
+                cpal::SampleFormat::I32 => device.build_input_stream(
+                    &stream_config,
+                    move |data: &[i32], _: &cpal::InputCallbackInfo| {
+                        let mono: Vec<i16> = if channels > 1 {
+                            data.chunks_exact(channels)
+                                .map(|c| (c[0] >> 16) as i16)
+                                .collect()
+                        } else {
+                            data.iter().map(|&s| (s >> 16) as i16).collect()
+                        };
+                        let _ = audio_sample_tx.send(mono);
+                    },
+                    move |err| {
+                        tracing::warn!("Audio input stream error: {}", err);
+                    },
+                    None,
+                ),
+                cpal::SampleFormat::U16 => device.build_input_stream(
+                    &stream_config,
+                    move |data: &[u16], _: &cpal::InputCallbackInfo| {
+                        let mono: Vec<i16> = if channels > 1 {
+                            data.chunks_exact(channels)
+                                .map(|c| (c[0] as i32 - 32768) as i16)
+                                .collect()
+                        } else {
+                            data.iter().map(|&s| (s as i32 - 32768) as i16).collect()
+                        };
+                        let _ = audio_sample_tx.send(mono);
+                    },
+                    move |err| {
+                        tracing::warn!("Audio input stream error: {}", err);
+                    },
+                    None,
+                ),
+                other => {
+                    tracing::warn!("Unsupported sample format for audio input: {other:?}");
+                    let _ = err_tx.send(VoiceEvent::Error(format!(
+                        "Unsupported microphone sample format: {other:?}"
+                    )));
+                    return;
+                }
+            };
+
+            let stream = match stream_result {
+                Ok(s) => s,
+                Err(err) => {
+                    tracing::warn!("Failed to build audio input stream: {}", err);
+                    let _ = err_tx.send(VoiceEvent::Error(format!(
+                        "Failed to open microphone '{dev_name}': {err}"
+                    )));
+                    return;
+                }
+            };
+
+            if let Err(err) = stream.play() {
+                tracing::warn!("Failed to start audio input stream: {}", err);
                 let _ = err_tx.send(VoiceEvent::Error(format!(
-                    "Microphone '{dev_name}' configuration failed: {err}"
+                    "Failed to start microphone '{dev_name}': {err}"
                 )));
                 return;
             }
-        };
 
-        let sample_rate = supported_config.sample_rate().0;
-        let channels = supported_config.channels() as usize;
-        let sample_format = supported_config.sample_format();
-        let stream_config: cpal::StreamConfig = supported_config.into();
-
-        let stream_result = match sample_format {
-            cpal::SampleFormat::I16 => device.build_input_stream(
-                &stream_config,
-                move |data: &[i16], _: &cpal::InputCallbackInfo| {
-                    let mono: Vec<i16> = if channels > 1 {
-                        data.chunks_exact(channels).map(|c| c[0]).collect()
-                    } else {
-                        data.to_vec()
-                    };
-                    let _ = audio_sample_tx.send(mono);
-                },
-                move |err| {
-                    tracing::warn!("Audio input stream error: {}", err);
-                },
-                None,
-            ),
-            cpal::SampleFormat::F32 => device.build_input_stream(
-                &stream_config,
-                move |data: &[f32], _: &cpal::InputCallbackInfo| {
-                    let mono: Vec<i16> = if channels > 1 {
-                        data.chunks_exact(channels)
-                            .map(|c| (c[0].clamp(-1.0, 1.0) * 32767.0) as i16)
-                            .collect()
-                    } else {
-                        data.iter()
-                            .map(|&s| (s.clamp(-1.0, 1.0) * 32767.0) as i16)
-                            .collect()
-                    };
-                    let _ = audio_sample_tx.send(mono);
-                },
-                move |err| {
-                    tracing::warn!("Audio input stream error: {}", err);
-                },
-                None,
-            ),
-            cpal::SampleFormat::I32 => device.build_input_stream(
-                &stream_config,
-                move |data: &[i32], _: &cpal::InputCallbackInfo| {
-                    let mono: Vec<i16> = if channels > 1 {
-                        data.chunks_exact(channels)
-                            .map(|c| (c[0] >> 16) as i16)
-                            .collect()
-                    } else {
-                        data.iter().map(|&s| (s >> 16) as i16).collect()
-                    };
-                    let _ = audio_sample_tx.send(mono);
-                },
-                move |err| {
-                    tracing::warn!("Audio input stream error: {}", err);
-                },
-                None,
-            ),
-            cpal::SampleFormat::U16 => device.build_input_stream(
-                &stream_config,
-                move |data: &[u16], _: &cpal::InputCallbackInfo| {
-                    let mono: Vec<i16> = if channels > 1 {
-                        data.chunks_exact(channels)
-                            .map(|c| (c[0] as i32 - 32768) as i16)
-                            .collect()
-                    } else {
-                        data.iter().map(|&s| (s as i32 - 32768) as i16).collect()
-                    };
-                    let _ = audio_sample_tx.send(mono);
-                },
-                move |err| {
-                    tracing::warn!("Audio input stream error: {}", err);
-                },
-                None,
-            ),
-            other => {
-                tracing::warn!("Unsupported sample format for audio input: {other:?}");
-                let _ = err_tx.send(VoiceEvent::Error(format!(
-                    "Unsupported microphone sample format: {other:?}"
-                )));
-                return;
-            }
-        };
-
-        let stream = match stream_result {
-            Ok(s) => s,
-            Err(err) => {
-                tracing::warn!("Failed to build audio input stream: {}", err);
-                let _ = err_tx.send(VoiceEvent::Error(format!(
-                    "Failed to open microphone '{dev_name}': {err}"
-                )));
-                return;
-            }
-        };
-
-        if let Err(err) = stream.play() {
-            tracing::warn!("Failed to start audio input stream: {}", err);
-            let _ = err_tx.send(VoiceEvent::Error(format!(
-                "Failed to start microphone '{dev_name}': {err}"
+            let _ = sample_rate_tx.send(sample_rate);
+            let _ = err_tx.send(VoiceEvent::Notice(format!(
+                "🎙 Microphone active ({dev_name} · {sample_rate}Hz)"
             )));
+
+            while !cancel_thread.is_cancelled() {
+                std::thread::sleep(std::time::Duration::from_millis(CANCEL_POLL_MS));
+            }
+
+            drop(stream);
+        }
+        #[cfg(all(target_os = "linux", target_env = "musl"))]
+        {
+            // Shiina musl sandbox: no ALSA/CPAL device access. Native CLI
+            // recorders (pw-record/parec/arecord) above are the only path;
+            // without one there is nothing to listen to.
+            let _ = err_tx.send(VoiceEvent::Error(
+                "No microphone recorder found (pw-record/parec/arecord).                  ALSA/CPAL capture is unavailable in the Shiina musl sandbox."
+                    .to_string(),
+            ));
             return;
         }
-
-        let _ = sample_rate_tx.send(sample_rate);
-        let _ = err_tx.send(VoiceEvent::Notice(format!(
-            "🎙 Microphone active ({dev_name} · {sample_rate}Hz)"
-        )));
-
-        while !cancel_thread.is_cancelled() {
-            std::thread::sleep(std::time::Duration::from_millis(CANCEL_POLL_MS));
-        }
-
-        drop(stream);
     });
 
     let sample_rate = match sample_rate_rx.await {

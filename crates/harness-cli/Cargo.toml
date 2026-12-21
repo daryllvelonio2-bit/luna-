@@ -10,7 +10,6 @@ name = "luna"
 path = "src/main.rs"
 
 [dependencies]
-arboard = { version = "3.4", features = ["wayland-data-control"] }
 base64 = "0.22"
 image = { workspace = true }
 flate2 = "1"
@@ -31,8 +30,6 @@ harness-desktop = { workspace = true }
 harness-scheduler = { workspace = true }
 harness-app = { workspace = true }
 harness-web = { workspace = true }
-cpal = { workspace = true }
-rodio = { workspace = true }
 tokio = { workspace = true }
 tokio-util = { workspace = true }
 async-trait = { workspace = true }
@@ -58,7 +55,16 @@ qrcode = { version = "0.14", default-features = false }
 tokio-tungstenite = { workspace = true }
 url = { workspace = true }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+# Shiina musl sandbox: no X11/Wayland clipboard (arboard), no ALSA CPAL/rodio
+# audio, and no AT-SPI/D-Bus session bus (harness-desktop-linux). Those paths
+# fall back to external CLI tools (wl-copy/xclip, pw-record/aplay) or report
+# unavailable. Everything else builds natively for aarch64/musl.
+[target.'cfg(not(all(target_os = "linux", target_env = "musl")))'.dependencies]
+arboard = { version = "3.4", features = ["wayland-data-control"] }
+cpal = { workspace = true }
+rodio = { workspace = true }
+
+[target.'cfg(all(target_os = "linux", not(target_env = "musl")))'.dependencies]
 harness-desktop-linux = { workspace = true }
 
 [dev-dependencies]

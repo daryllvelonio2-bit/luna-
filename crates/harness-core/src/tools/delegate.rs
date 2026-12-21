@@ -416,11 +416,22 @@ impl SubagentActivityTracker {
                 self.active_tools.fetch_add(1, Ordering::SeqCst);
             }
             SubagentActivity::ToolFinished { .. } => {
-                let _ = self
-                    .active_tools
-                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-                        Some(n.saturating_sub(1))
-                    });
+                // Stable CAS loop (env branch): `AtomicUsize::try_update`
+                // (`atomic_try_update`) is unstable on the sandbox rustc
+                // 1.87, where this branch must build. Semantics preserved:
+                // decrement by one, saturating at zero.
+                let mut n = self.active_tools.load(Ordering::SeqCst);
+                while n > 0 {
+                    match self.active_tools.compare_exchange_weak(
+                        n,
+                        n - 1,
+                        Ordering::SeqCst,
+                        Ordering::SeqCst,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => n = actual,
+                    }
+                }
             }
             _ => {}
         }

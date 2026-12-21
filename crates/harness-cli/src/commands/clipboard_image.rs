@@ -1,3 +1,4 @@
+#[cfg(not(all(target_os = "linux", target_env = "musl")))]
 use arboard::ImageData;
 use base64::Engine;
 use std::path::{Path, PathBuf};
@@ -82,7 +83,10 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
 
     // 3. Native arboard clipboard (works natively on macOS, Windows, and fallback X11/Wayland).
     // Retry in a bounded loop in case the system clipboard is temporarily held by another process.
-    let mut last_err = None;
+    // The Shiina musl sandbox has no X11/Wayland session, so arboard is not
+    // linked there at all; the wl-copy/xclip/xsel commands above are the path.
+    let mut last_err: Option<String> = None;
+    #[cfg(not(all(target_os = "linux", target_env = "musl")))]
     for _ in 0..10 {
         match arboard::Clipboard::new() {
             Ok(mut cb) => match cb.set_text(text.to_string()) {
@@ -97,6 +101,12 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
                 std::thread::sleep(Duration::from_millis(CLIPBOARD_RETRY_MS));
             }
         }
+    }
+    #[cfg(all(target_os = "linux", target_env = "musl"))]
+    {
+        last_err = Some(
+            "clipboard unavailable: no X11/Wayland session in the Shiina musl sandbox".to_string(),
+        );
     }
 
     #[cfg(target_os = "windows")]
@@ -188,7 +198,8 @@ pub fn read_clipboard_text() -> Option<String> {
         }
     }
 
-    // 4. arboard with bounded retries for transient clipboard locks
+    // 4. arboard with bounded retries for transient clipboard locks (not on musl sandbox)
+    #[cfg(not(all(target_os = "linux", target_env = "musl")))]
     for _ in 0..5 {
         if let Ok(mut cb) = arboard::Clipboard::new() {
             if let Ok(text) = cb.get_text() {
@@ -273,6 +284,14 @@ pub fn read_clipboard_image(screenshots_dir: &Path) -> Result<Option<ClipboardIm
     const RETRY_DELAY: Duration = Duration::from_millis(150);
 
     let mut hard_err: Option<String> = None;
+    #[cfg(all(target_os = "linux", target_env = "musl"))]
+    {
+        let _ = ATTEMPTS;
+        let _ = RETRY_DELAY;
+        // No arboard/X11/Wayland in the Shiina musl sandbox: the wl-paste/xclip
+        // fallback below is the only image source.
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "musl")))]
     for attempt in 0..ATTEMPTS {
         match try_arboard(screenshots_dir) {
             Ok(Some(img)) => return Ok(Some(img)),
@@ -295,6 +314,7 @@ pub fn read_clipboard_image(screenshots_dir: &Path) -> Result<Option<ClipboardIm
     }
 }
 
+#[cfg(not(all(target_os = "linux", target_env = "musl")))]
 fn try_arboard(screenshots_dir: &Path) -> Result<Option<ClipboardImage>, String> {
     let mut clipboard =
         arboard::Clipboard::new().map_err(|e| format!("clipboard unavailable: {e}"))?;

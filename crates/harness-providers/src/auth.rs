@@ -115,10 +115,12 @@ impl Drop for StoreLock {
 }
 
 /// Keyring helpers: service per provider, user = credential id.
+#[cfg(not(all(target_os = "linux", target_env = "musl")))]
 fn keyring_entry(provider: &str, credential_id: &str) -> Option<keyring::Entry> {
     keyring::Entry::new(&format!("luna-{provider}"), credential_id).ok()
 }
 
+#[cfg(not(all(target_os = "linux", target_env = "musl")))]
 fn keyring_set(provider: &str, credential_id: &str, key: &str) -> bool {
     match keyring_entry(provider, credential_id) {
         Some(entry) => entry.set_password(key).is_ok(),
@@ -126,8 +128,23 @@ fn keyring_set(provider: &str, credential_id: &str, key: &str) -> bool {
     }
 }
 
+#[cfg(not(all(target_os = "linux", target_env = "musl")))]
 fn keyring_get(provider: &str, credential_id: &str) -> Option<String> {
     keyring_entry(provider, credential_id).and_then(|e| e.get_password().ok())
+}
+
+/// Shiina aarch64/Alpine/musl sandbox: there is no Secret Service / OS keyring
+/// (and no session D-Bus to reach one), so keyring_set always reports
+/// "not stored" and callers fall back to the owner-only 0600 credentials file,
+/// exactly as on a keyring-less desktop.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+fn keyring_set(_provider: &str, _credential_id: &str, _key: &str) -> bool {
+    false
+}
+
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+fn keyring_get(_provider: &str, _credential_id: &str) -> Option<String> {
+    None
 }
 
 pub struct CredentialManager {

@@ -27,9 +27,9 @@ pub fn compile_typescript(source_name: &str, ts_source: &str) -> Result<String, 
     let source_type = SourceType::from_path(path).unwrap_or_else(|_| SourceType::ts());
 
     let parsed = Parser::new(&allocator, ts_source, source_type).parse();
-    if !parsed.diagnostics.is_empty() {
+    if !parsed.errors.is_empty() {
         let details = parsed
-            .diagnostics
+            .errors
             .iter()
             .map(|d| d.to_string())
             .collect::<Vec<_>>()
@@ -41,9 +41,11 @@ pub fn compile_typescript(source_name: &str, ts_source: &str) -> Result<String, 
     }
 
     let mut program = parsed.program;
+    // env/shiina-aarch64-alpine-musl: oxc pinned to 0.81.0 for rustc 1.87;
+    // 0.82+ is not present here, so `with_enum_eval` (newer API) is omitted
+    // and Parser/Transformer `diagnostics` are spelled `errors` in 0.81.
     let semantic_ret = SemanticBuilder::new()
         .with_excess_capacity(2.0)
-        .with_enum_eval(true)
         .build(&program);
 
     let scoping = semantic_ret.semantic.into_scoping();
@@ -54,9 +56,9 @@ pub fn compile_typescript(source_name: &str, ts_source: &str) -> Result<String, 
 
     let tr = Transformer::new(&allocator, path, &transform_options)
         .build_with_scoping(scoping, &mut program);
-    if !tr.diagnostics.is_empty() {
+    if !tr.errors.is_empty() {
         let details = tr
-            .diagnostics
+            .errors
             .iter()
             .map(|d| d.to_string())
             .collect::<Vec<_>>()

@@ -11,9 +11,19 @@ pub fn engine() -> Arc<DesktopEngine> {
 }
 
 /// The adapter for the platform this build runs on.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(target_env = "musl")))]
 fn adapter() -> Arc<dyn DesktopAdapter> {
     Arc::new(harness_desktop_linux::LinuxDesktopAdapter::new())
+}
+
+/// The Shiina aarch64/Alpine/musl sandbox has no AT-SPI accessibility bus or
+/// session D-Bus, so desktop observation/control is honestly unavailable there
+/// instead of failing obscurely at runtime.
+#[cfg(all(target_os = "linux", target_env = "musl"))]
+fn adapter() -> Arc<dyn DesktopAdapter> {
+    Arc::new(harness_desktop::adapter::UnsupportedAdapter::new(
+        "linux-musl (Shiina sandbox: no AT-SPI/D-Bus session bus)",
+    ))
 }
 
 /// The adapter for a platform with no implementation yet.

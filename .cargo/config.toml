@@ -8,3 +8,18 @@ qc = "check -p harness-cli"
 qp = "check -p harness-providers"
 qh = "check -p harness-core"
 t = "test --lib"
+
+# Shiina sandbox (env/shiina-aarch64-alpine-musl): Alpine's rustc host triple is
+# aarch64-alpine-linux-musl; the canonical aarch64-unknown-linux-musl triple is
+# kept for any cross-check. Both link with clang + lld (Alpine's gcc/ar symlinks
+# are unreliable in the phone-sandbox overlay; clang works natively).
+[target.aarch64-alpine-linux-musl]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+[target.aarch64-unknown-linux-musl]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]
+
+[resolver]
+incompatible-rust-versions = "fallback"

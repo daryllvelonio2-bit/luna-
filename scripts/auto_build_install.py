@@ -271,7 +271,29 @@ def install_binary(zip_bytes):
     print(f"Run: {dest} --help")
 
 
+def _is_shiina_musl_sandbox():
+    """True on the aarch64 Alpine/musl Shiina phone sandbox (env branch).
+
+    CI artifacts (luna-binary-linux) are x86_64/glibc and cannot execute
+    there at all (exit 127 observed 2026-12-22), so downloading one is a
+    guaranteed dead end. Refuse early and point at the local native build.
+    """
+    import platform
+
+    if platform.machine() not in ("aarch64", "arm64"):
+        return False
+    return os.path.exists("/lib/libc.musl-aarch64.so.1")
+
+
 def main():
+    if _is_shiina_musl_sandbox():
+        print(
+            "ERROR: this is the aarch64 Alpine/musl Shiina sandbox; CI "
+            "artifacts are x86_64/glibc and cannot run here.\n"
+            "Build natively instead: scripts/build-musl.sh",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     if not GITHUB_TOKEN:
         print("ERROR: GITHUB_TOKEN environment variable is required.", file=sys.stderr)
         sys.exit(2)
