@@ -157,6 +157,14 @@ jobs:
           name: luna-binary-linux
           path: target/release/luna
           retention-days: 3
+      # Best-effort housekeeping: keep only the newest 3 artifacts per name
+      # (the standalone Retention workflow does the same on a schedule).
+      - name: Prune old artifacts (keep latest 3 per name)
+        if: github.ref_name != ''
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/prune_old_builds.py --artifacts-only --keep 3
 
   # Kept as the single aggregator so any branch-protection rule requiring the
   # old `verify` check keeps working after the split into parallel jobs.

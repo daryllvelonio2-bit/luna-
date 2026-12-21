@@ -1,0 +1,47 @@
+name: Retention
+
+# Keep only the newest 3 builds/releases (older artifacts and releases+tags
+# are deleted by scripts/prune_old_builds.py). Runs after CI and Release
+# Build finish, daily, and on manual dispatch — whichever comes last keeps
+# the counts correct even if an in-workflow prune step was skipped.
+
+on:
+  schedule:
+    - cron: "17 4 * * *" # daily 04:17 UTC
+  workflow_dispatch:
+    inputs:
+      keep:
+        description: 'How many to keep (per artifact name / releases)'
+        required: false
+        default: "3"
+      dry_run:
+        description: 'List what would be deleted, delete nothing'
+        required: false
+        default: "false"
+  workflow_run:
+    workflows: ["CI", "Release Build"]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: write
+
+concurrency:
+  group: retention
+  cancel-in-progress: false
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prune old builds (keep latest 3)
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          KEEP: ${{ github.event.inputs.keep || '3' }}
+          DRY: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          args=(--keep "${KEEP:-3}")
+          if [ "$DRY" = "true" ]; then args+=(--dry-run); fi
+          python3 scripts/prune_old_builds.py "${args[@]}"

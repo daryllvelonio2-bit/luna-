@@ -63,6 +63,12 @@ jobs:
           name: luna-binary-linux
           path: target/release/luna
           retention-days: 3
+      # Best-effort housekeeping: keep only the newest 3 artifacts per name.
+      - name: Prune old artifacts (keep latest 3 per name)
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/prune_old_builds.py --artifacts-only --keep 3
 
   publish-release:
     # A plain dispatch only builds artifacts; publishing under a version tag is reserved for
@@ -102,3 +108,10 @@ jobs:
             --title "$TAG" \
             --notes "Luna $TAG release. Existing installs are notified on launch when this release is newer; run /update (or luna update) inside Luna to install it." || \
           gh release upload "$TAG" release-assets/* --clobber
+      # Keep only the newest 3 releases (older ones are deleted with their
+      # tags). Best-effort: never fail a publish over housekeeping.
+      - name: Prune old releases (keep latest 3, with tags)
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/prune_old_builds.py --releases-only --keep 3
