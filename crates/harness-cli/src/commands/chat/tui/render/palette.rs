@@ -223,23 +223,8 @@ pub(crate) fn highlight_line_selection(
 }
 
 pub(crate) fn truncate_str(s: &str, max_cells: usize) -> String {
+    // Clean first (control chars must never reach the terminal), then the
+    // one canonical cell-truncation in `render::truncate_to_cells`.
     let clean = clean_terminal_text(s);
-    if clean.width() <= max_cells {
-        return clean;
-    }
-    if max_cells == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut w = 0usize;
-    for ch in clean.chars() {
-        let cw = ch.width().unwrap_or(0);
-        if w + cw + 1 > max_cells {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
-        w += cw;
-    }
-    out
+    crate::commands::chat::render::truncate_to_cells(&clean, max_cells)
 }

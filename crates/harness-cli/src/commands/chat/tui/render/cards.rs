@@ -743,19 +743,6 @@ fn head_text(s: &str, budget: usize) -> &str {
     }
 }
 
-fn fnv_mix(h: &mut u64, v: u64) {
-    *h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    *h = h.wrapping_mul(0x100_0000_01b3);
-}
-
-fn fnv_str(h: &mut u64, s: &str) {
-    for b in s.as_bytes() {
-        *h ^= *b as u64;
-        *h = h.wrapping_mul(0x100_0000_01b3);
-    }
-    fnv_mix(h, 0xff);
-}
-
 /// Everything a completed in-flight item's rendering depends on. Completed items are
 /// immutable once their verdict lands, so this fingerprint is stable across the frames
 /// of a long turn while the running tail keeps changing below them.
@@ -770,7 +757,7 @@ fn active_item_fingerprint(
     card_inner_w: usize,
     theme_hash: u64,
 ) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h: u64 = FNV_SEED;
     fnv_str(&mut h, &item.tool_name);
     fnv_str(&mut h, &item.output);
     fnv_str(&mut h, &item.call_formatted);
@@ -837,7 +824,7 @@ pub(crate) fn render_active_turn_process(
     // and replayed on later frames; without this a long turn re-parsed and re-wrapped every
     // earlier step on every 80ms animation frame, and input lagged worse the longer it ran.
     let theme_hash = {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mut h: u64 = FNV_SEED;
         fnv_str(
             &mut h,
             &format!("{:?}", crate::commands::chat::tui::theme::active_theme()),

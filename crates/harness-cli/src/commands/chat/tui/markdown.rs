@@ -1136,25 +1136,12 @@ pub fn clean_terminal_text(s: &str) -> String {
 }
 
 /// Truncate a string to at most `max_cells` terminal display width, appending ellipsis if cut.
+///
+/// Delegates to the one canonical implementation
+/// (`render::truncate_to_cells`); this name stays because the markdown
+/// span walker reads naturally with it.
 pub fn truncate_cells(s: &str, max_cells: usize) -> String {
-    if s.width() <= max_cells {
-        return s.to_string();
-    }
-    if max_cells == 0 {
-        return String::new();
-    }
-    let mut out = String::new();
-    let mut w = 0usize;
-    for ch in s.chars() {
-        let cw = ch.width().unwrap_or(0);
-        if w + cw + 1 > max_cells {
-            out.push('…');
-            break;
-        }
-        out.push(ch);
-        w += cw;
-    }
-    out
+    crate::commands::chat::render::truncate_to_cells(s, max_cells)
 }
 
 /// Parse a terminal screen line into styled spans, preserving ANSI SGR colors and styles

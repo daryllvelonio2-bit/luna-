@@ -1268,6 +1268,25 @@ pub struct TuiState {
 /// How long a changed digit takes to roll to its new value.
 const DIFF_ROLL_MS: f64 = 640.0;
 
+/// FNV-1a offset basis shared by the render-cache fingerprints below.
+pub(crate) const FNV_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// Mix one word into an FNV-style fingerprint hash (shared by the settled
+/// diff counter here and the active-item cache in `render::cards`).
+pub(crate) fn fnv_mix(h: &mut u64, v: u64) {
+    *h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    *h = h.wrapping_mul(0x100_0000_01b3);
+}
+
+/// Mix a string's bytes (plus a separator word) into a fingerprint hash.
+pub(crate) fn fnv_str(h: &mut u64, s: &str) {
+    for b in s.as_bytes() {
+        *h ^= *b as u64;
+        *h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    fnv_mix(h, 0xff);
+}
+
 impl TuiState {
     /// Whether no modal is currently owning the keyboard.
     pub fn modal_is_none(&self) -> bool {
@@ -1318,11 +1337,8 @@ impl TuiState {
         &self,
         in_flight: Option<&[crate::commands::chat::render::TurnProcessItem]>,
     ) -> u64 {
-        fn mix(h: &mut u64, v: u64) {
-            *h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            *h = h.wrapping_mul(0x100_0000_01b3);
-        }
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        use fnv_mix as mix;
+        let mut h: u64 = FNV_SEED;
         mix(&mut h, self.turns.len() as u64);
         mix(&mut h, self.compacted_added as u64);
         mix(&mut h, self.compacted_deleted as u64);
