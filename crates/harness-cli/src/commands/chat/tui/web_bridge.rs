@@ -92,6 +92,9 @@ pub(crate) struct WebBridge {
     notifier: Arc<Notify>,
     statuses: Arc<RwLock<RemoteSessionStatuses>>,
     session_tasks_memo: Arc<Mutex<HashMap<String, (Instant, Vec<SubagentTaskRecord>)>>>,
+    /// Short-TTL memo for `fetch_session_state`: turn-end paths fetch
+    /// context counters back-to-back; 250ms staleness is invisible there.
+    session_state_memo: Arc<Mutex<HashMap<String, (Instant, serde_json::Value)>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -337,6 +340,7 @@ impl WebBridge {
             notifier: notifier.clone(),
             statuses: Arc::new(RwLock::new(RemoteSessionStatuses::default())),
             session_tasks_memo: Arc::new(Mutex::new(HashMap::new())),
+            session_state_memo: Arc::new(Mutex::new(HashMap::new())),
         };
 
         bridge.refresh_busy_sessions().await;
@@ -891,6 +895,13 @@ impl WebBridge {
     }
 
     pub async fn fetch_session_state(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        if let Ok(guard) = self.session_state_memo.lock() {
+            if let Some((at, value)) = guard.get(session_id) {
+                if at.elapsed() < std::time::Duration::from_millis(250) {
+                    return Ok(value.clone());
+                }
+            }
+        }
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/state");
         let resp = self
@@ -903,9 +914,14 @@ impl WebBridge {
         if !resp.status().is_success() {
             return Err(format!("fetch session state failed: {}", resp.status()));
         }
-        resp.json::<serde_json::Value>()
+        let value = resp
+            .json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("decode session state: {e}"))
+            .map_err(|e| format!("decode session state: {e}"))?;
+        if let Ok(mut guard) = self.session_state_memo.lock() {
+            guard.insert(session_id.to_string(), (Instant::now(), value.clone()));
+        }
+        Ok(value)
     }
 
     pub async fn fetch_transcript(&self, session_id: &str) -> Result<serde_json::Value, String> {
