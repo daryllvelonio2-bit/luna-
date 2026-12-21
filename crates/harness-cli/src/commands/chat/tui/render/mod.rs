@@ -151,7 +151,7 @@ fn render_session_loading(
             format!("Loading {title}… ({elapsed_text})"),
             Style::default().fg(text_muted()).bg(bg_canvas()),
         ),
-    ]);
+    ]));
     if show_art {
         lines.push(Line::from(Span::styled(
             "one moment — large sessions take a few seconds to replay".to_string(),
