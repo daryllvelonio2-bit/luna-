@@ -19,9 +19,9 @@ use super::markdown::{
     render_verbatim, strip_ansi, wrap_plain_text, wrap_spans,
 };
 use crate::commands::chat::tui::state::{
-    fnv_mix, fnv_str, ActiveModal, ComposerHitBox, ImagePreview, LiveThinkingView,
-    ModelPickerItem, PaletteAction, PaletteItem, ProviderPickerItem, SubagentUiEntry, TabHitBox,
-    TabHitTarget, TranscriptClickTarget, TranscriptHitBox, TuiState, TurnMeta, FNV_SEED,
+    fnv_mix, fnv_str, ActiveModal, ComposerHitBox, ImagePreview, LiveThinkingView, ModelPickerItem,
+    PaletteAction, PaletteItem, ProviderPickerItem, SubagentUiEntry, TabHitBox, TabHitTarget,
+    TranscriptClickTarget, TranscriptHitBox, TuiState, TurnMeta, FNV_SEED,
 };
 use crate::commands::chat::tui::theme::{
     accent_auto, accent_coral, bg_approval, bg_approval_selected, bg_canvas, bg_code, bg_elevated,
