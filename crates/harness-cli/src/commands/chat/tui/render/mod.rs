@@ -129,7 +129,10 @@ fn render_session_loading(
     let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
     let elapsed = switching.started.elapsed();
     let elapsed_text = format_elapsed_secs_fix(elapsed);
-    let title = truncate_to_cells(&switching.title, area.width.saturating_sub(4).max(8) as usize);
+    let title = truncate_to_cells(
+        &switching.title,
+        area.width.saturating_sub(4).max(8) as usize,
+    );
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let show_art = area.height >= 14 && area.width >= 40;

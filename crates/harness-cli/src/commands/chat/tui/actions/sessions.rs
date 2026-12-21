@@ -154,10 +154,8 @@ pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
     }
     super::sync_working_mode_remote(env, st);
     if mode != previous {
-        env.ui.set_transient_error(Some(format!(
-            "Working mode changed to {}",
-            mode.label()
-        )));
+        env.ui
+            .set_transient_error(Some(format!("Working mode changed to {}", mode.label())));
     }
 }
 
@@ -581,7 +579,8 @@ fn spawn_session_load(env: &Env<'_>, st: &TuiState, target_id: &str) {
             let replayed = store
                 .replay_transcript(&target, config.session.resume_max_messages)
                 .await?;
-            let ctx_max = context_window_for(&config, discovery.as_ref(), &target_provider, &target_model);
+            let ctx_max =
+                context_window_for(&config, discovery.as_ref(), &target_provider, &target_model);
             let turns = parse_turns_from_history(&replayed.history);
             let turn_meta: Vec<TurnMeta> = turns
                 .iter()
@@ -648,9 +647,7 @@ pub async fn apply_session_load(
         } => {
             // A load for a session the user already left (switch restarted)
             // or that is no longer the pending one: drop it silently.
-            let pending_matches = switching
-                .as_ref()
-                .is_some_and(|s| s.target_id == target_id);
+            let pending_matches = switching.as_ref().is_some_and(|s| s.target_id == target_id);
             if !pending_matches && switching.is_some() {
                 return;
             }
@@ -663,9 +660,8 @@ pub async fn apply_session_load(
             ) {
                 Ok(lock) => lock,
                 Err(e) => {
-                    env.ui.set_transient_error(Some(format!(
-                        "Session switch failed: {e}"
-                    )));
+                    env.ui
+                        .set_transient_error(Some(format!("Session switch failed: {e}")));
                     return;
                 }
             };
@@ -717,9 +713,7 @@ pub async fn apply_session_load(
                 let sid = target_id.clone();
                 tokio::spawn(async move {
                     if let Ok(state) = b.fetch_session_state(&sid).await {
-                        if let Some(used) =
-                            state.get("context_tokens").and_then(|v| v.as_u64())
-                        {
+                        if let Some(used) = state.get("context_tokens").and_then(|v| v.as_u64()) {
                             ui_tokens.update_status(used as u32, ctx_max);
                         }
                     }
