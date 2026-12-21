@@ -7241,7 +7241,9 @@ select {
   .neuron-synapse-pulse,
   .neuron-hub-halo,
   .pulse-dot,
-  .tool-status-running {
+  .tool-status-running,
+  .spin,
+  .composer-mic-live {
     animation: none !important;
     transition: none !important;
   }
