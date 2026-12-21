@@ -235,7 +235,6 @@ fn drawer_row(label: &str, status: &str, selected: bool, width: usize) -> Line<'
     ])
 }
 
-
 pub(crate) fn render_subagent_inspector(
     frame: &mut Frame,
     rect: Rect,
