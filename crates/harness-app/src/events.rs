@@ -20,6 +20,15 @@ pub enum AppEvent {
         duration_ms: u64,
         prompt_tokens: u32,
         completion_tokens: u32,
+        /// Prompt tokens served from the provider cache (subset of
+        /// `prompt_tokens`). Defaulted so older peers that predate the
+        /// field still parse; `0` means "not reported", never a claim.
+        #[serde(default)]
+        cached_tokens: u32,
+        /// Completed model calls in the turn (rounds). Defaulted for the
+        /// same reason as `cached_tokens`; older daemons omit it.
+        #[serde(default)]
+        model_calls: u32,
         /// Orchestrator hand-off payload, when the turn ended by handing
         /// control to the preset's other model. Defaulted so older peers
         /// that predate the field still parse.

@@ -1820,6 +1820,8 @@ async fn manage_goal(
                         duration_ms: elapsed,
                         prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
                         completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
+                        cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
+                        model_calls: outcome.model_calls,
                         handoff: outcome.handoff.clone(),
                     });
 

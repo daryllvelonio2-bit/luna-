@@ -1145,6 +1145,7 @@ async fn a_child_run_is_recorded_as_a_delegate_row() {
         replayed: None,
         usage: Some(TokenUsage::estimated(30, 10)),
         duration_ms: 42,
+        model_calls: 1,
         handoff: None,
     };
 

@@ -1440,6 +1440,8 @@ mod tests {
                 duration_ms: 10,
                 prompt_tokens: 1,
                 completion_tokens: 1,
+                cached_tokens: 0,
+                model_calls: 1,
                 handoff: None,
             },
             "s_active",

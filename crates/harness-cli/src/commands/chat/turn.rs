@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 use colored::Colorize;
 use tokio_util::sync::CancellationToken;
 
-use super::render::{right_aligned_user_message, OutputBlockKind, TurnProcessItem, TurnRecord};
+use super::render::{
+    right_aligned_user_message, OutputBlockKind, TurnProcessItem, TurnRecord, TurnStats,
+};
 use super::ui::{get_terminal_width, ChatUi};
 use harness_app::events::AppEvent;
 use harness_core::{HarnessError, InterruptHandle, TurnOutcome, TurnToolCall};
@@ -35,11 +37,61 @@ pub(super) struct InterruptNotice {
     pub at: std::time::Instant,
 }
 
+/// Measured facts for the final segment of a finished turn.
+///
+/// Clock range is derived as `now − duration … now` at settle: `turn_start`
+/// is a monotonic `Instant` threaded through ~15 launch sites, and the
+/// derived range drifts from the true launch instant by less than the
+/// settle path's own latency (sub-millisecond on the success path, where
+/// duration comes from the daemon's measured `duration_ms`). Exactness
+/// worth having lives in the seconds digits, which this preserves.
+///
+/// Tool count/time come from the items themselves (only items with a
+/// measured duration count toward time; thinking rows are not tools).
+/// Token fields stay `None` when the outcome reported no usage — unknown,
+/// never zero.
+pub(super) fn turn_stats(
+    duration: std::time::Duration,
+    usage: Option<&harness_core::TokenUsage>,
+    rounds: Option<u32>,
+    tool_items: &[TurnProcessItem],
+) -> TurnStats {
+    let tool_count = tool_items
+        .iter()
+        .filter(|it| !it.is_thinking() && !it.is_assistant_text() && !it.is_user_message())
+        .count();
+    let tool_time: std::time::Duration = tool_items
+        .iter()
+        .filter(|it| !it.is_thinking() && !it.is_assistant_text() && !it.is_user_message())
+        .filter_map(|it| it.duration_secs)
+        .fold(std::time::Duration::ZERO, |acc, secs| {
+            acc + std::time::Duration::from_secs_f32(secs.max(0.0))
+        });
+    let finished_at = chrono::Local::now();
+    let started_at = finished_at
+        .checked_sub_signed(chrono::Duration::from_std(duration).unwrap_or_default());
+    TurnStats {
+        started_at,
+        finished_at: Some(finished_at),
+        duration,
+        prompt_tokens: usage.map(|u| u.prompt_tokens),
+        completion_tokens: usage.map(|u| u.completion_tokens),
+        cached_tokens: usage.map(|u| u.cached_tokens),
+        rounds,
+        tool_count,
+        tool_time,
+    }
+}
+
 /// Build the records a finished turn contributes to the transcript.
 ///
 /// With no interruptions this is exactly one record, as before. Each interruption closes the
 /// segment before it: the partial reply (already marked by the core) stays under the user line it
 /// answered, and the line that cut it short becomes the next turn's query.
+///
+/// `stats` belongs to the final segment only: per-segment tokens/rounds
+/// are not tracked (the outcome reports whole-turn totals), and splitting
+/// them would be invented precision. Earlier segments render bare.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn turn_records(
     query: &str,
@@ -50,6 +102,7 @@ pub(super) fn turn_records(
     final_tools: Vec<TurnToolCall>,
     final_tool_items: Vec<TurnProcessItem>,
     final_reply: String,
+    stats: Option<TurnStats>,
 ) -> Vec<TurnRecord> {
     let mut records = Vec::with_capacity(interruptions.len() + 1);
     let mut segment_query = query.to_string();
@@ -78,6 +131,7 @@ pub(super) fn turn_records(
             duration: notice.at.saturating_duration_since(segment_start),
             reply: notice.partial.trim().to_string(),
             command_output: false,
+            stats: None,
         });
         segment_query = notice.text;
         segment_start = notice.at;
@@ -106,6 +160,8 @@ pub(super) fn turn_records(
         duration: turn_duration.saturating_sub(segment_start.saturating_duration_since(turn_start)),
         reply: final_reply,
         command_output: false,
+        stats: None,
+stats,
     });
     records
 }
@@ -388,8 +444,9 @@ pub(super) async fn cancel_running_turn(
         turn_dur,
         None,
         Vec::new(),
-        current_tools,
+        current_tools.clone(),
         "✖ Cancelled".to_string(),
+        Some(turn_stats(turn_dur, None, None, &current_tools)),
     ));
 
     // Delivered-but-unacted message + empty queue: queue one internal resume
@@ -731,6 +788,8 @@ pub(super) fn outcome_from_turn_finished(
     reply: String,
     prompt_tokens: u32,
     completion_tokens: u32,
+    cached_tokens: u32,
+    model_calls: u32,
     duration_ms: u64,
     handoff: Option<harness_core::TurnHandoff>,
 ) -> TurnOutcome {
@@ -742,10 +801,11 @@ pub(super) fn outcome_from_turn_finished(
         usage: Some(harness_core::TokenUsage {
             prompt_tokens,
             completion_tokens,
-            total_tokens: prompt_tokens + completion_tokens,
-            ..Default::default()
+            total_tokens: prompt_tokens.saturating_add(completion_tokens),
+            cached_tokens,
         }),
         duration_ms,
+        model_calls,
         handoff,
     }
 }
@@ -789,6 +849,8 @@ pub(super) async fn run_remote_turn_owned(
                 duration_ms,
                 prompt_tokens,
                 completion_tokens,
+                cached_tokens,
+                model_calls,
                 handoff,
                 ..
             } => {
@@ -796,6 +858,8 @@ pub(super) async fn run_remote_turn_owned(
                     reply,
                     prompt_tokens,
                     completion_tokens,
+                    cached_tokens,
+                    model_calls,
                     duration_ms,
                     handoff,
                 ));

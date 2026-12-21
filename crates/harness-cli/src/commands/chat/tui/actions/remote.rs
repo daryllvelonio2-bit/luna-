@@ -41,6 +41,42 @@ pub(crate) fn sync_working_mode_remote(env: &Env<'_>, st: &TuiState) {
     });
 }
 
+/// Build the stats for a just-settled remote turn from the event payload.
+///
+/// The TUI settle path replays the transcript to rebuild records (which
+/// drops duration/tokens), so the footer facts are captured here, before
+/// the replay, and attached to the last rebuilt turn afterwards. Clock
+/// range derives as `now − duration_ms … now`, the same convention as the
+/// classic REPL's `turn_stats`.
+fn settled_turn_stats(evt: &AppEvent) -> Option<crate::commands::chat::render::TurnStats> {
+    let AppEvent::TurnFinished {
+        duration_ms,
+        prompt_tokens,
+        completion_tokens,
+        cached_tokens,
+        model_calls,
+        ..
+    } = evt
+    else {
+        return None;
+    };
+    let duration = std::time::Duration::from_millis(*duration_ms);
+    let finished_at = chrono::Local::now();
+    let started_at =
+        finished_at.checked_sub_signed(chrono::Duration::from_std(duration).unwrap_or_default());
+    Some(crate::commands::chat::render::TurnStats {
+        started_at,
+        finished_at: Some(finished_at),
+        duration,
+        prompt_tokens: Some(*prompt_tokens),
+        completion_tokens: Some(*completion_tokens),
+        cached_tokens: (*cached_tokens > 0).then_some(*cached_tokens),
+        rounds: (*model_calls > 0).then_some(*model_calls),
+        tool_count: 0,
+        tool_time: std::time::Duration::ZERO,
+    })
+}
+
 /// Send a mid-turn redirect (`"redirect"`) or steering note (`"steer"`) to the active
 /// remote turn on `luna web`, updating the live in-flight list and TUI notice strip.
 pub(crate) fn send_remote_mid_turn_message(
@@ -492,17 +528,54 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 .unwrap_or_else(|e| e.into_inner())
                 .clear();
 
-            if let Ok(replayed) = env
-                .store
-                .replay_transcript(
-                    env.session_id.as_str(),
-                    env.config.session.resume_max_messages,
-                )
-                .await
+            let pending_stats = settled_turn_stats(&evt);
+            if let Ok(replayed) =
+                env.store
+                    .replay_transcript(
+                        env.session_id.as_str(),
+                        env.config.session.resume_max_messages,
+                    )
+                    .await
             {
                 st.turns = parse_turns_from_history(&replayed.history);
                 st.settled_cache.clear();
                 sync_turn_meta_len(env, st);
+                // Attach the settled turn's facts (dropped by the replay)
+                // to the rebuilt last turn so its footer can show tokens,
+                // rounds and tok/s instead of the dead `output_tokens: None`.
+                if let Some(stats) = pending_stats {
+                    if let (Some(turn), Some(meta)) =
+                        (st.turns.last_mut(), st.turn_meta.last_mut())
+                    {
+                        let tool_count = turn
+                            .tool_items
+                            .iter()
+                            .filter(|it| {
+                                !it.is_thinking()
+                                    && !it.is_assistant_text()
+                                    && !it.is_user_message()
+                            })
+                            .count();
+                        let tool_time: std::time::Duration = turn
+                            .tool_items
+                            .iter()
+                            .filter(|it| {
+                                !it.is_thinking()
+                                    && !it.is_assistant_text()
+                                    && !it.is_user_message()
+                            })
+                            .filter_map(|it| it.duration_secs)
+                            .fold(std::time::Duration::ZERO, |acc, secs| {
+                                acc + std::time::Duration::from_secs_f32(secs.max(0.0))
+                            });
+                        let mut stats = stats;
+                        stats.tool_count = tool_count;
+                        stats.tool_time = tool_time;
+                        turn.duration = stats.duration;
+                        meta.output_tokens = stats.completion_tokens;
+                        meta.stats = Some(stats);
+                    }
+                }
                 st.jump_to_latest();
             }
             refresh_tabs(env, st).await;

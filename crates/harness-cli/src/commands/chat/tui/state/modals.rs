@@ -142,11 +142,19 @@ impl BackgroundSession {
 
 /// Per-turn metadata stored alongside `TurnRecord` for rendering OpenCode-style footers
 /// (`Build · Model · 2.2s · 5.6 tok/s`).
+///
+/// `output_tokens` is the completion-token count the tok/s span reads; it
+/// mirrors `stats.completion_tokens` when present. Kept as its own field
+/// because replayed turns (no stats) still carry a footer from `mode`/
+/// `model` alone, and older call sites construct `TurnMeta` without stats.
+/// Invariant: `stats` is `Some` only on the turn that just settled live;
+/// replayed/resumed turns keep `None` so the footer shows no fake zeros.
 #[derive(Debug, Clone)]
 pub struct TurnMeta {
     pub mode: String,
     pub model: String,
     pub output_tokens: Option<u32>,
+    pub stats: Option<crate::commands::chat::render::TurnStats>,
 }
 
 /// Actions offered inside the `ctrl+p` Command Palette.

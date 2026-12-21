@@ -432,12 +432,14 @@ async fn scrolled_up_viewport_stays_pinned_while_agent_streams_at_bottom() {
             duration: std::time::Duration::from_secs(1),
             reply: format!("Answer paragraph {i}\nwith detail line {i}"),
             command_output: false,
-        });
+            stats: None,
+});
         st.turn_meta.push(TurnMeta {
             mode: "Build".to_string(),
             model: "gpt-4o".to_string(),
             output_tokens: None,
-        });
+            stats: None,
+});
     }
     let in_flight = Vec::new();
     let info = FooterInfo {

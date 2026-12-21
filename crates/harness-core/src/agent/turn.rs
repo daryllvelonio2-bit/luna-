@@ -592,6 +592,8 @@ struct TurnState {
     /// A turn can be several model calls (tool loop, retries); the ledger wants the turn's total,
     /// so every reported usage is folded in here rather than kept per call.
     turn_usage: Option<TokenUsage>,
+    /// Completed model calls (rounds that produced a response) so far in this turn.
+    model_calls: u32,
     loop_rounds: usize,
     /// The newest fold this turn starts from. A fold that lands while the turn runs rewrites the
     /// stored transcript, and the checks use this to tell "still over the bar" from "over the bar
@@ -784,6 +786,7 @@ where
                 consecutive_failures: 0,
                 last_reasoning: None,
                 turn_usage: None,
+                model_calls: 0,
                 loop_rounds: 0,
                 fold_watermark,
                 fold_policy,
@@ -950,6 +953,7 @@ where
             replayed: replay_notice.clone(),
             usage: state.turn_usage.clone(),
             duration_ms: turn_started.elapsed().as_millis() as u64,
+            model_calls: state.model_calls,
             handoff: state.handoff.clone(),
         }
     }
@@ -1418,6 +1422,10 @@ where
         tools_before_call: usize,
         system_text: &str,
     ) -> Result<(), HarnessError> {
+        // One completed model response per settle: retries inside the call
+        // count once (they produced one response), matching the assistant
+        // rows stored for this turn.
+        state.model_calls = state.model_calls.saturating_add(1);
         let rebound = self
             .try_rebind_completed_fold(&mut state.messages, &mut state.fold_watermark, system_text)
             .await;
@@ -1623,6 +1631,7 @@ where
                             replayed: replay_notice.clone(),
                             usage: state.turn_usage.clone(),
                             duration_ms: turn_started.elapsed().as_millis() as u64,
+                            model_calls: state.model_calls,
                             handoff: None,
                         }));
                     }
@@ -1737,6 +1746,7 @@ where
             replayed: replay_notice,
             usage: state.turn_usage.clone(),
             duration_ms: turn_started.elapsed().as_millis() as u64,
+            model_calls: state.model_calls,
             // A turn that ends with a reply ends it: the hand-off, if a round asked for one, was
             // overridden by the model answering instead of waiting to be continued.
             handoff: None,

@@ -263,7 +263,8 @@ pub fn sync_turn_meta_len(env: &Env<'_>, st: &mut TuiState) {
             mode: st.mode.label().to_string(),
             model: env.current_model.clone(),
             output_tokens: None,
-        });
+            stats: None,
+});
     }
     if st.turn_meta.len() > st.turns.len() {
         st.turn_meta.truncate(st.turns.len());
@@ -314,6 +315,7 @@ pub async fn apply_compaction_completed(env: &Env<'_>, st: &mut TuiState) {
                     duration: dur,
                     reply: summary,
                     command_output: false,
+                    stats: None,
                 });
             }
         }

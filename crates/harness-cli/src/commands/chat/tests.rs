@@ -112,6 +112,7 @@ fn an_interrupted_turn_is_split_at_the_message_that_cut_it() {
         Vec::new(),
         Vec::new(),
         "final answer".to_string(),
+        None,
     );
 
     assert_eq!(records.len(), 2);
@@ -132,6 +133,47 @@ fn an_interrupted_turn_is_split_at_the_message_that_cut_it() {
     assert_eq!(records[1].duration, Duration::from_secs(3));
 }
 
+/// Stats belong to the final segment only: whole-turn totals must not be
+/// stamped onto earlier interrupted segments (invented precision).
+#[test]
+fn turn_stats_land_on_the_final_segment_only() {
+    use crate::commands::chat::render::TurnStats;
+    let start = Instant::now();
+    let stats = TurnStats {
+        started_at: None,
+        finished_at: None,
+        duration: Duration::from_secs(5),
+        prompt_tokens: Some(100),
+        completion_tokens: Some(40),
+        cached_tokens: None,
+        rounds: Some(2),
+        tool_count: 0,
+        tool_time: Duration::ZERO,
+    };
+    let records = turn_records(
+        "write the parser",
+        vec![InterruptNotice {
+            text: "actually fix the lexer".to_string(),
+            reasoning: String::new(),
+            partial: "half".to_string(),
+            tool_count: 0,
+            at: start + Duration::from_secs(2),
+        }],
+        start,
+        Duration::from_secs(5),
+        None,
+        Vec::new(),
+        Vec::new(),
+        "final answer".to_string(),
+        Some(stats),
+    );
+    assert!(records[0].stats.is_none(), "earlier segment renders bare");
+    assert_eq!(
+        records[1].stats.as_ref().unwrap().completion_tokens,
+        Some(40)
+    );
+}
+
 /// With no interruption the builder is the old one-record turn, duration and all.
 #[test]
 fn an_untouched_turn_is_one_record() {
@@ -145,6 +187,7 @@ fn an_untouched_turn_is_one_record() {
         Vec::new(),
         Vec::new(),
         "all green".to_string(),
+        None,
     );
 
     assert_eq!(records.len(), 1);

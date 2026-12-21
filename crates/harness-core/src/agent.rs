@@ -601,6 +601,12 @@ pub struct TurnOutcome {
     pub usage: Option<TokenUsage>,
     /// Wall-clock time the turn took, including tool execution and retries.
     pub duration_ms: u64,
+    /// Completed model calls in this turn (rounds that produced a response).
+    ///
+    /// Retries of one call count once: this is the number of assistant
+    /// messages the turn stored, which is what "avg per round" divides by.
+    /// `0` for hand-built outcomes that predate the counter.
+    pub model_calls: u32,
     /// `Some` when the turn ended by handing control to the other model of an orchestrator
     /// preset. The caller continues the same session on that model; `None` means the turn ended
     /// on its own.

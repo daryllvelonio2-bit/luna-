@@ -217,7 +217,304 @@ pub fn bounded_tool_output_for(tool_name: Option<&str>, output: &str) -> (String
     (kept, dropped)
 }
 
-/// A completed turn in the chat session, holding its query, intermediate reasoning, tool calls, and final reply.
+/// Measured facts about one finished turn, rendered as the dimmed footer
+/// under its reply (`8:46:12pm → 8:47:03pm · 51.0s · 13.5k tok (↑12.1k ↓1.4k)
+/// · 5 rounds · avg 10.2s/round · 3 tools · avg 1.8s/tool · 27.4 tok/s`).
+///
+/// Every field is optional-by-construction: unknown is `None`, never `0`.
+/// A cancelled turn knows its clock but not its tokens; a replayed turn
+/// knows neither and carries no `TurnStats` at all. Invariant: a present
+/// `TurnStats` with `duration == 0` and no times is a replay artefact and
+/// renders nothing (guarded in [`format_turn_footer`] and the TUI footer).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnStats {
+    pub started_at: Option<chrono::DateTime<chrono::Local>>,
+    pub finished_at: Option<chrono::DateTime<chrono::Local>>,
+    pub duration: Duration,
+    /// `None` = provider reported nothing (not zero).
+    pub prompt_tokens: Option<u32>,
+    pub completion_tokens: Option<u32>,
+    pub cached_tokens: Option<u32>,
+    /// Completed model calls in the turn (`TurnOutcome::model_calls`).
+    pub rounds: Option<u32>,
+    /// Tool calls that ran, counted from the turn's process items.
+    pub tool_count: usize,
+    /// Sum of measured per-item tool durations (live items only).
+    pub tool_time: Duration,
+}
+
+impl TurnStats {
+    /// Total tokens when both halves are known; prompt-only turns still get
+    /// a total so the footer never shows a split without a sum.
+    pub fn total_tokens(&self) -> Option<u32> {
+        match (self.prompt_tokens, self.completion_tokens) {
+            (Some(p), Some(c)) => Some(p.saturating_add(c)),
+            (Some(p), None) => Some(p),
+            (None, Some(c)) => Some(c),
+            (None, None) => None,
+        }
+    }
+
+    /// Completion tokens per second of wall time. Completion-only is the
+    /// honest generation rate: prompt tokens are prefill, and wall time
+    /// includes tool execution, so a total-based rate would mislead.
+    /// Guards match the TUI footer's long-standing rule: no rate below
+    /// 50ms (noise) or with zero completion tokens.
+    pub fn tokens_per_second(&self) -> Option<f64> {
+        let secs = self.duration.as_secs_f64();
+        let completion = self.completion_tokens?;
+        if secs <= 0.05 || completion == 0 {
+            return None;
+        }
+        Some(completion as f64 / secs)
+    }
+
+    /// Wall time split evenly across rounds, when the round count is known.
+    pub fn avg_per_round(&self) -> Option<Duration> {
+        let rounds = self.rounds?;
+        if rounds == 0 || self.duration.is_zero() {
+            return None;
+        }
+        Some(self.duration / rounds)
+    }
+
+    /// Measured tool time split evenly across tool calls.
+    pub fn avg_per_tool(&self) -> Option<Duration> {
+        if self.tool_count == 0 || self.tool_time.is_zero() {
+            return None;
+        }
+        Some(self.tool_time / self.tool_count as u32)
+    }
+
+    /// Cached share of prompt tokens, only when the provider reported cache
+    /// and it is a real subset. `0.0` with `cached == 0` means "reported
+    /// none cached" and is hidden by the formatter, never shown as a fake.
+    pub fn cached_share(&self) -> Option<f64> {
+        let prompt = self.prompt_tokens?;
+        let cached = self.cached_tokens?;
+        if prompt == 0 || cached == 0 || cached > prompt {
+            return None;
+        }
+        Some(cached as f64 / prompt as f64)
+    }
+}
+
+/// One part of a turn-stats footer. The classic REPL joins parts with
+/// ` · ` into one dimmed line; the TUI maps each part to a span with its
+/// own colour (diff counts stay green/red). Keeping the parts in one place
+/// is what stops the two footers from drifting apart.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FooterPart {
+    /// `8:46:12pm → 8:47:03pm` (date-prefixed when the turn crosses midnight).
+    TimeRange(String),
+    /// `51.0s` / `1m 12s`.
+    Duration(String),
+    /// `13.5k tok` — prompt + completion.
+    TotalTokens(String),
+    /// `↑12.1k` prompt tokens.
+    PromptTokens(String),
+    /// `↓1.4k` completion tokens.
+    CompletionTokens(String),
+    /// `38% cached` — only when cache reads were reported and > 0.
+    CachedShare(String),
+    /// `5 rounds`.
+    Rounds(u32),
+    /// `avg 10.2s/round`.
+    AvgPerRound(String),
+    /// `3 tools`.
+    ToolCount(usize),
+    /// `avg 1.8s/tool`.
+    AvgPerTool(String),
+    /// `27.4 tok/s` — completion-only generation rate.
+    TokensPerSecond(f64),
+}
+
+impl FooterPart {
+    /// The plain-text form used by the classic REPL footer line.
+    pub fn as_text(&self) -> String {
+        match self {
+            FooterPart::TimeRange(s)
+            | FooterPart::Duration(s)
+            | FooterPart::TotalTokens(s)
+            | FooterPart::PromptTokens(s)
+            | FooterPart::CompletionTokens(s)
+            | FooterPart::CachedShare(s)
+            | FooterPart::AvgPerRound(s)
+            | FooterPart::AvgPerTool(s) => s.clone(),
+            FooterPart::Rounds(n) => {
+                if *n == 1 {
+                    "1 round".to_string()
+                } else {
+                    format!("{n} rounds")
+                }
+            }
+            FooterPart::ToolCount(n) => {
+                if *n == 1 {
+                    "1 tool".to_string()
+                } else {
+                    format!("{n} tools")
+                }
+            }
+            FooterPart::TokensPerSecond(tps) => format!("{tps:.1} tok/s"),
+        }
+    }
+}
+
+/// Short token count for footers: `999`, `1.0k`, `12.3k`, `1.2M`.
+///
+/// Sub-10k counts stay exact — that is where digits still matter. This is
+/// the footer surface's one formatter (the status line's `humanize_tokens`
+/// keeps its own `K`/`M` dialect for the composer gauge).
+pub fn humanize_footer_tokens(count: u32) -> String {
+    if count >= 1_000_000 {
+        let m = count as f64 / 1_000_000.0;
+        if count.is_multiple_of(1_000_000) {
+            format!("{}M", count / 1_000_000)
+        } else {
+            let rounded = (m * 10.0).round() / 10.0;
+            if rounded.fract() == 0.0 {
+                format!("{}M", rounded as u64)
+            } else {
+                format!("{:.1}M", rounded)
+            }
+        }
+    } else if count >= 10_000 {
+        let k = count as f64 / 1_000.0;
+        if k >= 100.0 || count.is_multiple_of(1_000) {
+            format!("{}k", k.round() as u64)
+        } else {
+            let rounded = (k * 10.0).round() / 10.0;
+            if rounded.fract() == 0.0 {
+                format!("{}k", rounded as u64)
+            } else {
+                format!("{:.1}k", rounded)
+            }
+        }
+    } else {
+        count.to_string()
+    }
+}
+
+/// Compact duration for footer parts: `0.4s`, `51.0s`, `1m 12s`.
+pub fn format_footer_duration(dur: Duration) -> String {
+    let secs = dur.as_secs_f64();
+    if dur.as_secs() >= 60 {
+        super::notices::format_elapsed_secs(dur.as_secs())
+    } else if secs < 10.0 {
+        format!("{secs:.1}s")
+    } else {
+        format!("{secs:.0}s")
+    }
+}
+
+/// `8:46:12pm` local clock time.
+fn format_clock(t: chrono::DateTime<chrono::Local>) -> String {
+    t.format("%-I:%M:%S%p").to_string().to_lowercase()
+}
+
+/// The ordered parts of a turn's stats footer, or empty when there is
+/// nothing honest to show (replayed artefact: zero duration, no times,
+/// no tokens). Zero-guards live here so both surfaces inherit them:
+/// no tok/s under 50ms or with zero completion, no averages over zero
+/// rounds/tools, no cached share unless cache reads were reported.
+pub fn turn_footer_parts(stats: &TurnStats) -> Vec<FooterPart> {
+    let mut parts = Vec::new();
+    let has_times = stats.started_at.is_some() || stats.finished_at.is_some();
+    let has_tokens = stats.total_tokens().is_some();
+    if !has_times && stats.duration.is_zero() && !has_tokens {
+        return parts;
+    }
+
+    if let (Some(start), Some(finish)) = (stats.started_at, stats.finished_at) {
+        let range = if start.date_naive() != finish.date_naive() {
+            format!(
+                "{} → {}",
+                start.format("%b %-d %-I:%M:%S%p").to_string().to_lowercase(),
+                format_clock(finish)
+            )
+        } else {
+            format!("{} → {}", format_clock(start), format_clock(finish))
+        };
+        parts.push(FooterPart::TimeRange(range));
+    } else if let Some(start) = stats.started_at {
+        parts.push(FooterPart::TimeRange(format_clock(start)));
+    }
+
+    if !stats.duration.is_zero() {
+        parts.push(FooterPart::Duration(format_footer_duration(
+            stats.duration,
+        )));
+    }
+
+    if let Some(total) = stats.total_tokens() {
+        parts.push(FooterPart::TotalTokens(format!(
+            "{} tok",
+            humanize_footer_tokens(total)
+        )));
+    }
+    if let Some(prompt) = stats.prompt_tokens {
+        parts.push(FooterPart::PromptTokens(format!(
+            "↑{}",
+            humanize_footer_tokens(prompt)
+        )));
+    }
+    if let Some(completion) = stats.completion_tokens {
+        parts.push(FooterPart::CompletionTokens(format!(
+            "↓{}",
+            humanize_footer_tokens(completion)
+        )));
+    }
+    if let Some(share) = stats.cached_share() {
+        parts.push(FooterPart::CachedShare(format!(
+            "{}% cached",
+            (share * 100.0).round() as u32
+        )));
+    }
+    if let Some(rounds) = stats.rounds.filter(|n| *n > 0) {
+        parts.push(FooterPart::Rounds(rounds));
+    }
+    if let Some(avg) = stats.avg_per_round() {
+        parts.push(FooterPart::AvgPerRound(format!(
+            "avg {}/round",
+            format_footer_duration(avg)
+        )));
+    }
+    if stats.tool_count > 0 {
+        parts.push(FooterPart::ToolCount(stats.tool_count));
+    }
+    if let Some(avg) = stats.avg_per_tool() {
+        parts.push(FooterPart::AvgPerTool(format!(
+            "avg {}/tool",
+            format_footer_duration(avg)
+        )));
+    }
+    if let Some(tps) = stats.tokens_per_second() {
+        parts.push(FooterPart::TokensPerSecond(tps));
+    }
+    parts
+}
+
+/// The classic REPL's one-line footer: parts joined with ` · `, truncated
+/// to the terminal width (the tail drops first — the time range and
+/// duration at the front are the parts nobody can recompute).
+pub fn format_turn_footer(stats: &TurnStats, width: usize) -> Option<String> {
+    let parts = turn_footer_parts(stats);
+    if parts.is_empty() {
+        return None;
+    }
+    let joined = parts
+        .iter()
+        .map(|p| p.as_text())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if width == 0 || dialoguer::console::measure_text_width(&joined) <= width {
+        Some(joined)
+    } else {
+        Some(super::blocks::truncate_to_cells(&joined, width))
+    }
+}
+
+/// One completed turn in the chat session, holding its query, intermediate reasoning, tool calls, and final reply.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnRecord {
     pub user_query: String,
@@ -228,6 +525,10 @@ pub struct TurnRecord {
     pub reply: String,
     /// Output of a slash command (not a model turn): drawn verbatim, dismissed with Esc.
     pub command_output: bool,
+    /// Measured turn facts for the stats footer. `None` for replayed
+    /// history, slash output, and subagent spawn cards — those render no
+    /// footer rather than inventing zeros.
+    pub stats: Option<TurnStats>,
 }
 
 /// Extract user guidance from an out-of-band user message envelope.
@@ -468,6 +769,9 @@ fn build_turn(
         duration: Duration::ZERO,
         reply,
         command_output: false,
+        stats: None,
+// Replayed history carries no measured facts: no footer, never zeros.
+        stats: None,
     }
 }
 
@@ -623,7 +927,7 @@ pub fn render_turn_lines(turns: &[TurnRecord], expanded: bool, width: usize) -> 
         }
         push_user_turn(&mut lines, turn, width);
         push_process_turn(&mut lines, turn, expanded, width);
-        push_turn_reply(&mut lines, turn);
+        push_turn_reply(&mut lines, turn, width);
     }
     lines
 }
@@ -785,12 +1089,21 @@ fn push_retained_output(lines: &mut Vec<String>, item: &TurnProcessItem, width: 
     }
 }
 
-/// Luna's side of the turn: a blank line, the label, then the reply.
-fn push_turn_reply(lines: &mut Vec<String>, turn: &TurnRecord) {
+/// Luna's side of the turn: a blank line, the label, the reply, then the
+/// dimmed stats footer (`8:46:12pm → 8:47:03pm · 51s · 13.5k tok · …`).
+/// Slash-command output and replayed turns carry no stats and stay bare.
+fn push_turn_reply(lines: &mut Vec<String>, turn: &TurnRecord, width: usize) {
     if !turn.reply.is_empty() {
         lines.push(String::new());
         push_rows(lines, &LUNA_LABEL.bold().green().to_string());
         push_rows(lines, reply_for_display(&turn.reply));
+    }
+    if !turn.command_output {
+        if let Some(stats) = &turn.stats {
+            if let Some(footer) = format_turn_footer(stats, width.saturating_sub(2)) {
+                lines.push(format!("  {}", footer.dimmed()));
+            }
+        }
     }
 }
 

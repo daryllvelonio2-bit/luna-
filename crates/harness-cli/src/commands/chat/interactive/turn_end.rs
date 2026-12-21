@@ -38,12 +38,16 @@ pub(super) async fn remote_event(
             duration_ms,
             prompt_tokens,
             completion_tokens,
+            cached_tokens,
+            model_calls,
             handoff,
             ..
         } => Ok(super::super::turn::outcome_from_turn_finished(
             reply.clone(),
             *prompt_tokens,
             *completion_tokens,
+            *cached_tokens,
+            *model_calls,
             *duration_ms,
             handoff.clone(),
         )),
@@ -347,8 +351,14 @@ async fn handle_success(
         turn_dur,
         outcome.reasoning.clone(),
         outcome.tool_calls.clone(),
-        current_tools,
+        current_tools.clone(),
         outcome.reply.clone(),
+        Some(super::super::turn::turn_stats(
+            turn_dur,
+            outcome.usage.as_ref(),
+            (outcome.model_calls > 0).then_some(outcome.model_calls),
+            &current_tools,
+        )),
     ));
 
     if env.config.memory.mode == harness_core::MemoryMode::Background
@@ -395,8 +405,14 @@ async fn handle_cancelled(
         turn_dur,
         None,
         Vec::new(),
-        current_tools,
+        current_tools.clone(),
         "✖ Cancelled".to_string(),
+        Some(super::super::turn::turn_stats(
+            turn_dur,
+            None,
+            None,
+            &current_tools,
+        )),
     ));
 
     if env.ui.is_attended {
@@ -439,8 +455,14 @@ async fn handle_failure(
             turn_dur,
             None,
             Vec::new(),
-            current_tools,
+            current_tools.clone(),
             format!("✖ {label}: {detail}"),
+            Some(super::super::turn::turn_stats(
+                turn_dur,
+                None,
+                None,
+                &current_tools,
+            )),
         ));
         *env.ui.input_buf.lock().unwrap_or_else(|e| e.into_inner()) = "continue".to_string();
 

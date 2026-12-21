@@ -1,6 +1,99 @@
 use super::super::*;
 use serde_json::json;
 
+fn stats_fixture() -> TurnStats {
+    TurnStats {
+        started_at: None,
+        finished_at: None,
+        duration: Duration::from_secs(51),
+        prompt_tokens: Some(12_100),
+        completion_tokens: Some(1_400),
+        cached_tokens: Some(4_600),
+        rounds: Some(5),
+        tool_count: 3,
+        tool_time: Duration::from_secs_f32(5.4),
+    }
+}
+
+#[test]
+fn footer_shows_total_split_rounds_averages_and_tps() {
+    let footer = format_turn_footer(&stats_fixture(), 200).expect("footer present");
+    assert!(footer.contains("51s"), "duration: {footer}");
+    assert!(footer.contains("13.5k tok"), "total: {footer}");
+    assert!(footer.contains("↑12.1k"), "prompt split: {footer}");
+    assert!(footer.contains("↓1.4k"), "completion split: {footer}");
+    assert!(footer.contains("38% cached"), "cached share: {footer}");
+    assert!(footer.contains("5 rounds"), "rounds: {footer}");
+    assert!(footer.contains("avg 10s/round"), "avg/round: {footer}");
+    assert!(footer.contains("3 tools"), "tools: {footer}");
+    assert!(footer.contains("avg 1.8s/tool"), "avg/tool: {footer}");
+    assert!(footer.contains("27.5 tok/s"), "tok/s: {footer}");
+}
+
+#[test]
+fn footer_hides_fake_zeros_and_guards_tps_and_averages() {
+    // Replayed artefact: zero duration, no times, no tokens -> nothing.
+    let empty = TurnStats {
+        started_at: None,
+        finished_at: None,
+        duration: Duration::ZERO,
+        prompt_tokens: None,
+        completion_tokens: None,
+        cached_tokens: None,
+        rounds: None,
+        tool_count: 0,
+        tool_time: Duration::ZERO,
+    };
+    assert!(format_turn_footer(&empty, 200).is_none());
+
+    // Sub-50ms turn: no tok/s (noise), averages still shown.
+    let mut fast = stats_fixture();
+    fast.duration = Duration::from_millis(10);
+    let footer = format_turn_footer(&fast, 200).expect("footer present");
+    assert!(!footer.contains("tok/s"), "guarded tok/s: {footer}");
+
+    // Zero completion / unknown usage: no tok/s, no fake split.
+    let mut no_completion = stats_fixture();
+    no_completion.completion_tokens = Some(0);
+    let footer = format_turn_footer(&no_completion, 200).expect("footer present");
+    assert!(!footer.contains("tok/s"), "no completion rate: {footer}");
+
+    // Cancelled-style stats: clock + elapsed only, tokens unknown.
+    let cancelled = TurnStats {
+        started_at: None,
+        finished_at: None,
+        duration: Duration::from_secs(3),
+        prompt_tokens: None,
+        completion_tokens: None,
+        cached_tokens: None,
+        rounds: None,
+        tool_count: 1,
+        tool_time: Duration::ZERO,
+    };
+    let footer = format_turn_footer(&cancelled, 200).expect("footer present");
+    assert_eq!(footer, "3s · 1 tool");
+}
+
+#[test]
+fn footer_truncates_on_narrow_terminals() {
+    let footer = format_turn_footer(&stats_fixture(), 24).expect("footer present");
+    assert!(
+        dialoguer::console::measure_text_width(&footer) <= 24,
+        "fits 24 cells: {footer:?}"
+    );
+    assert!(footer.ends_with('…'), "ellipsis marks the cut: {footer}");
+}
+
+#[test]
+fn humanize_footer_tokens_stays_exact_below_10k() {
+    assert_eq!(humanize_footer_tokens(0), "0");
+    assert_eq!(humanize_footer_tokens(999), "999");
+    assert_eq!(humanize_footer_tokens(9_999), "9999");
+    assert_eq!(humanize_footer_tokens(12_345), "12.3k");
+    assert_eq!(humanize_footer_tokens(272_000), "272k");
+    assert_eq!(humanize_footer_tokens(1_000_000), "1M");
+}
+
 #[test]
 fn parse_turns_from_history_handles_multistep_and_empty_queries() {
     use harness_core::Message;

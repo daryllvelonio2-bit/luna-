@@ -384,7 +384,8 @@ fn compaction_turn_renders_divider_and_compacted_footer() {
         duration: std::time::Duration::from_millis(1500),
         reply: "## Objective\nSummarized context.".to_string(),
         command_output: false,
-    };
+        stats: None,
+};
     let mut out = Vec::new();
     let mut hits = Vec::new();
     let empty_set: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
@@ -481,7 +482,8 @@ fn completed_turn_renders_interleaved_thinking_prose_and_tool_cards() {
         duration: Duration::from_secs(3),
         reply: "Done".to_string(),
         command_output: false,
-    };
+        stats: None,
+};
 
     let mut out = Vec::new();
     let mut hits = Vec::new();
@@ -553,7 +555,8 @@ fn completed_turn_thinking_collapses_when_process_collapsed() {
         duration: Duration::from_secs(2),
         reply: "Hello.".to_string(),
         command_output: false,
-    };
+        stats: None,
+};
     let mut out = Vec::new();
     let mut hits = Vec::new();
     let empty: HashSet<(usize, usize)> = HashSet::new();
@@ -653,7 +656,8 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
         duration: Duration::from_secs(2),
         reply: "Done.".to_string(),
         command_output: false,
-    };
+        stats: None,
+};
 
     let empty: HashSet<(usize, usize)> = HashSet::new();
     let empty_turns: HashSet<usize> = HashSet::new();
@@ -819,12 +823,14 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
             duration: Duration::from_secs(1),
             reply: "reply one".to_string(),
             command_output: false,
-        }],
+            stats: None,
+}],
         turn_meta: vec![TurnMeta {
             mode: "Build".to_string(),
             model: "gpt-4".to_string(),
             output_tokens: Some(10),
-        }],
+            stats: None,
+}],
         process_expanded: false,
         auto_hide_thinking: true,
         block_limit: None,
@@ -1002,12 +1008,14 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         duration: Duration::from_secs(2),
         reply: "reply two".to_string(),
         command_output: false,
-    });
+        stats: None,
+});
     st.turn_meta.push(TurnMeta {
         mode: "Build".to_string(),
         model: "gpt-4".to_string(),
         output_tokens: Some(20),
-    });
+        stats: None,
+});
 
     ensure_settled_transcript(&mut st, &info, 84, 80);
     assert_eq!(st.settled_cache.turns_len, 2);

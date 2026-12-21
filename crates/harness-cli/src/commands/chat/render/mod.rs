@@ -58,9 +58,10 @@ pub use results::{
 pub use tools::{format_tool_call, is_pty_tool, tool_activity_detail};
 #[allow(unused_imports)]
 pub use transcript::{
-    bounded_tool_output_for, clean_user_query_for_transcript, has_verdict, is_non_tool_event,
+    bounded_tool_output_for, clean_user_query_for_transcript, format_footer_duration,
+    format_turn_footer, has_verdict, humanize_footer_tokens, is_non_tool_event,
     parse_turns_from_history, render_all_turns, render_transcript, render_turn_lines,
-    reply_for_display, TurnProcessItem, TurnRecord,
+    reply_for_display, turn_footer_parts, FooterPart, TurnProcessItem, TurnRecord, TurnStats,
 };
 
 /// Helpers the rendering tests reach through the facade. They are internal to the module, so

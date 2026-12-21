@@ -111,6 +111,7 @@ pub async fn collect_subagent_entries(
                     log_body
                 },
                 command_output: false,
+                stats: None,
             });
         }
 

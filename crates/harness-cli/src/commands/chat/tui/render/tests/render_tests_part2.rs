@@ -34,7 +34,8 @@ fn test_subagent_inspector_lines_formatting() {
             duration: std::time::Duration::from_secs(14),
             reply: "The repository contains a modular CLI harness.".to_string(),
             command_output: false,
-        }],
+            stats: None,
+}],
         log_tail: Vec::new(),
     };
 
@@ -432,7 +433,8 @@ fn test_turn_footer_renders_additions_and_deletions() {
         duration: std::time::Duration::from_millis(2200),
         reply: "Patch applied successfully.".to_string(),
         command_output: false,
-    };
+        stats: None,
+};
     let mut out = Vec::new();
     let mut hits = Vec::new();
     let empty_set: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
@@ -468,7 +470,8 @@ fn test_turn_footer_renders_additions_and_deletions() {
         duration: std::time::Duration::from_millis(1500),
         reply: "Hello.".to_string(),
         command_output: false,
-    };
+        stats: None,
+};
     let mut out_empty = Vec::new();
     let mut hits_empty = Vec::new();
     render_single_settled_turn(
@@ -523,7 +526,8 @@ fn test_total_code_changes_across_sessions() {
         duration: std::time::Duration::ZERO,
         reply: "".to_string(),
         command_output: false,
-    });
+        stats: None,
+});
 
     let in_flight = vec![TurnProcessItem {
         tool_name: "write_file".to_string(),
@@ -586,7 +590,8 @@ fn read_only_turns_never_animate_the_diff_counter() {
         duration: std::time::Duration::ZERO,
         reply: String::new(),
         command_output: false,
-    });
+        stats: None,
+});
 
     st.update_diff_counter(None);
     assert!(!st.is_diff_animating(), "a read-only turn must not roll");
@@ -649,7 +654,8 @@ fn diff_counter_never_resets_down_to_low_value() {
         duration: std::time::Duration::ZERO,
         reply: "done".to_string(),
         command_output: false,
-    });
+        stats: None,
+});
     st.update_diff_counter(None);
     assert_eq!(st.diff_anim_target_added, 2);
     assert_eq!(st.diff_anim_target_deleted, 1);
@@ -701,7 +707,8 @@ fn diff_counter_is_session_only_and_ignores_context_signs() {
         duration: Duration::ZERO,
         reply: String::new(),
         command_output: false,
-    });
+        stats: None,
+});
     st.update_diff_counter(None);
     assert_eq!(st.diff_anim_target_added, 1);
 
@@ -723,7 +730,8 @@ fn settled_turn_registers_copy_hit_target_on_code_block_header() {
         duration: Duration::from_millis(500),
         reply: "Here is a snippet:\n\n```rust\nlet x = 42;\nprintln!(\"{x}\");\n```\n".to_string(),
         command_output: false,
-    };
+        stats: None,
+};
     let mut out = Vec::new();
     let mut hits = Vec::new();
     let empty_set: HashSet<(usize, usize)> = HashSet::new();
@@ -1572,12 +1580,14 @@ fn esc_dismisses_trailing_command_output_and_leaves_model_turns() {
         duration: Duration::from_secs(1),
         reply: "Hi there.".to_string(),
         command_output: false,
-    });
+        stats: None,
+});
     st.turn_meta.push(TurnMeta {
         mode: "Build".to_string(),
         model: "gpt-4o".to_string(),
         output_tokens: None,
-    });
+        stats: None,
+});
     st.turns.push(TurnRecord {
         user_query: "/usage".to_string(),
         reasoning: None,
@@ -1586,12 +1596,14 @@ fn esc_dismisses_trailing_command_output_and_leaves_model_turns() {
         duration: Duration::ZERO,
         reply: "Context Usage".to_string(),
         command_output: true,
-    });
+        stats: None,
+});
     st.turn_meta.push(TurnMeta {
         mode: "Build".to_string(),
         model: "gpt-4o".to_string(),
         output_tokens: None,
-    });
+        stats: None,
+});
 
     assert!(dismiss_command_output(&mut st));
     assert_eq!(st.turns.len(), 1);

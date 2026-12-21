@@ -229,7 +229,13 @@ pub(crate) fn render_single_settled_turn(
         }
     }
 
-    // 5. Turn footer (`Build · Model Name · 2.2s · 5.6 tok/s`)
+    // 5. Turn footer (`Build · Model Name · 8:46:12pm → 8:47:03pm · 51s ·
+    //     13.5k tok (↑12.1k ↓1.4k) · 5 rounds · 27.4 tok/s · +a/-d`).
+    // Live-settled turns carry `TurnStats` (captured before the settle
+    // replay dropped the event payload); replayed turns have none and keep
+    // the bare `Mode · Model` footer. Parts come from the shared
+    // `turn_footer_parts` so this line and the classic REPL's cannot drift.
+    let stats = meta.and_then(|m| m.stats.as_ref()).or(turn.stats.as_ref());
     let mode_str = if is_compaction {
         "Compacted"
     } else {
@@ -244,7 +250,7 @@ pub(crate) fn render_single_settled_turn(
     };
     let model_raw = meta.map(|m| m.model.as_str()).unwrap_or(fallback_model);
     let model_disp = friendly_model_name(model_raw);
-    let dur_secs = turn.duration.as_secs_f64();
+    let dur_secs = stats.map(|s| s.duration).unwrap_or(turn.duration).as_secs_f64();
     // Replayed turns carry no measured duration (`Duration::ZERO` rebuilt from history):
     // show nothing rather than a fake `0.0s` a resumed session would contradict.
     let dur_part = if dur_secs <= 0.0 {
@@ -252,7 +258,12 @@ pub(crate) fn render_single_settled_turn(
     } else if dur_secs < 60.0 {
         format!(" · {dur_secs:.1}s")
     } else {
-        format!(" · {}", format_elapsed_secs(turn.duration.as_secs()))
+        format!(
+            " · {}",
+            format_elapsed_secs(
+                stats.map(|s| s.duration).unwrap_or(turn.duration).as_secs()
+            )
+        )
     };
 
     let mut footer_spans = vec![
@@ -266,7 +277,21 @@ pub(crate) fn render_single_settled_turn(
             Style::default().fg(text_muted()).bg(bg_canvas()),
         ),
     ];
-    if let Some(toks) = meta.and_then(|m| m.output_tokens) {
+    if let Some(stats) = stats {
+        use crate::commands::chat::render::FooterPart;
+        for part in crate::commands::chat::render::turn_footer_parts(stats) {
+            // Duration already rendered above from the same measurement;
+            // skip the duplicate part here.
+            if matches!(part, FooterPart::Duration(_)) {
+                continue;
+            }
+            footer_spans.push(Span::styled(
+                format!(" · {}", part.as_text()),
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            ));
+        }
+    } else if let Some(toks) = meta.and_then(|m| m.output_tokens) {
+        // Legacy path: completion tokens without full stats (older meta).
         if dur_secs > 0.05 && toks > 0 {
             let tps = toks as f64 / dur_secs;
             footer_spans.push(Span::styled(

@@ -1296,6 +1296,8 @@ impl WebState {
                     duration_ms: elapsed,
                     prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
                     completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
+                    cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
+                    model_calls: turn_outcome.model_calls,
                     handoff,
                 });
                 Ok(DeliveryReceipt {
@@ -1544,6 +1546,8 @@ fn spawn_wakeup_turn(
                                 .as_ref()
                                 .map(|u| u.completion_tokens)
                                 .unwrap_or(0),
+                            cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
+                            model_calls: turn_outcome.model_calls,
                             handoff,
                         },
                     );
@@ -1643,6 +1647,8 @@ mod tests {
                 duration_ms: 10,
                 prompt_tokens: 1,
                 completion_tokens: 1,
+                cached_tokens: 0,
+                model_calls: 1,
                 handoff: None,
             },
         );
@@ -1837,6 +1843,8 @@ mod tests {
             duration_ms: 10,
             prompt_tokens: 1,
             completion_tokens: 1,
+            cached_tokens: 0,
+            model_calls: 1,
             handoff: None,
         });
         assert!(!state.active_turn_snapshot("s_prog").active);

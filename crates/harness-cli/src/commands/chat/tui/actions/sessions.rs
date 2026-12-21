@@ -549,7 +549,8 @@ pub async fn switch_to_session(
             mode: st.mode.label().to_string(),
             model: target_model.clone(),
             output_tokens: None,
-        })
+            stats: None,
+})
         .collect();
     let initial_len = turns.len();
 

@@ -1230,12 +1230,14 @@ pub async fn run_slash_command(
                 duration: std::time::Duration::ZERO,
                 reply: String::new(),
                 command_output: false,
+                stats: None,
             });
             st.turn_meta.push(TurnMeta {
                 mode: format!("Subagent · {}", info.worker_name),
                 model: format!("{}/{}", info.provider, info.model),
                 output_tokens: None,
-            });
+                stats: None,
+});
             sync_turn_meta_len(env, st);
             st.settled_cache.clear();
             st.jump_to_latest();

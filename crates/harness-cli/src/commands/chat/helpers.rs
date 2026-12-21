@@ -140,6 +140,7 @@ pub(crate) fn finish_slash_command(
         duration: std::time::Duration::ZERO,
         reply,
         command_output: true,
+        stats: None,
     });
     if redraw && ui.is_attended && !ui.is_tui_mode() {
         crate::commands::clear_screen();
