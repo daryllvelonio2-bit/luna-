@@ -181,10 +181,11 @@ pub fn extract_write_diff(arguments: &serde_json::Value) -> Vec<String> {
 
     let mut diff = format_patch_diff("", new);
     if diff.len() > 2000 {
+        let orig_len = diff.len();
         diff.truncate(2000);
         diff.push(format!(
             "\x1b[2m    ... ({} more lines omitted)\x1b[0m",
-            diff.len().saturating_sub(2000)
+            orig_len.saturating_sub(2000)
         ));
     }
     diff

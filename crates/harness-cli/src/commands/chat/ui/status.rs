@@ -381,12 +381,22 @@ fn status_right(s: &ChatStatus) -> String {
         }
     } else if s.context_max > 0 {
         let percent = (s.context_used as u64) * 100 / s.context_max as u64;
-        format!(
+        // Context-pressure tiers (parity with the TUI hint row and web
+        // Composer): <75 plain, 75-89 yellow, >=90 red bold.
+        let ctx_text = format!(
             "ctx: {}% ({}/{})",
             percent,
             humanize_tokens(s.context_used),
             humanize_tokens(s.context_max)
-        )
+        );
+        let ctx_text = if percent >= 90 {
+            ctx_text.red().bold().to_string()
+        } else if percent >= 75 {
+            ctx_text.yellow().to_string()
+        } else {
+            ctx_text
+        };
+        format!("{ctx_text}")
     } else {
         format!("ctx: {}/{}", s.context_used, s.context_max)
     };

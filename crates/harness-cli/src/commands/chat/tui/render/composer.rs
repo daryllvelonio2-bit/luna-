@@ -784,10 +784,24 @@ pub(crate) fn render_composer_hint_row(
     }
 
     if let Some(ctx) = context_label {
-        right_spans.push(Span::styled(
-            format!("{ctx}   "),
-            Style::default().fg(text_muted()).bg(bg_canvas()),
-        ));
+        // Context-pressure tiers (parity with classic status_right and
+        // web Composer): <75 muted, 75-89 warn yellow, >=90 error red bold.
+        let pct: u32 = ctx
+            .rsplit('(')
+            .next()
+            .and_then(|s| s.trim_end_matches("%)").parse().ok())
+            .unwrap_or(0);
+        let style = if pct >= 90 {
+            Style::default()
+                .fg(red_err())
+                .bg(bg_canvas())
+                .add_modifier(Modifier::BOLD)
+        } else if pct >= 75 {
+            Style::default().fg(yellow_warn()).bg(bg_canvas())
+        } else {
+            Style::default().fg(text_muted()).bg(bg_canvas())
+        };
+        right_spans.push(Span::styled(format!("{ctx}   "), style));
     }
     if is_landing && !st.is_turn_active() {
         right_spans.push(Span::styled(
