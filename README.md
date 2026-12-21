@@ -180,6 +180,20 @@ executor executes, one transcript, no child-session sprawl.
 Every turn lands in `~/.luna/usage.db`: tokens in/out, provider, model, duration, tool
 calls, denials, and cost.
 
+Each finished turn also prints a one-line stats footer under its reply, in both the
+classic REPL and the TUI:
+
+```
+8:46:12pm → 8:47:03pm · 51s · 13.5k tok (↑12.1k ↓1400) · 38% cached · 5 rounds · avg 10s/round · 3 tools · avg 1.8s/tool · 27.5 tok/s
+```
+
+Clock range, elapsed, total + split tokens, cached share (only when the provider
+reports it), model rounds, per-round/per-tool averages, and completion-only tok/s.
+Cancelled turns show clock + elapsed only; resumed history shows no footer rather
+than invented zeros. Switching sessions to a large one shows a chilling-Luna
+loading screen instead of freezing, and changing the working mode announces
+`Working mode changed to Plan/Work/Default` explicitly.
+
 ```bash
 luna usage                          # totals + per-model breakdown
 luna usage --since 7d --by model    # last week, grouped

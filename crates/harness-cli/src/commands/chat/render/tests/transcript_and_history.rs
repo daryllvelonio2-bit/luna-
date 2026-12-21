@@ -84,6 +84,29 @@ fn footer_truncates_on_narrow_terminals() {
     assert!(footer.ends_with('…'), "ellipsis marks the cut: {footer}");
 }
 
+/// Snapshot widths: the footer must fit (or ellipsize) at every terminal
+/// size a user actually has, and must be complete at wide widths.
+#[test]
+fn footer_fits_snapshot_widths() {
+    for width in [40usize, 80, 120] {
+        let footer = format_turn_footer(&stats_fixture(), width).expect("footer present");
+        assert!(
+            dialoguer::console::measure_text_width(&footer) <= width,
+            "fits {width} cells: {footer:?}"
+        );
+    }
+    let wide = format_turn_footer(&stats_fixture(), 200).expect("footer present");
+    assert!(
+        !wide.ends_with('…'),
+        "complete at 200 cells, no ellipsis: {wide}"
+    );
+    let narrow = format_turn_footer(&stats_fixture(), 40).expect("footer present");
+    assert!(
+        narrow.ends_with('…') || dialoguer::console::measure_text_width(&narrow) <= 40,
+        "narrow either fits or ellipsizes: {narrow:?}"
+    );
+}
+
 #[test]
 fn humanize_footer_tokens_stays_exact_below_10k() {
     assert_eq!(humanize_footer_tokens(0), "0");

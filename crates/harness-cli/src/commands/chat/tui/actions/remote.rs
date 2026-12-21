@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::super::interactive::state::Env;
 use super::super::super::observers::agent_observer;
-use super::super::super::render::{parse_turns_from_history, TurnProcessItem};
+use super::super::super::render::TurnProcessItem;
 use super::super::state::{ActiveModal, AgentMode, PendingModal, TuiState};
 use super::{refresh_tabs, sync_turn_meta_len};
 use crate::commands::context_window::context_window;
@@ -331,15 +331,17 @@ pub(crate) async fn hydrate_remote_active_turn(env: &Env<'_>, st: &mut TuiState)
 /// Resync transcript, active-turn state, and tab busy flags after switching back
 /// to a parked session or after a WebSocket lag (`resync`) / reconnect.
 pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) {
-    if let Ok(replayed) = env
-        .store
-        .replay_transcript(
-            env.session_id.as_str(),
-            env.config.session.resume_max_messages,
-        )
-        .await
+    // A resync may land after WS lag with any shape change, so this path
+    // keeps the full clear (unlike the settle fast path's tail-only
+    // invalidation in `handle_remote_app_event`).
+    if let Ok(new_turns) = super::replay_and_parse(
+        env.store.as_ref(),
+        env.session_id.as_str(),
+        env.config.session.resume_max_messages,
+    )
+    .await
     {
-        st.turns = parse_turns_from_history(&replayed.history);
+        st.turns = new_turns;
         st.settled_cache.clear();
         sync_turn_meta_len(env, st);
     }
@@ -530,15 +532,14 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
 
             let pending_stats = settled_turn_stats(&evt);
             let previous_turns_len = st.turns.len();
-            if let Ok(replayed) = env
-                .store
-                .replay_transcript(
-                    env.session_id.as_str(),
-                    env.config.session.resume_max_messages,
-                )
-                .await
+            if let Ok(new_turns) = super::replay_and_parse(
+                env.store.as_ref(),
+                env.session_id.as_str(),
+                env.config.session.resume_max_messages,
+            )
+            .await
             {
-                st.turns = parse_turns_from_history(&replayed.history);
+                st.turns = new_turns;
                 // Perf: a settle normally appends (or rewrites) only the last
                 // turn. Keep earlier turns' rendered lines instead of forcing
                 // a full settled-transcript rebuild on the next frame:

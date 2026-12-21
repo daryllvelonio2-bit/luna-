@@ -2,6 +2,52 @@
 
 use super::*;
 
+use harness_core::SessionStore;
+
+/// Replay a session's stored transcript and fold it into display turns.
+///
+/// One home for the sequence every resync/settle path repeated inline
+/// (`replay_transcript` + `parse_turns_from_history`). Callers keep their
+/// own tails (stats attach after settle, diff-count delta after
+/// compaction) but the load itself is identical. `limit` is a parameter
+/// because session windows use `resume_max_messages` while child/inspector
+/// views read the full history (`usize::MAX`).
+pub(crate) async fn replay_and_parse(
+    store: &harness_core::SqliteSessionStore,
+    session_id: &str,
+    limit: usize,
+) -> Result<Vec<TurnRecord>, harness_core::HarnessError> {
+    let replayed = store.replay_transcript(session_id, limit).await?;
+    Ok(parse_turns_from_history(&replayed.history))
+}
+
+/// Resync the displayed session from the store, keeping earlier settled
+/// renders when only the tail changed (same-length rebuild invalidates
+/// just the last turn; growth is append-only; shrink clears).
+pub(crate) async fn resync_current_turns(env: &Env<'_>, st: &mut TuiState) -> bool {
+    match replay_and_parse(
+        env.store.as_ref(),
+        env.session_id.as_str(),
+        env.config.session.resume_max_messages,
+    )
+    .await
+    {
+        Ok(new_turns) => {
+            let previous_turns_len = st.turns.len();
+            st.turns = new_turns;
+            if st.turns.len() == previous_turns_len && !st.turns.is_empty() {
+                let last = st.turns.len() - 1;
+                st.settled_cache.invalidate_from_turn(last);
+            } else if st.turns.len() < previous_turns_len {
+                st.settled_cache.clear();
+            }
+            sync_turn_meta_len(env, st);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 pub fn has_pending_worker_turns(st: &TuiState) -> bool {
     st.turns.iter().any(|turn| {
         turn.tool_items.iter().any(|item| {
@@ -165,25 +211,7 @@ pub async fn handle_turn_end(
     env.ui.stop_activity();
     env.ui.clear_live_state();
     st.remote_turn_active = false;
-    if let Ok(replayed) = env
-        .store
-        .replay_transcript(
-            env.session_id.as_str(),
-            env.config.session.resume_max_messages,
-        )
-        .await
-    {
-        let previous_turns_len = st.turns.len();
-        st.turns = parse_turns_from_history(&replayed.history);
-        // Same settle fast path as `handle_remote_app_event`: keep earlier
-        // rendered turns when only the tail changed.
-        if st.turns.len() == previous_turns_len && !st.turns.is_empty() {
-            let last = st.turns.len() - 1;
-            st.settled_cache.invalidate_from_turn(last);
-        } else if st.turns.len() < previous_turns_len {
-            st.settled_cache.clear();
-        }
-        sync_turn_meta_len(env, st);
+    if resync_current_turns(env, st).await {
         st.jump_to_latest();
     }
 }
@@ -289,15 +317,13 @@ pub async fn apply_compaction_completed(env: &Env<'_>, st: &mut TuiState) {
             (acc_a + a, acc_d + d)
         });
 
-    if let Ok(replayed) = env
-        .store
-        .replay_transcript(
-            env.session_id.as_str(),
-            env.config.session.resume_max_messages,
-        )
-        .await
+    if let Ok(new_turns) = replay_and_parse(
+        env.store.as_ref(),
+        env.session_id.as_str(),
+        env.config.session.resume_max_messages,
+    )
+    .await
     {
-        let new_turns = parse_turns_from_history(&replayed.history);
         let post_counts = new_turns
             .iter()
             .map(crate::commands::chat::render::turn_diff_counts)
