@@ -1271,3 +1271,340 @@ async fn pause_gate_releases_on_resume() {
         .await
         .expect("resume releases the gate");
 }
+
+/// Config for the persistent-child tests below: every path a spawn writes to (jobs, todos)
+/// lives under the test's temp dir.
+fn delegate_test_config(tmp: &tempfile::TempDir) -> Config {
+    let mut config = Config::default();
+    config.paths.workspace_root = tmp.path().to_path_buf();
+    config.paths.todos_dir = tmp.path().join("todos");
+    config.paths.jobs_dir = tmp.path().join("jobs");
+    config
+}
+
+/// Spawn one background child and return the id the spawn result names.
+async fn spawn_one_background_child(
+    delegate: &DelegateTaskTool,
+    call_id: &str,
+    goal: &str,
+) -> String {
+    let cancel = CancellationToken::new();
+    let result = delegate
+        .execute(call_id, &json!({ "tasks": [{ "goal": goal }] }), &cancel)
+        .await
+        .expect("background spawn succeeds");
+    assert!(!result.is_error, "{}", result.content);
+    result
+        .content
+        .split("**[")
+        .nth(1)
+        .and_then(|rest| rest.split("]**").next())
+        .expect("the spawn result names the child id")
+        .to_string()
+}
+
+/// Records of every `Finished` event, in arrival order, so a test can tell a first finish
+/// from the finish of a woken turn.
+fn capture_finished_records(delegate: &DelegateTaskTool) -> Arc<Mutex<Vec<SubagentTaskRecord>>> {
+    let finished = Arc::new(Mutex::new(Vec::new()));
+    let by_callback = finished.clone();
+    delegate.set_event_notifier(Arc::new(move |event| {
+        if let SubagentTaskEvent::Finished { record } = event {
+            by_callback.lock().unwrap().push(record);
+        }
+    }));
+    finished
+}
+
+/// Poll until the child is no longer running or paused, and hand back its record.
+async fn wait_for_finish(delegate: &DelegateTaskTool, id: &str) -> SubagentTaskRecord {
+    for _ in 0..500 {
+        if let Some(record) = delegate
+            .list_tasks()
+            .await
+            .into_iter()
+            .find(|task| task.id == id)
+        {
+            if !matches!(
+                record.status,
+                SubagentStatus::Running | SubagentStatus::Paused { .. }
+            ) {
+                return record;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("subagent {id} did not finish");
+}
+
+/// Poll until at least `count` finishes have been reported.
+async fn wait_for_finished_events(
+    finished: &Arc<Mutex<Vec<SubagentTaskRecord>>>,
+    count: usize,
+) -> Vec<SubagentTaskRecord> {
+    for _ in 0..500 {
+        let seen = finished.lock().unwrap().clone();
+        if seen.len() >= count {
+            return seen;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!(
+        "expected {count} finished event(s), saw {}",
+        finished.lock().unwrap().len()
+    );
+}
+
+/// The record as it stands right now. A wake flips the record back to `Running` before it
+/// returns, so this reads the status the wake left behind.
+async fn recorded_task(delegate: &DelegateTaskTool, id: &str) -> SubagentTaskRecord {
+    delegate
+        .list_tasks()
+        .await
+        .into_iter()
+        .find(|task| task.id == id)
+        .expect("the child is recorded")
+}
+
+/// Persistent children: finishing only drops the cancel token. A completed child keeps its
+/// controls and wake context, so `talk` — and `queue`/`steer`, which wake a finished child
+/// the same way — flips it back to `Running` and runs a new turn on the same session.
+#[tokio::test]
+async fn a_completed_child_wakes_on_talk_queue_and_steer_and_runs_again() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let delegate = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        delegate_test_config(&tmp),
+    );
+    let finished = capture_finished_records(&delegate);
+    let id =
+        spawn_one_background_child(&delegate, "call_wake_completed", "finish, then wake me")
+            .await;
+
+    let first = wait_for_finish(&delegate, &id).await;
+    assert!(
+        matches!(first.status, SubagentStatus::Completed { .. }),
+        "{first:?}"
+    );
+    assert_eq!(wait_for_finished_events(&finished, 1).await.len(), 1);
+
+    for action in ["talk", "queue", "steer"] {
+        let before = finished.lock().unwrap().len();
+        let outcome = match action {
+            "talk" => delegate.talk(&id, "keep going").await,
+            "queue" => delegate.queue_message(&id, "keep going").await,
+            _ => delegate.steer(&id, "keep going").await,
+        };
+        assert_eq!(
+            outcome,
+            Some(SubagentControlOutcome::ResumedWithMessage),
+            "{action} wakes a completed child"
+        );
+        let running = recorded_task(&delegate, &id).await;
+        assert!(
+            matches!(running.status, SubagentStatus::Running),
+            "{action} flips the child back to Running: {running:?}"
+        );
+        let events = wait_for_finished_events(&finished, before + 1).await;
+        let last = events.last().expect("the woken turn reported its finish");
+        assert!(
+            matches!(last.status, SubagentStatus::Completed { .. }),
+            "{action} ran a new turn to completion: {last:?}"
+        );
+    }
+}
+
+/// A failed child is persistent too: `resume` wakes it on the same session and the new turn
+/// runs. Here the woken turn runs on the same silent provider, so it fails again — a second
+/// finish with the same reason is what proves the turn actually ran rather than the old
+/// record simply lingering.
+#[tokio::test]
+async fn a_failed_child_wakes_on_resume_and_runs_a_new_turn() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let delegate = DelegateTaskTool::new(
+        Arc::new(SilentProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        delegate_test_config(&tmp),
+    );
+    let finished = capture_finished_records(&delegate);
+    let id =
+        spawn_one_background_child(&delegate, "call_wake_failed", "fail, then wake me").await;
+
+    let first = wait_for_finish(&delegate, &id).await;
+    assert!(
+        matches!(&first.status, SubagentStatus::Failed { error, .. } if error.contains("no final text")),
+        "{first:?}"
+    );
+    assert_eq!(wait_for_finished_events(&finished, 1).await.len(), 1);
+
+    let outcome = delegate.resume(&id).await;
+    assert_eq!(outcome, Some(SubagentControlOutcome::ResumedWithMessage));
+    let running = recorded_task(&delegate, &id).await;
+    assert!(
+        matches!(running.status, SubagentStatus::Running),
+        "resume flips the failed child back to Running: {running:?}"
+    );
+    let events = wait_for_finished_events(&finished, 2).await;
+    let last = events.last().expect("the woken turn reported its finish");
+    assert!(
+        matches!(&last.status, SubagentStatus::Failed { error, .. } if error.contains("no final text")),
+        "the new turn ran and failed the same way: {last:?}"
+    );
+}
+
+/// `kill` is the one terminal ending: it flags the controls `killed`, and every wake verb
+/// refuses a killed child even though its record also reads `Failed`. The child is seeded
+/// directly into the task/control tables — a real spawn would race its finish — with a wake
+/// context present, so a `None` here can only come from the killed flag.
+#[tokio::test]
+async fn kill_is_terminal_talk_queue_steer_and_resume_never_wake() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let config = delegate_test_config(&tmp);
+    let delegate = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        config.clone(),
+    );
+    let id = "sub_killed_terminal".to_string();
+    let controls = Arc::new(SubagentControls::new());
+    delegate
+        .controls
+        .write()
+        .await
+        .insert(id.clone(), controls.clone());
+    delegate
+        .cancels
+        .write()
+        .await
+        .insert(id.clone(), CancellationToken::new());
+    delegate.wake_contexts.write().await.insert(
+        id.clone(),
+        SubagentWakeContext {
+            slots: vec![SubagentPoolEntry {
+                client: Arc::new(EchoProvider),
+                effort: None,
+                provider_id: "mock".to_string(),
+                model: "mock".to_string(),
+            }],
+            config: config.clone(),
+            parent_session: None,
+            context: None,
+            approver: None,
+        },
+    );
+    delegate.tasks_state.write().await.insert(
+        id.clone(),
+        SubagentTaskRecord {
+            id: id.clone(),
+            goal: "never wake me".to_string(),
+            context: None,
+            status: SubagentStatus::Running,
+            started_at: Utc::now(),
+            log_path: None,
+            parent_session: None,
+        },
+    );
+
+    assert!(delegate.kill(&id).await, "killing a running child succeeds");
+    assert!(
+        controls.killed.load(Ordering::SeqCst),
+        "kill flags the controls terminal"
+    );
+
+    assert!(
+        delegate.talk(&id, "hello").await.is_none(),
+        "talk must not wake a killed child"
+    );
+    assert!(
+        delegate.queue_message(&id, "hello").await.is_none(),
+        "queue must not wake a killed child"
+    );
+    assert!(
+        delegate.steer(&id, "hello").await.is_none(),
+        "steer must not wake a killed child"
+    );
+    assert!(
+        delegate.resume(&id).await.is_none(),
+        "resume must not wake a killed child"
+    );
+    assert!(
+        delegate.resume_full(&id, Some("hello")).await.is_none(),
+        "resume_full must not wake a killed child"
+    );
+
+    let record = recorded_task(&delegate, &id).await;
+    assert!(
+        matches!(&record.status, SubagentStatus::Failed { error, .. } if error.as_str() == "killed by user"),
+        "no wake flipped the killed record: {record:?}"
+    );
+}
+
+/// Finishing removes only the cancel token: the controls stay registered, so
+/// `progress_snapshot` still answers for a completed or failed child — and a later wake has
+/// the same channel to queue into. Only `kill` makes the channel terminal.
+#[tokio::test]
+async fn controls_survive_finish_so_snapshot_stays_some() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let delegate = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        delegate_test_config(&tmp),
+    );
+
+    let completed_id =
+        spawn_one_background_child(&delegate, "call_snapshot_done", "finish cleanly").await;
+    let done = wait_for_finish(&delegate, &completed_id).await;
+    assert!(
+        matches!(done.status, SubagentStatus::Completed { .. }),
+        "{done:?}"
+    );
+    let snap = delegate
+        .progress_snapshot(&completed_id)
+        .await
+        .expect("controls survive a completed finish");
+    assert!(!snap.paused, "{snap:?}");
+    let controls = delegate
+        .controls
+        .read()
+        .await
+        .get(&completed_id)
+        .cloned()
+        .expect("controls retained after finish");
+    assert!(
+        !controls.killed.load(Ordering::SeqCst),
+        "a finished child is not killed"
+    );
+
+    delegate.set_provider(Arc::new(SilentProvider));
+    let failed_id =
+        spawn_one_background_child(&delegate, "call_snapshot_failed", "fail quietly").await;
+    let failed = wait_for_finish(&delegate, &failed_id).await;
+    assert!(
+        matches!(failed.status, SubagentStatus::Failed { .. }),
+        "{failed:?}"
+    );
+    assert!(
+        delegate.progress_snapshot(&failed_id).await.is_some(),
+        "controls survive a failed finish"
+    );
+    let controls = delegate
+        .controls
+        .read()
+        .await
+        .get(&failed_id)
+        .cloned()
+        .expect("controls retained after failure");
+    assert!(
+        !controls.killed.load(Ordering::SeqCst),
+        "a failed child is not killed"
+    );
+}
