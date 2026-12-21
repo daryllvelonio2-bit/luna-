@@ -21,7 +21,7 @@ fn footer_shows_total_split_rounds_averages_and_tps() {
     assert!(footer.contains("51s"), "duration: {footer}");
     assert!(footer.contains("13.5k tok"), "total: {footer}");
     assert!(footer.contains("↑12.1k"), "prompt split: {footer}");
-    assert!(footer.contains("↓1.4k"), "completion split: {footer}");
+    assert!(footer.contains("↓1400"), "completion split: {footer}");
     assert!(footer.contains("38% cached"), "cached share: {footer}");
     assert!(footer.contains("5 rounds"), "rounds: {footer}");
     assert!(footer.contains("avg 10s/round"), "avg/round: {footer}");
@@ -71,7 +71,7 @@ fn footer_hides_fake_zeros_and_guards_tps_and_averages() {
         tool_time: Duration::ZERO,
     };
     let footer = format_turn_footer(&cancelled, 200).expect("footer present");
-    assert_eq!(footer, "3s · 1 tool");
+    assert_eq!(footer, "3.0s · 1 tool");
 }
 
 #[test]
