@@ -141,6 +141,7 @@ export const App: React.FC = () => {
 
   // Active session live state
   const [sessionMode, setSessionMode] = useState<AgentMode>('default');
+  const prevSessionModeRef = useRef<AgentMode | null>(null);
   const [approvalsEnabled, setApprovalsEnabled] = useState(true);
   const [reasoningEffort, setReasoningEffort] = useState<string | null>(null);
   const [contextTokens, setContextTokens] = useState(0);
@@ -275,7 +276,17 @@ export const App: React.FC = () => {
     try {
       const st = await api.getSessionState(sid);
       if (activeSessionIdRef.current !== sid) return;
-      setSessionMode(st.working_mode ?? st.mode);
+      const incomingMode = st.working_mode ?? st.mode;
+      // Announce remote mode changes (another client / daemon-side switch):
+      // only when it actually differs from what we already showed, and
+      // never on the first load (prev ref starts null).
+      if (incomingMode && prevSessionModeRef.current && incomingMode !== prevSessionModeRef.current) {
+        pushNotice(
+          `Mode: ${incomingMode === 'default' ? 'Default (one turn at a time)' : incomingMode === 'work' ? 'Work (24/7 autonomous loop)' : 'Plan (read-only)'}`
+        );
+      }
+      if (incomingMode) prevSessionModeRef.current = incomingMode;
+      setSessionMode(incomingMode);
       if (typeof st.approvals_enabled === 'boolean') setApprovalsEnabled(st.approvals_enabled);
       setReasoningEffort(st.reasoning_effort);
       setContextTokens(st.context_tokens);
