@@ -291,6 +291,9 @@ pub struct UpdateCheckResponse {
     pub latest_version: String,
     pub has_update: bool,
     pub release_url: String,
+    /// The release's published notes (`body`), so the web popup can expand
+    /// the details without leaving the app. Empty when the release has none.
+    pub release_notes: String,
 }
 
 pub async fn get_update_status(
@@ -326,11 +329,17 @@ pub async fn get_update_status(
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .to_string();
+                    let notes = body
+                        .get("body")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
                     return Ok(Json(UpdateCheckResponse {
                         current_version: current,
                         latest_version: latest_ver,
                         has_update,
                         release_url: html_url,
+                        release_notes: notes,
                     }));
                 }
             }
@@ -342,6 +351,7 @@ pub async fn get_update_status(
         latest_version: current,
         has_update: false,
         release_url: format!("https://github.com/{repo}/releases"),
+        release_notes: String::new(),
     }))
 }
 

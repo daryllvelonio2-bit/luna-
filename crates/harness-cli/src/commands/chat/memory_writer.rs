@@ -36,6 +36,7 @@ use harness_providers::{CredentialManager, GenericProviderClient, ModelDiscovery
 /// mid-conversation without moving the saver. Point `memory.background_model` at something cheap
 /// and stable and the two never need to agree.
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub fn build_saver(
     config: &Config,
     memory: &Arc<dyn MemoryEngine>,
@@ -125,6 +126,7 @@ pub(crate) fn build_saver_for(
 ///
 /// A mode that changes where records come from is worth one line of notice, and the number of turns
 /// is the part that surprises people ("why is nothing saved yet?").
+#[allow(dead_code)]
 pub fn notice(config: &Config) -> Option<String> {
     if !config.memory.mode.is_background() {
         return None;

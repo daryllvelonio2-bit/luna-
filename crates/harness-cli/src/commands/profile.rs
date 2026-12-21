@@ -23,6 +23,7 @@ use harness_core::HarnessError;
 use rusqlite::{Connection, OpenFlags};
 
 /// Built-in `profile` skill that unlocks and documents `profile_*` management tools on demand.
+#[allow(dead_code)]
 pub fn profile_skill() -> harness_plugins::Skill {
     harness_plugins::Skill::builtin(
         "profile",

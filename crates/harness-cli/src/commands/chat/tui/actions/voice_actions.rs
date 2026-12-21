@@ -9,42 +9,18 @@ pub async fn handle_voice_slash_command(
 ) -> Result<(), HarnessError> {
     let sub = arg.map(str::trim).map(str::to_ascii_lowercase);
     match sub.as_deref() {
-        Some("status") => {
-            let status = if st.voice_active {
-                format!(
-                    "🎙 Voice mode is ON (provider: {}, wake word: '{}', barge-in: {})",
-                    env.config.voice.provider,
-                    env.config.voice.wake_word,
-                    if env.config.voice.enable_barge_in {
-                        "enabled"
-                    } else {
-                        "disabled"
-                    }
-                )
-            } else {
-                "🎙 Voice mode is OFF (run `/voice on` to enable or `/voice setup` to configure)"
-                    .to_string()
-            };
-            st.system_notices.push(SystemNotice::new(status));
-        }
+        Some("status") => {}
         Some("setup" | "config" | "settings") => {
             open_settings_menu(env, st, 12);
         }
         Some("off" | "stop" | "disable") => {
             if st.voice_active {
                 deactivate_voice(env, st).await;
-            } else {
-                st.system_notices
-                    .push(SystemNotice::new("• Voice mode is already off"));
             }
         }
         Some("on" | "start" | "enable") => {
             if !st.voice_active {
                 activate_voice(env, st).await;
-            } else {
-                st.system_notices.push(SystemNotice::new(
-                    "✔ Voice mode is already active and listening",
-                ));
             }
         }
         None => {
@@ -54,11 +30,7 @@ pub async fn handle_voice_slash_command(
                 activate_voice(env, st).await;
             }
         }
-        Some(other) => {
-            st.system_notices.push(SystemNotice::new(format!(
-                "• Unknown voice option '{other}'. Usage: /voice [on|off|status|setup]"
-            )));
-        }
+        Some(_) => {}
     }
     Ok(())
 }
@@ -70,7 +42,14 @@ pub async fn activate_voice(env: &Env<'_>, st: &mut TuiState) {
         env.cred_manager.clone(),
         env.config.voice.voice_name.clone(),
     );
-    env.agent.lock().await.set_voice_mode(true);
+    if let Some(bridge) = &env.web_bridge {
+        let _ = bridge
+            .set_session_config(
+                env.session_id.as_str(),
+                serde_json::json!({ "voice_mode": true }),
+            )
+            .await;
+    }
 
     if let Some(old) = st.voice_cancel.take() {
         old.cancel();
@@ -94,15 +73,18 @@ pub async fn activate_voice(env: &Env<'_>, st: &mut TuiState) {
         )
         .await;
     });
-
-    st.system_notices.push(SystemNotice::new(
-        "✔ Voice mode activated. Listening in background (type and talk anytime!). Voice-compatible output summaries enabled.",
-    ));
 }
 
 pub async fn deactivate_voice(env: &Env<'_>, st: &mut TuiState) {
     st.voice_active = false;
-    env.agent.lock().await.set_voice_mode(false);
+    if let Some(bridge) = &env.web_bridge {
+        let _ = bridge
+            .set_session_config(
+                env.session_id.as_str(),
+                serde_json::json!({ "voice_mode": false }),
+            )
+            .await;
+    }
 
     if let Some(cancel) = st.voice_cancel.take() {
         cancel.cancel();
@@ -120,9 +102,6 @@ pub async fn deactivate_voice(env: &Env<'_>, st: &mut TuiState) {
     st.voice_transcribing = false;
     st.voice_audio_level = 0.0;
     st.voice_pending_autosend_at = None;
-
-    st.system_notices
-        .push(SystemNotice::new("• Voice mode deactivated."));
 }
 
 /// Stream newly completed substantive sentences from the live assistant response into `VoiceSpeechQueue`
@@ -204,18 +183,13 @@ pub async fn handle_voice_event(
             st.voice_speaking_detected = true;
             st.voice_transcribing = false;
             st.voice_audio_level = 0.6;
-            st.system_notices.push(SystemNotice::new("🎤 Listening..."));
         }
-        crate::commands::voice::VoiceEvent::Notice(msg) => {
-            st.system_notices.push(SystemNotice::new(msg));
-        }
+        crate::commands::voice::VoiceEvent::Notice(_) => {}
         crate::commands::voice::VoiceEvent::Error(err) => {
             st.voice_speaking_detected = false;
             st.voice_transcribing = false;
             st.voice_audio_level = 0.0;
             env.ui.set_transient_error(Some(err.clone()));
-            st.system_notices
-                .push(SystemNotice::new(format!("✖ {err}")));
         }
     }
 }
@@ -253,9 +227,6 @@ pub async fn handle_incoming_voice_input(env: &Env<'_>, st: &mut TuiState, voice
         }
         st.composer.insert_str(trimmed);
         sync_slash_popup(env, st);
-        st.system_notices.push(SystemNotice::new(
-            "🎤 Transcribed into input box — verify & press Enter to send",
-        ));
         return;
     }
 
@@ -278,9 +249,7 @@ pub async fn flush_voice_pending_autosend(
 }
 
 pub(crate) fn dispatch_voice_turn_direct(env: &Env<'_>, st: &mut TuiState, trimmed: &str) {
-    st.system_notices
-        .push(SystemNotice::new(format!("🎤 Heard: \"{trimmed}\"")));
-    if st.remote_turn_active && st.web_bridge.is_some() {
+    if st.remote_turn_active && env.web_bridge.is_some() {
         let notice = "↳ Voice redirecting active turn".to_string();
         super::send_remote_mid_turn_message(
             trimmed.to_string(),
@@ -293,14 +262,8 @@ pub(crate) fn dispatch_voice_turn_direct(env: &Env<'_>, st: &mut TuiState, trimm
         );
     } else if st.active_turn.is_some() {
         match env.interrupt_handle.interrupt(trimmed) {
-            harness_core::InterruptOutcome::Streaming => {
-                st.system_notices
-                    .push(SystemNotice::new("↳ Voice interrupting current turn"));
-            }
-            harness_core::InterruptOutcome::Queued => {
-                st.system_notices
-                    .push(SystemNotice::new("↳ Voice queued after current tool"));
-            }
+            harness_core::InterruptOutcome::Streaming => {}
+            harness_core::InterruptOutcome::Queued => {}
             harness_core::InterruptOutcome::Idle => {
                 st.queue.push_back(trimmed.to_string());
                 env.ui.set_queue_depth(st.queue.len());

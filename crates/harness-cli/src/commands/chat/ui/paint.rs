@@ -104,18 +104,8 @@ impl ChatUi {
             capture.push(text.to_string());
         }
         if self.is_tui_mode() {
-            let capturing = self
-                .command_capture
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .is_some();
-            if !capturing {
-                self.tui_notices
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(text.to_string());
-                self.notify_tui();
-            }
+            // Captured command output becomes a transcript turn; uncaptured
+            // lines have no conversation popup in the TUI and are dropped.
             return;
         }
         if !self.is_attended {

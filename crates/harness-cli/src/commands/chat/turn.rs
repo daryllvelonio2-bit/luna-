@@ -13,8 +13,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::render::{right_aligned_user_message, OutputBlockKind, TurnProcessItem, TurnRecord};
 use super::ui::{get_terminal_width, ChatUi};
-use super::{redraw_transcript, ChatAgent};
+use harness_app::events::AppEvent;
 use harness_core::{HarnessError, InterruptHandle, TurnOutcome, TurnToolCall};
+
+use super::redraw_transcript;
+use super::tui::web_bridge::WebBridge;
 
 /// One mid-turn message the agent took: the line it appended and the partial output it cut short.
 ///
@@ -145,25 +148,22 @@ pub(super) fn submission(_line: &str, turn_active: bool, compacting: bool) -> Su
 #[allow(clippy::too_many_arguments)]
 pub(super) fn launch_turn(
     query: &str,
-    // What the transcript shows for this turn when it differs from what is sent. Skill invocations
-    // send the full instructions but should echo the command the user typed, not the procedure.
     display: Option<&str>,
     ui: &ChatUi,
     turns: &[TurnRecord],
     process_expanded: bool,
     pending_images: &Arc<Mutex<Vec<String>>>,
     plan_mode: &std::sync::atomic::AtomicBool,
-    agent: &Arc<tokio::sync::Mutex<ChatAgent>>,
+    bridge: &WebBridge,
+    session_id: &str,
+    approval_level: harness_core::ApprovalLevel,
+    working_mode: &str,
     in_flight_tools: &Arc<Mutex<Vec<TurnProcessItem>>>,
     current_cancel: &mut CancellationToken,
     current_query: &mut String,
     turn_start: &mut std::time::Instant,
-    active_turn: &mut Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>>,
+    active_turn: &mut bool,
 ) {
-    // Attached screenshots become OpenAI-style data-URL blocks appended to the prompt text; the
-    // provider layer expands them into content parts. Each URL is one paste, oldest first.
-    // Image paths typed into the prompt are inlined the same way, so naming a file on disk sends
-    // its pixels rather than a path the model would have to OCR through a shell tool.
     let images = std::mem::take(&mut *pending_images.lock().unwrap_or_else(|e| e.into_inner()));
     let inlined_query = crate::commands::prompt_images::inline_image_paths(query);
     let mut q = inlined_query;
@@ -173,23 +173,15 @@ pub(super) fn launch_turn(
             q
         );
     }
-    let q_with_images = if images.is_empty() {
-        q
+    let mode = if plan_mode.load(std::sync::atomic::Ordering::SeqCst) {
+        "plan"
     } else {
-        format!("{}\n\n{}", q, images.join("\n\n"))
+        "build"
     };
-
-    // The background-saver notices are a glance between turns, not transcript: the next turn
-    // hides them before the screen is cleared and redrawn.
     ui.clear_memory_notices();
-
-    // Luna is thinking from here: the composer's hint says so until the turn ends, and it is set
-    // before the box is drawn so the busy line is what the user sees while it runs.
     ui.set_turn_active(true);
-
     let display_query =
         crate::commands::prompt_images::strip_image_saved_paths(display.unwrap_or(query));
-
     if !ui.is_tui_mode() {
         if ui.is_attended {
             crate::commands::clear_screen();
@@ -208,24 +200,30 @@ pub(super) fn launch_turn(
             ));
         }
     }
-
     *current_cancel = CancellationToken::new();
-    let cancel_child = current_cancel.child_token();
-    let ag_ref = agent.clone();
     *current_query = display_query;
     *turn_start = std::time::Instant::now();
     in_flight_tools
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
-    // A new turn starts with empty live buffers. Every finished turn clears them, but a hard
-    // cancel can race its clear (an aborted task on another worker streams once more after
-    // `clear_live_state`), and that stray prose must not prefix this turn's live view.
     ui.clear_live_state();
-    *active_turn = Some(tokio::spawn(async move {
-        let ag = ag_ref.lock().await;
-        ag.run_turn(&q_with_images, cancel_child).await
-    }));
+    let bridge = bridge.clone();
+    let session_id = session_id.to_string();
+    let working_mode_owned = working_mode.to_string();
+    *active_turn = true;
+    tokio::spawn(async move {
+        let _ = bridge
+            .set_session_approvals(&session_id, approval_level)
+            .await;
+        let _ = bridge
+            .set_session_mode(&session_id, &working_mode_owned)
+            .await;
+        bridge.mark_session_busy(&session_id);
+        if let Err(err) = bridge.send_message(&session_id, q, images, mode).await {
+            bridge.emit_local_turn_failed(&session_id, err);
+        }
+    });
 }
 
 /// Start a turn the harness asked for itself, with no user line and no prompt history.
@@ -237,35 +235,46 @@ pub(super) fn launch_turn(
 pub(super) fn launch_internal_turn(
     prompt: &str,
     ui: &ChatUi,
-    agent: &Arc<tokio::sync::Mutex<ChatAgent>>,
+    bridge: &WebBridge,
+    session_id: &str,
+    approval_level: harness_core::ApprovalLevel,
+    working_mode: &str,
     in_flight_tools: &Arc<Mutex<Vec<TurnProcessItem>>>,
     current_cancel: &mut CancellationToken,
     current_query: &mut String,
     turn_start: &mut std::time::Instant,
-    active_turn: &mut Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>>,
+    active_turn: &mut bool,
 ) {
-    // The notices belong to the turn that was about to start; the completion itself is already
-    // above the composer and in the transcript.
     ui.clear_memory_notices();
     ui.set_turn_active(true);
-
     *current_cancel = CancellationToken::new();
-    let cancel_child = current_cancel.child_token();
-    let ag_ref = agent.clone();
     *current_query = String::new();
     *turn_start = std::time::Instant::now();
     in_flight_tools
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .clear();
-    // Same clean live buffers as `launch_turn`: an internal turn follows the turn that
-    // launched it, whose stray post-clear prose must not prefix this one's live view.
     ui.clear_live_state();
+    let bridge = bridge.clone();
+    let session_id = session_id.to_string();
+    let working_mode_owned = working_mode.to_string();
     let prompt = prompt.to_string();
-    *active_turn = Some(tokio::spawn(async move {
-        let ag = ag_ref.lock().await;
-        ag.run_turn(&prompt, cancel_child).await
-    }));
+    *active_turn = true;
+    tokio::spawn(async move {
+        let _ = bridge
+            .set_session_approvals(&session_id, approval_level)
+            .await;
+        let _ = bridge
+            .set_session_mode(&session_id, &working_mode_owned)
+            .await;
+        bridge.mark_session_busy(&session_id);
+        if let Err(err) = bridge
+            .send_message(&session_id, prompt, Vec::new(), "steer")
+            .await
+        {
+            bridge.emit_local_turn_failed(&session_id, err);
+        }
+    });
 }
 
 /// Whether the composer is quiet enough for the harness to start a turn nobody typed.
@@ -312,7 +321,7 @@ pub(super) fn requeue_held(held: Vec<String>, queue: &mut VecDeque<String>) -> u
 /// flicker the screen between two states the user never gets to read.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn cancel_running_turn(
-    active_turn: &mut Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>>,
+    active_turn: &mut bool,
     current_cancel: &CancellationToken,
     ui: &ChatUi,
     turns: &mut Vec<TurnRecord>,
@@ -324,28 +333,23 @@ pub(super) async fn cancel_running_turn(
     turn_start: std::time::Instant,
     current_query: &str,
     process_expanded: bool,
-    agent: &Arc<tokio::sync::Mutex<ChatAgent>>,
+    bridge: Option<&WebBridge>,
+    session_id: &str,
     context_max: u32,
     redraw: bool,
 ) -> bool {
-    let Some(mut handle) = active_turn.take() else {
+    if !*active_turn {
         return false;
-    };
-    current_cancel.cancel();
-    // Let the cancelled turn unwind before dropping it. A provider that runs its tools inside one
-    // model call (OpenCode) only has those rows in memory until the turn returns, so aborting
-    // immediately would lose the very steps the user is about to ask it to continue. The window
-    // is long enough for a graceful unwind, short enough that Ctrl+C feels immediate.
-    const CANCEL_UNWIND_MS: u64 = 1500;
-    if tokio::time::timeout(
-        std::time::Duration::from_millis(CANCEL_UNWIND_MS),
-        &mut handle,
-    )
-    .await
-    .is_err()
-    {
-        handle.abort();
     }
+    *active_turn = false;
+    if let Some(bridge) = bridge {
+        let _ = bridge.interrupt_turn(session_id).await;
+    }
+    current_cancel.cancel();
+    // The loop owns the event receiver now: the daemon emits Interrupted /
+    // TurnFinished for the cancelled turn, and that terminal event is
+    // consumed (and completes/cancels the transcript record) by the loop's
+    // remote-event arm. Here we only record the cancelled rows.
     // The line the user typed mid-turn is still held; the cancel stopped the turn before it could
     // be taken. Put it back in the queue so the pump sends it as the next turn instead of losing
     // it when the next `begin_turn` clears the channel.
@@ -411,12 +415,15 @@ pub(super) async fn cancel_running_turn(
     }
 
     if redraw {
-        let context_used = agent
-            .lock()
-            .await
-            .estimate_session_tokens()
-            .await
-            .unwrap_or(0);
+        let context_used = match bridge {
+            Some(b) => b
+                .fetch_session_state(session_id)
+                .await
+                .ok()
+                .and_then(|v| v.get("context_tokens").and_then(|t| t.as_u64()))
+                .unwrap_or(0) as u32,
+            None => 0,
+        };
         ui.update_status(context_used, context_max);
     }
     true
@@ -434,14 +441,17 @@ pub(super) fn drain_queue(
     process_expanded: bool,
     pending_images: &Arc<Mutex<Vec<String>>>,
     plan_mode: &std::sync::atomic::AtomicBool,
-    agent: &Arc<tokio::sync::Mutex<ChatAgent>>,
+    bridge: &WebBridge,
+    session_id: &str,
+    approval_level: harness_core::ApprovalLevel,
+    working_mode: &str,
     in_flight_tools: &Arc<Mutex<Vec<TurnProcessItem>>>,
     current_cancel: &mut CancellationToken,
     current_query: &mut String,
     turn_start: &mut std::time::Instant,
-    active_turn: &mut Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>>,
+    active_turn: &mut bool,
 ) {
-    if active_turn.is_some() {
+    if *active_turn {
         return;
     }
     let Some(next_query) = queue.pop_front() else {
@@ -456,7 +466,10 @@ pub(super) fn drain_queue(
         process_expanded,
         pending_images,
         plan_mode,
-        agent,
+        bridge,
+        session_id,
+        approval_level,
+        working_mode,
         in_flight_tools,
         current_cancel,
         current_query,
@@ -532,7 +545,7 @@ pub(super) async fn handle_composer_command(
     queue: &mut VecDeque<String>,
     steer_handle: &Arc<Mutex<VecDeque<String>>>,
     ui: &ChatUi,
-    active_turn: &mut Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>>,
+    active_turn: &mut bool,
     active_goal: &mut Option<harness_core::GoalRunState>,
     current_cancel: &CancellationToken,
     interrupt_handle: &InterruptHandle,
@@ -542,7 +555,8 @@ pub(super) async fn handle_composer_command(
     turn_start: std::time::Instant,
     current_query: &str,
     process_expanded: bool,
-    agent: &Arc<tokio::sync::Mutex<ChatAgent>>,
+    bridge: Option<&WebBridge>,
+    session_id: &str,
     context_max: u32,
 ) -> bool {
     let Some(command) = composer_command(line) else {
@@ -551,7 +565,7 @@ pub(super) async fn handle_composer_command(
 
     match command {
         ComposerCommand::Queue(text) => {
-            let thinking = active_turn.is_some();
+            let thinking = *active_turn;
             queue.push_back(text);
             ui.set_queue_depth(queue.len());
             if !ui.is_tui_mode() {
@@ -568,14 +582,19 @@ pub(super) async fn handle_composer_command(
             }
         }
         ComposerCommand::Steer(text) => {
-            // Pushed straight onto the handle the agent drains. Taking the agent lock here would
-            // block until the running turn released it, and the guidance would land after the turn
-            // it was meant to steer — which is the one thing a steer must never do.
+            if let Some(bridge) = bridge {
+                let sid = session_id.to_string();
+                let t = text.clone();
+                let b = (*bridge).clone();
+                tokio::spawn(async move {
+                    let _ = b.send_message(&sid, t, Vec::new(), "steer").await;
+                });
+            }
             steer_handle
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push_back(text.clone());
-            if active_turn.is_some() {
+            if *active_turn {
                 let line = format!("{} Steered into active turn: {}", "⏩".cyan().bold(), text);
                 in_flight_tools
                     .lock()
@@ -607,7 +626,8 @@ pub(super) async fn handle_composer_command(
                 turn_start,
                 current_query,
                 process_expanded,
-                agent,
+                bridge,
+                session_id,
                 context_max,
                 true,
             )
@@ -635,7 +655,8 @@ pub(super) async fn handle_composer_command(
                     turn_start,
                     current_query,
                     process_expanded,
-                    agent,
+                    bridge,
+                    session_id,
                     context_max,
                     true,
                 )
@@ -698,4 +719,94 @@ pub(super) fn drain_leftover_steers(
         queue.push_back(user_steers.join("\n\n"));
     }
     has_subagent
+}
+
+// ---------------------------------------------------------------------------
+// Web-only remote turns (classic REPL + piped)
+// ---------------------------------------------------------------------------
+
+/// Build a `TurnOutcome` from a `TurnFinished` event. Tool rows are rebuilt
+/// by the observer from live events; usage comes straight from the daemon.
+pub(super) fn outcome_from_turn_finished(
+    reply: String,
+    prompt_tokens: u32,
+    completion_tokens: u32,
+    duration_ms: u64,
+    handoff: Option<harness_core::TurnHandoff>,
+) -> TurnOutcome {
+    TurnOutcome {
+        reply,
+        reasoning: None,
+        tool_calls: Vec::new(),
+        replayed: None,
+        usage: Some(harness_core::TokenUsage {
+            prompt_tokens,
+            completion_tokens,
+            total_tokens: prompt_tokens + completion_tokens,
+            ..Default::default()
+        }),
+        duration_ms,
+        handoff,
+    }
+}
+
+/// Await one remote turn: send via bridge, then drain `AppEvent`s until
+/// `TurnFinished`/`TurnFailed` for this session. Live events are fed to the
+/// observer if given. Returns the finished outcome or a harness error.
+pub(super) async fn run_remote_turn_owned(
+    bridge: &WebBridge,
+    session_id: &str,
+    message: String,
+    images: Vec<String>,
+    mode: &str,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppEvent>,
+    observer: Option<Arc<dyn Fn(harness_core::AgentEvent) + Send + Sync>>,
+) -> Result<TurnOutcome, HarnessError> {
+    bridge.mark_session_busy(session_id);
+    bridge
+        .send_message(session_id, message, images, mode)
+        .await
+        .map_err(HarnessError::ConfigurationError)?;
+    loop {
+        let Some(evt) = rx.recv().await else {
+            return Err(HarnessError::ConfigurationError(
+                "luna web event stream closed".to_string(),
+            ));
+        };
+        if evt.session_id() != session_id {
+            continue;
+        }
+        if let Some(obs) = &observer {
+            if let Some(agent_evt) =
+                crate::commands::chat::tui::actions::app_event_to_agent_event_pub(&evt)
+            {
+                obs(agent_evt);
+            }
+        }
+        match evt {
+            AppEvent::TurnFinished {
+                reply,
+                duration_ms,
+                prompt_tokens,
+                completion_tokens,
+                handoff,
+                ..
+            } => {
+                return Ok(outcome_from_turn_finished(
+                    reply,
+                    prompt_tokens,
+                    completion_tokens,
+                    duration_ms,
+                    handoff,
+                ));
+            }
+            AppEvent::TurnFailed { error, .. } => {
+                return Err(HarnessError::ConfigurationError(error));
+            }
+            AppEvent::Interrupted { .. } => {
+                return Err(HarnessError::Cancelled);
+            }
+            _ => {}
+        }
+    }
 }

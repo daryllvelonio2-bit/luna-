@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Automated remote build + install for the rust-agent-harness `luna` binary.
 
-Triggers the `release-build.yml` workflow on GitHub Actions, waits for it to
-finish, downloads the `luna-binary-linux`/`luna-binary-windows` artifact
-(by host platform), and installs it locally.
+Default path (fast): reuse the `luna-binary-linux` artifact from the latest
+successful CI run for the requested ref (`ci.yml`'s parallel `release` job
+already builds it on every push) — no second compile. Falls back to
+dispatching `release-build.yml` and downloading its artifact when no usable
+CI run exists yet (fresh branch, non-Linux host, CI artifact expired).
 
 Environment variables:
   GITHUB_TOKEN  - PAT with `workflow` + `contents` scope (required)
   GITHUB_REPO   - owner/repo            (default: daryllvelonio2-bit/luna-)
   GITHUB_REF    - branch/tag/SHA        (default: main)
   INSTALL_DIR   - install directory     (default: ~/.local/bin)
-  WORKFLOW_ID   - workflow filename/id  (default: release-build.yml)
+  WORKFLOW_ID   - fallback workflow     (default: release-build.yml)
+  CI_WORKFLOW_ID - CI workflow to reuse (default: ci.yml)
+  --force-release / AUTO_BUILD_FORCE_RELEASE=1 - skip CI reuse, dispatch release-build
 """
 
 import calendar
@@ -29,12 +33,15 @@ GITHUB_REPO = os.environ.get("GITHUB_REPO", "daryllvelonio2-bit/luna-")
 GITHUB_REF = os.environ.get("GITHUB_REF", "main")
 INSTALL_DIR = os.environ.get("INSTALL_DIR", os.path.expanduser("~/.local/bin"))
 WORKFLOW_ID = os.environ.get("WORKFLOW_ID", "release-build.yml")
+CI_WORKFLOW_ID = os.environ.get("CI_WORKFLOW_ID", "ci.yml")
+FORCE_RELEASE = os.environ.get("AUTO_BUILD_FORCE_RELEASE", "") in ("1", "true", "True")
 ARTIFACT_NAME = (
     "luna-binary-windows" if sys.platform.startswith("win") else "luna-binary-linux"
 )
 API_BASE = "https://api.github.com"
 POLL_INTERVAL = 15  # seconds
 TIMEOUT_SECS = 30 * 60  # 30 minutes
+CI_WAIT_SECS = 12 * 60  # how long to wait for an in-flight CI run before falling back
 
 
 class BuildError(RuntimeError):
@@ -84,13 +91,13 @@ def api_request(method, path, data=None, parse=True):
         raise BuildError(f"GitHub API {method} {path} -> HTTP {exc.code}: {detail}")
 
 
-def resolve_workflow_id():
-    """Return the numeric workflow id for WORKFLOW_ID."""
+def resolve_workflow_id(workflow_id=WORKFLOW_ID):
+    """Return the numeric workflow id for `workflow_id`."""
     workflows = api_request("GET", f"/repos/{GITHUB_REPO}/actions/workflows")
     for wf in workflows.get("workflows", []):
-        if wf.get("path", "").endswith(WORKFLOW_ID) or wf.get("name") == WORKFLOW_ID:
+        if wf.get("path", "").endswith(workflow_id) or wf.get("name") == workflow_id:
             return wf["id"]
-    raise BuildError(f"Workflow '{WORKFLOW_ID}' not found in repo {GITHUB_REPO}")
+    raise BuildError(f"Workflow '{workflow_id}' not found in repo {GITHUB_REPO}")
 
 
 def trigger_build(workflow_id):
@@ -129,6 +136,75 @@ def trigger_build(workflow_id):
     raise BuildError(f"No new {WORKFLOW_ID} run appeared for ref {GITHUB_REF} after dispatch")
 
 
+def list_runs(workflow_id, status=None, per_page=10):
+    path = (
+        f"/repos/{GITHUB_REPO}/actions/workflows/{workflow_id}/runs"
+        f"?per_page={per_page}"
+    )
+    if status:
+        path += f"&status={status}"
+    return api_request("GET", path).get("workflow_runs", [])
+
+
+def run_artifact(run_id):
+    """Return the platform artifact dict for a run, or None if absent."""
+    artifacts = api_request(
+        "GET", f"/repos/{GITHUB_REPO}/actions/runs/{run_id}/artifacts"
+    )
+    for art in artifacts.get("artifacts", []):
+        if art.get("name") == ARTIFACT_NAME:
+            return art
+    return None
+
+
+def ref_matches(run):
+    return run.get("head_branch") == GITHUB_REF or (
+        GITHUB_REF and run.get("head_sha", "").startswith(GITHUB_REF)
+    )
+
+
+def find_ci_artifact():
+    """Reuse a successful CI run's binary artifact for GITHUB_REF.
+
+    CI's `release` job uploads `luna-binary-linux` on every run, so a pushed
+    branch usually already has one — re-dispatching release-build would just
+    recompile the same tree. If a run for this ref is still in flight, wait
+    for it (bounded) so the just-pushed commit is what gets installed rather
+    than an older successful run's artifact. Returns the artifact id, or
+    None to fall back to a release-build dispatch.
+    """
+    if sys.platform.startswith("win"):
+        return None  # no Windows CI artifact; release workflow path only
+    ci_id = resolve_workflow_id(CI_WORKFLOW_ID)
+    deadline = time.time() + CI_WAIT_SECS
+    while True:
+        ref_runs = [r for r in list_runs(ci_id, per_page=25) if ref_matches(r)]
+        if not ref_runs:
+            return None
+        newest = ref_runs[0]
+        if newest.get("status") in ("queued", "in_progress"):
+            if time.time() >= deadline:
+                print("Timed out waiting for CI; falling back to a release build.")
+                return None
+            print("CI run in flight for this ref; waiting for its artifact...")
+            time.sleep(POLL_INTERVAL)
+            continue
+        if newest.get("status") != "completed" or newest.get("conclusion") != "success":
+            print(
+                f"Latest CI run #{newest['run_number']} did not succeed "
+                f"({newest.get('conclusion')}); falling back to a release build."
+            )
+            return None
+        art = run_artifact(newest["id"])
+        if not art:
+            return None
+        print(
+            f"Reusing CI artifact from run #{newest['run_number']} "
+            f"(id {newest['id']}, {newest.get('head_branch')}) — no rebuild."
+        )
+        return art["id"]
+
+
 def wait_for_completion(run_id):
     """Poll the run until it finishes; raise on failure."""
     deadline = time.time() + TIMEOUT_SECS
@@ -145,20 +221,24 @@ def wait_for_completion(run_id):
     raise BuildError("Build timed out waiting for completion")
 
 
-def download_artifact(run_id):
-    """Download the platform artifact zip; return raw bytes."""
+def download_artifact(artifact_id):
+    """Download an artifact zip by id; return raw bytes."""
+    print(f"Downloading artifact '{ARTIFACT_NAME}' (id {artifact_id})...")
+    return api_request(
+        "GET",
+        f"/repos/{GITHUB_REPO}/actions/artifacts/{artifact_id}/zip",
+        parse=False,
+    )
+
+
+def download_run_artifact(run_id):
+    """Download the platform artifact zip for a run; return raw bytes."""
     artifacts = api_request(
         "GET", f"/repos/{GITHUB_REPO}/actions/runs/{run_id}/artifacts"
     )
     for art in artifacts.get("artifacts", []):
         if art.get("name") == ARTIFACT_NAME:
-            print(f"Downloading artifact '{ARTIFACT_NAME}' (id {art['id']})...")
-            raw = api_request(
-                "GET",
-                f"/repos/{GITHUB_REPO}/actions/artifacts/{art['id']}/zip",
-                parse=False,
-            )
-            return raw
+            return download_artifact(art["id"])
     available = [a.get("name") for a in artifacts.get("artifacts", [])]
     raise BuildError(
         f"Artifact '{ARTIFACT_NAME}' not found. Available: {available}"
@@ -195,12 +275,20 @@ def main():
     if not GITHUB_TOKEN:
         print("ERROR: GITHUB_TOKEN environment variable is required.", file=sys.stderr)
         sys.exit(2)
+    if "--force-release" in sys.argv:
+        globals()["FORCE_RELEASE"] = True
+
+    if not FORCE_RELEASE:
+        ci_artifact = find_ci_artifact()
+        if ci_artifact:
+            install_binary(download_artifact(ci_artifact))
+            return
+        print("No usable CI artifact found; falling back to a release build.")
 
     workflow_id = resolve_workflow_id()
     run_id = trigger_build(workflow_id)
     wait_for_completion(run_id)
-    zip_bytes = download_artifact(run_id)
-    install_binary(zip_bytes)
+    install_binary(download_run_artifact(run_id))
 
 
 if __name__ == "__main__":

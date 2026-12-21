@@ -286,25 +286,6 @@ impl LinksStore {
         Ok(links)
     }
 
-    pub fn delete_link(
-        &self,
-        domain: &str,
-        entity_a: &str,
-        entity_b: &str,
-    ) -> Result<bool, HarnessError> {
-        let mut links = self.get_links_for_domain(domain)?;
-        let initial_len = links.len();
-        let target = DomainLink::new(domain, entity_a, entity_b, 0, Vec::new());
-        links.retain(|l| !(l.entity_a == target.entity_a && l.entity_b == target.entity_b));
-
-        if links.len() != initial_len {
-            self.save_links_for_domain(domain, &links)?;
-            Ok(true)
-        } else {
-            Ok(false)
-        }
-    }
-
     pub fn prune_links(
         &self,
         domain: Option<&str>,

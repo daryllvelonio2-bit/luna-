@@ -25,11 +25,12 @@ use super::{
     command_entries, draw_transcript, handle_auto_compact_command, handle_bgsaver_model_command,
     handle_compact_command, handle_compact_model_switch, handle_default_model_switch,
     handle_delete_command, handle_diff_command, handle_dir_command, handle_feature_toggle,
-    handle_fork_command, handle_goal_command, handle_memory_command, handle_model_switch,
-    handle_name_command, handle_new_command, handle_pair_command, handle_reasoning_switch,
-    handle_rewind_command, handle_sessions_switch, handle_settings_command,
-    handle_subagent_command, handle_summarize_and_new_command, handle_thinking_switch,
-    handle_usage_command, parse_profile_command, profile_wizard, worker, Feature, FeatureToggles,
+    handle_feature_toggle_remote, handle_fork_command, handle_goal_command, handle_memory_command,
+    handle_memory_command_remote, handle_model_switch, handle_name_command, handle_new_command,
+    handle_pair_command, handle_reasoning_switch, handle_rewind_command, handle_sessions_switch,
+    handle_settings_command, handle_subagent_command, handle_summarize_and_new_command,
+    handle_thinking_switch, handle_usage_command, parse_profile_command, profile_wizard, worker,
+    Feature, FeatureToggles,
 };
 
 mod context;
@@ -92,6 +93,9 @@ pub(crate) async fn execute_slash_command(
     // way a normal turn does, so `/carbon look at this` can carry a pasted screenshot.
     pending_images: Option<&Arc<std::sync::Mutex<Vec<String>>>>,
     display_settings: &Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
+    // Web-only: the daemon owns the live agent. Feature toggles and memory scope
+    // are written through it instead of a local stub that no turn ever reads.
+    web_bridge: Option<&crate::commands::chat::tui::web_bridge::WebBridge>,
 ) -> Result<SlashOutcome, HarnessError> {
     let parts: Vec<&str> = cmd.trim().splitn(2, ' ').collect();
     let name = parts[0];
@@ -126,6 +130,7 @@ pub(crate) async fn execute_slash_command(
         delegate_tool,
         pending_images,
         display_settings,
+        web_bridge,
     }
     .dispatch(cmd, name, arg)
     .await
@@ -157,6 +162,7 @@ struct SlashContext<'a> {
     delegate_tool: Option<&'a harness_core::tools::DelegateTaskTool>,
     pending_images: Option<&'a Arc<std::sync::Mutex<Vec<String>>>>,
     display_settings: &'a Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
+    web_bridge: Option<&'a crate::commands::chat::tui::web_bridge::WebBridge>,
 }
 
 impl<'a> SlashContext<'a> {

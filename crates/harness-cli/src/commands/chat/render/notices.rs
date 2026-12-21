@@ -15,6 +15,7 @@ pub const BACKGROUND_SUBAGENT_RESUME_PREFIX: &str = "[background subagent finish
 pub(crate) const MAX_JOB_TAIL_CHARS: usize = 4_000;
 
 /// Format a clean single-line title from a subagent goal.
+#[allow(dead_code)]
 pub fn format_delegate_title(goal: &str) -> String {
     let first = goal
         .lines()
@@ -29,6 +30,7 @@ pub fn format_delegate_title(goal: &str) -> String {
 }
 
 /// Format duration into compact human-readable string (e.g. "4s", "1m 12s").
+#[allow(dead_code)]
 pub fn format_delegate_duration(dur: std::time::Duration) -> String {
     format_elapsed_secs(dur.as_secs())
 }
@@ -135,6 +137,7 @@ pub fn format_subagent_system_message(record: &SubagentTaskRecord) -> String {
         SubagentStatus::Completed { reply, .. } => ("completed", reply.trim()),
         SubagentStatus::Failed { error, .. } => ("failed", error.trim()),
         SubagentStatus::Running => ("finished", ""),
+        SubagentStatus::Paused { .. } => ("paused", ""),
     };
     let body = if body.is_empty() {
         "(no output)".to_string()
@@ -195,6 +198,7 @@ pub fn interrupted_message_resume_prompt() -> String {
 
 /// Render a delegated task notification line:
 /// "delegate: title > last tool call (total running time)"
+#[allow(dead_code)]
 pub fn format_delegate_notification(
     glyph: &str,
     title: &str,

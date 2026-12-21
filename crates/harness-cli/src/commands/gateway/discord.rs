@@ -259,7 +259,6 @@ impl PlatformAdapter for DiscordAdapter {
                 sender_id: user_id.to_string(),
                 sender_name: username.map(|u| format!("@{u}")),
                 text: content.to_string(),
-                message_id: Some(id.to_string()),
             });
         }
 

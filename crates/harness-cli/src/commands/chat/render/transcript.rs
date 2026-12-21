@@ -217,11 +217,6 @@ pub fn bounded_tool_output_for(tool_name: Option<&str>, output: &str) -> (String
     (kept, dropped)
 }
 
-#[allow(dead_code)]
-pub fn bounded_tool_output(output: &str) -> (String, usize) {
-    bounded_tool_output_for(None, output)
-}
-
 /// A completed turn in the chat session, holding its query, intermediate reasoning, tool calls, and final reply.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnRecord {

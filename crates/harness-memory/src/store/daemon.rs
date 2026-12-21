@@ -25,7 +25,6 @@ use tracing::warn;
 
 use super::{MemoryStore, Record, StoreConfig};
 
-pub const DEFAULT_PORT: u16 = 9876;
 pub const MAX_ATTEMPTS: u32 = 3;
 pub const LOCK_REFUSAL_ERROR_CLASS: &str = "LockHeldByOtherProcess";
 pub const LOCK_DEFER_BACKOFF_SECS: u64 = 60;
@@ -83,15 +82,7 @@ pub struct WriteRoutingDecision {
     pub reason: String,
 }
 
-impl WriteRoutingDecision {
-    pub fn use_daemon(&self) -> bool {
-        self.target == WriteRoutingTarget::Daemon
-    }
-
-    pub fn is_blocked(&self) -> bool {
-        self.target == WriteRoutingTarget::Blocked
-    }
-}
+impl WriteRoutingDecision {}
 
 pub fn choose_write_route(
     policy: WriteRoutingPolicy,

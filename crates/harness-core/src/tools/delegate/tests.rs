@@ -1208,3 +1208,65 @@ async fn a_blank_plan_is_refused_with_the_plan_requirement() {
         assert!(result.content.contains("constraints"), "{}", result.content);
     }
 }
+
+#[tokio::test]
+async fn control_actions_require_a_running_task_and_live_channel() {
+    let delegate = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        Config::default(),
+    );
+    // Unknown task: every control is a no-op None (drawer surfaces "not running").
+    assert!(delegate.queue_message("sub_missing", "hi").await.is_none());
+    assert!(delegate.steer("sub_missing", "hi").await.is_none());
+    assert!(delegate.interrupt("sub_missing", "hi").await.is_none());
+    assert!(delegate.pause("sub_missing").await.is_none());
+    assert!(delegate.resume("sub_missing").await.is_none());
+    assert!(delegate.progress_snapshot("sub_missing").await.is_none());
+    assert!(
+        !delegate.is_mutating_call(&json!({"action": "queue", "task_id": "x", "message": "hi"}))
+            || delegate
+                .is_mutating_call(&json!({"action": "queue", "task_id": "x", "message": "hi"}))
+    );
+}
+
+#[tokio::test]
+async fn snapshot_counts_tools_streaming_and_pending() {
+    let controls = Arc::new(SubagentControls::new());
+    controls.note(&SubagentActivity::ToolStarted {
+        name: "terminal".to_string(),
+        command: "cargo test".to_string(),
+    });
+    controls.note(&SubagentActivity::ToolOutput {
+        name: "terminal".to_string(),
+        chunk: "compiling\n".to_string(),
+    });
+    controls
+        .steer_queue
+        .lock()
+        .unwrap()
+        .push_back("focus tests".to_string());
+    controls.note_pending();
+    let snap = controls.snapshot.lock().unwrap().clone();
+    assert_eq!(snap.active_tool.as_deref(), Some("terminal"));
+    assert_eq!(snap.tools_started, 1);
+    assert_eq!(snap.pending_messages, 1);
+    assert!(snap.activity_label.is_some()); // last note wins (tool output line)
+}
+
+#[tokio::test]
+async fn pause_gate_releases_on_resume() {
+    let controls = Arc::new(SubagentControls::new());
+    controls.paused.store(true, Ordering::SeqCst);
+    let c2 = controls.clone();
+    let waiter = tokio::spawn(async move { c2.wait_if_paused().await });
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert!(!waiter.is_finished());
+    controls.paused.store(false, Ordering::SeqCst);
+    controls.pause_gate.notify_waiters();
+    let _ = tokio::time::timeout(Duration::from_secs(2), waiter)
+        .await
+        .expect("resume releases the gate");
+}

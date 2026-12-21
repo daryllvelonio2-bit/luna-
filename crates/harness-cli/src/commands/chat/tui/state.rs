@@ -69,6 +69,9 @@ pub enum SelectAction {
         model: String,
     },
     ConnectMenu,
+    /// The `auto` setup gate popup: connect, pick the approval model, add an instruction, or
+    /// cancel back to the composer.
+    DecisionGate,
     ConnectAddProvider {
         ids: Vec<String>,
     },
@@ -112,10 +115,6 @@ pub enum SelectAction {
     ProfileCreateProviders {
         name: String,
         summary: String,
-    },
-    #[allow(dead_code)]
-    TaskList {
-        tasks: Vec<(String, String)>,
     },
     MemoryProject {
         projects: Vec<String>,
@@ -182,6 +181,13 @@ pub enum InputAction {
         id: String,
     },
     InstructionAskBgModel,
+    DrawerSendSubagent {
+        id: String,
+        mode: String,
+    },
+    DrawerSendJob {
+        id: String,
+    },
 }
 
 /// The three working principles (loop behaviour only — approvals are a
@@ -878,7 +884,6 @@ pub enum TranscriptClickTarget {
     ToggleLiveThinking,
     JumpToLatest,
     OpenSubagents,
-    #[allow(dead_code)]
     OpenSubagent(String),
     OpenCredentialPriority(String),
     /// Copy a fenced code block; the payload is the raw code text.
@@ -1039,10 +1044,22 @@ pub struct SlashPopupState {
 }
 
 /// All UI & session loop state for the TUI.
+/// A message parked by the `auto` setup gate, plus what is still missing before it can send.
+#[derive(Debug, Clone, Default)]
+pub struct DecisionGate {
+    /// What the user submitted, restored verbatim on cancel.
+    pub query: String,
+    /// Attached images submitted with it.
+    pub images: Vec<String>,
+    /// No explicit decision model configured.
+    pub needs_model: bool,
+    /// No active priority instruction to enforce.
+    pub needs_instructions: bool,
+}
+
 pub struct TuiState {
     pub turns: Vec<TurnRecord>,
     pub turn_meta: Vec<TurnMeta>,
-    pub system_notices: Vec<SystemNotice>,
     pub process_expanded: bool,
     /// Collapse a thinking block as soon as the next tool call starts (mirrors
     /// `display.auto_hide_thinking`; the settings modal keeps it in sync).
@@ -1099,8 +1116,16 @@ pub struct TuiState {
     pub scroll_anchor_top: Option<usize>,
     pub max_scroll: usize,
     pub modal: ActiveModal,
+    /// The launch-check result, held so the settings row can morph
+    /// Check → Download and so `/update dismiss` knows the offered tag.
+    /// Replaced, never cleared, by later checks; cleared on install/dismiss.
+    pub update_status: Option<crate::commands::update::UpdateStatus>,
     pub slash_popup: SlashPopupState,
     pub queue: VecDeque<String>,
+    /// A message held by the `auto` setup gate: `auto` is on but no decision model (or no
+    /// active priority instruction) exists, so sending would judge nothing. `None` = no gate.
+    /// Cancel puts the text back in the composer; configuring sends it.
+    pub decision_gate: Option<DecisionGate>,
     /// Slash commands deferred because a turn held the agent lock. Drained by the event loop the
     /// moment the lock is free, so a command never blocks the UI.
     pub deferred_commands: VecDeque<String>,
@@ -1129,7 +1154,6 @@ pub struct TuiState {
     pub cwd_label: String,
     pub session_pinned_skills: Vec<String>,
     pub version: String,
-    pub update_notice: Option<String>,
     pub last_rendered_rect: (u16, u16),
     /// Provider list shown by the first step of `/models`. Refreshed off-loop so the modal never
     /// waits on credential disk I/O.
@@ -1236,6 +1260,11 @@ pub struct TuiState {
 const DIFF_ROLL_MS: f64 = 640.0;
 
 impl TuiState {
+    /// Whether no modal is currently owning the keyboard.
+    pub fn modal_is_none(&self) -> bool {
+        matches!(self.modal, ActiveModal::None)
+    }
+
     /// Open the next queued modal for the active session when no modal is currently visible.
     pub fn promote_pending_modal(&mut self) -> bool {
         if !matches!(self.modal, ActiveModal::None) {
@@ -1482,22 +1511,6 @@ impl TuiState {
 
     pub(crate) fn is_turn_active(&self) -> bool {
         self.active_turn.is_some() || self.remote_turn_active
-    }
-
-    pub(crate) fn has_any_remote_busy(&self) -> bool {
-        self.web_bridge.as_ref().is_some_and(|b| b.has_any_busy())
-    }
-
-    pub fn prune_stale_notices(&mut self) {
-        let now = std::time::Instant::now();
-        let queue_empty = self.queue.is_empty();
-        let turn_active = self.is_turn_active();
-        self.system_notices
-            .retain(|n| !n.is_stale(now, queue_empty, turn_active));
-        if self.system_notices.len() > 20 {
-            let excess = self.system_notices.len() - 20;
-            self.system_notices.drain(..excess);
-        }
     }
 }
 

@@ -14,7 +14,7 @@ use crate::error::HarnessError;
 use crate::traits::{MemoryEngine, ModelProvider, NotesEngine};
 use crate::types::{CompletionOptions, MemoryRecord, Message, Note, StreamEvent, ToolDefinition};
 
-use super::{SubagentActivity, SubagentActivityTracker, SubagentLogger};
+use super::{SubagentActivity, SubagentActivityTracker, SubagentControls, SubagentLogger};
 
 // `SubagentActivityTracker` and `SubagentLogger` stay private to `delegate.rs`; this child
 // module reaches them through `super`, which Rust allows for ancestor-private items.
@@ -29,6 +29,7 @@ pub(super) struct DynProvider {
     pub(super) activity: Option<SubagentActivityNotifier>,
     pub(super) tracker: Option<SubagentActivityTracker>,
     pub(super) logger: Option<SubagentLogger>,
+    pub(super) controls: Option<Arc<SubagentControls>>,
 }
 
 #[async_trait]
@@ -45,6 +46,9 @@ impl ModelProvider for DynProvider {
         tools: &[ToolDefinition],
         options: &CompletionOptions,
     ) -> Result<Message, HarnessError> {
+        if let Some(ref c) = self.controls {
+            c.wait_if_paused().await;
+        }
         if let Some(ref activity) = self.activity {
             activity(SubagentActivity::ModelStreaming);
         }
@@ -64,6 +68,9 @@ impl ModelProvider for DynProvider {
         tools: &[ToolDefinition],
         options: &CompletionOptions,
     ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
+        if let Some(ref c) = self.controls {
+            c.wait_if_paused().await;
+        }
         if let Some(ref activity) = self.activity {
             activity(SubagentActivity::ModelStreaming);
         }

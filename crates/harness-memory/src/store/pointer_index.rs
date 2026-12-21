@@ -17,7 +17,6 @@ use crate::store::search::LexicalIndex;
 
 pub const CLOSET_RANK_BOOSTS: &[f32] = &[0.40, 0.25, 0.15, 0.08, 0.04];
 pub const MAX_RECORDS_PER_LINE: usize = 3;
-pub const DEFAULT_INDEX_CHARS: usize = 1_500;
 
 /// One parsed pointer line in a content index.
 #[derive(Debug, Clone, PartialEq, Eq)]

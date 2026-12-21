@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
-import { api } from './api';
+import { api, DecisionModelNotConfiguredError } from './api';
 import type {
   AgentMode,
   ApprovalRequestPayload,
@@ -22,10 +22,12 @@ import type {
   SudoRequestPayload,
   TodoItem,
   TranscriptMessageDto,
+  UpdateCheckResponse,
   WorkerProfile,
 } from './types';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
+import { UpdateAvailableModal } from './components/UpdateAvailableModal';
 import { AutomationsView } from './components/AutomationsView';
 import { PluginsView } from './components/PluginsView';
 import { MemoryNotesView } from './components/MemoryNotesView';
@@ -33,7 +35,34 @@ import { SettingsModal, type SettingsTab } from './components/SettingsModal';
 import { ModelPickerModal } from './components/ModelPickerModal';
 import { WorkspaceModal } from './components/WorkspaceModal';
 import { SkillPinModal } from './components/SkillPinModal';
+import { DecisionModelGateModal } from './components/DecisionModelGateModal';
 import { SessionDrawers, type ActiveDrawerTab } from './components/SessionDrawers';
+
+/**
+ * Raise a browser notification for a decider fallback. Permission is requested lazily (the app
+ * never asks on load), and a denied permission or a browser without the API is a silent no-op —
+ * the in-app popup is still the source of truth.
+ */
+function notifyDevice(title: string, body: string) {
+  try {
+    if (typeof Notification === 'undefined') return;
+    const show = () => {
+      if (Notification.permission !== 'granted') return;
+      try {
+        new Notification(title, { body, tag: 'luna-approval' });
+      } catch {
+        // Some browsers only allow notifications from a service worker; the popup still shows.
+      }
+    };
+    if (Notification.permission === 'default') {
+      void Notification.requestPermission().then(show).catch(() => {});
+      return;
+    }
+    show();
+  } catch {
+    // Never let a notification problem break the approval prompt.
+  }
+}
 
 export const App: React.FC = () => {
   const [currentTab, setCurrentTab] = useState<'chat' | 'automations' | 'plugins' | 'memories'>(
@@ -46,7 +75,11 @@ export const App: React.FC = () => {
 
   const [isSkillPinOpen, setIsSkillPinOpen] = useState(false);
   const [globalPinnedSkills, setGlobalPinnedSkills] = useState<string[]>([]);
-  const [updateNotice, setUpdateNotice] = useState<string | null>(null);
+  // The launch-check result. Held (not just shown) so the Settings button can
+  // morph Check → Download in place; the popup opens from it on app open.
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResponse | null>(null);
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
+  const [isUpdating, setIsUpdating] = useState(false);
   const [sessions, setSessions] = useState<GuiSessionItem[]>([]);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [composerPrefill, setComposerPrefill] = useState<string | null>(null);
@@ -67,6 +100,23 @@ export const App: React.FC = () => {
   const [backgroundModel, setBackgroundModel] = useState<string | null>(null);
   const [approvalProvider, setApprovalProvider] = useState<string | null>(null);
   const [approvalModel, setApprovalModel] = useState<string | null>(null);
+  const [instructionsActive, setInstructionsActive] = useState(0);
+  // `auto` send gate: the held message + what is still missing. Null = no gate open.
+  const [decisionGate, setDecisionGate] = useState<{
+    text: string;
+    images?: string[];
+    sendMode?: 'steer' | 'queue';
+    needsModel: boolean;
+    needsInstructions: boolean;
+    draft: string;
+  } | null>(null);
+  const decisionGateRef = useRef<typeof decisionGate>(null);
+  decisionGateRef.current = decisionGate;
+  // Mirror the two "is it configured" facts so the flush callback never reads a stale count.
+  const instructionsActiveRef = useRef(0);
+  instructionsActiveRef.current = instructionsActive;
+  const approvalModelRef = useRef<string | null>(null);
+  approvalModelRef.current = approvalModel;
   const [displaySettings, setDisplaySettings] = useState<DisplaySettings>({
     block_limit: null,
     auto_collapse: true,
@@ -305,6 +355,7 @@ export const App: React.FC = () => {
         setBackgroundModel(data.background_model || null);
         setApprovalProvider(data.approval_provider || null);
         setApprovalModel(data.approval_model || null);
+        setInstructionsActive(data.instructions_active ?? 0);
         setTheme(data.theme || 'dark');
         if (data.display) setDisplaySettings(data.display);
         if (data.auto_compact) setAutoCompact(data.auto_compact);
@@ -324,9 +375,11 @@ export const App: React.FC = () => {
 
     api.listSchedules().then(setSchedules).catch(() => {});
     api.listPlugins().then(setPlugins).catch(() => {});
+    // Auto check on open: offer the popup in place of a spawned chip.
     api.checkUpdate().then((res) => {
       if (res.has_update) {
-        setUpdateNotice(res.latest_version);
+        setUpdateInfo(res);
+        setIsUpdateModalOpen(true);
       }
     }).catch(() => {});
   }, [loadTranscript, showError]);
@@ -478,6 +531,12 @@ export const App: React.FC = () => {
         case 'approval_requested':
           if (event.session_id === currSid) {
             setPendingApproval({ ...event.request, request_id: event.request_id });
+            // The decider could not answer (timeout/error): the user is the fallback judge, so
+            // say so on the device even when this tab is in the background.
+            const reason = event.request?.fallback_reason;
+            if (reason) {
+              notifyDevice('Luna needs your approval', reason);
+            }
           }
           break;
 
@@ -793,11 +852,47 @@ export const App: React.FC = () => {
       } catch (e) {
         optimisticQueryRef.current = null;
         if (!turnRunning) setTurnRunning(false);
+        // `auto` gate: hold the text, open the setup popup, and auto-send once
+        // the decision model and an active instruction are both in place.
+        if (e instanceof DecisionModelNotConfiguredError) {
+          setDecisionGate({
+            text,
+            images,
+            sendMode,
+            needsModel: e.needs.decision_model,
+            needsInstructions: e.needs.instructions,
+            draft: composedDisplay,
+          });
+          void api
+            .listInstructions()
+            .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
+            .catch(() => {});
+          return;
+        }
         showError(`Failed to send message: ${String(e)}`);
       }
     },
     [showError, turnRunning, pushNotice]
   );
+
+  // Ref so the flush callback below stays stable while still calling the latest sender.
+  const handleSendMessageRef = useRef(handleSendMessage);
+  handleSendMessageRef.current = handleSendMessage;
+
+  // Auto-send the held message once `auto` has both halves: the decision model and at least
+  // one active priority instruction. Called after a model pick and after an instruction save.
+  const flushHeldDecisionMessage = useCallback(() => {
+    const gate = decisionGateRef.current;
+    if (!gate) return;
+    const modelReady = !gate.needsModel || !!approvalModelRef.current;
+    const instructionsReady = !gate.needsInstructions || instructionsActiveRef.current > 0;
+    if (!modelReady || !instructionsReady) {
+      return;
+    }
+    setDecisionGate(null);
+    pushNotice('Decision model configured — sending your message.', 'info');
+    void handleSendMessageRef.current(gate.text, gate.images, gate.sendMode);
+  }, [approvalModel, instructionsActive, pushNotice]);
 
   const handleChangeMode = useCallback(
     async (mode: AgentMode) => {
@@ -886,19 +981,50 @@ export const App: React.FC = () => {
   }, [pushNotice, showError]);
 
   const handleTriggerUpdate = useCallback(async () => {
+    setIsUpdating(true);
     pushNotice('Downloading and installing update...', 'info');
     try {
       const res = await api.applyUpdate();
       if (res.success) {
         pushNotice(res.message, 'info');
-        setUpdateNotice(null);
+        setUpdateInfo(null);
       } else {
         showError(res.message);
       }
     } catch (e) {
       showError(`Update failed: ${String(e)}`);
+    } finally {
+      setIsUpdating(false);
+      setIsUpdateModalOpen(false);
     }
   }, [pushNotice, showError]);
+
+  // "Update later": close for this open, keep `updateInfo` so the Settings
+  // button stays morphed to Download. Reopening the app re-offers it.
+  const handleUpdateLater = useCallback(() => {
+    setIsUpdateModalOpen(false);
+  }, []);
+
+  // Settings row: when nothing is held, force a fresh check; when a newer
+  // release is held, (re)open its popup.
+  const handleCheckForUpdates = useCallback(async () => {
+    if (updateInfo?.has_update) {
+      setIsUpdateModalOpen(true);
+      return;
+    }
+    pushNotice('Checking for updates…', 'info');
+    try {
+      const res = await api.checkUpdate();
+      if (res.has_update) {
+        setUpdateInfo(res);
+        setIsUpdateModalOpen(true);
+      } else {
+        pushNotice(`Luna is up to date (${res.current_version}).`, 'info');
+      }
+    } catch (e) {
+      showError(`Update check failed: ${String(e)}`);
+    }
+  }, [updateInfo, pushNotice, showError]);
 
   const handleSlashCommand = useCallback(
     (raw: string, images?: string[]): boolean => {
@@ -1268,8 +1394,17 @@ export const App: React.FC = () => {
       if (sid) {
         void refreshSessionState(sid);
       }
+      // A decision-model pick may have armed (or unarmed) the `auto` send gate: refresh the
+      // count and send the held message once nothing is missing.
+      if (target === 'approval') {
+        api
+          .listInstructions()
+          .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
+          .catch(() => {});
+        flushHeldDecisionMessage();
+      }
     },
-    [refreshSessionState, pushNotice]
+    [refreshSessionState, pushNotice, flushHeldDecisionMessage]
   );
 
   const handleRefreshProvider = useCallback(
@@ -1722,8 +1857,6 @@ export const App: React.FC = () => {
             onAskApprovalQuestion={api.askApprovalQuestion.bind(api)}
             pinnedSkills={effectivePinnedSkills}
             onOpenSkillPin={() => setIsSkillPinOpen(true)}
-            updateNotice={updateNotice}
-            onTriggerUpdate={handleTriggerUpdate}
           />
         )}
 
@@ -1859,6 +1992,14 @@ export const App: React.FC = () => {
         backgroundModel={backgroundModel}
         approvalProvider={approvalProvider}
         approvalModel={approvalModel}
+        instructionsActive={instructionsActive}
+        onInstructionsChanged={() => {
+          void api
+            .listInstructions()
+            .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
+            .catch(() => {});
+          flushHeldDecisionMessage();
+        }}
         workspaceRoot={workspaceRoot}
         launchWorkspaceRoot={launchWorkspaceRoot}
         display={displaySettings}
@@ -1889,6 +2030,40 @@ export const App: React.FC = () => {
           setMemoryProjectFilter(project);
         }}
         onWorkersChange={setWorkers}
+        updateInfo={updateInfo}
+        onCheckForUpdates={handleCheckForUpdates}
+      />
+
+      <DecisionModelGateModal
+        isOpen={decisionGate !== null}
+        heldMessage={decisionGate ? decisionGate.draft : ''}
+        needsModel={decisionGate?.needsModel ?? false}
+        needsInstructions={decisionGate?.needsInstructions ?? false}
+        instructionsActive={instructionsActive}
+        onClose={() => setDecisionGate(null)}
+        onPickModel={() => {
+          setModelPickerTarget('approval');
+          setModelPickerAnchor(null);
+          setIsModelPickerOpen(true);
+        }}
+        onCloseAndOpenConnect={() => {
+          setSettingsTab('accounts');
+          setIsSettingsOpen(true);
+        }}
+        onSaved={() => {
+          void api
+            .listInstructions()
+            .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
+            .catch(() => {});
+        }}
+      />
+
+      <UpdateAvailableModal
+        isOpen={isUpdateModalOpen}
+        update={updateInfo}
+        installing={isUpdating}
+        onUpdateNow={handleTriggerUpdate}
+        onUpdateLater={handleUpdateLater}
       />
     </div>
   );

@@ -13,7 +13,6 @@ fn test_inbound_message_structure() {
         sender_id: "789".to_string(),
         sender_name: Some("@testuser".to_string()),
         text: "hello luna".to_string(),
-        message_id: Some("1".to_string()),
     };
 
     assert_eq!(msg.platform, "telegram");

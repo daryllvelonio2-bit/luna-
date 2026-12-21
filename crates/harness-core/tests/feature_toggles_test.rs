@@ -252,7 +252,7 @@ async fn the_tui_render_block_is_only_present_for_the_tui() {
         .build_system_prompt("hello")
         .await
         .expect("prompt builds");
-    assert!(!plain.contains("full-screen terminal"), "{plain}");
+    assert!(!plain.contains("Full-screen terminal"), "{plain}");
     assert!(!plain.contains("ANSI SGR"), "{plain}");
     assert!(!plain.contains("{{RICH_OUTPUT_PROTOCOL}}"), "{plain}");
 
@@ -260,7 +260,7 @@ async fn the_tui_render_block_is_only_present_for_the_tui() {
         .build_system_prompt("hello")
         .await
         .expect("prompt builds");
-    assert!(tui.contains("full-screen terminal"), "{tui}");
+    assert!(tui.contains("Full-screen terminal"), "{tui}");
     assert!(tui.contains("Markdown tables"), "{tui}");
     assert!(tui.contains("ANSI SGR"), "{tui}");
     assert!(!tui.contains("{{RICH_OUTPUT_PROTOCOL}}"), "{tui}");

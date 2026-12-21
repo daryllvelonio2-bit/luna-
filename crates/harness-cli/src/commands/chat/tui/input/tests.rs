@@ -99,6 +99,7 @@ fn approval_ask_and_suggest_take_different_routes() {
         target: Some("cargo test".to_string()),
         diff: None,
         arguments: serde_json::Value::Null,
+        fallback_reason: None,
     };
 
     // Whitespace is not a suggestion.

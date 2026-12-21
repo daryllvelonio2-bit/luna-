@@ -1,7 +1,5 @@
 //! Structured application event stream for headless, TUI, and desktop GUI consumers.
 
-use std::sync::Arc;
-
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
@@ -22,6 +20,11 @@ pub enum AppEvent {
         duration_ms: u64,
         prompt_tokens: u32,
         completion_tokens: u32,
+        /// Orchestrator hand-off payload, when the turn ended by handing
+        /// control to the preset's other model. Defaulted so older peers
+        /// that predate the field still parse.
+        #[serde(default)]
+        handoff: Option<harness_core::TurnHandoff>,
     },
     TurnFailed {
         session_id: String,
@@ -424,6 +427,7 @@ pub fn from_subagent_event(session_id: &str, event: SubagentTaskEvent) -> AppEve
                     reply.lines().next().unwrap_or("completed").to_string(),
                 ),
                 SubagentStatus::Failed { error, .. } => (false, error.clone()),
+                SubagentStatus::Paused { .. } => (true, "paused".to_string()),
                 SubagentStatus::Running => (true, "finished".to_string()),
             };
             AppEvent::SubagentFinished {
@@ -434,14 +438,4 @@ pub fn from_subagent_event(session_id: &str, event: SubagentTaskEvent) -> AppEve
             }
         }
     }
-}
-
-/// Build an [`harness_core::AgentObserver`] that forwards events onto a broadcast sender.
-pub fn broadcast_agent_observer(
-    session_id: String,
-    tx: broadcast::Sender<AppEvent>,
-) -> harness_core::AgentObserver {
-    Arc::new(move |event| {
-        let _ = tx.send(from_agent_event(&session_id, event));
-    })
 }

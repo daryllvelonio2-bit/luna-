@@ -24,11 +24,11 @@ mod transcript;
 /// called from outside the binary's own paths, hence the unused-import allowance.
 #[allow(unused_imports)]
 pub use blocks::{
-    activity_line, compaction_line, compaction_report, needs_separator, reasoning_rows,
-    right_aligned_user_message, truncate_to_cells, truncate_visible, user_block_width, wrap_rows,
-    OutputBlockKind, COMPACTION_SPIN_HOLD, LIVE_CALL_MIN_CHARS, LUNA_LABEL,
-    MAX_INLINE_RESULT_LINES, MAX_TOOL_ARG_CHARS, MAX_TOOL_RESULT_CHARS, MIN_COMPACTION_LABEL_CELLS,
-    USER_BLOCK_MIN_CHARS, USER_BLOCK_PERCENT,
+    activity_line, compaction_line, needs_separator, reasoning_rows, right_aligned_user_message,
+    truncate_to_cells, truncate_visible, user_block_width, wrap_rows, OutputBlockKind,
+    COMPACTION_SPIN_HOLD, LIVE_CALL_MIN_CHARS, LUNA_LABEL, MAX_INLINE_RESULT_LINES,
+    MAX_TOOL_ARG_CHARS, MAX_TOOL_RESULT_CHARS, MIN_COMPACTION_LABEL_CELLS, USER_BLOCK_MIN_CHARS,
+    USER_BLOCK_PERCENT,
 };
 #[allow(unused_imports)]
 pub use diff::{
@@ -58,9 +58,9 @@ pub use results::{
 pub use tools::{format_tool_call, is_pty_tool, tool_activity_detail};
 #[allow(unused_imports)]
 pub use transcript::{
-    bounded_tool_output, bounded_tool_output_for, clean_user_query_for_transcript, has_verdict,
-    is_non_tool_event, parse_turns_from_history, render_all_turns, render_transcript,
-    render_turn_lines, reply_for_display, TurnProcessItem, TurnRecord,
+    bounded_tool_output_for, clean_user_query_for_transcript, has_verdict, is_non_tool_event,
+    parse_turns_from_history, render_all_turns, render_transcript, render_turn_lines,
+    reply_for_display, TurnProcessItem, TurnRecord,
 };
 
 /// Helpers the rendering tests reach through the facade. They are internal to the module, so

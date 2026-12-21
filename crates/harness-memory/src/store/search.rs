@@ -15,9 +15,6 @@ use regex::Regex;
 
 use crate::store::embed;
 
-pub const DEFAULT_VECTOR_WEIGHT: f32 = 0.6;
-pub const DEFAULT_BM25_WEIGHT: f32 = 0.4;
-
 const K1: f64 = 1.5;
 const B: f64 = 0.75;
 

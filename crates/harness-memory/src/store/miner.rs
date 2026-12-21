@@ -20,7 +20,6 @@ use super::atomic;
 use super::ids;
 use super::Record;
 
-pub const DEFAULT_CHUNK_SIZE: usize = 800;
 pub const DEFAULT_CHUNK_OVERLAP: usize = 100;
 pub const DEFAULT_MIN_CHUNK_SIZE: usize = 50;
 

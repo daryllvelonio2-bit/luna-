@@ -141,7 +141,6 @@ impl PriceTable {
 /// Where a turn ran. Kept as a string column so a new surface does not need a migration.
 pub const SOURCE_CHAT: &str = "chat";
 pub const SOURCE_EXEC: &str = "exec";
-pub const SOURCE_VOICE: &str = "voice";
 pub const SOURCE_DELEGATE: &str = "delegate";
 pub const SOURCE_GOAL: &str = "goal";
 

@@ -3,16 +3,13 @@
 //! These closures capture only what they draw with, so a running turn can emit events without
 //! borrowing anything the interactive loop needs.
 
-use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use colored::Colorize;
-use harness_core::tools::delegate::SubagentTaskEventNotifier;
 
 use super::render::{
-    bounded_tool_output_for, clean_user_query_for_transcript, compaction_report, extract_tool_diff,
-    format_delegate_duration, format_delegate_notification, format_delegate_title,
+    bounded_tool_output_for, clean_user_query_for_transcript, extract_tool_diff,
     format_live_tool_output, format_tool_call, format_tool_result, format_tool_result_for,
     has_verdict, is_diff_or_write_tool, is_non_tool_event, is_pty_tool, right_aligned_user_message,
     OutputBlockKind, TurnProcessItem, LUNA_LABEL,
@@ -32,7 +29,6 @@ pub(super) fn agent_observer(
     interruptions: Arc<Mutex<Vec<turn::InterruptNotice>>>,
     todo_scope: harness_core::tools::TodoScope,
     compacting: Arc<AtomicBool>,
-    display_settings: Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
 ) -> Arc<dyn Fn(harness_core::AgentEvent) + Send + Sync> {
     let state = ObserverState {
         ui,
@@ -40,7 +36,6 @@ pub(super) fn agent_observer(
         interruptions,
         todo_scope,
         compacting,
-        display_settings,
     };
     Arc::new(move |event| state.handle(event))
 }
@@ -52,8 +47,6 @@ struct ObserverState {
     interruptions: Arc<Mutex<Vec<turn::InterruptNotice>>>,
     todo_scope: harness_core::tools::TodoScope,
     compacting: Arc<AtomicBool>,
-    #[allow(dead_code)]
-    display_settings: Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
 }
 
 impl ObserverState {
@@ -429,172 +422,12 @@ impl ObserverState {
         if let Some(err) = error {
             self.ui.finish_compaction();
             self.ui
-                .emit_above(&format!("{} Compaction failed: {}", "✖".red(), err));
+                .set_transient_error(Some(format!("Compaction failed: {err}")));
         } else if let Some(notice) = folded {
             self.ui.finish_compaction_with_result(notice.clone());
             self.ui.defer_context_drop();
-            self.ui.emit_above(&compaction_report(&notice));
         } else {
             self.ui.finish_compaction();
         }
     }
-}
-
-/// Live subagent rows: start, progress, finish.
-pub(super) fn delegate_event_notifier(
-    ui: Arc<ChatUi>,
-    trackers: Arc<Mutex<HashMap<String, (std::time::Instant, String)>>>,
-    session_id: String,
-) -> SubagentTaskEventNotifier {
-    Arc::new(move |event| {
-        use harness_core::tools::delegate::{SubagentActivity, SubagentTaskEvent};
-        match event {
-            SubagentTaskEvent::Started { id, goal, session } => {
-                // A row belongs to the session that started the child. Another tab's child
-                // must not draw a row above this composer.
-                if !session_matches(&session, &session_id) {
-                    return;
-                }
-                // The live row is the notification: `start_delegate_task` draws it above the
-                // composer the moment the child starts, and every event after this one repaints
-                // that same row. Printing a line here as well put the child's state on screen
-                // twice from the first instant.
-                trackers.lock().unwrap_or_else(|e| e.into_inner()).insert(
-                    id.clone(),
-                    (std::time::Instant::now(), "starting".to_string()),
-                );
-                ui.start_delegate_task(&id, &goal);
-            }
-            SubagentTaskEvent::Progress {
-                id,
-                activity,
-                session,
-                ..
-            } => {
-                if !session_matches(&session, &session_id) {
-                    return;
-                }
-                // Progress belongs to the live row and nowhere else. A transcript line per tool
-                // event stacked one copy of the same notification per event — a long child buried
-                // the conversation under its own progress. `update_delegate_task` repaints the
-                // single running row in place instead, which is what the row is for.
-                let label = match &activity {
-                    SubagentActivity::ModelStreaming => "streaming".to_string(),
-                    SubagentActivity::ToolStarted { name, .. } => format!("{} running", name),
-                    SubagentActivity::ToolFinished { name, is_error, .. } => {
-                        format!("{} {}", name, if *is_error { "failed" } else { "done" })
-                    }
-                    // The child's newest output line, so a running build is visible in the parent
-                    // without opening the viewer. The chunk may end mid-line; the next one wins.
-                    SubagentActivity::ToolOutput { name, chunk } => {
-                        let newest = chunk
-                            .lines()
-                            .rev()
-                            .find(|line| !line.trim().is_empty())
-                            .map(str::trim);
-                        match newest {
-                            Some(line) if !line.is_empty() => {
-                                let short: String = line.chars().take(60).collect();
-                                format!("{} · {}", name, short)
-                            }
-                            _ => format!("{} running", name),
-                        }
-                    }
-                };
-                {
-                    let mut trackers = trackers.lock().unwrap_or_else(|e| e.into_inner());
-                    let entry = trackers
-                        .entry(id.clone())
-                        .or_insert_with(|| (std::time::Instant::now(), "starting".to_string()));
-                    entry.1 = label.clone();
-                }
-
-                ui.update_delegate_task(&id, &label);
-            }
-            SubagentTaskEvent::Finished { record } => {
-                if !session_matches(&record.parent_session, &session_id) {
-                    return;
-                }
-                ui.finish_delegate_task(&record.id);
-            }
-        }
-    })
-}
-
-/// Whether work that belongs to `owner` belongs to the session on screen.
-///
-/// A task with no owner (`None`) predates this routing and is treated as the current
-/// session's, so nothing disappears from the screen that used to show it.
-fn session_matches(owner: &Option<String>, session_id: &str) -> bool {
-    match owner {
-        Some(owner) => owner == session_id,
-        None => true,
-    }
-}
-
-/// The completion notice a finished subagent leaves above the composer.
-///
-/// The drawing happens here, synchronously. Everything else is handed to the chat loop on
-/// `tx`: the loop stores the child's full result in the parent session's transcript and then
-/// either wakes an idle parent with a new turn or defers that turn until the composer is
-/// quiet — the same path a finished background shell job takes. (Previously this closure
-/// stored only its own one-line notice and told no loop, so an idle parent was never woken
-/// and the result body never reached the model at all.)
-pub(super) fn delegate_completion_notifier(
-    ui: Arc<ChatUi>,
-    trackers: Arc<Mutex<HashMap<String, (std::time::Instant, String)>>>,
-    tx: tokio::sync::mpsc::UnboundedSender<harness_core::tools::delegate::SubagentTaskRecord>,
-    session_id: String,
-) -> harness_core::tools::delegate::SubagentCompletionNotifier {
-    Arc::new(move |record| {
-        // The notice belongs to the session that started the child. Another tab's child
-        // stores its notice in its own transcript instead of above this composer.
-        let owner = record
-            .parent_session
-            .clone()
-            .unwrap_or_else(|| session_id.clone());
-        let is_owner = owner == session_id;
-        // Safety net: the live row is normally removed by the Finished event. If that event was
-        // missed for any reason, the completion callback still clears it, so a finished child
-        // never leaves its last action sitting above the composer.
-        if is_owner {
-            ui.finish_delegate_task(&record.id);
-        }
-        let is_ok = matches!(
-            record.status,
-            harness_core::tools::delegate::SubagentStatus::Completed { .. }
-        );
-        let summary = match &record.status {
-            harness_core::tools::delegate::SubagentStatus::Completed { reply, .. } => {
-                reply.lines().next().unwrap_or("completed").to_string()
-            }
-            harness_core::tools::delegate::SubagentStatus::Failed { error, .. } => error.clone(),
-            _ => "finished".to_string(),
-        };
-        let (started_at, _last_tool) = trackers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&record.id)
-            .unwrap_or_else(|| (std::time::Instant::now(), "done".to_string()));
-        let total_time = format_delegate_duration(started_at.elapsed());
-        let title = format_delegate_title(&record.goal);
-        let glyph = if is_ok {
-            "✔".green().bold().to_string()
-        } else {
-            "✖".red().bold().to_string()
-        };
-        let status = if is_ok { "finished" } else { "failed" };
-        let notice = format_delegate_notification(&glyph, &title, status, &total_time);
-        if is_owner {
-            ui.emit_above(&notice);
-            if !summary.is_empty() && summary != "completed" {
-                ui.emit_above(&format!("   {}", summary.dimmed()));
-            }
-        }
-        // The loop owns the transcript write and the wake: it stores the full result in the
-        // owning session before any turn can replay it (see `tick::subagent` / the TUI's
-        // delegate arm / the piped drain). A failed send means the loop is gone, and the
-        // child remains pollable through `delegate_task`.
-        let _ = tx.send(record.clone());
-    })
 }

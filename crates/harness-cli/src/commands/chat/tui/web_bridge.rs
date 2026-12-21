@@ -306,6 +306,7 @@ async fn ensure_web_running(config: &Config) -> Option<(String, String, Option<S
         .map(|(b, t)| (b, t, None))
 }
 
+#[allow(dead_code)]
 impl WebBridge {
     /// Connect to a running `luna web` daemon (auto-starting it detached if needed)
     /// and spawn a background WebSocket listener forwarding `AppEvent`s for the
@@ -316,9 +317,6 @@ impl WebBridge {
         event_tx: mpsc::UnboundedSender<AppEvent>,
         notifier: Arc<Notify>,
     ) -> Option<Self> {
-        if std::env::var_os("LUNA_NO_WEB_DAEMON").is_some() {
-            return None;
-        }
         let (base_url, token, warning) = ensure_web_running(config).await?;
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
@@ -727,6 +725,41 @@ impl WebBridge {
         Ok(())
     }
 
+    /// Set a model with explicit scope/target (session|global ×
+    /// session|default|compact|bgsaver|approval) via `/api/models/default`.
+    pub async fn set_model_scoped(
+        &self,
+        session_id: Option<&str>,
+        provider: &str,
+        model: &str,
+        scope: &str,
+        target: &str,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/models/default");
+        let body = serde_json::json!({
+            "provider": provider,
+            "model": model,
+            "scope": scope,
+            "target": target,
+            "session_id": session_id,
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-LUNA-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("set model failed ({status}): {text}"));
+        }
+        Ok(())
+    }
+
     /// Point the session's compaction at `provider`/`model` on the `luna web` runtime.
     ///
     /// The TUI persists the choice itself (session row or config); this only rebinds the runtime
@@ -784,6 +817,477 @@ impl WebBridge {
             return Err(format!("set approvals failed: {}", resp.status()));
         }
         Ok(())
+    }
+
+    pub async fn set_session_config(
+        &self,
+        session_id: &str,
+        body: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/config");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("set session config failed ({status}): {text}"));
+        }
+        // Older daemons answer 200 with an empty body; treat that as success.
+        Ok(resp
+            .json::<serde_json::Value>()
+            .await
+            .unwrap_or(serde_json::Value::Null))
+    }
+
+    pub async fn set_session_tui_output(
+        &self,
+        session_id: &str,
+        enabled: bool,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/tui-output");
+        let body = serde_json::json!({ "enabled": enabled });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("set tui output failed: {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub async fn fetch_session_state(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/state");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("fetch session state failed: {}", resp.status()));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode session state: {e}"))
+    }
+
+    pub async fn fetch_transcript(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/transcript");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("fetch transcript failed: {}", resp.status()));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode transcript: {e}"))
+    }
+
+    pub async fn control_subagent(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        action: &str,
+        text: Option<&str>,
+    ) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/tasks/{task_id}/control");
+        let body = serde_json::json!({
+            "action": action,
+            "text": text,
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("subagent control failed ({status}): {text}"));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode subagent control response: {e}"))
+    }
+
+    pub async fn kill_subagent_or_job(
+        &self,
+        session_id: &str,
+        task_id: &str,
+        kind: &str,
+    ) -> Result<bool, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/tasks/{task_id}/kill");
+        let body = serde_json::json!({ "kind": kind });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("kill task failed: {}", resp.status()));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("killed").and_then(|k| k.as_bool()))
+            .ok_or_else(|| "kill task response missing killed".to_string())
+    }
+
+    pub async fn fetch_jobs(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/jobs");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("fetch jobs failed: {}", resp.status()));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode jobs: {e}"))
+    }
+
+    /// Fetch background jobs as typed summaries (drawer Shell/Terminals tabs).
+    pub async fn fetch_job_summaries(
+        &self,
+        session_id: &str,
+    ) -> Option<Vec<harness_core::tasks::JobSummary>> {
+        let v = self.fetch_jobs(session_id).await.ok()?;
+        let jobs = v.get("jobs")?;
+        serde_json::from_value(jobs.clone()).ok()
+    }
+
+    pub async fn poll_job(
+        &self,
+        session_id: &str,
+        job_id: &str,
+        tail_lines: usize,
+    ) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url =
+            format!("{base}/api/sessions/{session_id}/jobs/{job_id}/poll?tail_lines={tail_lines}");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("poll job failed ({status}): {text}"));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode job poll: {e}"))
+    }
+
+    pub async fn kill_job(&self, session_id: &str, job_id: &str) -> Result<bool, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/jobs/{job_id}/kill");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("kill job failed: {}", resp.status()));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("killed").and_then(|k| k.as_bool()))
+            .ok_or_else(|| "kill job response missing killed".to_string())
+    }
+
+    pub async fn send_job_input(
+        &self,
+        session_id: &str,
+        job_id: &str,
+        input: &str,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/jobs/{job_id}/input");
+        let body = serde_json::json!({ "input": input });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("send job input failed ({status}): {text}"));
+        }
+        Ok(())
+    }
+
+    pub async fn set_workspace(
+        &self,
+        path: Option<&str>,
+        scope: Option<&str>,
+        reset: bool,
+    ) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/workspace");
+        let body = serde_json::json!({
+            "path": path,
+            "scope": scope,
+            "reset": if reset { Some(true) } else { None },
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("set workspace failed ({status}): {text}"));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode workspace response: {e}"))
+    }
+
+    pub async fn create_session(&self) -> Result<String, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("create session failed ({status}): {text}"));
+        }
+        let v = resp
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode create session: {e}"))?;
+        v.get("id")
+            .or_else(|| v.get("session_id"))
+            .and_then(|x| x.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| "create session response missing id".to_string())
+    }
+
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}");
+        let resp = self
+            .client
+            .delete(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("delete session failed: {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub async fn rename_session(&self, session_id: &str, name: &str) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/rename");
+        let body = serde_json::json!({ "name": name });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("rename session failed: {}", resp.status()));
+        }
+        Ok(())
+    }
+
+    pub async fn fork_session(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/fork");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("fork session failed: {}", resp.status()));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode fork session: {e}"))
+    }
+
+    pub async fn set_session_reasoning(
+        &self,
+        session_id: &str,
+        effort: Option<String>,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/reasoning");
+        let body = serde_json::json!({ "effort": effort });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("set reasoning failed ({status}): {text}"));
+        }
+        Ok(())
+    }
+
+    pub async fn summarize_session(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/summarize");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("summarize failed ({status}): {text}"));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode summarize: {e}"))
+    }
+
+    pub async fn remember_session(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/remember");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("remember failed ({status}): {text}"));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode remember: {e}"))
+    }
+
+    pub async fn set_memory_scope(
+        &self,
+        session_id: &str,
+        project: Option<&str>,
+    ) -> Result<(), String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/memory-scope");
+        let body = serde_json::json!({ "project": project });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("set memory scope failed ({status}): {text}"));
+        }
+        Ok(())
+    }
+
+    pub async fn run_worker(
+        &self,
+        session_id: &str,
+        worker_name: &str,
+        task: String,
+        images: Vec<String>,
+    ) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/worker");
+        let body = serde_json::json!({
+            "worker_name": worker_name,
+            "task": task,
+            "images": if images.is_empty() { None } else { Some(images) },
+        });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("run worker failed ({status}): {text}"));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("decode worker response: {e}"))
     }
 
     pub async fn resolve_approval(
@@ -936,6 +1440,7 @@ mod tests {
                 duration_ms: 10,
                 prompt_tokens: 1,
                 completion_tokens: 1,
+                handoff: None,
             },
             "s_active",
         ));

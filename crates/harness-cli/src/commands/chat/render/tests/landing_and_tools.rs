@@ -609,7 +609,7 @@ fn bounded_output_keeps_the_newest_lines_and_counts_the_dropped_ones() {
         .map(|i| format!("line {i}"))
         .collect::<Vec<_>>()
         .join("\n");
-    let (kept, dropped) = bounded_tool_output(&output);
+    let (kept, dropped) = bounded_tool_output_for(None, &output);
 
     assert_eq!(dropped, 100 - MAX_RETAINED_OUTPUT_LINES);
     assert!(kept.starts_with(&format!("line {dropped}")), "{kept}");
@@ -915,6 +915,7 @@ fn approval_verdict_colors_approved_blue_and_file_cyan() {
         target: Some("/home/janelle/fts-verify/src/main.rs".to_string()),
         diff: None,
         arguments: json!({ "path": "/home/janelle/fts-verify/src/main.rs", "content": "fn main() {}\n" }),
+        fallback_reason: None,
     };
     let line = format_approval_verdict(true, &req);
     assert!(line.contains("Approved:"), "got: {}", line);
@@ -934,6 +935,7 @@ fn approval_verdict_formats_terminal_unbloated() {
         target: Some("cargo run --quiet 2>&1 | tail -110".to_string()),
         diff: None,
         arguments: json!({ "command": "cargo run --quiet 2>&1 | tail -110" }),
+        fallback_reason: None,
     };
     let line = format_approval_verdict(true, &req);
     assert!(line.contains("$"), "got: {}", line);
@@ -952,6 +954,7 @@ fn approval_verdict_formats_note_uuid_shortened() {
         target: Some("note_5d26a9f8-b905-43aa-8168-3f286a96ee3f".to_string()),
         diff: None,
         arguments: json!({ "id": "note_5d26a9f8-b905-43aa-8168-3f286a96ee3f" }),
+        fallback_reason: None,
     };
     let line = format_approval_verdict(true, &req);
     assert!(line.contains("note_5d26a9f8…"), "got: {}", line);

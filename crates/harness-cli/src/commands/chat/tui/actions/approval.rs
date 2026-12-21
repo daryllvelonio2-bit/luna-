@@ -101,6 +101,9 @@ pub fn apply_approval_model_choice(
     env.config.tools.approval_provider = Some(provider.to_string());
     env.config.tools.approval_model = Some(model.to_string());
     env.config.tools.approval_reasoning_effort = effort;
+    // Rebuild the shared decider cell so this pick live-arms judging for the held message
+    // and for every later call in this session (no restart).
+    super::instructions::refresh_decider_cell(env);
     let effort_label = effort
         .map(|e| e.to_string())
         .unwrap_or_else(|| "off".to_string());
@@ -113,6 +116,11 @@ pub fn apply_approval_model_choice(
             effort_label
         ),
     );
+    // A held `auto` setup gate releases the moment the decision model exists: the message the
+    // user typed is not theirs to retype.
+    if st.decision_gate.is_some() && super::decision_gate::flush_decision_gate(env, st) {
+        return Ok(());
+    }
     open_settings_menu(env, st, 10);
     Ok(())
 }
@@ -128,6 +136,7 @@ pub fn reset_approval_model_choice(
     env.config.tools.approval_provider = None;
     env.config.tools.approval_model = None;
     env.config.tools.approval_reasoning_effort = None;
+    super::instructions::refresh_decider_cell(env);
     notify_setting_change(st, "✔ Approval model reset to default".to_string());
     open_settings_menu(env, st, 10);
     Ok(())
@@ -243,23 +252,31 @@ pub(crate) async fn apply_default_target(
     model: &str,
     is_global: bool,
 ) -> Result<(), HarnessError> {
-    crate::commands::chat::commands::apply_default_model_choice(
-        &env.ui,
-        env.config,
-        &env.cred_manager,
-        &env.discovery,
-        &env.agent,
-        &env.store,
-        env.session_id,
-        env.current_provider,
-        env.current_model,
-        env.compact_model,
-        provider.to_string(),
-        model.to_string(),
-        is_global,
-        Some(env.delegate_tool.as_ref()),
-    )
-    .await
+    // Web-only: the daemon owns the agent; persist + apply via the bridge.
+    // (`commands/models.rs` handlers remain for classic/piped until ported.)
+    let scope = if is_global { "global" } else { "session" };
+    match &env.web_bridge {
+        Some(bridge) => bridge
+            .set_model_scoped(
+                Some(env.session_id.as_str()),
+                provider,
+                model,
+                scope,
+                "default",
+            )
+            .await
+            .map_err(HarnessError::ConfigurationError)?,
+        None => {
+            return Err(HarnessError::ConfigurationError(
+                "luna web daemon is not connected - cannot set default model".into(),
+            ))
+        }
+    }
+    if is_global {
+        env.config.model.provider = provider.to_string();
+        env.config.model.default = model.to_string();
+    }
+    Ok(())
 }
 
 pub(crate) async fn apply_bg_model_target(
@@ -313,12 +330,12 @@ pub(crate) async fn apply_bg_model_target(
 /// process's agent left the fold on the old model, so the picker looked like it did nothing.
 pub(crate) async fn sync_remote_compaction(
     env: &Env<'_>,
-    st: &TuiState,
+    _st: &TuiState,
     provider: &str,
     model: &str,
     is_global: bool,
 ) {
-    let Some(bridge) = st.web_bridge.as_ref() else {
+    let Some(bridge) = env.web_bridge.as_ref() else {
         return;
     };
     if let Err(error) = bridge
@@ -369,7 +386,7 @@ pub(crate) fn open_model_scope(
 
 pub(crate) fn apply_worker_target(
     env: &mut Env<'_>,
-    st: &mut TuiState,
+    _st: &mut TuiState,
     name: &str,
     provider: &str,
     model: &str,
@@ -386,9 +403,6 @@ pub(crate) fn apply_worker_target(
     let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
     harness_core::config::set_worker_in_file(&layers, name, &profile)?;
     env.config.workers.insert(name.to_string(), profile);
-    st.system_notices.push(SystemNotice::new(format!(
-        "✔ Worker /{name} → {model} ({provider}) · invoke with /{name} <task>"
-    )));
     Ok(())
 }
 
@@ -409,12 +423,9 @@ pub(crate) fn show_text_modal(st: &mut TuiState, title: &str, body: &str) {
 }
 
 pub(crate) fn notify_setting_change(st: &mut TuiState, msg: impl Into<String>) {
-    let text = msg.into();
-    if st.turns.is_empty() {
-        st.selection_notice = Some((text, std::time::Instant::now()));
-    } else {
-        st.system_notices.push(SystemNotice::new(text));
-    }
+    // Setting confirmations surface on the chrome status line only — never as
+    // transcript rows in the conversation.
+    st.selection_notice = Some((msg.into(), std::time::Instant::now()));
 }
 
 pub(crate) fn feature_status_badge(env: &Env<'_>, feature: Feature) -> String {
@@ -501,26 +512,35 @@ pub(crate) fn open_settings_menu(env: &Env<'_>, st: &mut TuiState, selected: usi
         approval_level.as_str(),
         approval_level.description()
     );
+    // Index 14 is the update row. It morphs in place: "Check for updates" while
+    // no newer release is held, "Download update {tag}" once one is. The summary
+    // moves to 15. No second row ever spawns.
+    let updates_label = match &st.update_status {
+        Some(status) => format!("Download update {}", status.latest_label()),
+        None => "Check for updates".to_string(),
+    };
+    let items = vec![
+        format!("Theme · {theme_label}"),
+        format!("Display block limit · {limit}"),
+        format!("Auto-collapse on turn finish · {collapse}"),
+        format!("Auto-collapse thinking while a tool runs · {thinking}"),
+        format!("MCP · {}", feature_status_badge(env, Feature::Mcp)),
+        format!("Skills · {}", feature_status_badge(env, Feature::Skills)),
+        format!("Memory · {}", feature_status_badge(env, Feature::Memory)),
+        format!("Notes · {}", feature_status_badge(env, Feature::Notes)),
+        format!("Memory saver · {saver}"),
+        cards_label,
+        format!("Approval model · {approval_model}"),
+        format!("Image fallback model · {image_fallback_label}"),
+        format!("Voice mode · {voice_label}"),
+        approvals_label,
+        updates_label,
+        "View current settings summary".to_string(),
+    ];
     st.modal = ActiveModal::SelectModal {
         title: "CLI Settings".to_string(),
-        items: vec![
-            format!("Theme · {theme_label}"),
-            format!("Display block limit · {limit}"),
-            format!("Auto-collapse on turn finish · {collapse}"),
-            format!("Auto-collapse thinking while a tool runs · {thinking}"),
-            format!("MCP · {}", feature_status_badge(env, Feature::Mcp)),
-            format!("Skills · {}", feature_status_badge(env, Feature::Skills)),
-            format!("Memory · {}", feature_status_badge(env, Feature::Memory)),
-            format!("Notes · {}", feature_status_badge(env, Feature::Notes)),
-            format!("Memory saver · {saver}"),
-            cards_label,
-            format!("Approval model · {approval_model}"),
-            format!("Image fallback model · {image_fallback_label}"),
-            format!("Voice mode · {voice_label}"),
-            approvals_label,
-            "View current settings summary".to_string(),
-        ],
-        selected: selected.min(14),
+        items,
+        selected: selected.min(15),
         action: SelectAction::SettingsMain,
     };
 }

@@ -40,7 +40,7 @@ pub(crate) async fn handle_settings_command(
             }
             ["theme", val] => {
                 let theme = parse_theme(val)?;
-                apply_theme(theme, ui, config, display_settings)?;
+                apply_theme(theme, config, display_settings)?;
                 return Ok(());
             }
             ["voice" | "audio" | "talk", val] => {
@@ -262,7 +262,7 @@ async fn run_settings_wizard(
             )
             .await;
             if let Some(idx) = theme_choice {
-                apply_theme(ThemeMode::from_index(idx), ui, config, display_settings)?;
+                apply_theme(ThemeMode::from_index(idx), config, display_settings)?;
             }
         }
         Some(4) => {
@@ -623,7 +623,6 @@ fn apply_auto_hide_thinking(
 
 fn apply_theme(
     theme: ThemeMode,
-    ui: &ChatUi,
     config: &mut Config,
     display_settings: &Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
 ) -> Result<(), HarnessError> {
@@ -635,14 +634,6 @@ fn apply_theme(
 
     let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
     harness_core::config::set_in_file(&layers, "display.theme", theme.label())?;
-
-    let desc = theme.description();
-
-    ui.emit_above(&format!(
-        "{} Theme set to: {} (saved to config)",
-        "✔".green().bold(),
-        desc.bold()
-    ));
 
     Ok(())
 }

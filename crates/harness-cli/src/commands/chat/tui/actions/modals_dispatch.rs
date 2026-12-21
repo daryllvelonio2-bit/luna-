@@ -1,6 +1,54 @@
 //! modals_dispatch
 
+use colored::Colorize;
+
 use super::*;
+
+/// Install the release a popup offered, from the TUI event loop: close the
+/// popup, clear the notice, and run the same headless check-and-install the
+/// `/update` command uses (which re-fetches and verifies the exact tag).
+/// Mirrors the `/update` arm's notices.
+pub(crate) async fn apply_update_from_popup(
+    env: &mut Env<'_>,
+    st: &mut TuiState,
+    status: &crate::commands::update::UpdateStatus,
+) {
+    st.modal = ActiveModal::None;
+    if st
+        .update_status
+        .as_ref()
+        .is_some_and(|s| s.latest_tag == status.latest_tag)
+    {
+        st.update_status = None;
+    }
+    let config_clone = env.config.clone();
+    env.ui.emit_above(&format!(
+        "{} Updating to {}…",
+        "•".cyan(),
+        status.latest_label()
+    ));
+    match crate::commands::update::run_update_headless(&config_clone, false).await {
+        Ok(Some((from, to))) => {
+            env.ui.emit_above(&format!(
+                "{} Successfully updated from {} to {}! Restart luna to apply.",
+                "✔".green().bold(),
+                from,
+                to
+            ));
+        }
+        Ok(None) => {
+            env.ui.emit_above(&format!(
+                "{} No update installed (already up to date or dismissed) ({}).",
+                "•".cyan(),
+                crate::commands::update::CURRENT_DISPLAY
+            ));
+        }
+        Err(e) => {
+            env.ui
+                .emit_above(&format!("{} Update failed: {}", "✖".red().bold(), e));
+        }
+    }
+}
 
 pub async fn run_select_action(
     env: &mut Env<'_>,
@@ -52,6 +100,47 @@ pub async fn run_select_action(
             11 => open_provider_picker_for(env, st, ModelTarget::ImageFallback).await,
             12 => open_settings_voice_menu(env, st, 0),
             13 => toggle_settings_main_item(env, st, 13).await,
+            14 => {
+                // The update row: morphs Check → Download in place.
+                if let Some(status) = st.update_status.clone() {
+                    apply_update_from_popup(env, st, &status).await;
+                } else {
+                    // Explicit check: close the menu, force a fresh lookup, and
+                    // open the popup only when something newer exists.
+                    st.modal = ActiveModal::None;
+                    let config_clone = env.config.clone();
+                    env.ui
+                        .emit_above(&format!("{} Checking for updates…", "•".cyan()));
+                    match crate::commands::update::force_check(&config_clone).await {
+                        Ok(Some(status)) => {
+                            let label = status.latest_label();
+                            st.update_status = Some(status.clone());
+                            st.modal = ActiveModal::UpdateAvailable {
+                                status,
+                                expanded: false,
+                                selected: 0,
+                                scroll: 0,
+                            };
+                            env.ui.emit_above(&format!(
+                                "{} Update available: {}",
+                                "•".cyan(),
+                                label
+                            ));
+                        }
+                        Ok(None) => {
+                            env.ui.emit_above(&format!(
+                                "{} Luna is already up to date ({}).",
+                                "✔".green().bold(),
+                                crate::commands::update::CURRENT_DISPLAY
+                            ));
+                        }
+                        Err(e) => {
+                            env.ui
+                                .set_transient_error(Some(format!("Update check failed: {e}")));
+                        }
+                    }
+                }
+            }
             _ => {
                 let summary = format_settings_summary(env.config, Some(env.feature_toggles));
                 show_text_modal(st, "Current CLI Settings", &summary);
@@ -122,6 +211,7 @@ pub async fn run_select_action(
                     prompt: "Enter any voice ID (e.g. voice_..., ja-JP-NanamiNeural, Aoede):"
                         .to_string(),
                     value: env.config.voice.voice_name.clone(),
+                    placeholder: None,
                     secret: false,
                     action: InputAction::VoiceCustomName,
                 };
@@ -239,6 +329,32 @@ pub async fn run_select_action(
                     .set_transient_error(Some(format!("Model switch failed: {error}")));
             }
         }
+        SelectAction::DecisionGate => {
+            // Rows are built from what is missing, so resolve them against the same gate.
+            let (needs_model, needs_instructions) = super::decision_gate::gate_needs(st);
+            let mut index = 0usize;
+            let mut chose = false;
+            if needs_model {
+                if choice == index {
+                    super::open_connect_menu(st);
+                    chose = true;
+                }
+                index += 1;
+                if !chose && choice == index {
+                    super::open_provider_picker_for(env, st, ModelTarget::Approval).await;
+                    chose = true;
+                }
+                index += 1;
+            }
+            if !chose && needs_instructions && choice == index {
+                super::instructions::open_instruction_add_method(st);
+                chose = true;
+            }
+            if !chose {
+                // Every other row (and Esc) is cancel: give the text back.
+                super::decision_gate::cancel_decision_gate(st);
+            }
+        }
         SelectAction::ConnectMenu => match choice {
             0 => open_connect_add_provider(env, st).await,
             1 => {
@@ -275,6 +391,7 @@ pub async fn run_select_action(
                         title: "Add Custom Provider — Name".to_string(),
                         prompt: "Custom provider name (e.g. coarena, vllm, local)".to_string(),
                         value: String::new(),
+                        placeholder: None,
                         secret: false,
                         action: InputAction::CustomProviderName,
                     };
@@ -283,6 +400,7 @@ pub async fn run_select_action(
                         title: "Add Provider — Label".to_string(),
                         prompt: format!("Credential label (blank uses '{provider}-primary')"),
                         value: String::new(),
+                        placeholder: None,
                         secret: false,
                         action: InputAction::ApiKeyLabel {
                             provider: provider.clone(),
@@ -675,21 +793,10 @@ pub async fn run_select_action(
                     .set_transient_error(Some(format!("Create failed: {error}"))),
             }
         }
-        SelectAction::TaskList { tasks } => {
-            let Some((id, log_path)) = tasks.get(choice) else {
-                return;
-            };
-            let body = std::fs::read_to_string(log_path)
-                .unwrap_or_else(|_| format!("No log yet for {id}."));
-            show_text_modal(st, &format!("Task {id}"), &body);
-        }
         SelectAction::MemoryProject { projects } => {
             if choice == 0 {
                 st.memory_project_filter = None;
                 env.agent.lock().await.set_memory_project_filter(None);
-                st.system_notices.push(SystemNotice::new(
-                    "✓ Memory scope reset to all projects (default)",
-                ));
             } else if choice <= projects.len() {
                 let project = projects[choice - 1].clone();
                 st.memory_project_filter = Some(project.clone());
@@ -697,14 +804,12 @@ pub async fn run_select_action(
                     .lock()
                     .await
                     .set_memory_project_filter(Some(project.clone()));
-                st.system_notices.push(SystemNotice::new(format!(
-                    "✓ Memory scoped to '{project}' for this session"
-                )));
             } else {
                 st.modal = ActiveModal::InputModal {
                     title: "Filter Memory by Project".to_string(),
                     prompt: "Project name / slug (blank resets to all projects)".to_string(),
                     value: st.memory_project_filter.clone().unwrap_or_default(),
+                    placeholder: None,
                     secret: false,
                     action: InputAction::MemoryCustomProject,
                 };
@@ -868,6 +973,7 @@ pub async fn run_input_action(
                 title: "Add Provider — API Key".to_string(),
                 prompt: format!("API key for {provider} (masked)"),
                 value: String::new(),
+                placeholder: None,
                 secret: true,
                 action: InputAction::ApiKeySecret { provider, label },
             };
@@ -932,6 +1038,7 @@ pub async fn run_input_action(
                     title: "Add Custom Provider — Name".to_string(),
                     prompt: "Invalid characters. Use alphanumeric, hyphen, underscore:".to_string(),
                     value: name,
+                    placeholder: None,
                     secret: false,
                     action: InputAction::CustomProviderName,
                 };
@@ -941,6 +1048,7 @@ pub async fn run_input_action(
                 title: format!("Add Custom Provider [{name}] — Endpoint"),
                 prompt: format!("Base URL endpoint for {name} (e.g. https://api.example.com/v1)"),
                 value: "http://localhost:8000/v1".to_string(),
+                placeholder: None,
                 secret: false,
                 action: InputAction::CustomProviderEndpoint { provider: name },
             };
@@ -956,6 +1064,7 @@ pub async fn run_input_action(
                 title: format!("Add Custom Provider [{provider}] — API Key"),
                 prompt: format!("API key for {provider} (masked, leave blank if unauthenticated)"),
                 value: String::new(),
+                placeholder: None,
                 secret: true,
                 action: InputAction::CustomProviderApiKey { provider, endpoint },
             };
@@ -1038,6 +1147,7 @@ pub async fn run_input_action(
                         title: "Auto-compact — Threshold".to_string(),
                         prompt: format!("{message}. Blank keeps the default"),
                         value: typed,
+                        placeholder: None,
                         secret: false,
                         action: InputAction::AutoCompactThreshold,
                     };
@@ -1062,6 +1172,7 @@ pub async fn run_input_action(
                         title: "Auto-compact — Percentage".to_string(),
                         prompt: format!("{message}. Enter 1–100"),
                         value: typed,
+                        placeholder: None,
                         secret: false,
                         action: InputAction::AutoCompactPercent { threshold },
                     };
@@ -1077,6 +1188,7 @@ pub async fn run_input_action(
                     title: "Create Profile — Name".to_string(),
                     prompt: "Lowercase letters, digits and '-'".to_string(),
                     value,
+                    placeholder: None,
                     secret: false,
                     action: InputAction::ProfileCreateName,
                 };
@@ -1102,9 +1214,6 @@ pub async fn run_input_action(
             {
                 st.memory_project_filter = None;
                 env.agent.lock().await.set_memory_project_filter(None);
-                st.system_notices.push(SystemNotice::new(
-                    "✓ Memory scope reset to all projects (default)",
-                ));
             } else {
                 let project = trimmed.to_string();
                 st.memory_project_filter = Some(project.clone());
@@ -1112,9 +1221,6 @@ pub async fn run_input_action(
                     .lock()
                     .await
                     .set_memory_project_filter(Some(project.clone()));
-                st.system_notices.push(SystemNotice::new(format!(
-                    "✓ Memory scoped to '{project}' for this session"
-                )));
             }
         }
         InputAction::VoiceCustomName => {
@@ -1144,6 +1250,10 @@ pub async fn run_input_action(
             if let Err(e) = super::instructions::upsert_instruction(env, None, value).await {
                 env.ui.set_transient_error(Some(e.to_string()));
             }
+            // A held `auto` gate releases on the first active instruction.
+            if st.decision_gate.is_some() && super::decision_gate::flush_decision_gate(env, st) {
+                return;
+            }
             super::instructions::open_instructions_list(env.config, st);
         }
         InputAction::InstructionEdit { id } => {
@@ -1151,6 +1261,38 @@ pub async fn run_input_action(
                 env.ui.set_transient_error(Some(e.to_string()));
             }
             super::instructions::open_instructions_list(env.config, st);
+        }
+        InputAction::DrawerSendSubagent { id, mode } => {
+            let text = value.trim().to_string();
+            if !text.is_empty() {
+                let outcome = match mode.as_str() {
+                    "interrupt" => env.delegate_tool.interrupt(&id, &text).await,
+                    _ => env.delegate_tool.steer(&id, &text).await,
+                };
+                match outcome {
+                    Some(harness_core::tools::delegate::SubagentControlOutcome::SteeredNow) => {
+                        env.ui.emit_above(&format!("Subagent [{id}]: steered now"))
+                    }
+                    Some(harness_core::tools::delegate::SubagentControlOutcome::Interrupted) => {
+                        env.ui.emit_above(&format!("Subagent [{id}]: interrupted"))
+                    }
+                    Some(_) => env.ui.emit_above(&format!("Subagent [{id}]: queued")),
+                    None => env.ui.set_transient_error(Some(format!(
+                        "Subagent [{id}] is not running (or has no live control channel)"
+                    ))),
+                }
+            }
+        }
+        InputAction::DrawerSendJob { id } => {
+            let text = value.trim().to_string();
+            if !text.is_empty() {
+                if let Err(e) = env.bg_queue.send_input(&id, &text) {
+                    env.ui
+                        .set_transient_error(Some(format!("Send to job failed: {e}")));
+                } else {
+                    env.ui.emit_above(&format!("Sent input to job [{id}]"));
+                }
+            }
         }
         InputAction::InstructionAskBgModel => {
             let trimmed = value.trim();

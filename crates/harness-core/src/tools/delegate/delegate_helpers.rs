@@ -57,6 +57,30 @@ pub(super) fn subagent_observer(
                 output,
             });
         }
+        AgentEvent::Steered { text } => {
+            if let Some(ref c) = observer_tracker.controls {
+                let mut snap = c.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                snap.activity_label = Some(format!(
+                    "steered: {}",
+                    text.chars().take(80).collect::<String>()
+                ));
+                snap.last_activity_at = Some(Utc::now());
+                snap.pending_messages = c.steer_queue.lock().map(|q| q.len()).unwrap_or(0);
+            }
+            observer_tracker.touch();
+        }
+        AgentEvent::Interrupted { text, .. } => {
+            if let Some(ref c) = observer_tracker.controls {
+                let mut snap = c.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                snap.activity_label = Some(format!(
+                    "interrupted: {}",
+                    text.chars().take(80).collect::<String>()
+                ));
+                snap.last_activity_at = Some(Utc::now());
+                snap.pending_messages = c.steer_queue.lock().map(|q| q.len()).unwrap_or(0);
+            }
+            observer_tracker.touch();
+        }
         _ => {
             observer_tracker.touch();
         }

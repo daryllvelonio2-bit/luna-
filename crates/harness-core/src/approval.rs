@@ -26,6 +26,12 @@ use crate::error::HarnessError;
 /// Default for `tools.approval_timeout_secs`; the single source of truth for that key's default.
 pub const DEFAULT_APPROVAL_TIMEOUT_SECS: u64 = 120;
 
+/// How long the `auto` decision model gets to answer before the gate falls back to asking the
+/// human. Deliberately short: a decider that needs longer than this is stalling the turn, and
+/// the user is the faster, safer judge. There is no config key for it — one bounded value keeps
+/// the behaviour predictable across every surface.
+pub const APPROVAL_DECISION_TIMEOUT_SECS: u64 = 20;
+
 /// What the human is shown, and what a hook or test approver gets to decide on.
 ///
 /// `target` and `diff` come from [`crate::Tool::preview`] — never from the tool's argument blob, so
@@ -40,6 +46,11 @@ pub struct ApprovalRequest {
     pub diff: Option<String>,
     /// The call's arguments, so an interactive approver can offer an edit. Never logged.
     pub arguments: serde_json::Value,
+    /// Why this request reached the human instead of being decided automatically — set by the
+    /// `auto` decider when it times out, errors, or is unconfigured. UIs surface it (popup note,
+    /// device notification) so a fallback never looks like a routine prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fallback_reason: Option<String>,
 }
 
 /// The human's answer.
@@ -244,16 +255,6 @@ impl ApprovalLevel {
         match self {
             ApprovalLevel::Yolo => true,
             ApprovalLevel::Auto => !is_destructive_request(request),
-            ApprovalLevel::Ask | ApprovalLevel::Deny => false,
-        }
-    }
-
-    /// [`Self::decides_run`] for a bare tool call, without an
-    /// [`ApprovalRequest`] (the gate has a `ToolCall`, approvers have a request).
-    pub fn decides_run_for(self, tool: &str, arguments: &serde_json::Value) -> bool {
-        match self {
-            ApprovalLevel::Yolo => true,
-            ApprovalLevel::Auto => !is_destructive_call(tool, arguments),
             ApprovalLevel::Ask | ApprovalLevel::Deny => false,
         }
     }
@@ -675,6 +676,10 @@ pub struct ApprovalSettings {
     pub timeout: Duration,
     /// Tool names the gate must treat as mutating even when the tool says otherwise.
     pub mutating_overrides: Vec<String>,
+    /// True when the session's approver carries an `auto` decision model. Lets the gate route
+    /// rule-allowed mutating calls through the approver for judging instead of running them
+    /// silently; read-only calls are unaffected.
+    pub auto_decider_active: bool,
 }
 
 impl Default for ApprovalSettings {
@@ -682,8 +687,108 @@ impl Default for ApprovalSettings {
         Self {
             timeout: Duration::from_secs(DEFAULT_APPROVAL_TIMEOUT_SECS),
             mutating_overrides: Vec::new(),
+            auto_decider_active: false,
         }
     }
+}
+
+/// One decision-model verdict in `auto` mode, parsed from the model's strict reply.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecisionVerdict {
+    /// The call obeys every priority instruction (or none clearly applies): run it.
+    Run,
+    /// The call violates an instruction. The reason is fed back to the agent so it can reroute.
+    Deny(String),
+}
+
+/// System prompt for the `auto` decider. The reply contract is intentionally tiny — one word,
+/// optionally followed by `:` and a one-line reason — so parsing is deterministic and a rambling
+/// reply counts as "did not decide" rather than being guessed at.
+pub const DECIDER_SYSTEM_PROMPT: &str = "You are the approval decider for a coding agent in Luna. \
+     You are given the user's priority instructions and one pending mutating tool call. \
+     Reply with exactly one line: RUN if the call obeys every priority instruction (or no \
+     instruction clearly applies to it), or DENY: <one-line reason naming the violated \
+     instruction> if it violates any of them. No other text, no markdown, no explanation.";
+
+/// The user prompt handed to the decider: the active instructions first (they are the law here),
+/// then the call — tool, exact target/command, diff when present, and the argument keys so the
+/// model can see e.g. a `workdir` or `background` flag without the full argument blob.
+pub fn build_decision_prompt(request: &ApprovalRequest, instructions: &[String]) -> String {
+    let mut prompt = String::from("Priority instructions (enforce ALL of these):\n");
+    for (index, body) in instructions.iter().enumerate() {
+        prompt.push_str(&format!("{}. {}\n", index + 1, body.trim()));
+    }
+    prompt.push_str("\nPending mutating tool call:\n");
+    prompt.push_str(&format!("Tool: {}\n", request.tool));
+    match request.target.as_deref().map(str::trim) {
+        Some(target) if !target.is_empty() => {
+            prompt.push_str(&format!("Target/command: {target}\n"))
+        }
+        _ => prompt.push_str("Target/command: (none provided)\n"),
+    }
+    if let Some(diff) = request.diff.as_deref().map(str::trim) {
+        if !diff.is_empty() {
+            prompt.push_str("Diff preview:\n");
+            prompt.push_str(diff);
+            prompt.push('\n');
+        }
+    }
+    let keys: Vec<&str> = request
+        .arguments
+        .as_object()
+        .map(|object| object.keys().map(String::as_str).collect())
+        .unwrap_or_default();
+    if !keys.is_empty() {
+        prompt.push_str(&format!("Argument keys: {}\n", keys.join(", ")));
+    }
+    prompt.push_str(
+        "\nRemember: exactly one line back — RUN, or DENY: <reason>. When in doubt, DENY.",
+    );
+    prompt.push('\n');
+    prompt
+}
+
+/// Parse a decider reply. Accepts a bare `RUN`, or a line starting `DENY` optionally followed by
+/// `:`/`-` and the reason; leading markdown fences/bullets and surrounding prose lines are
+/// skipped. Anything else — empty, a question, free-form reasoning — is `None`: the caller treats
+/// it as "did not decide" and falls back to the human rather than guessing.
+pub fn parse_decision_reply(text: &str) -> Option<DecisionVerdict> {
+    for raw_line in text.lines() {
+        let line = raw_line
+            .trim()
+            .trim_start_matches(['-', '*', '`', '#', ' ']);
+        let upper = line.to_ascii_uppercase();
+        if upper == "RUN" || upper == "RUN." || upper == "APPROVE" || upper == "APPROVED" {
+            return Some(DecisionVerdict::Run);
+        }
+        if let Some(rest) = upper.strip_prefix("DENY") {
+            // Trim whitespace first, then the separator: `DENY - reason` is as valid as
+            // `DENY: reason`, and a dash left in the reason would read like a bullet.
+            let rest = rest.trim_start().trim_start_matches([':', '-', '.']);
+            let rest = rest.trim_start();
+            let reason = line
+                .get(line.len().saturating_sub(rest.len())..)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let reason = if reason.is_empty() {
+                "violates a priority instruction".to_string()
+            } else {
+                reason
+            };
+            return Some(DecisionVerdict::Deny(reason));
+        }
+        if let Some(rest) = upper.strip_prefix("DENIED") {
+            let rest = rest.trim_start().trim_start_matches([':', '-', '.']);
+            let reason = if rest.trim().is_empty() {
+                "violates a priority instruction".to_string()
+            } else {
+                rest.trim().to_string()
+            };
+            return Some(DecisionVerdict::Deny(reason));
+        }
+    }
+    None
 }
 
 /// What a tool contributes to the prompt before it runs.
@@ -706,6 +811,75 @@ pub fn unified_diff(old: &str, new: &str, path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decider_prompt_carries_instructions_and_the_exact_command() {
+        let request = ApprovalRequest {
+            tool: "terminal".to_string(),
+            call_id: "c1".to_string(),
+            target: Some("cargo build --release".to_string()),
+            diff: None,
+            arguments: serde_json::json!({"command": "cargo build --release", "workdir": "app"}),
+            fallback_reason: None,
+        };
+        let prompt = build_decision_prompt(
+            &request,
+            &["Deny local builds — tests/builds must run on GitHub Actions".to_string()],
+        );
+        assert!(prompt.contains("Deny local builds"), "{prompt}");
+        assert!(
+            prompt.contains("1. Deny local builds"),
+            "numbered: {prompt}"
+        );
+        assert!(prompt.contains("cargo build --release"), "{prompt}");
+        assert!(prompt.contains("workdir"), "argument keys: {prompt}");
+        assert!(prompt.contains("DENY: <reason>"), "{prompt}");
+    }
+
+    #[test]
+    fn decider_reply_parses_run_and_deny_and_rejects_prose() {
+        assert_eq!(parse_decision_reply("RUN"), Some(DecisionVerdict::Run));
+        assert_eq!(parse_decision_reply("  run.\n"), Some(DecisionVerdict::Run));
+        assert_eq!(
+            parse_decision_reply("DENY: local builds are blocked"),
+            Some(DecisionVerdict::Deny(
+                "local builds are blocked".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_decision_reply("```\nDENY - use GitHub Actions\n```"),
+            Some(DecisionVerdict::Deny("use GitHub Actions".to_string()))
+        );
+        assert_eq!(
+            parse_decision_reply("DENY"),
+            Some(DecisionVerdict::Deny(
+                "violates a priority instruction".to_string()
+            ))
+        );
+        // A rambling reply is "did not decide", never a guessed verdict.
+        assert_eq!(parse_decision_reply(""), None);
+        assert_eq!(
+            parse_decision_reply("Let me think about whether this violates anything"),
+            None
+        );
+    }
+
+    #[test]
+    fn auto_decider_configured_needs_both_the_model_and_an_instruction() {
+        let mut tools = crate::config::ToolsSettings::default();
+        assert!(!tools.auto_decider_configured(1), "no model pair yet");
+        tools.approval_provider = Some("openai".to_string());
+        tools.approval_model = Some("gpt-5".to_string());
+        assert!(
+            !tools.auto_decider_configured(0),
+            "a model with nothing to enforce is not configured"
+        );
+        assert!(tools.auto_decider_configured(1));
+        // Blank strings are not a choice.
+        tools.approval_model = Some("   ".to_string());
+        assert_eq!(tools.explicit_approval_model(), None);
+        assert!(!tools.auto_decider_configured(1));
+    }
 
     #[test]
     fn unified_diff_marks_the_changed_lines() {

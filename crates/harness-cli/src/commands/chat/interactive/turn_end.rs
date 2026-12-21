@@ -12,15 +12,54 @@ use crate::commands::context_window::context_window;
 use harness_core::{GoalRunState, GoalVerdict};
 
 /// Record the turn, repaint, and pump whatever was queued while it ran.
+pub(super) async fn remote_event(
+    env: &mut Env<'_>,
+    st: &mut ReplState,
+    evt: harness_app::events::AppEvent,
+) {
+    use harness_app::events::AppEvent;
+    if evt.session_id() != env.session_id.as_str() {
+        return;
+    }
+    let observer = super::super::observers::agent_observer(
+        env.ui.clone(),
+        env.in_flight_tools.clone(),
+        env.interruptions.clone(),
+        env.todo_scope.clone(),
+        env.compacting.clone(),
+    );
+    if let Some(agent_evt) = crate::commands::chat::tui::actions::app_event_to_agent_event_pub(&evt)
+    {
+        observer(agent_evt);
+    }
+    let turn_res = match &evt {
+        AppEvent::TurnFinished {
+            reply,
+            duration_ms,
+            prompt_tokens,
+            completion_tokens,
+            handoff,
+            ..
+        } => Ok(super::super::turn::outcome_from_turn_finished(
+            reply.clone(),
+            *prompt_tokens,
+            *completion_tokens,
+            *duration_ms,
+            handoff.clone(),
+        )),
+        AppEvent::TurnFailed { error, .. } => Err(HarnessError::ConfigurationError(error.clone())),
+        AppEvent::Interrupted { .. } => Err(HarnessError::Cancelled),
+        _ => return,
+    };
+    handle(env, st, turn_res).await;
+}
+
 pub(super) async fn handle(
     env: &mut Env<'_>,
     st: &mut ReplState,
-    turn_res: Result<
-        Result<harness_core::TurnOutcome, harness_core::HarnessError>,
-        tokio::task::JoinError,
-    >,
+    turn_res: Result<harness_core::TurnOutcome, harness_core::HarnessError>,
 ) {
-    st.active_turn = None;
+    st.active_turn = false;
     // If the turn that just ended started after a deferred completion, it replayed
     // that completion's stored message; the deferred auto-turn is no longer needed.
     if st
@@ -63,21 +102,21 @@ pub(super) async fn handle(
     let had_interruptions = !interruptions.is_empty();
     let turn_dur = st.turn_start.elapsed();
     let mut handoff: Option<harness_core::TurnHandoff> = None;
-    let was_cancelled = matches!(turn_res, Ok(Err(HarnessError::Cancelled)));
+    let was_cancelled = matches!(turn_res, Err(HarnessError::Cancelled));
     // No steer clear on cancel (the TUI path learned this the hard way):
     // steers the dead turn never acted on drain into the queue below.
     let goal_reply = match turn_res {
-        Ok(Ok(outcome)) => {
+        Ok(outcome) => {
             handoff = outcome.handoff.clone();
             let reply = outcome.reply.clone();
             handle_success(env, st, outcome, interruptions, current_tools, turn_dur).await;
             Some(reply)
         }
-        Ok(Err(HarnessError::Cancelled)) => {
+        Err(HarnessError::Cancelled) => {
             handle_cancelled(env, st, interruptions, current_tools).await;
             None
         }
-        Ok(Err(e)) => {
+        Err(e) => {
             handle_failure(
                 env,
                 st,
@@ -86,19 +125,6 @@ pub(super) async fn handle(
                 turn_dur,
                 "Error",
                 e.to_string(),
-            )
-            .await;
-            None
-        }
-        Err(join_err) => {
-            handle_failure(
-                env,
-                st,
-                interruptions,
-                current_tools,
-                turn_dur,
-                "Task join error",
-                join_err.to_string(),
             )
             .await;
             None
@@ -130,16 +156,22 @@ pub(super) async fn handle(
             match enter_handoff_phase(env, st, &target).await {
                 Ok(()) => {
                     st.handoff_streak += 1;
-                    launch_internal_turn(
+                    let (bridge, lvl, mode) = remote_launch_args(env);
+                    if let Some(bridge) = &bridge {
+                        launch_internal_turn(
                         crate::commands::chat::tui::actions::orchestrator::HANDOFF_CONTINUE_PROMPT,
                         &env.ui,
-                        &env.agent,
+                        bridge,
+                        env.session_id.as_str(),
+                        lvl,
+                        mode,
                         &env.in_flight_tools,
                         &mut st.current_cancel,
                         &mut st.current_query,
                         &mut st.turn_start,
                         &mut st.active_turn,
                     );
+                    }
                     return;
                 }
                 Err(error) => {
@@ -157,30 +189,21 @@ pub(super) async fn handle(
         advance_goal_if_active(env, st, &reply);
     }
 
-    let has_subagent_steer = st.active_turn.is_none()
+    let has_subagent_steer = !st.active_turn
         && super::super::turn::drain_leftover_steers(&env.steer_handle, &mut st.queue);
-    drain_queue(
-        &mut st.queue,
-        &env.ui,
-        &st.turns,
-        st.process_expanded,
-        &st.pending_images,
-        &env.plan_mode,
-        &env.agent,
-        &env.in_flight_tools,
-        &mut st.current_cancel,
-        &mut st.current_query,
-        &mut st.turn_start,
-        &mut st.active_turn,
-    );
-    // Cancelled after a mid-turn message was delivered into the transcript
-    // but before any model call acted on it, with nothing left to requeue:
-    // resume fresh so the redirect is answered instead of stranded.
-    if was_cancelled && had_interruptions && st.active_turn.is_none() && st.queue.is_empty() {
-        launch_internal_turn(
-            &super::super::render::interrupted_message_resume_prompt(),
+    let (drain_bridge, drain_lvl, drain_mode) = remote_launch_args(env);
+    if let Some(bridge) = &drain_bridge {
+        drain_queue(
+            &mut st.queue,
             &env.ui,
-            &env.agent,
+            &st.turns,
+            st.process_expanded,
+            &st.pending_images,
+            &env.plan_mode,
+            bridge,
+            env.session_id.as_str(),
+            drain_lvl,
+            drain_mode,
             &env.in_flight_tools,
             &mut st.current_cancel,
             &mut st.current_query,
@@ -188,7 +211,28 @@ pub(super) async fn handle(
             &mut st.active_turn,
         );
     }
-    if st.active_turn.is_none() && has_subagent_steer {
+    // Cancelled after a mid-turn message was delivered into the transcript
+    // but before any model call acted on it, with nothing left to requeue:
+    // resume fresh so the redirect is answered instead of stranded.
+    if was_cancelled && had_interruptions && !st.active_turn && st.queue.is_empty() {
+        let (bridge, lvl, mode) = remote_launch_args(env);
+        if let Some(bridge) = &bridge {
+            launch_internal_turn(
+                &super::super::render::interrupted_message_resume_prompt(),
+                &env.ui,
+                bridge,
+                env.session_id.as_str(),
+                lvl,
+                mode,
+                &env.in_flight_tools,
+                &mut st.current_cancel,
+                &mut st.current_query,
+                &mut st.turn_start,
+                &mut st.active_turn,
+            );
+        }
+    }
+    if !st.active_turn && has_subagent_steer {
         let draft = env
             .ui
             .input_buf
@@ -211,16 +255,22 @@ pub(super) async fn handle(
                 env.plan_mode.load(std::sync::atomic::Ordering::SeqCst),
             )
         {
-            launch_internal_turn(
-                &super::super::render::background_subagent_resume_prompt(),
-                &env.ui,
-                &env.agent,
-                &env.in_flight_tools,
-                &mut st.current_cancel,
-                &mut st.current_query,
-                &mut st.turn_start,
-                &mut st.active_turn,
-            );
+            let (bridge, lvl, mode) = remote_launch_args(env);
+            if let Some(bridge) = &bridge {
+                launch_internal_turn(
+                    &super::super::render::background_subagent_resume_prompt(),
+                    &env.ui,
+                    bridge,
+                    env.session_id.as_str(),
+                    lvl,
+                    mode,
+                    &env.in_flight_tools,
+                    &mut st.current_cancel,
+                    &mut st.current_query,
+                    &mut st.turn_start,
+                    &mut st.active_turn,
+                );
+            }
         } else {
             st.pending_delegate_turn
                 .get_or_insert_with(|| (env.session_id.clone(), std::time::Instant::now()));
@@ -236,7 +286,7 @@ async fn enter_handoff_phase(
     target: &harness_core::TurnHandoff,
 ) -> Result<(), HarnessError> {
     use crate::commands::chat::tui::actions::orchestrator::{
-        build_handoff_block, phase_spec, switch_agent_phase, Phase,
+        build_handoff_block, phase_spec, switch_agent_phase_env, Phase,
     };
     let Some(name) = st.active_orchestrator.clone() else {
         return Err(HarnessError::ConfigurationError(
@@ -251,19 +301,8 @@ async fn enter_handoff_phase(
     let phase: Phase = target.clone().into();
     let spec = phase_spec(&orch, phase, 0);
     let block = build_handoff_block(&name, &orch, target);
-    let effort = env.agent.lock().await.reasoning_effort();
-    let switched = switch_agent_phase(
-        &env.agent,
-        env.config,
-        &env.cred_manager,
-        &env.discovery,
-        env.session_id.as_str(),
-        &spec,
-        effort,
-        block,
-        phase,
-    )
-    .await?;
+    let effort = None;
+    let switched = switch_agent_phase_env(env, &spec, effort, block, phase).await?;
     st.phase = phase;
     *env.current_provider = switched.provider;
     *env.current_model = switched.model.clone();
@@ -439,7 +478,7 @@ async fn handle_failure(
     update_status_bar(env).await;
 }
 
-fn advance_goal_if_active(env: &Env<'_>, st: &mut ReplState, reply: &str) {
+fn advance_goal_if_active(env: &mut Env<'_>, st: &mut ReplState, reply: &str) {
     let Some(mut goal) = st.active_goal.take() else {
         return;
     };
@@ -513,18 +552,40 @@ fn advance_goal_if_active(env: &Env<'_>, st: &mut ReplState, reply: &str) {
                 goal.max_iterations
             ));
             st.active_goal = Some(goal);
-            launch_internal_turn(
-                &next_prompt,
-                &env.ui,
-                &env.agent,
-                &env.in_flight_tools,
-                &mut st.current_cancel,
-                &mut st.current_query,
-                &mut st.turn_start,
-                &mut st.active_turn,
-            );
+            let (bridge, lvl, mode) = remote_launch_args(env);
+            if let Some(bridge) = &bridge {
+                launch_internal_turn(
+                    &next_prompt,
+                    &env.ui,
+                    bridge,
+                    env.session_id.as_str(),
+                    lvl,
+                    mode,
+                    &env.in_flight_tools,
+                    &mut st.current_cancel,
+                    &mut st.current_query,
+                    &mut st.turn_start,
+                    &mut st.active_turn,
+                );
+            }
         }
     }
+}
+
+type RemoteLaunchArgs = (
+    Option<crate::commands::chat::tui::web_bridge::WebBridge>,
+    harness_core::ApprovalLevel,
+    &'static str,
+);
+
+fn remote_launch_args(env: &Env<'_>) -> RemoteLaunchArgs {
+    let lvl = env.approval_level();
+    let mode = if env.plan_mode.load(std::sync::atomic::Ordering::SeqCst) {
+        "plan"
+    } else {
+        "build"
+    };
+    (env.web_bridge.clone(), lvl, mode)
 }
 
 fn repaint_attended(env: &Env<'_>, st: &ReplState) {
@@ -535,14 +596,15 @@ fn repaint_attended(env: &Env<'_>, st: &ReplState) {
 }
 
 async fn update_status_bar(env: &Env<'_>) {
-    // Update status bar with current context usage
-    let context_used = env
-        .agent
-        .lock()
-        .await
-        .estimate_session_tokens()
-        .await
-        .unwrap_or(0);
+    let context_used = match &env.web_bridge {
+        Some(b) => b
+            .fetch_session_state(env.session_id.as_str())
+            .await
+            .ok()
+            .and_then(|v| v.get("context_tokens").and_then(|t| t.as_u64()))
+            .unwrap_or(0) as u32,
+        None => 0,
+    };
     let context_max = context_window(
         env.config,
         &env.discovery,

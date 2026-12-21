@@ -4,65 +4,43 @@
 //! survive restarts and can be toggled on/off, edited, deleted, or drafted via the unified
 //! `bg-model`.
 
-use std::path::PathBuf;
-
-use serde::{Deserialize, Serialize};
-
 use harness_core::{CompletionOptions, Config, HarnessError, Message, ModelProvider, Role};
 use harness_providers::GenericProviderClient;
 
 use super::super::super::interactive::state::Env;
 use super::super::state::{ActiveModal, InputAction, SelectAction, TuiState};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PriorityInstruction {
-    pub id: String,
-    pub body: String,
-    pub active: bool,
-}
-
-pub fn instructions_path(config: &Config) -> PathBuf {
-    let base = config
-        .paths
-        .profiles_dir
-        .parent()
-        .unwrap_or(&config.paths.profiles_dir);
-    base.join("instructions.json")
-}
-
-pub fn load_instructions(config: &Config) -> Vec<PriorityInstruction> {
-    let path = instructions_path(config);
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
-}
-
-pub fn save_instructions(
-    config: &Config,
-    items: &[PriorityInstruction],
-) -> Result<(), HarnessError> {
-    let path = instructions_path(config);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let json = serde_json::to_string_pretty(items)
-        .map_err(|e| HarnessError::ConfigurationError(format!("serialize instructions: {e}")))?;
-    std::fs::write(&path, json)?;
-    Ok(())
-}
-
-pub fn active_instruction_bodies(config: &Config) -> Vec<String> {
-    load_instructions(config)
-        .into_iter()
-        .filter(|item| item.active && !item.body.trim().is_empty())
-        .map(|item| item.body)
-        .collect()
-}
+// Priority-instruction storage lives in harness-core (shared with the classic REPL and the web
+// runtime); this module keeps the TUI editors and re-exports the store under its old paths.
+pub use harness_core::{
+    active_instruction_bodies, load_instructions, save_instructions, PriorityInstruction,
+};
 
 pub async fn sync_agent_instructions(env: &Env<'_>) {
+    // Web-only: instructions persist to instructions.json (single source of
+    // truth, shared with the daemon); the daemon live-syncs active bodies
+    // into every open session on save, so the client only needs to persist.
     let active = active_instruction_bodies(env.config);
-    env.agent.lock().await.set_priority_instructions(active);
+    let _ = active; // daemon reads instructions.json directly
+                    // Keep the local decider cell in step for the send-time gate display.
+    if let Ok(cell) = env.decider_cell.lock() {
+        if let Some(decider) = cell.as_ref() {
+            decider.set_instructions(active_instruction_bodies(env.config));
+        }
+    }
+}
+
+/// Rebuild the shared decider cell from the current config (after an approval-model pick,
+/// reset, or an instruction edit). Returns whether a decider now exists.
+pub fn refresh_decider_cell(env: &Env<'_>) -> bool {
+    let next = super::super::super::setup::build_auto_decider(
+        env.config,
+        &env.cred_manager,
+        &env.discovery,
+        env.session_id,
+    );
+    *env.decider_cell.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
+    next.is_some()
 }
 
 fn preview_label(item: &PriorityInstruction) -> String {
@@ -130,9 +108,14 @@ pub fn open_instruction_item_menu(config: &Config, st: &mut TuiState, id: &str) 
 pub fn open_instruction_create_input(st: &mut TuiState, initial: String) {
     st.modal = ActiveModal::InputModal {
         title: "New Priority Instruction".to_string(),
-        prompt: "Enter or edit the priority instruction (Enter to save, Esc to cancel):"
+        prompt: "Describe the rule. In auto mode the decision model enforces it on every \
+                 mutating call (Enter to save, Esc to cancel):"
             .to_string(),
         value: initial,
+        // Hint only — never pre-filled, and it disappears on the first keystroke.
+        placeholder: Some(
+            "e.g. Deny local builds — tests/builds must run on GitHub Actions".to_string(),
+        ),
         secret: false,
         action: InputAction::InstructionCreate,
     };
@@ -143,6 +126,7 @@ pub fn open_instruction_edit_input(st: &mut TuiState, id: String, initial: Strin
         title: "Edit Priority Instruction".to_string(),
         prompt: "Edit the priority instruction (Enter to save, Esc to cancel):".to_string(),
         value: initial,
+        placeholder: None,
         secret: false,
         action: InputAction::InstructionEdit { id },
     };
@@ -153,6 +137,7 @@ pub fn open_instruction_ask_bg_model_input(st: &mut TuiState) {
         title: "Ask bg-model for a Prompt".to_string(),
         prompt: "Describe what you want the instruction to achieve:".to_string(),
         value: String::new(),
+        placeholder: None,
         secret: false,
         action: InputAction::InstructionAskBgModel,
     };

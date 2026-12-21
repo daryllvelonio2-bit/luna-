@@ -12,7 +12,8 @@ use super::super::render::{
     filtered_models, filtered_palette_items, filtered_providers, filtered_sessions,
 };
 use super::super::state::{
-    ActiveModal, LiveThinkingView, TabHitTarget, TextSelection, TranscriptClickTarget, TuiState,
+    ActiveModal, DrawerTab, LiveThinkingView, TabHitTarget, TextSelection, TranscriptClickTarget,
+    TuiState,
 };
 use super::modals::close_modal_with_cancel;
 
@@ -30,7 +31,6 @@ pub async fn handle_mouse(
                 | ActiveModal::ProviderPicker { selected, .. }
                 | ActiveModal::ModelPicker { selected, .. }
                 | ActiveModal::ThinkingPicker { selected, .. }
-                | ActiveModal::SubagentsModal { selected, .. }
                 | ActiveModal::McpList { selected, .. }
                 | ActiveModal::SkillsList { selected, .. } => {
                     *selected = selected.saturating_sub(1);
@@ -104,9 +104,20 @@ pub async fn handle_mouse(
                     *selected = (*selected + 1).min(6);
                 }
                 ActiveModal::SubagentsModal {
-                    items, selected, ..
+                    selected,
+                    selected_sub,
+                    selected_job,
+                    tab,
+                    ..
                 } => {
-                    *selected = (*selected + 1).min(items.len().saturating_sub(1));
+                    match tab {
+                        DrawerTab::Subagents => *selected_sub += 1,
+                        _ => *selected_job += 1,
+                    }
+                    *selected = match *tab {
+                        DrawerTab::Subagents => *selected_sub,
+                        _ => *selected_job,
+                    };
                 }
                 ActiveModal::McpList { entries, selected } => {
                     *selected = (*selected + 1).min(entries.len().saturating_sub(1));
@@ -151,6 +162,74 @@ pub async fn handle_mouse(
                         || mouse.row >= r.y + r.height
                     {
                         close_modal_with_cancel(st);
+                    } else if matches!(st.modal, ActiveModal::SubagentsModal { .. }) {
+                        // Drawer clicks: tab bar row switches tab; list rows move the cursor.
+                        let rel_row = mouse.row - r.y;
+                        if let ActiveModal::SubagentsModal {
+                            tab,
+                            selected,
+                            selected_sub,
+                            selected_job,
+                            items,
+                            jobs,
+                            active_only,
+                        } = &mut st.modal
+                        {
+                            if rel_row <= 1 {
+                                let rel_col = mouse.column - r.x;
+                                *tab = if rel_col < 12 {
+                                    DrawerTab::Subagents
+                                } else if rel_col < 22 {
+                                    DrawerTab::Shell
+                                } else {
+                                    DrawerTab::Terminals
+                                };
+                                *selected = match *tab {
+                                    DrawerTab::Subagents => *selected_sub,
+                                    _ => *selected_job,
+                                };
+                            } else if rel_row >= 2 {
+                                let idx = (rel_row - 2) as usize;
+                                match tab {
+                                    DrawerTab::Subagents => {
+                                        let vis: Vec<usize> = items
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, i)| {
+                                                !*active_only
+                                                    || i.status == "running"
+                                                    || i.status == "paused"
+                                            })
+                                            .map(|(ix, _)| ix)
+                                            .collect();
+                                        if let Some(&orig) = vis.get(idx) {
+                                            *selected_sub =
+                                                vis.iter().position(|&v| v == orig).unwrap_or(0);
+                                        }
+                                        *selected = *selected_sub;
+                                    }
+                                    _ => {
+                                        let vis: Vec<usize> = jobs
+                                            .iter()
+                                            .enumerate()
+                                            .filter(|(_, j)| {
+                                                (match *tab {
+                                                    DrawerTab::Shell => !j.is_daemon,
+                                                    DrawerTab::Terminals => j.is_daemon,
+                                                    DrawerTab::Subagents => false,
+                                                }) && (!*active_only || j.status == "running")
+                                            })
+                                            .map(|(ix, _)| ix)
+                                            .collect();
+                                        if vis.get(idx).is_some() {
+                                            *selected_job = idx;
+                                        }
+                                        *selected = *selected_job;
+                                    }
+                                }
+                            }
+                            let _ = (items.len(), jobs.len());
+                        }
                     }
                 }
             }

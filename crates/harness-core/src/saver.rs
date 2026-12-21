@@ -18,7 +18,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use crate::error::HarnessError;
-use crate::traits::ModelProvider;
 use crate::types::{Message, Role};
 
 /// What a pass did to one stored item.
@@ -136,11 +135,6 @@ impl SaveReport {
         self.memories == 0 && self.notes == 0
     }
 
-    /// Record one applied memory write and its notification.
-    pub fn memory_written(&mut self, name: impl Into<String>, status: SaveStatus) {
-        self.memory_written_with_detail(name, None, status);
-    }
-
     /// Record one applied memory write with detailed change information and its notification.
     pub fn memory_written_with_detail(
         &mut self,
@@ -162,11 +156,6 @@ impl SaveReport {
             detail,
             status,
         });
-    }
-
-    /// Record one applied note write and its notification.
-    pub fn note_written(&mut self, name: impl Into<String>, status: SaveStatus) {
-        self.note_written_with_detail(name, None, status);
     }
 
     /// Record one applied note write with detailed change information and its notification.
@@ -328,9 +317,6 @@ impl SaverHook {
         self.every_turns > 0 && completed_turns.is_multiple_of(self.every_turns)
     }
 }
-
-/// Providers are shared with the agent and with the saver; the alias keeps signatures readable.
-pub type SharedProvider = Arc<dyn ModelProvider>;
 
 #[cfg(test)]
 mod tests {

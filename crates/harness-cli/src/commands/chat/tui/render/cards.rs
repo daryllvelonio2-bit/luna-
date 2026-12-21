@@ -10,23 +10,8 @@ pub(crate) fn build_chrome_lines(
     width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
-    // A newer release found at launch: also shown here so a resumed session (which
-    // never sees the landing screen) still surfaces it, above the composer.
-    if let Some(ref version_label) = st.update_notice {
-        lines.push(Line::from(vec![
-            Span::styled(
-                "/update",
-                Style::default().fg(accent_coral()).bg(bg_canvas()),
-            ),
-            Span::styled(
-                truncate_str(
-                    &format!(" to install {version_label} — /update dismiss to skip"),
-                    width.saturating_sub(8),
-                ),
-                Style::default().fg(text_muted()).bg(bg_canvas()),
-            ),
-        ]));
-    }
+    // The launch-time update no longer spawns a landing/chrome line: it opens
+    // the `UpdateAvailable` popup, and the settings row morphs in place.
     if let Some(ref err) = snap.transient_error {
         lines.push(Line::from(vec![
             Span::styled("✖ ", Style::default().fg(red_err()).bg(bg_canvas())),
@@ -397,24 +382,8 @@ pub(crate) fn build_active_and_notice_lines(
     Vec<Line<'static>>,
     Vec<(usize, TranscriptClickTarget)>,
 ) {
-    let now = std::time::Instant::now();
-    let queue_empty = st.queue.is_empty();
     let turn_active = st.is_turn_active();
     let mut notice_lines: Vec<Line<'static>> = Vec::new();
-    for notice in &st.system_notices {
-        if notice.is_stale(now, queue_empty, turn_active) {
-            continue;
-        }
-        for line in wrap_plain_text(&strip_ansi(&notice.text), card_inner_w) {
-            notice_lines.push(Line::from(Span::styled(
-                format!("  {line}"),
-                Style::default().fg(text_muted()).bg(bg_canvas()),
-            )));
-        }
-    }
-    if !notice_lines.is_empty() {
-        notice_lines.push(Line::default());
-    }
 
     // A fold in flight is a card in the conversation — after the settled turns and
     // before whatever is streaming next — never a chrome row above the composer.

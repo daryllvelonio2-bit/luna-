@@ -114,6 +114,12 @@ pub struct UpdateStatus {
     pub latest_version: String,
     /// The newer release's tag as published, e.g. `v0.1.36`.
     pub latest_tag: String,
+    /// The release's published notes (`body` on the GitHub release), so the
+    /// update popup can tell the user what changed without opening a browser.
+    pub release_notes: String,
+    /// The release page (`html_url`), e.g.
+    /// `https://github.com/<repo>/releases/tag/v0.1.36`.
+    pub release_url: String,
 }
 
 impl UpdateStatus {
@@ -157,14 +163,29 @@ pub async fn check_at_launch(config: &Config) -> Option<UpdateStatus> {
         .as_ref()
         .filter(|entry| cache_entry_is_fresh(entry, now, ttl, PACKAGE_VERSION))
     {
-        return status_if_offered(&entry.latest_tag, entry.skipped.as_deref(), current);
+        return status_if_offered(
+            &entry.latest_tag,
+            entry.skipped.as_deref(),
+            current,
+            ReleaseDetails {
+                notes: entry.release_notes.clone(),
+                url: entry.release_url.clone(),
+            },
+        );
     }
 
     let skipped = previous.as_ref().and_then(|entry| entry.skipped.clone());
     let previous_etag = previous.as_ref().and_then(|entry| entry.etag.clone());
-    let (latest_tag, etag) =
+    let (latest_tag, etag, details) =
         match fetch_latest_release(&config.update, previous_etag.as_deref()).await {
-            FetchOutcome::Latest(info) => (info.tag, info.etag),
+            FetchOutcome::Latest(info) => (
+                info.tag,
+                info.etag,
+                ReleaseDetails {
+                    notes: info.notes,
+                    url: info.url,
+                },
+            ),
             FetchOutcome::NotModified => {
                 // 304: the cached tag is still current; only the freshness clock moves.
                 let tag = previous
@@ -172,12 +193,25 @@ pub async fn check_at_launch(config: &Config) -> Option<UpdateStatus> {
                     .map(|entry| entry.latest_tag.clone())
                     .filter(|tag| !tag.is_empty())
                     .unwrap_or_else(current_tag);
-                (tag, previous_etag)
+                (
+                    tag,
+                    previous_etag,
+                    ReleaseDetails {
+                        notes: previous
+                            .as_ref()
+                            .map(|entry| entry.release_notes.clone())
+                            .unwrap_or_default(),
+                        url: previous
+                            .as_ref()
+                            .map(|entry| entry.release_url.clone())
+                            .unwrap_or_default(),
+                    },
+                )
             }
             FetchOutcome::Failed => {
                 // Negative cache: record "checked, nothing newer" so a wedged or rate-limited
                 // network is not retried on every launch inside the interval.
-                (current_tag(), previous_etag)
+                (current_tag(), previous_etag, ReleaseDetails::default())
             }
         };
     write_cache(
@@ -188,14 +222,32 @@ pub async fn check_at_launch(config: &Config) -> Option<UpdateStatus> {
             latest_tag: latest_tag.clone(),
             skipped: skipped.clone(),
             etag,
+            release_notes: details.notes.clone(),
+            release_url: details.url.clone(),
         },
     );
-    status_if_offered(&latest_tag, skipped.as_deref(), current)
+    status_if_offered(&latest_tag, skipped.as_deref(), current, details)
 }
 
 /// This release tag for the running version, e.g. `v0.1.35`.
 fn current_tag() -> String {
     format!("v{PACKAGE_VERSION}")
+}
+
+/// The release's user-facing details, carried from the GitHub response through
+/// the cache into [`UpdateStatus`]. `Default` is what a failure or a legacy
+/// cache entry yields: no details, and the popup simply offers no expansion.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ReleaseDetails {
+    notes: String,
+    url: String,
+}
+
+/// Force one fresh check, ignoring the cache, the dismissal, and the opt-outs.
+/// Used by the settings row's **Check for updates** button: explicit consent
+/// to look, with the result surfaced even when nothing is newer.
+pub async fn force_check(config: &Config) -> Result<Option<UpdateStatus>, String> {
+    forced_status(config).await
 }
 
 /// The status to show for `latest_tag`, or `None` when the release is not strictly
@@ -205,6 +257,7 @@ fn status_if_offered(
     latest_tag: &str,
     skipped: Option<&str>,
     current: (u64, u64, u64),
+    details: ReleaseDetails,
 ) -> Option<UpdateStatus> {
     let latest = parse_version(latest_tag)?;
     if latest <= current {
@@ -227,6 +280,8 @@ fn status_if_offered(
             .unwrap_or(latest_tag)
             .to_string(),
         latest_tag: latest_tag.to_string(),
+        release_notes: details.notes,
+        release_url: details.url,
     })
 }
 
@@ -854,6 +909,8 @@ async fn forced_status(config: &Config) -> Result<Option<UpdateStatus>, String> 
                     .unwrap_or(&info.tag)
                     .to_string(),
                 latest_tag: info.tag,
+                release_notes: info.notes,
+                release_url: info.url,
             }))
         }
         _ => Err("Could not fetch latest release info from GitHub.".to_string()),
@@ -1078,6 +1135,10 @@ pub(crate) fn is_newer_release(current: &str, latest_tag: &str) -> bool {
 pub(crate) struct LatestRelease {
     pub(crate) tag: String,
     pub(crate) etag: Option<String>,
+    /// The release's published notes (`body`); empty when the release has none.
+    pub(crate) notes: String,
+    /// The release page (`html_url`); empty when the payload carries none.
+    pub(crate) url: String,
 }
 
 /// Outcome of asking GitHub for the latest release.
@@ -1098,7 +1159,16 @@ pub(crate) enum FetchOutcome {
 /// prerelease (`v0.2.0-rc1`) or draft into the stable channel. `target_commitish`
 /// is deliberately ignored — for `v0.1.33` it is the branch name `main`, which is
 /// why the old check rejected the only real release.
+#[cfg(test)]
 pub(crate) fn parse_latest_release(body: &serde_json::Value) -> Option<String> {
+    parse_latest_release_info(body).map(|info| info.tag)
+}
+
+/// The full stable-release payload: tag, published notes, and page URL.
+///
+/// Notes and URL default to empty when absent (an older-shaped payload), so a
+/// notes-less release still parses and the popup just omits the expansion.
+pub(crate) fn parse_latest_release_info(body: &serde_json::Value) -> Option<LatestRelease> {
     if body.get("prerelease").and_then(serde_json::Value::as_bool) == Some(true) {
         return None;
     }
@@ -1107,7 +1177,20 @@ pub(crate) fn parse_latest_release(body: &serde_json::Value) -> Option<String> {
     }
     let tag = body.get("tag_name")?.as_str()?.trim();
     parse_version(tag)?;
-    Some(tag.to_string())
+    Some(LatestRelease {
+        tag: tag.to_string(),
+        etag: None,
+        notes: body
+            .get("body")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+        url: body
+            .get("html_url")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
+    })
 }
 
 /// Ask GitHub for the latest stable release. Anonymous by design.
@@ -1159,8 +1242,11 @@ async fn fetch_latest_release(
     let Some(body) = read_json_capped(resp).await else {
         return FetchOutcome::Failed;
     };
-    match parse_latest_release(&body) {
-        Some(tag) => FetchOutcome::Latest(LatestRelease { tag, etag }),
+    match parse_latest_release_info(&body) {
+        Some(mut info) => {
+            info.etag = etag;
+            FetchOutcome::Latest(info)
+        }
         None => FetchOutcome::Failed,
     }
 }
@@ -1185,6 +1271,13 @@ pub(crate) struct CacheEntry {
     /// without counting against the anonymous rate limit.
     #[serde(default)]
     pub(crate) etag: Option<String>,
+    /// The latest release's published notes, cached so a fresh-cache launch can
+    /// still fill the popup's expansion without a network round trip.
+    #[serde(default)]
+    pub(crate) release_notes: String,
+    /// The latest release's page URL, cached alongside the notes.
+    #[serde(default)]
+    pub(crate) release_url: String,
 }
 
 pub(crate) fn cache_entry_is_fresh(
@@ -1242,6 +1335,8 @@ mod tests {
             current_version: "0.1.35 (11111111)".to_string(),
             latest_version: "0.1.36".to_string(),
             latest_tag: "v0.1.36".to_string(),
+            release_notes: "Fixed the settings popup.".to_string(),
+            release_url: "https://github.com/example/luna/releases/tag/v0.1.36".to_string(),
         }
     }
 
@@ -1262,23 +1357,25 @@ mod tests {
     #[test]
     fn only_strictly_newer_releases_are_offered() {
         let current = parse_version("0.1.35").expect("current");
-        assert!(status_if_offered("v0.1.36", None, current).is_some());
-        assert!(status_if_offered("v0.2.0", None, current).is_some());
-        assert!(status_if_offered("v1.0.0", None, current).is_some());
-        assert!(status_if_offered("v0.1.35", None, current).is_none());
-        assert!(status_if_offered("v0.1.33", None, current).is_none());
-        assert!(status_if_offered("v0.1.36-rc1", None, current).is_none());
-        assert!(status_if_offered("main", None, current).is_none());
-        assert!(status_if_offered("", None, current).is_none());
+        let details = ReleaseDetails::default();
+        assert!(status_if_offered("v0.1.36", None, current, details.clone()).is_some());
+        assert!(status_if_offered("v0.2.0", None, current, details.clone()).is_some());
+        assert!(status_if_offered("v1.0.0", None, current, details.clone()).is_some());
+        assert!(status_if_offered("v0.1.35", None, current, details.clone()).is_none());
+        assert!(status_if_offered("v0.1.33", None, current, details.clone()).is_none());
+        assert!(status_if_offered("v0.1.36-rc1", None, current, details.clone()).is_none());
+        assert!(status_if_offered("main", None, current, details.clone()).is_none());
+        assert!(status_if_offered("", None, current, details).is_none());
     }
 
     #[test]
     fn a_dismissed_release_stays_silent_until_a_newer_one_exists() {
         let current = parse_version("0.1.35").expect("current");
-        assert!(status_if_offered("v0.1.36", Some("v0.1.36"), current).is_none());
-        assert!(status_if_offered("v0.1.36", Some("0.1.36"), current).is_none());
-        assert!(status_if_offered("v0.1.37", Some("v0.1.36"), current).is_some());
-        assert!(status_if_offered("v0.1.36", Some("v0.1.35"), current).is_some());
+        let details = ReleaseDetails::default();
+        assert!(status_if_offered("v0.1.36", Some("v0.1.36"), current, details.clone()).is_none());
+        assert!(status_if_offered("v0.1.36", Some("0.1.36"), current, details.clone()).is_none());
+        assert!(status_if_offered("v0.1.37", Some("v0.1.36"), current, details.clone()).is_some());
+        assert!(status_if_offered("v0.1.36", Some("v0.1.35"), current, details).is_some());
     }
 
     #[test]
@@ -1307,6 +1404,31 @@ mod tests {
 
         let no_tag = serde_json::json!({ "prerelease": false, "draft": false });
         assert_eq!(parse_latest_release(&no_tag), None);
+
+        let with_notes = serde_json::json!({
+            "tag_name": "v0.1.37",
+            "prerelease": false,
+            "draft": false,
+            "body": "## What's changed\n- faster boot",
+            "html_url": "https://github.com/example/luna/releases/tag/v0.1.37"
+        });
+        let info = parse_latest_release_info(&with_notes).expect("stable release info");
+        assert_eq!(info.tag, "v0.1.37");
+        assert!(info.notes.contains("faster boot"));
+        assert!(info.url.ends_with("/v0.1.37"));
+        let offered = status_if_offered(
+            &info.tag,
+            None,
+            parse_version("0.1.36").expect("current"),
+            ReleaseDetails {
+                notes: info.notes.clone(),
+                url: info.url.clone(),
+            },
+        )
+        .expect("newer release offered");
+        assert_eq!(offered.latest_tag, "v0.1.37");
+        assert_eq!(offered.release_notes, info.notes);
+        assert_eq!(offered.release_url, info.url);
     }
 
     #[test]

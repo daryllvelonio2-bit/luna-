@@ -655,17 +655,6 @@ pub fn generate_instant_voice_ack(user_query: &str) -> String {
     ])
 }
 
-/// Generate a brief, natural spoken acknowledgment before or as Luna begins executing tools.
-#[allow(dead_code)]
-pub async fn generate_pre_task_voice_ack(
-    user_query: &str,
-    _tool_hint: Option<&str>,
-    _config: &Config,
-    _cred_manager: &Arc<CredentialManager>,
-) -> Option<String> {
-    Some(generate_instant_voice_ack(user_query))
-}
-
 /// Generate a separate conversational spoken response for rich/long/tabular written answers.
 pub async fn generate_separate_voice_summary(
     user_query: &str,
@@ -694,37 +683,6 @@ pub async fn generate_separate_voice_summary(
         }
         Err(_) => fallback_voice_summary(full_reply),
     }
-}
-
-/// Spawn an immediate pre-task spoken acknowledgment without blocking the turn or UI loop.
-#[allow(dead_code)]
-pub fn spawn_pre_task_voice_ack(
-    user_query: String,
-    tool_hint: Option<String>,
-    config: Config,
-    cred_manager: Arc<CredentialManager>,
-    speech_queue: VoiceSpeechQueue,
-    voice_tx: Option<tokio::sync::mpsc::UnboundedSender<VoiceEvent>>,
-    cancel: CancellationToken,
-) {
-    tokio::spawn(async move {
-        if cancel.is_cancelled() || speech_queue.is_turn_muted() {
-            return;
-        }
-        let Some(ack) =
-            generate_pre_task_voice_ack(&user_query, tool_hint.as_deref(), &config, &cred_manager)
-                .await
-        else {
-            return;
-        };
-        if cancel.is_cancelled() || speech_queue.is_turn_muted() {
-            return;
-        }
-        if let Some(ref tx) = voice_tx {
-            let _ = tx.send(VoiceEvent::Notice(format!("🔊 {ack}")));
-        }
-        speech_queue.enqueue(&ack, &config, &cred_manager, voice_tx);
-    });
 }
 
 /// Speak Luna's final turn response: direct TTS for short conversational prose, or a separate

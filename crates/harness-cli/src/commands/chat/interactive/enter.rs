@@ -46,10 +46,24 @@ pub(super) async fn handle(
 
     env.ui.clear_transient_error();
 
+    // `auto` setup gate: with no decision model (or no active instruction) there is nothing to
+    // enforce, so hold the line and walk the user through /connect, the approval picker, or a
+    // priority instruction. Cancel puts the text back in the input line.
+    if needs_decision_gate(env) {
+        handle_decision_gate(env, st, &query).await?;
+        return Ok(Flow::Continue);
+    }
+
     if let Some(flow) = handle_submission(env, st, &query) {
         return Ok(flow);
     }
 
+    let Some(bridge) = &env.web_bridge else {
+        env.ui.set_transient_error(Some(
+            "luna web daemon is not connected - restart Luna (chat requires the daemon)".into(),
+        ));
+        return Ok(Flow::Continue);
+    };
     launch_turn(
         &query,
         None,
@@ -58,7 +72,14 @@ pub(super) async fn handle(
         st.process_expanded,
         &st.pending_images,
         &env.plan_mode,
-        &env.agent,
+        bridge,
+        env.session_id.as_str(),
+        env.approval_level(),
+        if env.plan_mode.load(std::sync::atomic::Ordering::SeqCst) {
+            "plan"
+        } else {
+            "build"
+        },
         &env.in_flight_tools,
         &mut st.current_cancel,
         &mut st.current_query,
@@ -138,7 +159,7 @@ fn command_line(command_query: &str) -> Option<String> {
 fn handle_submission(env: &mut Env<'_>, st: &mut ReplState, query: &str) -> Option<Flow> {
     match submission(
         query,
-        st.active_turn.is_some(),
+        st.active_turn,
         env.compacting.load(std::sync::atomic::Ordering::SeqCst),
     ) {
         Submission::Queue => {
@@ -184,4 +205,73 @@ fn queue_line(ui: &ChatUi, st: &mut ReplState, query: &str) {
         "{} Queued — sent when the agent is free",
         "⏸".yellow().bold()
     ));
+}
+
+/// Whether `auto` is missing the decision model or an active priority instruction.
+fn needs_decision_gate(env: &Env<'_>) -> bool {
+    if env.approval_level() != harness_core::ApprovalLevel::Auto {
+        return false;
+    }
+    env.config.tools.explicit_approval_model().is_none()
+        || harness_core::active_bodies(&harness_core::load_instructions(env.config)).is_empty()
+}
+
+/// Hold the line, ask what is missing, and release it the moment the gate is satisfied.
+async fn handle_decision_gate(
+    env: &mut Env<'_>,
+    st: &mut ReplState,
+    query: &str,
+) -> Result<(), HarnessError> {
+    let active = harness_core::active_bodies(&harness_core::load_instructions(env.config)).len();
+    let choice = super::prompt_gate(
+        &env.ui,
+        env.config.tools.explicit_approval_model().is_none(),
+        active == 0,
+        active,
+    )
+    .await;
+
+    match choice {
+        super::GateChoice::Connect => {
+            // The classic REPL has no /connect menu widget; name the command the user can run
+            // and keep the line held so a second send picks it up.
+            env.ui.emit_above(&format!(
+                "{} Run {} to add a provider key, then send again — your message is kept.",
+                "→".cyan().bold(),
+                "/connect".bold()
+            ));
+            let _ = super::prompt_gate(&env.ui, false, false, active).await;
+            restore_line(st, query);
+            Ok(())
+        }
+        super::GateChoice::PickModel => {
+            env.ui.emit_above(&format!(
+                "{} Run {} and choose {} to set the decision model, then send again.",
+                "→".cyan().bold(),
+                "/models".bold(),
+                "Approval".bold()
+            ));
+            restore_line(st, query);
+            Ok(())
+        }
+        super::GateChoice::AddInstruction => {
+            env.ui.emit_above(&format!(
+                "{} Run {} and add a rule the decision model must enforce, then send again.",
+                "→".cyan().bold(),
+                "/instructions".bold()
+            ));
+            restore_line(st, query);
+            Ok(())
+        }
+        super::GateChoice::Cancel => {
+            restore_line(st, query);
+            env.ui.emit_above("Your message is back in the input line.");
+            Ok(())
+        }
+    }
+}
+
+/// Put the held text back where the user can edit and resend it.
+fn restore_line(st: &mut ReplState, query: &str) {
+    st.draft_input = query.to_string();
 }

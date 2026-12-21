@@ -211,6 +211,9 @@ impl SubagentLogger {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum SubagentStatus {
     Running,
+    Paused {
+        since: DateTime<Utc>,
+    },
     Completed {
         reply: String,
         finished_at: DateTime<Utc>,
@@ -234,6 +237,106 @@ pub struct SubagentTaskRecord {
     /// to whichever one is on screen when the child finishes.
     #[serde(default)]
     pub parent_session: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct SubagentProgressSnapshot {
+    pub activity_label: Option<String>,
+    pub active_tool: Option<String>,
+    pub tools_started: u64,
+    pub tools_finished: u64,
+    pub last_activity_at: Option<DateTime<Utc>>,
+    pub pending_messages: usize,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub enum SubagentControlOutcome {
+    Queued,
+    SteeredNow,
+    Interrupted,
+    Paused,
+    Resumed,
+    Killed,
+}
+
+#[derive(Clone)]
+pub struct SubagentControls {
+    pub steer_queue: Arc<Mutex<VecDeque<String>>>,
+    pub interrupt: Arc<crate::agent::InterruptHandle>,
+    pub pause_gate: Arc<tokio::sync::Notify>,
+    pub paused: Arc<std::sync::atomic::AtomicBool>,
+    pub snapshot: Arc<Mutex<SubagentProgressSnapshot>>,
+}
+
+impl SubagentControls {
+    fn new() -> Self {
+        Self {
+            steer_queue: Arc::new(Mutex::new(VecDeque::new())),
+            interrupt: Arc::new(crate::agent::InterruptHandle::new()),
+            pause_gate: Arc::new(tokio::sync::Notify::new()),
+            paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            snapshot: Arc::new(Mutex::new(SubagentProgressSnapshot::default())),
+        }
+    }
+
+    fn note(&self, activity: &SubagentActivity) {
+        let (label, tool) = match activity {
+            SubagentActivity::ModelStreaming => ("model streaming".to_string(), None),
+            SubagentActivity::ToolStarted { name, command } => {
+                (command.clone(), Some(name.clone()))
+            }
+            SubagentActivity::ToolOutput { name, chunk } => {
+                let newest = chunk
+                    .lines()
+                    .rev()
+                    .find(|line| !line.trim().is_empty())
+                    .map(str::trim)
+                    .unwrap_or("");
+                (
+                    if newest.is_empty() {
+                        name.clone()
+                    } else {
+                        format!("{name} · {newest}")
+                    },
+                    Some(name.clone()),
+                )
+            }
+            SubagentActivity::ToolFinished { name, is_error, .. } => (
+                format!("{name} {}", if *is_error { "failed" } else { "done" }),
+                Some(name.clone()),
+            ),
+        };
+        let mut snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        snap.activity_label = Some(label);
+        snap.active_tool = tool;
+        snap.last_activity_at = Some(Utc::now());
+        match activity {
+            SubagentActivity::ToolStarted { .. } => {
+                snap.tools_started = snap.tools_started.saturating_add(1)
+            }
+            SubagentActivity::ToolFinished { .. } => {
+                snap.tools_finished = snap.tools_finished.saturating_add(1)
+            }
+            _ => {}
+        }
+        snap.pending_messages = self.steer_queue.lock().map(|q| q.len()).unwrap_or(0);
+        snap.paused = self.paused.load(Ordering::SeqCst);
+    }
+
+    async fn wait_if_paused(&self) {
+        while self.paused.load(Ordering::SeqCst) {
+            self.pause_gate.notified().await;
+        }
+        self.note_pending();
+    }
+
+    fn note_pending(&self) {
+        let pending = self.steer_queue.lock().map(|q| q.len()).unwrap_or(0);
+        let mut snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
+        snap.pending_messages = pending;
+        snap.paused = self.paused.load(Ordering::SeqCst);
+    }
 }
 
 pub type SubagentCompletionNotifier = Arc<dyn Fn(&SubagentTaskRecord) + Send + Sync>;
@@ -281,6 +384,7 @@ struct SubagentActivityTracker {
     last_activity_ms: Arc<AtomicU64>,
     active_tools: Arc<std::sync::atomic::AtomicUsize>,
     notifier: Option<SubagentTaskEventNotifier>,
+    controls: Option<Arc<SubagentControls>>,
 }
 
 impl SubagentActivityTracker {
@@ -297,6 +401,7 @@ impl SubagentActivityTracker {
             last_activity_ms: Arc::new(AtomicU64::new(monotonic_millis())),
             active_tools: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             notifier,
+            controls: None,
         }
     }
 
@@ -318,6 +423,9 @@ impl SubagentActivityTracker {
                     });
             }
             _ => {}
+        }
+        if let Some(controls) = &self.controls {
+            controls.note(&activity);
         }
         self.touch();
         if let Some(notifier) = &self.notifier {
@@ -549,6 +657,10 @@ where
             output = &mut future => return Ok(output),
             _ = cancel_token.cancelled() => return Err("subagent cancelled".to_string()),
             _ = ticker.tick() => {
+                if tracker.controls.as_ref().is_some_and(|c| c.paused.load(Ordering::SeqCst)) {
+                    tracker.touch();
+                    continue;
+                }
                 if tracker.active_tools.load(Ordering::SeqCst) > 0 {
                     tracker.touch();
                     continue;
@@ -603,6 +715,7 @@ pub struct SubagentPoolEntry {
 pub struct SharedSubagentRegistry {
     pub tasks_state: Arc<RwLock<HashMap<String, SubagentTaskRecord>>>,
     pub cancels: Arc<RwLock<HashMap<String, CancellationToken>>>,
+    pub controls: Arc<RwLock<HashMap<String, Arc<SubagentControls>>>>,
 }
 
 pub struct DelegateTaskTool {
@@ -619,6 +732,7 @@ pub struct DelegateTaskTool {
     event_notifier: Arc<RwLock<Option<SubagentTaskEventNotifier>>>,
     steer_handle: SteerQueueHandle,
     cancels: Arc<RwLock<HashMap<String, CancellationToken>>>,
+    controls: Arc<RwLock<HashMap<String, Arc<SubagentControls>>>>,
     /// The interactive chat's approval gate, shared by workers and regular delegated children.
     /// A child now asks the same human as the main turn and inherits live auto/plan-mode state,
     /// so it cannot be used to bypass the gate. Only when no gate is attached (headless, `-p`,
@@ -655,6 +769,7 @@ impl DelegateTaskTool {
             event_notifier: Arc::new(RwLock::new(None)),
             steer_handle: Arc::new(RwLock::new(None)),
             cancels: Arc::new(RwLock::new(HashMap::new())),
+            controls: Arc::new(RwLock::new(HashMap::new())),
             session_approver: Arc::new(RwLock::new(None)),
             subagent_pool: std::sync::RwLock::new(Vec::new()),
             subagent_cursor: std::sync::atomic::AtomicUsize::new(0),
@@ -881,6 +996,11 @@ impl DelegateTaskTool {
         );
 
         let cancel = CancellationToken::new();
+        let controls = Arc::new(SubagentControls::new());
+        self.controls
+            .write()
+            .await
+            .insert(child_id.clone(), controls.clone());
         self.cancels
             .write()
             .await
@@ -889,6 +1009,7 @@ impl DelegateTaskTool {
         let memory = self.memory.clone();
         let notes = self.notes.clone();
         let tasks_state = self.tasks_state.clone();
+        let controls_state = self.controls.clone();
         let cancels = self.cancels.clone();
         let notifier = self.notifier.clone();
         let steer_handle = session_steer_handle(&self.steer_handle);
@@ -921,10 +1042,13 @@ impl DelegateTaskTool {
                 event_notifier,
                 approver,
                 parent_session.clone(),
+                Some(controls),
             )
             .await;
 
             cancels.write().await.remove(&cid);
+            controls_state.write().await.remove(&cid);
+            // (removed in finish path below by explicit map passed through tasks_state is not available here)
 
             let finished_at = Utc::now();
             let status = match res {
@@ -959,20 +1083,7 @@ impl DelegateTaskTool {
     pub fn with_shared_registry(mut self, shared: &SharedSubagentRegistry) -> Self {
         self.tasks_state = shared.tasks_state.clone();
         self.cancels = shared.cancels.clone();
-        self
-    }
-
-    pub fn with_notifier(self, notifier: SubagentCompletionNotifier) -> Self {
-        if let Ok(mut lock) = self.notifier.try_write() {
-            *lock = Some(notifier);
-        }
-        self
-    }
-
-    pub fn with_steer_handle(self, steer_handle: Arc<Mutex<VecDeque<String>>>) -> Self {
-        if let Ok(mut lock) = self.steer_handle.try_write() {
-            *lock = Some(steer_handle);
-        }
+        self.controls = shared.controls.clone();
         self
     }
 
@@ -983,7 +1094,10 @@ impl DelegateTaskTool {
     pub async fn kill(&self, id: &str) -> bool {
         let mut tasks = self.tasks_state.write().await;
         if let Some(record) = tasks.get_mut(id) {
-            if matches!(record.status, SubagentStatus::Running) {
+            if matches!(
+                record.status,
+                SubagentStatus::Running | SubagentStatus::Paused { .. }
+            ) {
                 record.status = SubagentStatus::Failed {
                     error: "killed by user".to_string(),
                     finished_at: Utc::now(),
@@ -991,10 +1105,180 @@ impl DelegateTaskTool {
                 if let Some(cancel) = self.cancels.read().await.get(id) {
                     cancel.cancel();
                 }
+                if let Some(c) = self.controls.read().await.get(id) {
+                    c.paused.store(false, Ordering::SeqCst);
+                    c.pause_gate.notify_waiters();
+                }
                 return true;
             }
         }
         false
+    }
+
+    pub async fn progress_snapshot(&self, id: &str) -> Option<SubagentProgressSnapshot> {
+        let c = self.controls.read().await.get(id)?.clone();
+        c.note_pending();
+        let snap = c.snapshot.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Some(snap)
+    }
+
+    fn is_active_status(status: &SubagentStatus) -> bool {
+        matches!(
+            status,
+            SubagentStatus::Running | SubagentStatus::Paused { .. }
+        )
+    }
+
+    pub async fn queue_message(&self, id: &str, text: &str) -> Option<SubagentControlOutcome> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        {
+            let state = self.tasks_state.read().await;
+            let rec = state.get(id)?;
+            if !Self::is_active_status(&rec.status) {
+                return None;
+            }
+        }
+        let c = self.controls.read().await.get(id)?.clone();
+        c.steer_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(trimmed.to_string());
+        c.note_pending();
+        Some(SubagentControlOutcome::Queued)
+    }
+
+    pub async fn steer(&self, id: &str, text: &str) -> Option<SubagentControlOutcome> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        {
+            let state = self.tasks_state.read().await;
+            let rec = state.get(id)?;
+            if !Self::is_active_status(&rec.status) {
+                return None;
+            }
+        }
+        let c = self.controls.read().await.get(id)?.clone();
+        // Queue first (turn loop drains after tools), then soft-interrupt the streaming call
+        // so guidance lands now via the interrupt channel as well.
+        c.steer_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(trimmed.to_string());
+        let outcome = c.interrupt.interrupt(trimmed);
+        c.note_pending();
+        Some(match outcome {
+            crate::agent::InterruptOutcome::Idle => SubagentControlOutcome::Queued,
+            _ => SubagentControlOutcome::SteeredNow,
+        })
+    }
+
+    pub async fn interrupt(&self, id: &str, text: &str) -> Option<SubagentControlOutcome> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        {
+            let state = self.tasks_state.read().await;
+            let rec = state.get(id)?;
+            if !Self::is_active_status(&rec.status) {
+                return None;
+            }
+        }
+        let c = self.controls.read().await.get(id)?.clone();
+        let outcome = c.interrupt.interrupt(trimmed);
+        if matches!(outcome, crate::agent::InterruptOutcome::Idle) {
+            // No streaming call: queue it for the next round instead of dropping it.
+            c.steer_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(trimmed.to_string());
+            c.note_pending();
+            return Some(SubagentControlOutcome::Queued);
+        }
+        c.note_pending();
+        Some(SubagentControlOutcome::Interrupted)
+    }
+
+    pub async fn pause(&self, id: &str) -> Option<SubagentControlOutcome> {
+        let mut tasks = self.tasks_state.write().await;
+        let record = tasks.get_mut(id)?;
+        if !matches!(record.status, SubagentStatus::Running) {
+            return None;
+        }
+        record.status = SubagentStatus::Paused { since: Utc::now() };
+        drop(tasks);
+        if let Some(c) = self.controls.read().await.get(id) {
+            c.paused.store(true, Ordering::SeqCst);
+            c.note_pending();
+        }
+        Some(SubagentControlOutcome::Paused)
+    }
+
+    pub async fn resume(&self, id: &str) -> Option<SubagentControlOutcome> {
+        let mut tasks = self.tasks_state.write().await;
+        let record = tasks.get_mut(id)?;
+        if !matches!(record.status, SubagentStatus::Paused { .. }) {
+            return None;
+        }
+        record.status = SubagentStatus::Running;
+        drop(tasks);
+        if let Some(c) = self.controls.read().await.get(id) {
+            c.paused.store(false, Ordering::SeqCst);
+            c.note_pending();
+            c.pause_gate.notify_waiters();
+        }
+        Some(SubagentControlOutcome::Resumed)
+    }
+
+    async fn control_action(
+        &self,
+        call_id: &str,
+        action: &str,
+        arguments: &serde_json::Value,
+    ) -> ToolResult {
+        let Some(task_id) = arguments.get("task_id").and_then(|v| v.as_str()) else {
+            return ToolResult::error(call_id, format!("action '{action}' requires task_id"));
+        };
+        let text = arguments
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let outcome = match action {
+            "queue" => self.queue_message(task_id, text).await,
+            "steer" => self.steer(task_id, text).await,
+            "interrupt" => self.interrupt(task_id, text).await,
+            "pause" => self.pause(task_id).await,
+            "resume" => self.resume(task_id).await,
+            "kill" => {
+                if self.kill(task_id).await {
+                    Some(SubagentControlOutcome::Killed)
+                } else {
+                    None
+                }
+            }
+            "snapshot" => {
+                return match self.progress_snapshot(task_id).await {
+                    Some(snap) => ToolResult::success(
+                        call_id,
+                        serde_json::to_string_pretty(&snap).unwrap_or_default(),
+                    ),
+                    None => ToolResult::error(
+                        call_id,
+                        format!("no live control channel for subagent '{task_id}'"),
+                    ),
+                };
+            }
+            _ => None,
+        };
+        match outcome {
+            Some(o) => ToolResult::success(call_id, format!("Subagent [{task_id}] {action}: {o:?}. Use poll/list to observe progress.")),
+            None => ToolResult::error(call_id, format!("could not {action} subagent '{task_id}': not found, not active, or no live control channel (missing message?)")),
+        }
     }
 }
 
@@ -1043,6 +1327,7 @@ async fn run_single_subagent(
     event_notifier: Option<SubagentTaskEventNotifier>,
     approver: Option<Arc<dyn Approver>>,
     parent_session: Option<String>,
+    controls: Option<Arc<SubagentControls>>,
 ) -> (String, String, Result<String, String>) {
     run_subagent_with_fallbacks(
         vec![slot],
@@ -1056,6 +1341,7 @@ async fn run_single_subagent(
         event_notifier,
         approver,
         parent_session,
+        controls,
     )
     .await
 }
@@ -1081,6 +1367,7 @@ async fn run_subagent_with_fallbacks(
     event_notifier: Option<SubagentTaskEventNotifier>,
     approver: Option<Arc<dyn Approver>>,
     parent_session: Option<String>,
+    controls: Option<Arc<SubagentControls>>,
 ) -> (String, String, Result<String, String>) {
     let mut slots = slots.into_iter();
     let Some(first) = slots.next() else {
@@ -1109,6 +1396,7 @@ async fn run_subagent_with_fallbacks(
             event_notifier.clone(),
             approver.clone(),
             parent_session.clone(),
+            controls.clone(),
         )
         .await;
         match outcome {
@@ -1178,6 +1466,7 @@ async fn run_subagent_leg(
     event_notifier: Option<SubagentTaskEventNotifier>,
     approver: Option<Arc<dyn Approver>>,
     parent_session: Option<String>,
+    controls: Option<Arc<SubagentControls>>,
 ) -> (String, String, Result<String, String>, Option<HarnessError>) {
     let SubagentPoolEntry {
         client: provider,
@@ -1214,18 +1503,20 @@ async fn run_subagent_leg(
     let logger = SubagentLogger::new(log_path);
     log_subagent_start(&logger, &child_session_id, &task);
 
-    let tracker = SubagentActivityTracker::new(
+    let mut tracker = SubagentActivityTracker::new(
         child_session_id.clone(),
         task.goal.clone(),
         parent_session,
         event_notifier,
     );
+    tracker.controls = controls.clone();
     let activity_tracker = tracker.clone();
     let provider = Arc::new(DynProvider {
         inner: provider,
         activity: Some(Arc::new(move |activity| activity_tracker.record(activity))),
         tracker: Some(tracker.clone()),
         logger: Some(logger.clone()),
+        controls: tracker.controls.clone(),
     });
     let memory = Arc::new(DynMemory(memory));
     let notes = Arc::new(DynNotes(notes));
@@ -1261,8 +1552,19 @@ async fn run_subagent_leg(
         });
     }
 
+    if let Some(ref c) = controls {
+        agent.set_steer_queue(c.steer_queue.clone());
+        agent.set_interrupt_handle(c.interrupt.clone());
+        c.note_pending();
+    }
     let mut leg_error: Option<HarnessError> = None;
-    let run_future = agent.run_turn(&prompt, sub_cancel.clone());
+    let run_cancel = sub_cancel.clone();
+    let run_future = async move {
+        if let Some(ref c) = controls {
+            c.wait_if_paused().await;
+        }
+        agent.run_turn(&prompt, run_cancel).await
+    };
     let run = match await_subagent_with_inactivity_timeout(
         run_future,
         &tracker,
@@ -1371,6 +1673,19 @@ impl DelegateTaskTool {
                         .max(0);
                     ("Completed", format!("(completed in {}s)", dur))
                 }
+                SubagentStatus::Paused { since } => {
+                    let dur = since
+                        .signed_duration_since(item.started_at)
+                        .num_seconds()
+                        .max(0);
+                    (
+                        "Paused",
+                        format!(
+                            "(paused after {}s; resume with delegate_task action=resume)",
+                            dur
+                        ),
+                    )
+                }
                 SubagentStatus::Failed { error, finished_at } => {
                     let dur = finished_at
                         .signed_duration_since(item.started_at)
@@ -1413,6 +1728,12 @@ impl DelegateTaskTool {
                             task.id, dur, task.goal, reply
                         )
                     }
+                    SubagentStatus::Paused { since } => {
+                        format!(
+                            "Subagent [{}] is paused since {} (Goal: {}). Resume with delegate_task action=resume, or queue/steer guidance for when it continues.",
+                            task.id, since, task.goal
+                        )
+                    }
                     SubagentStatus::Failed { error, finished_at } => {
                         let dur = finished_at
                             .signed_duration_since(task.started_at)
@@ -1434,7 +1755,12 @@ impl DelegateTaskTool {
         } else {
             let finished: Vec<&SubagentTaskRecord> = state
                 .values()
-                .filter(|r| !matches!(r.status, SubagentStatus::Running))
+                .filter(|r| {
+                    !matches!(
+                        r.status,
+                        SubagentStatus::Running | SubagentStatus::Paused { .. }
+                    )
+                })
                 .collect();
             if finished.is_empty() {
                 return ToolResult::success(call_id, "No subagent tasks have completed yet.");
@@ -1496,7 +1822,10 @@ impl DelegateTaskTool {
                 let state = self.tasks_state.read().await;
                 if let Some(ref tid) = target_id {
                     match state.get(tid) {
-                        Some(task) => !matches!(task.status, SubagentStatus::Running),
+                        Some(task) => !matches!(
+                            task.status,
+                            SubagentStatus::Running | SubagentStatus::Paused { .. }
+                        ),
                         None => {
                             return Ok(ToolResult::error(
                                 call_id,
@@ -1516,7 +1845,12 @@ impl DelegateTaskTool {
                             (Some(current), Some(owner)) => current == owner,
                             _ => true,
                         })
-                        .all(|task| !matches!(task.status, SubagentStatus::Running))
+                        .all(|task| {
+                            !matches!(
+                                task.status,
+                                SubagentStatus::Running | SubagentStatus::Paused { .. }
+                            )
+                        })
                 }
             };
 
@@ -1564,6 +1898,9 @@ impl DelegateTaskTool {
                 }
                 SubagentStatus::Running => {
                     out.push_str("**Status:** Running\n\n");
+                }
+                SubagentStatus::Paused { .. } => {
+                    out.push_str("**Status:** Paused\n\n");
                 }
             }
         }
@@ -1672,6 +2009,11 @@ impl DelegateTaskTool {
             let sub_idx = idx + 1;
             let started_at = Utc::now();
             let child_session_id = new_child_session_id();
+            let controls = Arc::new(SubagentControls::new());
+            self.controls
+                .write()
+                .await
+                .insert(child_session_id.clone(), controls.clone());
             let goal = task.goal.clone();
             let context = task.context.clone();
             let child_event_notifier = event_notifier.clone();
@@ -1705,6 +2047,7 @@ impl DelegateTaskTool {
                     child_event_notifier,
                     child_approver,
                     parent_session.clone(),
+                    Some(controls),
                 ))
                 .catch_unwind()
                 .await;
@@ -1760,6 +2103,7 @@ impl DelegateTaskTool {
                         tasks.insert(id.clone(), record.clone());
                         prune_finished_tasks(&mut tasks);
                     }
+                    self.controls.write().await.remove(&id);
                     notify_subagent_event(
                         event_notifier.as_ref(),
                         SubagentTaskEvent::Finished { record },
@@ -1917,11 +2261,17 @@ impl DelegateTaskTool {
         // rather than inherit the fail-closed background approver.
         let approver = self.attached_approver();
         let sub_cancel = CancellationToken::new();
+        let controls = Arc::new(SubagentControls::new());
+        self.controls
+            .write()
+            .await
+            .insert(child_session_id.clone(), controls.clone());
         self.cancels
             .write()
             .await
             .insert(child_session_id.clone(), sub_cancel.clone());
         let tasks_state = self.tasks_state.clone();
+        let controls_state = self.controls.clone();
         let cancels = self.cancels.clone();
         let notifier = self.notifier.clone();
         let steer_handle = session_steer_handle(&self.steer_handle);
@@ -1951,6 +2301,7 @@ impl DelegateTaskTool {
                 child_event_notifier,
                 approver,
                 parent_session.clone(),
+                Some(controls),
             ))
             .catch_unwind()
             .await;
@@ -1962,6 +2313,7 @@ impl DelegateTaskTool {
             };
 
             cancels.write().await.remove(&cid);
+            controls_state.write().await.remove(&cid);
 
             let finished_at = Utc::now();
             let status = match res {
@@ -2010,8 +2362,8 @@ impl Tool for DelegateTaskTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "description": "Action to perform: 'spawn' (default), 'list', 'poll', or 'wait'.",
-                    "enum": ["spawn", "list", "poll", "wait"]
+                    "description": "Action to perform: 'spawn' (default), 'list', 'poll', 'wait', 'snapshot', 'queue', 'steer', 'interrupt', 'pause', 'resume', or 'kill'.",
+                    "enum": ["spawn", "list", "poll", "wait", "snapshot", "queue", "steer", "interrupt", "pause", "resume", "kill"]
                 },
                 "tasks": {
                     "type": "array",
@@ -2047,6 +2399,10 @@ impl Tool for DelegateTaskTool {
                     "type": "string",
                     "description": "Optional subagent task ID to query, poll, or wait for."
                 },
+                "message": {
+                    "type": "string",
+                    "description": "Guidance text for queue/steer/interrupt actions."
+                },
                 "timeout_secs": {
                     "type": "integer",
                     "description": format!(
@@ -2073,7 +2429,10 @@ impl Tool for DelegateTaskTool {
                     "list"
                 }
             });
-        matches!(action, "spawn")
+        matches!(
+            action,
+            "spawn" | "queue" | "steer" | "interrupt" | "pause" | "resume" | "kill"
+        )
     }
 
     async fn execute(
@@ -2098,9 +2457,12 @@ impl Tool for DelegateTaskTool {
             "poll" => Ok(self.poll_action(call_id, arguments).await),
             "wait" => self.wait_action(call_id, arguments, cancel_token).await,
             "spawn" => self.spawn_action(call_id, arguments, cancel_token).await,
+            "queue" | "steer" | "interrupt" | "pause" | "resume" | "kill" | "snapshot" => {
+                Ok(self.control_action(call_id, action, arguments).await)
+            }
             other => Ok(ToolResult::error(
                 call_id,
-                format!("unknown action '{}': use spawn, list, poll, or wait", other),
+                format!("unknown action '{}': use spawn, list, poll, wait, snapshot, queue, steer, interrupt, pause, resume, or kill", other),
             )),
         }
     }

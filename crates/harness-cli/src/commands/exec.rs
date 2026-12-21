@@ -396,6 +396,7 @@ pub(crate) fn install_headless_delegate_notifier(
             harness_core::tools::delegate::SubagentStatus::Completed { .. } => "completed",
             harness_core::tools::delegate::SubagentStatus::Failed { .. } => "failed",
             harness_core::tools::delegate::SubagentStatus::Running => "running",
+            harness_core::tools::delegate::SubagentStatus::Paused { .. } => "paused",
         };
         if json {
             emit(&serde_json::json!({

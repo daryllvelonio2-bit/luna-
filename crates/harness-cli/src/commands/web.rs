@@ -450,18 +450,22 @@ fn spawn_detached_web(cmd: &WebCommand, config: &Config) -> Result<(), HarnessEr
                     let bound_port = ready.port.unwrap_or(cmd.port);
                     let pid = child.id();
                     let (exe_path, exe_mtime_ns) = current_exe_stamp();
-                    let _ = write_state(
-                        &state_path,
-                        &WebServerState {
-                            pid,
-                            host: cmd.host.clone(),
-                            port: bound_port,
-                            launch_url: launch_url.clone(),
-                            log_path: log_path.clone(),
-                            exe_path,
-                            exe_mtime_ns,
-                        },
-                    );
+                    // Only the default-port daemon publishes the shared state file; a
+                    // test daemon on another port must leave the live daemon discoverable.
+                    if cmd.port == 3080 {
+                        let _ = write_state(
+                            &state_path,
+                            &WebServerState {
+                                pid,
+                                host: cmd.host.clone(),
+                                port: bound_port,
+                                launch_url: launch_url.clone(),
+                                log_path: log_path.clone(),
+                                exe_path,
+                                exe_mtime_ns,
+                            },
+                        );
+                    }
                     println!("{} {}", "luna web:".green().bold(), launch_url);
                     println!(
                         "luna web: running in background (pid {} · log {} · stop with `luna web --stop`)",

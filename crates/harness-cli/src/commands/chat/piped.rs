@@ -13,11 +13,12 @@ use harness_core::{HarnessError, SessionStore};
 use super::commands::{
     command_entries, handle_auto_compact_command, handle_compact_command,
     handle_compact_model_switch, handle_default_model_switch, handle_delete_command,
-    handle_diff_command, handle_feature_toggle, handle_fork_command, handle_memory_command,
-    handle_model_switch, handle_name_command, handle_new_command, handle_reasoning_switch,
+    handle_diff_command, handle_feature_toggle, handle_feature_toggle_remote, handle_fork_command,
+    handle_memory_command, handle_memory_command_remote, handle_model_switch, handle_name_command,
+    handle_new_command, handle_reasoning_switch, handle_reasoning_switch_remote,
     handle_rewind_command, handle_sessions_switch, handle_settings_command,
-    handle_summarize_and_new_command, handle_thinking_switch, handle_usage_command,
-    is_bare_feature_command, looks_like_path, Feature,
+    handle_summarize_and_new_command, handle_thinking_switch, handle_thinking_switch_remote,
+    handle_usage_command, is_bare_feature_command, looks_like_path, Feature,
 };
 use super::render::{
     background_subagent_resume_prompt, format_subagent_system_message, reply_for_display,
@@ -284,14 +285,29 @@ async fn handle_help_and_feature_commands(
     if query == "/skills" || query.starts_with("/skills ") {
         let arg = query.strip_prefix("/skills").unwrap_or("").trim();
         if !arg.is_empty() {
-            handle_feature_toggle(
-                rt.ui.as_ref(),
-                &rt.feature_toggles,
-                &rt.agent,
-                Feature::Skills,
-                Some(arg),
-            )
-            .await;
+            match &rt.web_bridge {
+                Some(bridge) => {
+                    handle_feature_toggle_remote(
+                        bridge,
+                        &rt.session_id,
+                        rt.ui.as_ref(),
+                        &rt.feature_toggles,
+                        Feature::Skills,
+                        Some(arg),
+                    )
+                    .await;
+                }
+                None => {
+                    handle_feature_toggle(
+                        rt.ui.as_ref(),
+                        &rt.feature_toggles,
+                        &rt.agent,
+                        Feature::Skills,
+                        Some(arg),
+                    )
+                    .await;
+                }
+            }
         } else if !rt.feature_toggles.enabled(Feature::Skills) {
             println!(
                 "\n{}\n",
@@ -307,7 +323,21 @@ async fn handle_help_and_feature_commands(
     if query == "/memory" || query.starts_with("/memory ") {
         let arg = query.strip_prefix("/memory").unwrap_or("").trim();
         let arg = if arg.is_empty() { None } else { Some(arg) };
-        handle_memory_command(rt.ui.as_ref(), &rt.feature_toggles, &rt.agent, arg).await;
+        match &rt.web_bridge {
+            Some(bridge) => {
+                handle_memory_command_remote(
+                    bridge,
+                    &rt.session_id,
+                    rt.ui.as_ref(),
+                    &rt.feature_toggles,
+                    arg,
+                )
+                .await
+            }
+            None => {
+                handle_memory_command(rt.ui.as_ref(), &rt.feature_toggles, &rt.agent, arg).await
+            }
+        }
         return Ok(true);
     }
     if query == "/notes" || query.starts_with("/notes ") {
@@ -340,22 +370,47 @@ async fn handle_voice_command(rt: &mut ChatRuntime, query: &str) {
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+    let Some(bridge) = rt.web_bridge.clone() else {
+        println!("\nVoice mode unavailable: luna web daemon is not connected.\n");
+        return;
+    };
+    let sid = rt.session_id.clone();
+    let set = |v: bool| {
+        let b = bridge.clone();
+        let sid = sid.clone();
+        async move {
+            let _ = b
+                .set_session_config(&sid, serde_json::json!({ "voice_mode": v }))
+                .await;
+        }
+    };
     match sub.as_str() {
         "status" => {
-            let is_on = rt.agent.lock().await.voice_mode();
-            println!("\nVoice mode: {}\n", if is_on { "ON" } else { "OFF" });
+            let on = bridge
+                .fetch_session_state(&sid)
+                .await
+                .ok()
+                .and_then(|v| v.get("voice_mode").and_then(|x| x.as_bool()))
+                .unwrap_or(false);
+            println!("\nVoice mode: {}\n", if on { "ON" } else { "OFF" });
         }
         "off" | "disable" => {
-            rt.agent.lock().await.set_voice_mode(false);
+            set(false).await;
             println!("\nVoice mode turned OFF.\n");
         }
         "on" | "enable" => {
-            rt.agent.lock().await.set_voice_mode(true);
+            set(true).await;
             println!("\nVoice mode turned ON. Spoken voice-compatible summaries enabled.\n");
         }
         _ => {
-            let next = !rt.agent.lock().await.voice_mode();
-            rt.agent.lock().await.set_voice_mode(next);
+            let cur = bridge
+                .fetch_session_state(&sid)
+                .await
+                .ok()
+                .and_then(|v| v.get("voice_mode").and_then(|x| x.as_bool()))
+                .unwrap_or(false);
+            let next = !cur;
+            set(next).await;
             println!("\nVoice mode turned {}.\n", if next { "ON" } else { "OFF" });
         }
     }
@@ -512,7 +567,12 @@ async fn handle_reasoning_commands(
     if query == "/reasoning" || query.starts_with("/reasoning ") {
         let arg = query.strip_prefix("/reasoning").unwrap().trim();
         let arg_opt = if arg.is_empty() { None } else { Some(arg) };
-        handle_reasoning_switch(None, rt.ui.as_ref(), &rt.agent, arg_opt).await?;
+        if let Some(bridge) = &rt.web_bridge {
+            handle_reasoning_switch_remote(bridge, &rt.session_id, rt.ui.as_ref(), None, arg_opt)
+                .await?;
+        } else {
+            handle_reasoning_switch(None, rt.ui.as_ref(), &rt.agent, arg_opt).await?;
+        }
         return Ok(true);
     }
     if query == "/thinking"
@@ -530,7 +590,12 @@ async fn handle_reasoning_commands(
         } else {
             Some(stripped)
         };
-        handle_thinking_switch(None, rt.ui.as_ref(), &rt.agent, arg_opt).await?;
+        if let Some(bridge) = &rt.web_bridge {
+            handle_thinking_switch_remote(bridge, &rt.session_id, rt.ui.as_ref(), None, arg_opt)
+                .await?;
+        } else {
+            handle_thinking_switch(None, rt.ui.as_ref(), &rt.agent, arg_opt).await?;
+        }
         return Ok(true);
     }
     Ok(false)
@@ -751,12 +816,8 @@ async fn handle_goal_command_piped(
             goal.max_iterations
         );
         let prompt = goal.prompt_for_current_iteration()?;
-        let ag_ref = rt.agent.clone();
-        let cancel_child = cancel_token.child_token();
-        let outcome = {
-            let ag = ag_ref.lock().await;
-            ag.run_turn(&prompt, cancel_child).await
-        };
+        let _ = cancel_token;
+        let outcome = run_remote_piped_turn(rt, prompt, "build").await;
         match outcome {
             Ok(outcome) => {
                 rt.usage
@@ -813,12 +874,42 @@ async fn handle_goal_command_piped(
     Ok(true)
 }
 
+/// Run one piped turn on the daemon and collect its outcome. Piped mode is
+/// strictly sequential, so the receiver can be borrowed in place for the
+/// wait and left installed afterwards — no placeholder swap, no event loss.
+async fn run_remote_piped_turn(
+    rt: &mut ChatRuntime,
+    prompt: String,
+    mode: &str,
+) -> Result<harness_core::TurnOutcome, HarnessError> {
+    let Some(bridge) = rt.web_bridge.clone() else {
+        return Err(HarnessError::ConfigurationError(
+            "luna web daemon is not connected - restart Luna (chat requires the daemon)".into(),
+        ));
+    };
+    let Some(rx) = rt.remote_event_rx.as_mut() else {
+        return Err(HarnessError::ConfigurationError(
+            "luna web event stream is unavailable".into(),
+        ));
+    };
+    super::turn::run_remote_turn_owned(
+        &bridge,
+        &rt.session_id.clone(),
+        prompt,
+        Vec::new(),
+        mode,
+        rx,
+        None,
+    )
+    .await
+}
+
 /// Switch the piped session onto its saved preset's planner model, as the TUI and the inline
 /// REPL do on resume.
 async fn restore_saved_orchestrator(rt: &mut ChatRuntime) {
     use crate::commands::chat::tui::actions::orchestrator::{
-        build_orchestrator_prompt_block, load_session_orchestrator, phase_spec, switch_agent_phase,
-        Phase,
+        build_orchestrator_prompt_block, load_session_orchestrator, phase_spec,
+        switch_agent_phase_env, Phase,
     };
     let Some(name) = load_session_orchestrator(&rt.config, &rt.session_id) else {
         return;
@@ -828,20 +919,9 @@ async fn restore_saved_orchestrator(rt: &mut ChatRuntime) {
     };
     let spec = phase_spec(&orch, Phase::Planner, 0);
     let block = build_orchestrator_prompt_block(&name, &orch);
-    let effort = rt.agent.lock().await.reasoning_effort();
-    match switch_agent_phase(
-        &rt.agent,
-        &rt.config,
-        &rt.cred_manager,
-        &rt.discovery,
-        &rt.session_id,
-        &spec,
-        effort,
-        block,
-        Phase::Planner,
-    )
-    .await
-    {
+    let effort = None;
+    let env = super::interactive::state::Env::new(rt);
+    match switch_agent_phase_env(&env, &spec, effort, block, Phase::Planner).await {
         Ok(switched) => {
             rt.current_provider = switched.provider;
             rt.current_model = switched.model;
@@ -861,7 +941,7 @@ async fn switch_piped_phase(
     target: &harness_core::TurnHandoff,
 ) -> Result<String, HarnessError> {
     use crate::commands::chat::tui::actions::orchestrator::{
-        build_handoff_block, load_session_orchestrator, phase_spec, switch_agent_phase, Phase,
+        build_handoff_block, load_session_orchestrator, phase_spec, switch_agent_phase_env, Phase,
     };
     let Some(name) = load_session_orchestrator(&rt.config, &rt.session_id) else {
         return Err(HarnessError::ConfigurationError(
@@ -876,19 +956,9 @@ async fn switch_piped_phase(
     let phase: Phase = target.clone().into();
     let spec = phase_spec(&orch, phase, 0);
     let block = build_handoff_block(&name, &orch, target);
-    let effort = rt.agent.lock().await.reasoning_effort();
-    let switched = switch_agent_phase(
-        &rt.agent,
-        &rt.config,
-        &rt.cred_manager,
-        &rt.discovery,
-        &rt.session_id,
-        &spec,
-        effort,
-        block,
-        phase,
-    )
-    .await?;
+    let effort = None;
+    let env = super::interactive::state::Env::new(rt);
+    let switched = switch_agent_phase_env(&env, &spec, effort, block, phase).await?;
     rt.current_provider = switched.provider;
     rt.current_model = switched.model.clone();
     Ok(switched.model)
@@ -920,15 +990,11 @@ async fn run_piped_turn(
         );
         return Ok(());
     }
-    let ag_ref = rt.agent.clone();
     let mut prompt = query.to_string();
     let mut handoff_streak: u32 = 0;
     loop {
-        let cancel_child = cancel_token.child_token();
-        let res = {
-            let ag = ag_ref.lock().await;
-            ag.run_turn(&prompt, cancel_child).await
-        };
+        let _ = cancel_token;
+        let res = run_remote_piped_turn(rt, prompt.clone(), "build").await;
         match res {
             Ok(outcome) => {
                 rt.usage

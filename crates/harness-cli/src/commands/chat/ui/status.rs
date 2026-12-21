@@ -104,6 +104,23 @@ impl ChatUi {
         self.notify_tui();
     }
 
+    /// Whether the status line carries a live quota countdown worth refreshing.
+    ///
+    /// The idle forms of the refresh need this: without a quota readout there is
+    /// nothing for a periodic tick to redraw, so the loop can stay parked.
+    pub fn has_quota_countdown(&self) -> bool {
+        let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
+        match status.as_ref() {
+            Some(s) => {
+                !s.quota.is_empty()
+                    || s.tokenharbor_usage
+                        .as_ref()
+                        .is_some_and(|u| !u.accounts.is_empty())
+            }
+            None => false,
+        }
+    }
+
     /// Repaint the status line when the quota countdown has moved.
     ///
     /// The readout carries a reset countdown, and the countdown is only as fresh as the last paint

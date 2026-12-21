@@ -162,22 +162,6 @@ impl<'a, W: Write, P: Pacer> Typewriter<'a, W, P> {
         self.out.flush()
     }
 
-    /// Print a centered prompt and leave the cursor on the same line, so the answer is typed after
-    /// it. No trailing newline.
-    pub fn write_prompt(&mut self, text: &str) -> io::Result<()> {
-        self.pad_line(text)?;
-        write!(self.out, "{}", text)?;
-        self.out.flush()
-    }
-
-    /// Print a block of already-laid-out lines.
-    pub fn write_lines(&mut self, lines: &[String], color: Option<Color>) -> io::Result<()> {
-        for line in lines {
-            self.write_centered(line, color)?;
-        }
-        Ok(())
-    }
-
     /// Draw one styled line, ending the line.
     ///
     /// The line is written *as placed*: centring is the layout's job ([`crate::menu`] returns lines

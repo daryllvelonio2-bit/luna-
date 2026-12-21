@@ -171,7 +171,6 @@ impl PlatformAdapter for TelegramAdapter {
                     .and_then(|c| c.get("id"))
                     .map(|id| id.to_string())
                     .unwrap_or_else(|| user_id.to_string());
-                let message_id = msg.get("message_id").map(|id| id.to_string());
 
                 info!(
                     "Inbound Telegram message from @{} ({chat_id}): {}",
@@ -187,7 +186,6 @@ impl PlatformAdapter for TelegramAdapter {
                         .map(|u| format!("@{u}"))
                         .or(first_name.map(str::to_string)),
                     text: text.to_string(),
-                    message_id,
                 });
             }
         }

@@ -24,6 +24,7 @@ pub(crate) mod interactive;
 pub(crate) mod keys;
 pub(crate) mod memory_writer;
 pub(crate) mod modal;
+pub(crate) mod notify;
 pub(crate) mod observers;
 pub(crate) mod piped;
 pub(crate) mod prompts;
@@ -75,8 +76,11 @@ pub async fn run_interactive_chat(
     selection: SessionSelection,
     explicit_model: bool,
 ) -> Result<(), HarnessError> {
+    // Web-only: the daemon is the single execution host. Fail fast with a
+    // clear message instead of silently building a local agent (the old
+    // `setup::prepare` path is deleted; see `setup::web_only`).
     let mut runtime =
-        setup::prepare(config, cred_manager, discovery, selection, explicit_model).await?;
+        setup::web_only(config, cred_manager, discovery, selection, explicit_model).await?;
     if !runtime.is_attended {
         return piped::run(&mut runtime).await;
     }
@@ -100,7 +104,7 @@ pub async fn run_inline_chat(
     explicit_model: bool,
 ) -> Result<(), HarnessError> {
     let mut runtime =
-        setup::prepare(config, cred_manager, discovery, selection, explicit_model).await?;
+        setup::web_only(config, cred_manager, discovery, selection, explicit_model).await?;
     if runtime.is_attended {
         spawn_update_notice(runtime.config.clone());
         interactive::run(&mut runtime).await

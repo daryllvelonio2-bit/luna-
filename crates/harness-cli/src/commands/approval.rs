@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use colored::Colorize;
 use tokio::sync::{mpsc, oneshot, Notify};
 
+use harness_app::decider::AutoDecider;
 use harness_core::{
     AllowAll, ApprovalDecision, ApprovalLevel, ApprovalMode, ApprovalRequest, ApprovalSettings,
     Approver, Config, DenyAll, HarnessError, NonInteractive,
@@ -194,8 +195,18 @@ pub struct ChatApprover {
     config_mode: ApprovalMode,
     stats: harness_core::ApprovalStats,
     activity: Arc<Notify>,
+    /// The `auto` decision model, when one is configured. Set only via the shared *cell* below
+    /// so a mid-session pick takes effect; the plain field stays for direct construction.
+    decider: Option<Arc<AutoDecider>>,
+    /// Shared decider cell: the runtime rebuilds the decider here when Settings changes the
+    /// approval pair, so a live session picks it up without a reopen.
+    decider_cell: Option<Arc<std::sync::Mutex<Option<Arc<AutoDecider>>>>>,
+    /// Fired when the decider could not answer and the request falls back to the human, so the
+    /// host can raise an OS/device notification. Receives the fallback reason.
+    fallback_notifier: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
+#[allow(dead_code)]
 impl ChatApprover {
     pub fn new(
         request_tx: mpsc::UnboundedSender<(
@@ -214,6 +225,9 @@ impl ChatApprover {
             config_mode: ApprovalMode::Ask,
             stats: harness_core::ApprovalStats::default(),
             activity: Arc::new(Notify::new()),
+            decider: None,
+            decider_cell: None,
+            fallback_notifier: None,
         }
     }
 
@@ -226,6 +240,50 @@ impl ChatApprover {
     /// Consult the shared session policy cell (mirrored into `allow_all`).
     pub fn with_policy(mut self, policy: harness_core::ApprovalPolicyCell) -> Self {
         self.policy = Some(policy);
+        self
+    }
+
+    /// Wire the `auto` decision model directly (tests / embedding): mutating calls are judged
+    /// against the user's priority instructions before the level rules apply.
+    #[allow(dead_code)]
+    pub fn with_decider(mut self, decider: Arc<AutoDecider>) -> Self {
+        self.decider = Some(decider);
+        self
+    }
+
+    /// The live `auto` decider, when one is configured (used by the send gate).
+    #[allow(dead_code)]
+    pub fn decider_handle(&self) -> Option<Arc<AutoDecider>> {
+        self.current_decider()
+    }
+
+    /// Wire the shared decider cell: the loops rebuild the decider there after approval-model
+    /// picks and `/instructions` edits, so a live session tracks them.
+    pub fn with_decider_cell(
+        mut self,
+        cell: Arc<std::sync::Mutex<Option<Arc<AutoDecider>>>>,
+    ) -> Self {
+        self.decider_cell = Some(cell);
+        self
+    }
+
+    /// The decider to consult for one call: the shared cell's current value when wired,
+    /// else the directly-constructed decider.
+    fn current_decider(&self) -> Option<Arc<AutoDecider>> {
+        if let Some(cell) = &self.decider_cell {
+            if let Ok(guard) = cell.lock() {
+                let d = guard.clone();
+                drop(guard);
+                return d;
+            }
+        }
+        self.decider.clone()
+    }
+
+    /// Hook fired on every decider fallback (timeout/error/unconfigured), before the human
+    /// prompt goes out — the host's cue to raise an OS/device notification.
+    pub fn with_fallback_notifier(mut self, notifier: Arc<dyn Fn(String) + Send + Sync>) -> Self {
+        self.fallback_notifier = Some(notifier);
         self
     }
 
@@ -284,17 +342,71 @@ impl Approver for ChatApprover {
             self.stats.record(harness_core::ApprovalOutcome::Deny);
             return Ok(ApprovalDecision::Deny);
         }
-        // Level decides without asking: yolo always, auto only for ordinary
-        // calls. Ask (and auto+destructive) fall through to the prompt.
-        if self.effective_level(policy).decides_run(request) {
+        let level = self.effective_level(policy);
+        // Yolo never asks — not the human, not the decider.
+        if level == ApprovalLevel::Yolo {
             self.stats.record(harness_core::ApprovalOutcome::Run);
             return Ok(ApprovalDecision::Run);
         }
+        // `auto` with a configured decider: every mutating call is judged against the user's
+        // priority instructions first. Only an undecided call (timeout/error/gibberish) — or a
+        // destructive call the decider approved, which still deserves human eyes — falls
+        // through to the prompt below. Read-only calls never reach this approver.
+        if level == ApprovalLevel::Auto {
+            if let Some(decider) = self.current_decider() {
+                match decider.decide(request).await {
+                    Ok(decision) => {
+                        self.stats.record(harness_core::outcome_of(&decision));
+                        if matches!(
+                            decision,
+                            ApprovalDecision::Deny | ApprovalDecision::DenyWithFeedback(_)
+                        ) {
+                            return Ok(decision);
+                        }
+                        if !harness_core::is_destructive_call(&request.tool, &request.arguments) {
+                            return Ok(decision);
+                        }
+                        // Destructive but decider-approved: ask the human, unmarked.
+                        return self.ask_human(request, None).await;
+                    }
+                    Err(reason) => {
+                        self.notify_fallback(&reason);
+                        return self.ask_human(request, Some(reason)).await;
+                    }
+                }
+            }
+            // No decider wired (unconfigured): legacy behaviour — ordinary calls run,
+            // destructive calls prompt.
+            if level.decides_run(request) {
+                self.stats.record(harness_core::ApprovalOutcome::Run);
+                return Ok(ApprovalDecision::Run);
+            }
+        }
+        self.ask_human(request, None).await
+    }
+}
+
+impl ChatApprover {
+    fn notify_fallback(&self, reason: &str) {
+        if let Some(notifier) = &self.fallback_notifier {
+            notifier(reason.to_string());
+        }
+    }
+
+    /// Send the request to the human over the channel, optionally tagged with why the decider
+    /// gave up (`fallback_reason` rides along so popups and phone pushes can say so).
+    async fn ask_human(
+        &self,
+        request: &ApprovalRequest,
+        fallback_reason: Option<String>,
+    ) -> Result<ApprovalDecision, HarnessError> {
+        let mut request = request.clone();
+        request.fallback_reason = fallback_reason;
         let (decision_tx, decision_rx) = oneshot::channel();
         let session_id = harness_core::session_context::current();
         if self
             .request_tx
-            .send((session_id, request.clone(), decision_tx))
+            .send((session_id, request, decision_tx))
             .is_err()
         {
             self.stats.record(harness_core::ApprovalOutcome::Deny);
@@ -357,6 +469,17 @@ pub fn approval_settings(config: &Config) -> ApprovalSettings {
     ApprovalSettings {
         timeout: Duration::from_secs(config.tools.approval_timeout_secs),
         mutating_overrides: config.tools.mutating_overrides.clone(),
+        auto_decider_active: false,
+    }
+}
+
+/// Gate knobs for a session whose approver carries an `auto` decider.
+#[allow(dead_code)]
+pub fn approval_settings_with_decider(config: &Config, decider_active: bool) -> ApprovalSettings {
+    ApprovalSettings {
+        timeout: Duration::from_secs(config.tools.approval_timeout_secs),
+        mutating_overrides: config.tools.mutating_overrides.clone(),
+        auto_decider_active: decider_active,
     }
 }
 
@@ -656,6 +779,7 @@ mod render_tests {
             target: Some("ls -la && head -100 README.md agents.md 2>/dev/null".to_string()),
             diff: None,
             arguments: serde_json::json!({"command": "ls -la"}),
+            fallback_reason: None,
         };
         let text = render_approval_box(&request, 0, 74);
         print!("\n{}", text);
@@ -685,6 +809,7 @@ mod render_tests {
             target: Some("/tmp/report.md".to_string()),
             diff: Some("--- a/report.md\n+++ b/report.md\n@@ -1 +1 @@\n-old\n+new\n".to_string()),
             arguments: serde_json::json!({}),
+            fallback_reason: None,
         };
         for selected in 0..3 {
             let text = render_approval_box(&request, selected, 74);
@@ -710,6 +835,7 @@ mod render_tests {
             ),
             diff: None,
             arguments: serde_json::json!({"command": "ls -la"}),
+            fallback_reason: None,
         };
         for width in [36, 42, 50, 60] {
             let text = render_approval_box(&request, 0, width);

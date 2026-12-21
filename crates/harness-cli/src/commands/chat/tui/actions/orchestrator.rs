@@ -7,7 +7,6 @@ use harness_core::{
     DefaultToolRegistry, HarnessError, OrchestratorConfig, OrchestratorModelSpec, ReasoningEffort,
     TurnHandoff,
 };
-use harness_providers::GenericProviderClient;
 
 use super::pickers::apply_model_selection;
 use super::*;
@@ -49,6 +48,7 @@ pub async fn open_orchestrator_create(env: &Env<'_>, st: &mut TuiState, name: Op
             title: "Create Orchestrator".to_string(),
             prompt: "Orchestrator name (lowercase letters, digits, '-' or '_'):".to_string(),
             value: String::new(),
+            placeholder: None,
             secret: false,
             action: InputAction::CreateOrchestrator,
         };
@@ -228,13 +228,6 @@ pub async fn save_orchestrator(
 
     if st.active_orchestrator.as_deref() == Some(name) {
         apply_orchestrator(env, st, name).await?;
-    } else {
-        st.system_notices.push(SystemNotice::new(format!(
-            "Saved orchestrator '{name}' ({}/{} · {} subagents)",
-            draft.orchestrator.provider,
-            draft.orchestrator.model,
-            draft.subagents.len()
-        )));
     }
     Ok(())
 }
@@ -270,29 +263,23 @@ pub async fn apply_orchestrator(
     // executor model (`enter_phase`), so no pool is handed to `delegate_task`. Clearing any pool
     // an earlier activation left behind keeps a stray `delegate_task` call on the session model
     // instead of silently routing it to a preset model as a new child session.
-    env.delegate_tool.set_subagent_pool(Vec::new());
     let prompt_block = build_orchestrator_prompt_block(name, &orch);
-    {
-        let mut ag = env.agent.lock().await;
-        ag.set_orchestrator_prompt(Some(prompt_block));
-    }
-    // Switch the main model's toolset: hide write tools, show `implement`.
-    {
-        let registry = {
-            let ag = env.agent.lock().await;
-            ag.registry().clone()
-        };
-        apply_orchestrator_tools(&registry, true).await;
+    // Web-only: prompt block + planner toolset live on the daemon session.
+    if let Some(bridge) = &env.web_bridge {
+        let _ = bridge
+            .set_session_config(
+                env.session_id.as_str(),
+                serde_json::json!({
+                    "subagent_pool": [],
+                    "orchestrator_prompt": prompt_block,
+                    "orchestrator_tools": "planner",
+                }),
+            )
+            .await;
     }
     st.active_orchestrator = Some(name.to_string());
     st.phase = Phase::Planner;
     save_session_orchestrator(env.config, env.session_id, Some(name));
-    st.system_notices.push(SystemNotice::new(format!(
-        "Active orchestrator: {name} ({}/{} · {} subagents)",
-        orch.orchestrator.provider,
-        orch.orchestrator.model,
-        orch.subagents.len()
-    )));
     Ok(())
 }
 
@@ -475,56 +462,83 @@ pub struct PhaseSwitch {
     pub ctx_max: u32,
 }
 
-/// Switch one agent to `spec` in place: new provider client, thinking effort, context window,
-/// prompt block, and the phase's toolset. This is the whole hand-off mechanism — the same agent,
-/// the same session and transcript, a different model. Nothing is spawned.
+/// Switch one session to `spec` in place via the daemon: new provider client,
+/// thinking effort, context window, prompt block, and the phase's toolset.
+/// This is the whole hand-off mechanism — the same session and transcript, a
+/// different model. Nothing is spawned.
 #[allow(clippy::too_many_arguments)]
-pub async fn switch_agent_phase(
-    agent: &Arc<tokio::sync::Mutex<crate::commands::chat::ChatAgent>>,
-    config: &harness_core::Config,
-    cred_manager: &Arc<harness_providers::CredentialManager>,
-    discovery: &Arc<harness_providers::ModelDiscovery>,
-    session_id: &str,
+pub async fn switch_agent_phase_env(
+    env: &Env<'_>,
     spec: &OrchestratorModelSpec,
     current_effort: Option<ReasoningEffort>,
     block: String,
     phase: Phase,
 ) -> Result<PhaseSwitch, HarnessError> {
-    let client = Arc::new(
-        GenericProviderClient::new(
-            spec.provider.clone(),
-            spec.model.clone(),
-            cred_manager.clone(),
-            discovery.clone(),
-            config.providers.get(&spec.provider),
-        )?
-        .with_session_id(session_id),
+    switch_agent_phase_impl(env, spec, current_effort, block, phase).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn switch_agent_phase_impl(
+    env: &Env<'_>,
+    spec: &OrchestratorModelSpec,
+    current_effort: Option<ReasoningEffort>,
+    block: String,
+    phase: Phase,
+) -> Result<PhaseSwitch, HarnessError> {
+    let ctx_max = context_window(
+        env.config,
+        env.discovery.as_ref(),
+        &spec.provider,
+        &spec.model,
     );
-    let ctx_max = context_window(config, discovery.as_ref(), &spec.provider, &spec.model);
-    // A spec that names no effort inherits whatever the session was running at, so a preset
-    // only has to be explicit where it wants to differ.
     let effort = spec.thinking.or(current_effort);
-    {
-        let mut ag = agent.lock().await;
-        ag.set_provider(client);
-        ag.set_reasoning_effort(effort);
-        ag.set_context_window(Some(ctx_max as usize));
-        // The planner runs on the orchestrator template; the executor keeps the ordinary
-        // coding prompt with only its block appended, so it is never told it is an executor.
-        match phase {
-            Phase::Planner => ag.set_orchestrator_prompt(Some(block)),
-            Phase::Executor => ag.set_orchestrator_plain_prompt(Some(block)),
-        }
-        let registry = ag.registry().clone();
-        drop(ag);
-        apply_phase_tools(&registry, phase).await;
-    }
+    let Some(bridge) = &env.web_bridge else {
+        return Err(HarnessError::ConfigurationError(
+            "orchestrator hand-off failed: luna web daemon is not connected".to_string(),
+        ));
+    };
+    let prompt_key = match phase {
+        Phase::Planner => "orchestrator_prompt",
+        Phase::Executor => "orchestrator_plain_prompt",
+    };
+    let tools_mode = match phase {
+        Phase::Planner => "planner",
+        Phase::Executor => "executor",
+    };
+    bridge
+        .set_session_config(
+            env.session_id.as_str(),
+            serde_json::json!({
+                "provider": spec.provider,
+                "model": spec.model,
+                "reasoning_effort": effort.map(|e| e.as_str()),
+                prompt_key: block,
+                "orchestrator_tools": tools_mode,
+            }),
+        )
+        .await
+        .map_err(HarnessError::ConfigurationError)?;
+    let _ = bridge
+        .set_session_model(env.session_id.as_str(), &spec.provider, &spec.model)
+        .await;
     Ok(PhaseSwitch {
         provider: spec.provider.clone(),
         model: spec.model.clone(),
         effort,
         ctx_max,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn switch_agent_phase(
+    env: &Env<'_>,
+    _st: &TuiState,
+    spec: &OrchestratorModelSpec,
+    current_effort: Option<ReasoningEffort>,
+    block: String,
+    phase: Phase,
+) -> Result<PhaseSwitch, HarnessError> {
+    switch_agent_phase_impl(env, spec, current_effort, block, phase).await
 }
 
 /// Point the foreground session at one phase's model of the active preset.
@@ -547,18 +561,7 @@ pub async fn enter_phase(
         )));
     };
     let spec = phase_spec(&orch, phase, pool_index);
-    let switched = switch_agent_phase(
-        &env.agent,
-        env.config,
-        &env.cred_manager,
-        &env.discovery,
-        env.session_id.as_str(),
-        &spec,
-        st.reasoning_effort,
-        block,
-        phase,
-    )
-    .await?;
+    let switched = switch_agent_phase(env, st, &spec, st.reasoning_effort, block, phase).await?;
     st.phase = phase;
     st.reasoning_effort = switched.effort;
     // The status bar, the ledger's row and the per-turn model badge all read these, so a phase

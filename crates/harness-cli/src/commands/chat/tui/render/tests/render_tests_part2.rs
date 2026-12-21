@@ -769,44 +769,10 @@ fn make_bg_slot(
     use std::collections::{HashSet, VecDeque};
     use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
-    let tmp = tempfile::tempdir().unwrap();
-    let memory = Arc::new(harness_memory::MemoryEngineKind::Sqlite(
-        harness_memory::SqliteMemoryEngine::in_memory().unwrap(),
-    ));
-    let notes =
-        Arc::new(harness_notes::FileNotesEngine::new(tmp.path().join("notes"), None).unwrap());
-    let registry = Arc::new(harness_core::DefaultToolRegistry::new());
-    let creds = harness_providers::CredentialManager::new(None).unwrap();
-    let discovery = Arc::new(harness_providers::ModelDiscovery::new(
-        None,
-        0,
-        Default::default(),
-    ));
-    let provider = Arc::new(
-        harness_providers::GenericProviderClient::new(
-            "openai".to_string(),
-            "gpt-4o".to_string(),
-            creds,
-            discovery,
-            None,
-        )
-        .unwrap(),
-    );
-    let agent = Arc::new(tokio::sync::Mutex::new(harness_core::Agent::new(
-        provider,
-        memory,
-        notes,
-        registry,
-        harness_core::AgentConfig::default(),
-    )));
     crate::commands::chat::tui::state::BackgroundSession {
         session_id: session_id.to_string(),
-        agent,
         ui: Arc::new(crate::commands::chat::ui::ChatUi::new(false)),
         in_flight_tools: Arc::new(Mutex::new(Vec::new())),
-        interruptions: Arc::new(Mutex::new(Vec::new())),
-        steer_handle: Arc::new(Mutex::new(VecDeque::new())),
-        interrupt_handle: Arc::new(harness_core::InterruptHandle::default()),
         compacting: Arc::new(AtomicBool::new(false)),
         provider: "openai".to_string(),
         model: "gpt-4o".to_string(),
@@ -815,7 +781,6 @@ fn make_bg_slot(
         turns: Vec::new(),
         turn_meta: Vec::new(),
         settled_cache: Default::default(),
-        system_notices: Vec::new(),
         expanded_thinking: HashSet::new(),
         expanded_tools: HashSet::new(),
         expanded_turns: HashSet::new(),
@@ -827,8 +792,7 @@ fn make_bg_slot(
         scroll_from_bottom: 0,
         scroll_anchor_top: None,
         queue: VecDeque::new(),
-        current_cancel: tokio_util::sync::CancellationToken::new(),
-        active_turn: None,
+        remote_turn_active: false,
         active_goal: None,
         active_work: None,
         work_wake_at: None,

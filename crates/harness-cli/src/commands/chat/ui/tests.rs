@@ -1237,7 +1237,7 @@ fn paints_are_counted_while_they_run() {
 #[test]
 fn a_memory_notice_names_the_memory_and_its_status() {
     let ui = ChatUi::new(true);
-    ui.push_memory_notice("Astra", "saved");
+    ui.push_memory_notice_with_detail("Astra", None, "saved");
 
     let rows = ui.memory_notice_rows(80);
     assert_eq!(rows.len(), 1);
@@ -1250,7 +1250,7 @@ fn a_memory_notice_names_the_memory_and_its_status() {
 #[test]
 fn a_note_notice_names_the_note_and_its_status() {
     let ui = ChatUi::new(true);
-    ui.push_note_notice("Memory Saver Plan", "updated");
+    ui.push_note_notice_with_detail("Memory Saver Plan", None, "updated");
 
     let rows = ui.memory_notice_rows(80);
     assert_eq!(rows.len(), 1);
@@ -1264,7 +1264,7 @@ fn a_note_notice_names_the_note_and_its_status() {
 #[test]
 fn a_long_memory_name_is_trimmed_to_fit_the_notice() {
     let ui = ChatUi::new(true);
-    ui.push_memory_notice(&"long memory name ".repeat(20), "updated");
+    ui.push_memory_notice_with_detail(&"long memory name ".repeat(20), None, "updated");
 
     let rows = ui.memory_notice_rows(48);
     assert_eq!(rows.len(), 1);
@@ -1282,8 +1282,8 @@ fn a_long_memory_name_is_trimmed_to_fit_the_notice() {
 #[test]
 fn memory_notices_are_temporary_and_keep_one_row_per_memory() {
     let ui = ChatUi::new(true);
-    ui.push_memory_notice("Astra", "saved");
-    ui.push_memory_notice("Astra", "updated");
+    ui.push_memory_notice_with_detail("Astra", None, "saved");
+    ui.push_memory_notice_with_detail("Astra", None, "updated");
     assert_eq!(ui.memory_notice_rows(80).len(), 1);
     assert!(ui.memory_notice_rows(80)[0].contains("updated"));
 

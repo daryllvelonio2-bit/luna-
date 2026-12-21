@@ -24,8 +24,8 @@ use harness_plugins::{
 use harness_providers::{CredentialManager, ModelDiscovery};
 use harness_scheduler::{
     automation_skill, ensure_scheduler_plugin, register_schedule_tools_with_service,
-    CancellableDeliveryHandler, DeliveryReceipt, DeliveryTarget, ExecutionMode,
-    ScheduleDeliveryHandler, ScheduleStore, ScheduleTask, SchedulerService, AUTOMATION_SKILL_NAME,
+    CancellableDeliveryHandler, DeliveryReceipt, DeliveryTarget, ExecutionMode, ScheduleStore,
+    ScheduleTask, SchedulerService, AUTOMATION_SKILL_NAME,
 };
 
 use crate::auth::WebAuthState;
@@ -114,9 +114,81 @@ pub struct WebState {
     pub memory_store: Mutex<Option<(Arc<harness_memory::MemoryStore>, std::time::Instant)>>,
     pub event_tx: broadcast::Sender<AppEvent>,
     pub shutdown_token: CancellationToken,
+    /// `(mtime, len)` of the config file this state last loaded. `/connect` keys and the
+    /// approval model are written to that file by the TUI too, so a stale daemon would keep
+    /// reporting `auto` as unconfigured after the user had already configured it.
+    config_stamp: std::sync::Mutex<Option<(std::time::SystemTime, u64)>>,
+}
+
+/// Resolve the on-disk config exactly the way the CLI does at startup, catalog defaults
+/// included — a reload that dropped the provider catalog would lose `nvidia`/custom overrides
+/// the approval pair depends on.
+fn resolve_config_from_disk() -> Result<Config, HarnessError> {
+    let mut defaults = Config::default();
+    for provider in harness_providers::get_provider_catalog() {
+        defaults.providers.insert(
+            provider.id,
+            harness_core::ProviderOverride {
+                base_url: Some(provider.default_base_url),
+                models_endpoint: Some(provider.models_endpoint),
+                timeout_secs: Some(provider.timeout_secs),
+                context_window: None,
+            },
+        );
+    }
+    let layers = harness_core::config::process_layers(defaults)?;
+    Ok(harness_core::config::resolve(&layers)?.into_config())
+}
+
+/// `(mtime, len)` of the on-disk config, used to notice edits made by another Luna surface.
+fn config_stamp() -> Option<(std::time::SystemTime, u64)> {
+    let path = harness_core::config::config_file_path();
+    let meta = std::fs::metadata(path).ok()?;
+    Some((meta.modified().ok()?, meta.len()))
 }
 
 impl WebState {
+    /// Re-read the config file when another Luna surface (the TUI's `/models` → Approval, a
+    /// `/connect` key, or `/instructions`) wrote it, then rebuild every live session's `auto`
+    /// decider from the fresh values.
+    ///
+    /// Without this the daemon kept the snapshot it started with: a decider picked in the TUI
+    /// was invisible here, and every send came back `decision_model_not_configured` even though
+    /// the pair and the instructions were both on disk.
+    pub async fn sync_config_from_disk(&self) -> bool {
+        let stamp = config_stamp();
+        {
+            let mut last = self.config_stamp.lock().unwrap_or_else(|e| e.into_inner());
+            if *last == stamp {
+                return false;
+            }
+            *last = stamp;
+        }
+        let fresh = match resolve_config_from_disk() {
+            Ok(fresh) => fresh,
+            Err(error) => {
+                tracing::warn!("could not reload config from disk: {error}");
+                return false;
+            }
+        };
+        {
+            let mut cfg = self.config.write().await;
+            *cfg = fresh.clone();
+        }
+        let sessions: Vec<_> = self.sessions.lock().await.values().cloned().collect();
+        for handle in sessions {
+            let rt = handle.runtime.lock().await;
+            rt.refresh_decider(&fresh);
+            rt.agent
+                .lock()
+                .await
+                .set_priority_instructions(harness_core::active_bodies(
+                    &harness_core::load_instructions(&fresh),
+                ));
+        }
+        true
+    }
+
     pub async fn new(
         config: Config,
         bound_host: String,
@@ -185,6 +257,7 @@ impl WebState {
             memory_store: Mutex::new(None),
             event_tx,
             shutdown_token: CancellationToken::new(),
+            config_stamp: std::sync::Mutex::new(config_stamp()),
         });
         state.install_opencode_ui_bridge();
         Ok(state)
@@ -324,6 +397,11 @@ impl WebState {
 
     fn record_active_turn_event(&self, event: &AppEvent) {
         const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
+        // Cap the live hydration buffers: a long turn's reasoning/content can
+        // reach megabytes, and this snapshot exists only so a late-joining
+        // client can reattach mid-turn. Keep the tail (the visible part);
+        // the full text lives in the store transcript.
+        const MAX_LIVE_TEXT_BYTES: usize = 256 * 1024;
         let mut map = self.active_turns.lock().unwrap_or_else(|e| e.into_inner());
         match event {
             AppEvent::TurnStarted { session_id, query } => {
@@ -346,11 +424,23 @@ impl WebState {
             AppEvent::ReasoningDelta { session_id, delta } => {
                 if let Some(snap) = map.get_mut(session_id) {
                     snap.reasoning.push_str(delta);
+                    if snap.reasoning.len() > MAX_LIVE_TEXT_BYTES {
+                        let drain_to = snap
+                            .reasoning
+                            .floor_char_boundary(snap.reasoning.len() - MAX_LIVE_TEXT_BYTES);
+                        snap.reasoning.drain(..drain_to);
+                    }
                 }
             }
             AppEvent::ContentDelta { session_id, delta } => {
                 if let Some(snap) = map.get_mut(session_id) {
                     snap.content.push_str(delta);
+                    if snap.content.len() > MAX_LIVE_TEXT_BYTES {
+                        let drain_to = snap
+                            .content
+                            .floor_char_boundary(snap.content.len() - MAX_LIVE_TEXT_BYTES);
+                        snap.content.drain(..drain_to);
+                    }
                 }
             }
             AppEvent::ToolExecuting {
@@ -359,6 +449,14 @@ impl WebState {
                 arguments,
             } => {
                 if let Some(snap) = map.get_mut(session_id) {
+                    // Close the narration segment at the tool boundary, exactly like the
+                    // agent's `handle_tool_executing`: the prose and reasoning streamed
+                    // before a tool call become settled `assistant_text` rows, and only the
+                    // final segment (after the last tool) is the live reply a client
+                    // hydrates. Leaving earlier segments accumulated here made every
+                    // segment replay as live content when the TUI reattached mid-turn.
+                    snap.reasoning.clear();
+                    snap.content.clear();
                     snap.tool_calls.push(LiveToolCallSnapshot {
                         name: name.clone(),
                         arguments: arguments.clone(),
@@ -979,6 +1077,9 @@ impl WebState {
                         harness_core::tools::delegate::SubagentStatus::Running => {
                             ("finished", String::new())
                         }
+                        harness_core::tools::delegate::SubagentStatus::Paused { .. } => {
+                            ("paused", String::new())
+                        }
                     };
                     let sys_text = format!(
                         "[background subagent finished]\n\
@@ -1186,6 +1287,7 @@ impl WebState {
                         .await;
                 }
                 let usage = turn_outcome.usage;
+                let handoff = turn_outcome.handoff.clone();
                 let summary_raw = turn_outcome.reply.trim();
                 let summary: String = summary_raw.chars().take(280).collect();
                 self.emit_event(AppEvent::TurnFinished {
@@ -1194,6 +1296,7 @@ impl WebState {
                     duration_ms: elapsed,
                     prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
                     completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
+                    handoff,
                 });
                 Ok(DeliveryReceipt {
                     delivered_at: Utc::now(),
@@ -1220,18 +1323,6 @@ impl WebState {
                 })
             }
         }
-    }
-
-    /// Build the background delivery handler consumed by `SchedulerService::spawn_loop`.
-    pub fn schedule_delivery_handler(self: &Arc<Self>) -> ScheduleDeliveryHandler {
-        let state = Arc::clone(self);
-        Arc::new(move |task: ScheduleTask| {
-            let state = Arc::clone(&state);
-            Box::pin(async move {
-                let session_id = state.resolve_schedule_session(&task).await?;
-                state.execute_schedule_in_session(&task, session_id).await
-            })
-        })
     }
 
     /// Build the cancellable background delivery handler consumed by `SchedulerService::spawn_loop_cancellable`.
@@ -1287,6 +1378,14 @@ fn build_schedule_execution_prompt(task: &ScheduleTask) -> String {
 /// entries in `steer_handle`, or any unconsumed `interrupt_handle` redirect
 /// that arrived right as a turn was ending.
 pub(crate) async fn pop_next_turn_prompt(handle: &ActiveSessionHandle) -> Option<String> {
+    // `auto` unconfigured: queued/steered text stays parked until the setup flow
+    // configures the decider, so a finished turn cannot leak past the send gate.
+    {
+        let rt = handle.runtime.lock().await;
+        if rt.approval_level() == harness_core::ApprovalLevel::Auto && !rt.auto_decider_ready() {
+            return None;
+        }
+    }
     if let Some(msg) = handle.queued_messages.lock().await.pop_front() {
         return Some(msg);
     }
@@ -1432,6 +1531,7 @@ fn spawn_wakeup_turn(
                             .await;
                     }
                     let usage = turn_outcome.usage;
+                    let handoff = turn_outcome.handoff.clone();
                     emit_wakeup_event(
                         web_state.as_ref(),
                         &wake_tx,
@@ -1444,6 +1544,7 @@ fn spawn_wakeup_turn(
                                 .as_ref()
                                 .map(|u| u.completion_tokens)
                                 .unwrap_or(0),
+                            handoff,
                         },
                     );
                 }
@@ -1542,6 +1643,7 @@ mod tests {
                 duration_ms: 10,
                 prompt_tokens: 1,
                 completion_tokens: 1,
+                handoff: None,
             },
         );
         assert!(!state.active_turn_snapshot("s_wake").active);
@@ -1681,6 +1783,10 @@ mod tests {
             session_id: "s_prog".to_string(),
             delta: "checking files".to_string(),
         });
+        state.emit_event(AppEvent::ContentDelta {
+            session_id: "s_prog".to_string(),
+            delta: "Looking at your project.".to_string(),
+        });
         state.emit_event(AppEvent::ToolExecuting {
             session_id: "s_prog".to_string(),
             name: "read_file".to_string(),
@@ -1706,7 +1812,9 @@ mod tests {
         let snap = state.active_turn_snapshot("s_prog");
         assert!(snap.active);
         assert_eq!(snap.query, "inspect repo");
-        assert_eq!(snap.reasoning, "checking files");
+        // The narration before the tool call was consumed at the `ToolExecuting`
+        // boundary: only the post-tool segment stays live.
+        assert_eq!(snap.reasoning, "");
         assert_eq!(snap.content, "Found workspace");
         assert_eq!(snap.tool_calls.len(), 1);
         assert!(snap.tool_calls[0].finished);
@@ -1729,6 +1837,7 @@ mod tests {
             duration_ms: 10,
             prompt_tokens: 1,
             completion_tokens: 1,
+            handoff: None,
         });
         assert!(!state.active_turn_snapshot("s_prog").active);
     }

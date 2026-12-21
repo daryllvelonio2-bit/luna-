@@ -6,7 +6,6 @@
 
 use sha2::{Digest, Sha256};
 
-pub const ID_RECIPE: &str = "v3";
 pub const HASH_TRUNC_RECORD: usize = 24;
 pub const HASH_TRUNC_TRIPLE: usize = 12;
 

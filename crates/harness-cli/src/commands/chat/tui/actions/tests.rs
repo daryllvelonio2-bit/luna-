@@ -45,39 +45,6 @@ fn the_remote_bg_model_pair_is_the_pinned_one_or_the_active_model() {
 }
 
 #[test]
-fn transient_queue_notices_are_properly_detected() {
-    use super::is_transient_queue_notice;
-    assert!(is_transient_queue_notice(
-        "⏸ Queued (1 waiting) — sent when the turn in flight finishes"
-    ));
-    assert!(is_transient_queue_notice(
-        "↳ Held until the running tool finishes, then sent"
-    ));
-    assert!(is_transient_queue_notice(
-        "↳ Redirecting — stopping this reply to take your message"
-    ));
-    assert!(!is_transient_queue_notice(
-        "✓ Deleted session sa889751a and started fresh session s5227ec12"
-    ));
-    assert!(!is_transient_queue_notice(
-        "Build · Nemotron 3.5 Super VL 120B A12b · 0.0s"
-    ));
-}
-
-#[test]
-fn compaction_notice_expires_after_ttl() {
-    use super::SystemNotice;
-    let notice = SystemNotice {
-        text: "✓ Compacted 1 turns (10 messages) into 1 summary".to_string(),
-        created_at: std::time::Instant::now() - std::time::Duration::from_secs(6),
-    };
-    assert!(notice.is_stale(std::time::Instant::now(), true, false));
-
-    let fresh_notice = SystemNotice::new("✓ Compacted 1 turns (10 messages) into 1 summary");
-    assert!(!fresh_notice.is_stale(std::time::Instant::now(), true, false));
-}
-
-#[test]
 fn agent_free_probe_never_blocks_and_sees_a_held_lock() {
     let agent = std::sync::Arc::new(tokio::sync::Mutex::new(0u8));
     assert!(agent_is_free(&agent), "a released mutex reads as free");
@@ -147,6 +114,7 @@ fn build_approval_question_prompt_includes_diff_and_question() {
         target: Some("src/main.rs".to_string()),
         diff: Some("--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old\n+new\n".to_string()),
         arguments: serde_json::json!({ "path": "src/main.rs" }),
+        fallback_reason: None,
     };
     let prompt = super::build_approval_question_prompt(&req, "Is +new safe?");
     assert!(prompt.contains("Pending tool call: patch"));
@@ -163,6 +131,7 @@ fn suggestion_feedback_names_the_tool_the_target_and_the_suggestion() {
         target: Some("cargo test".to_string()),
         diff: None,
         arguments: serde_json::json!({ "command": "cargo test" }),
+        fallback_reason: None,
     };
     let feedback = super::build_suggestion_feedback(&req, "  use pytest instead  ");
     // The model must learn what was suggested and where it was suggested.
@@ -180,6 +149,7 @@ fn suggestion_feedback_without_a_target_still_names_the_tool() {
         target: None,
         diff: None,
         arguments: serde_json::Value::Null,
+        fallback_reason: None,
     };
     let feedback = super::build_suggestion_feedback(&req, "keep the old name");
     assert!(feedback.contains("patch"), "{feedback}");
@@ -243,17 +213,37 @@ fn can_drain_active_queue_blocks_while_remote_turn_active() {
 }
 
 #[test]
+fn a_held_auto_gate_parks_every_queued_message() {
+    let mut st = crate::commands::chat::tui::render::tests::test_dummy_tui_state();
+    st.queue
+        .push_back("queued while auto was unset".to_string());
+    assert!(can_drain_active_queue(&st, false), "baseline: drainable");
+
+    // `auto` has no decision model: nothing may launch behind the gate, or a turn would run
+    // with no judge for its mutating calls.
+    st.decision_gate = Some(crate::commands::chat::tui::state::DecisionGate {
+        query: "cargo build".to_string(),
+        images: Vec::new(),
+        needs_model: true,
+        needs_instructions: false,
+    });
+    assert!(
+        !can_drain_active_queue(&st, false),
+        "a held gate must keep the queue parked"
+    );
+
+    st.decision_gate = None;
+    assert!(
+        can_drain_active_queue(&st, false),
+        "released once configured"
+    );
+}
+
+#[test]
 fn remote_working_mode_maps_all_variants() {
     assert_eq!(remote_working_mode(AgentMode::Default), "default");
     assert_eq!(remote_working_mode(AgentMode::Work), "work");
     assert_eq!(remote_working_mode(AgentMode::Plan), "plan");
-}
-
-#[test]
-fn transient_queue_notices_include_remote_queue_banner() {
-    assert!(is_transient_queue_notice(
-        "⏸ Queued (1) — sent when the current turn finishes"
-    ));
 }
 
 #[test]

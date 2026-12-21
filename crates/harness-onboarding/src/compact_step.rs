@@ -27,7 +27,6 @@ pub const PANEL: Panel = Panel {
 
 pub const PROMPT: &str = "Select 1-2 ▸ ";
 pub const THRESHOLD_PROMPT: &str = "Threshold (100k-1M, default 1M) ▸ ";
-pub const TURNS_PROMPT: &str = "Recent turns to keep (default 20) ▸ ";
 pub const PERCENT_PROMPT: &str = "Context to compact % (1-90, default 50) ▸ ";
 
 pub const HINT: &str = "Enter 1 to enable auto-compact, 2 to disable — blank keeps enabled (1). Change it later with `/auto-compact`.";

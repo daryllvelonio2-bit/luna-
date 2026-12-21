@@ -79,6 +79,19 @@ impl IdleMemoryPass {
         }
         false
     }
+
+    /// When the next idle pass could fire, or `None` when it can never fire for the
+    /// current transcript (nothing new to pass over, or the pass is disabled).
+    ///
+    /// Lets event loops sleep straight until the deadline instead of waking on a
+    /// fixed cadence: with nothing pending the loop can park indefinitely and
+    /// still be woken instantly by real input.
+    pub(super) fn next_deadline(&self, turns: usize, idle_secs: u64) -> Option<std::time::Instant> {
+        if self.was_active || turns <= self.last_pass_turns || idle_secs == 0 {
+            return None;
+        }
+        Some(self.idle_since + std::time::Duration::from_secs(idle_secs))
+    }
 }
 
 /// Draw the transcript.
@@ -96,6 +109,12 @@ pub(crate) fn redraw_transcript(turns: &[TurnRecord], expanded: bool) {
 /// them. The capture turns them into a normal exchange — the typed command on the user's side,
 /// the printed text as Luna's reply — and an idle screen is redrawn immediately so the command
 /// and its output sit together instead of arriving as loose scrollback.
+///
+/// A reply that is a single glyph-prefixed confirmation line (`✔ …`, `✓ …`, `• …`) is not a
+/// turn: it is the popup shape this surface refuses. The command already took effect and its
+/// result is visible in chrome (footer, status line, or the pickers the command opens), so the
+/// captured line is dropped instead of becoming a permanent exchange. Multi-line reports and
+/// listings keep their turn.
 pub(crate) fn finish_slash_command(
     ui: &ChatUi,
     turns: &mut Vec<TurnRecord>,
@@ -108,6 +127,9 @@ pub(crate) fn finish_slash_command(
     };
     let reply = lines.join("\n");
     if reply.trim().is_empty() {
+        return;
+    }
+    if is_glyph_confirmation_turn(&reply) {
         return;
     }
     turns.push(TurnRecord {
@@ -124,6 +146,22 @@ pub(crate) fn finish_slash_command(
         redraw_transcript(turns, process_expanded);
         ui.draw_initial_box();
     }
+}
+
+/// Whether a captured reply is the one-line glyph confirmation shape:
+/// a single non-empty line whose first glyph (after ANSI stripping) is one of
+/// the command-confirmation markers. Multi-line reports are never suppressed.
+fn is_glyph_confirmation_turn(reply: &str) -> bool {
+    let plain = dialoguer::console::strip_ansi_codes(reply);
+    let mut lines = plain.lines().filter(|l| !l.trim().is_empty());
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    if lines.next().is_some() {
+        return false;
+    }
+    let trimmed = first.trim_start();
+    trimmed.starts_with(['✔', '✓', '•', '✖'])
 }
 
 /// Register MCP servers from configuration and add their tools to the registry.
@@ -257,5 +295,29 @@ pub(crate) fn key_keeps_landing(key: &AppKey, prompt_empty: bool) -> bool {
         | AppKey::Up
         | AppKey::Down => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_glyph_confirmation_turn;
+
+    #[test]
+    fn single_glyph_confirmations_are_suppressed() {
+        assert!(is_glyph_confirmation_turn(
+            "✔ Theme set to: Dark mode (default) (saved to config)"
+        ));
+        assert!(is_glyph_confirmation_turn("✓ Auto-compact disabled"));
+        assert!(is_glyph_confirmation_turn("• No active goal loop."));
+        assert!(is_glyph_confirmation_turn("✖ Failed to rewind: nope"));
+    }
+
+    #[test]
+    fn reports_and_plain_answers_keep_their_turn() {
+        assert!(!is_glyph_confirmation_turn(
+            " ✔ Session one\n ✔ Session two"
+        ));
+        assert!(!is_glyph_confirmation_turn("Current model: openai/gpt-4o"));
+        assert!(!is_glyph_confirmation_turn(""));
     }
 }

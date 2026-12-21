@@ -20,6 +20,8 @@ mod usage;
 mod zen_transport;
 
 #[cfg(test)]
+mod prompt_test;
+#[cfg(test)]
 mod tests;
 
 pub use binary::find_opencode_binary;

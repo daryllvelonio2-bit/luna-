@@ -443,17 +443,6 @@ impl PluginManager {
             .ok_or_else(|| format!("plugin '{plugin_id}' missing after settings update"))
     }
 
-    pub fn read_source(&self, plugin_id: &str) -> Result<String, String> {
-        let (dir, entry) = {
-            let guard = self.plugins.read().unwrap_or_else(|e| e.into_inner());
-            let p = guard
-                .get(plugin_id)
-                .ok_or_else(|| format!("plugin '{plugin_id}' not found"))?;
-            (p.dir.clone(), p.manifest.entry.clone())
-        };
-        std::fs::read_to_string(dir.join(entry)).map_err(|e| e.to_string())
-    }
-
     pub fn read_package_snapshot(&self, plugin_id: &str) -> Result<serde_json::Value, String> {
         let (manifest, dir) = {
             let guard = self.plugins.read().unwrap_or_else(|e| e.into_inner());

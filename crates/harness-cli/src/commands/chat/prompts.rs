@@ -111,11 +111,13 @@ pub(super) async fn prompt_approval_choice(
     choice
 }
 
+#[allow(dead_code)]
 pub struct ChatSudoPrompter {
     request_tx: mpsc::UnboundedSender<(Option<String>, String, oneshot::Sender<Option<String>>)>,
 }
 
 impl ChatSudoPrompter {
+    #[allow(dead_code)]
     pub fn new(
         request_tx: mpsc::UnboundedSender<(
             Option<String>,

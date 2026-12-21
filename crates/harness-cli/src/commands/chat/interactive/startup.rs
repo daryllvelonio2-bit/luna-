@@ -8,7 +8,7 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use harness_core::{HarnessError, SessionStore, TurnOutcome};
+use harness_core::{HarnessError, SessionStore};
 
 use super::super::helpers::{redraw_transcript, IdleMemoryPass};
 use super::super::history::{load_prompt_history, KittyKeyboardGuard};
@@ -146,13 +146,15 @@ async fn seed_status(env: &Env<'_>) {
         env.current_provider.as_str(),
         env.current_model.as_str(),
     );
-    let context_used = env
-        .agent
-        .lock()
-        .await
-        .estimate_session_tokens()
-        .await
-        .unwrap_or(0);
+    let context_used = match &env.web_bridge {
+        Some(bridge) => bridge
+            .fetch_session_state(env.session_id.as_str())
+            .await
+            .ok()
+            .and_then(|v| v.get("context_tokens").and_then(|t| t.as_u64()))
+            .unwrap_or(0) as u32,
+        None => 0,
+    };
     env.ui
         .set_status(env.current_model.as_str(), context_used, context_max);
     refresh_antigravity_status_if_needed(
@@ -237,7 +239,7 @@ fn install_key_readers(key_tx: mpsc::UnboundedSender<AppKey>) {
 /// bans say planner.
 async fn restore_saved_orchestrator(env: &mut Env<'_>, st: &mut ReplState) {
     use crate::commands::chat::tui::actions::orchestrator::{
-        build_orchestrator_prompt_block, phase_spec, switch_agent_phase, Phase,
+        build_orchestrator_prompt_block, phase_spec, switch_agent_phase_env, Phase,
     };
     let Some(name) = st.active_orchestrator.clone() else {
         return;
@@ -248,20 +250,8 @@ async fn restore_saved_orchestrator(env: &mut Env<'_>, st: &mut ReplState) {
     };
     let spec = phase_spec(&orch, Phase::Planner, 0);
     let block = build_orchestrator_prompt_block(&name, &orch);
-    let effort = env.agent.lock().await.reasoning_effort();
-    match switch_agent_phase(
-        &env.agent,
-        env.config,
-        &env.cred_manager,
-        &env.discovery,
-        env.session_id.as_str(),
-        &spec,
-        effort,
-        block,
-        Phase::Planner,
-    )
-    .await
-    {
+    let effort = None;
+    match switch_agent_phase_env(env, &spec, effort, block, Phase::Planner).await {
         Ok(switched) => {
             st.phase = Phase::Planner;
             *env.current_provider = switched.provider;
@@ -288,7 +278,7 @@ fn build_repl_state(
 ) -> ReplState {
     let queue: VecDeque<String> = VecDeque::new();
     let current_cancel = CancellationToken::new();
-    let active_turn: Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>> = None;
+    let active_turn = false;
     let current_query = String::new();
     let turn_start = std::time::Instant::now();
 

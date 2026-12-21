@@ -6,7 +6,7 @@
 //! follows, without the extra per-node boilerplate.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use harness_core::HarnessError;
 use serde_json::{json, Value};
@@ -1173,11 +1173,6 @@ fn write_changed(path: &Path, content: &str) -> Result<(), HarnessError> {
     }
     std::fs::write(path, content)
         .map_err(|error| HarnessError::Io(format!("cannot write '{}': {error}", path.display())))
-}
-
-/// Default output directory next to the notes folder.
-pub fn default_output(notes_dir: &Path) -> PathBuf {
-    notes_dir.join("graph")
 }
 
 #[cfg(test)]

@@ -31,6 +31,7 @@ pub fn invocation_prompt(cmd: &str, skills: &[Skill]) -> Option<String> {
 /// One `- name` line per skill, in load order.
 ///
 /// `None` when nothing is installed, so a caller can tell "no skills" from "an empty list".
+#[allow(dead_code)]
 pub fn readout(skills: &[Skill]) -> Option<String> {
     if skills.is_empty() {
         return None;

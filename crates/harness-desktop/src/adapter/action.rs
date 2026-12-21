@@ -69,11 +69,6 @@ impl ActionOutcome {
             message: None,
         }
     }
-
-    pub fn with_message(mut self, message: impl Into<String>) -> Self {
-        self.message = Some(message.into());
-        self
-    }
 }
 
 /// What a platform can do.

@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
-use harness_core::{Config, HarnessError, InterruptHandle, SqliteSessionStore, TurnOutcome};
+use harness_core::{Config, InterruptHandle, SqliteSessionStore};
 use harness_providers::{CredentialManager, ModelDiscovery};
 
 use super::super::commands::FeatureToggles;
@@ -15,6 +15,7 @@ use super::super::helpers::IdleMemoryPass;
 use super::super::keys::AppKey;
 use super::super::render::{TurnProcessItem, TurnRecord};
 use super::super::setup::ChatRuntime;
+use super::super::tui::web_bridge::WebBridge;
 use super::super::turn;
 use super::super::ui::ChatUi;
 use super::super::ChatAgent;
@@ -81,6 +82,7 @@ pub(in crate::commands::chat) struct Env<'a> {
     pub(in crate::commands::chat) delegate_rx:
         &'a mut mpsc::UnboundedReceiver<harness_core::tools::delegate::SubagentTaskRecord>,
     /// Retained so a session switch can rewire the delegate notifier onto this channel.
+    #[allow(dead_code)]
     pub(in crate::commands::chat) delegate_tx:
         mpsc::UnboundedSender<harness_core::tools::delegate::SubagentTaskRecord>,
     pub(in crate::commands::chat) config: &'a mut Config,
@@ -91,6 +93,13 @@ pub(in crate::commands::chat) struct Env<'a> {
     pub(in crate::commands::chat) compact_model: &'a mut Option<String>,
     pub(in crate::commands::chat) display_settings:
         Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
+    /// The shared `auto` decider cell for this session. Rebuilt live after approval-model
+    /// picks and `/instructions` edits; `None` content until both halves are configured.
+    pub(in crate::commands::chat) decider_cell:
+        Arc<std::sync::Mutex<Option<Arc<harness_app::AutoDecider>>>>,
+    pub(in crate::commands::chat) web_bridge: Option<WebBridge>,
+    pub(in crate::commands::chat) remote_event_rx:
+        &'a mut Option<tokio::sync::mpsc::UnboundedReceiver<harness_app::events::AppEvent>>,
 }
 
 impl<'a> Env<'a> {
@@ -196,6 +205,9 @@ impl<'a> Env<'a> {
             compact_provider: &mut rt.compact_provider,
             compact_model: &mut rt.compact_model,
             display_settings: rt.display_settings.clone(),
+            decider_cell: rt.decider_cell.clone(),
+            web_bridge: rt.web_bridge.clone(),
+            remote_event_rx: &mut rt.remote_event_rx,
         }
     }
 }
@@ -210,7 +222,7 @@ pub(super) struct ReplState {
     pub(super) process_expanded: bool,
     pub(super) queue: VecDeque<String>,
     pub(super) current_cancel: CancellationToken,
-    pub(super) active_turn: Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>>,
+    pub(super) active_turn: bool,
     pub(super) active_goal: Option<harness_core::GoalRunState>,
     pub(super) current_query: String,
     pub(super) turn_start: std::time::Instant,

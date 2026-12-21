@@ -34,7 +34,7 @@ pub(super) fn reflow(env: &Env<'_>, st: &ReplState) {
     } = st;
     crate::commands::clear_screen();
     redraw_transcript(turns, *process_expanded);
-    if active_turn.is_some() {
+    if *active_turn {
         if !current_query.trim().is_empty() {
             println!();
             println!(
@@ -69,7 +69,6 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
     let Env {
         ui,
         cred_manager,
-        agent,
         plan_mode,
         compacting,
         in_flight_tools,
@@ -77,6 +76,8 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
         session_id,
         current_provider,
         current_model,
+        web_bridge,
+        approval_policy,
         ..
     } = env;
     let ReplState {
@@ -114,21 +115,33 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
     }
     // The queue's second drain path: a fold the user asked for ends without a turn-end
     // event, so the tick is what notices the agent is free and sends what was held.
+    let lvl =
+        harness_core::approval_policy_of(approval_policy).effective_level(config.tools.approval);
+    let bridge_opt = web_bridge.as_ref();
     if !compacting.load(std::sync::atomic::Ordering::SeqCst) {
-        drain_queue(
-            queue,
-            ui,
-            turns,
-            *process_expanded,
-            pending_images,
-            plan_mode,
-            agent,
-            in_flight_tools,
-            current_cancel,
-            current_query,
-            turn_start,
-            active_turn,
-        );
+        if let Some(bridge) = bridge_opt {
+            drain_queue(
+                queue,
+                ui,
+                turns,
+                *process_expanded,
+                pending_images,
+                plan_mode,
+                bridge,
+                session_id.as_str(),
+                lvl,
+                if plan_mode.load(std::sync::atomic::Ordering::SeqCst) {
+                    "plan"
+                } else {
+                    "build"
+                },
+                in_flight_tools,
+                current_cancel,
+                current_query,
+                turn_start,
+                active_turn,
+            );
+        }
     }
 
     // A completion that arrived while the composer was busy waits for this tick.
@@ -139,7 +152,7 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
         if pending_session != session_id.as_str() {
             // The completion lives in the session it arrived in; a switch means this
             // loop's next turn would not replay it.
-        } else if active_turn.is_some() && *turn_start > at {
+        } else if *active_turn && *turn_start > at {
             // A turn that started after the notification already replayed it.
         } else {
             let draft = ui
@@ -153,7 +166,7 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
                 .len();
             if active_goal.is_none()
                 && can_auto_resume(
-                    active_turn.is_some(),
+                    *active_turn,
                     compacting.load(std::sync::atomic::Ordering::SeqCst),
                     queue.len(),
                     &draft,
@@ -162,16 +175,21 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
                     plan_mode.load(std::sync::atomic::Ordering::SeqCst),
                 )
             {
-                launch_internal_turn(
-                    &background_job_resume_prompt(),
-                    ui,
-                    agent,
-                    in_flight_tools,
-                    current_cancel,
-                    current_query,
-                    turn_start,
-                    active_turn,
-                );
+                if let Some(bridge) = bridge_opt {
+                    launch_internal_turn(
+                        &background_job_resume_prompt(),
+                        ui,
+                        bridge,
+                        session_id.as_str(),
+                        lvl,
+                        "build",
+                        in_flight_tools,
+                        current_cancel,
+                        current_query,
+                        turn_start,
+                        active_turn,
+                    );
+                }
             } else {
                 // Still busy: put it back unchanged so the next tick asks again.
                 *pending_job_turn = Some((pending_session, at));
@@ -185,7 +203,7 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
         if pending_session != session_id.as_str() {
             // Stored in the session it belongs to; a switch means this loop's next turn
             // would not replay it.
-        } else if active_turn.is_some() && *turn_start > at {
+        } else if *active_turn && *turn_start > at {
             // A turn that started after the notification already replayed it.
         } else {
             let draft = ui
@@ -199,7 +217,7 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
                 .len();
             if active_goal.is_none()
                 && can_auto_resume(
-                    active_turn.is_some(),
+                    *active_turn,
                     compacting.load(std::sync::atomic::Ordering::SeqCst),
                     queue.len(),
                     &draft,
@@ -208,16 +226,21 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
                     plan_mode.load(std::sync::atomic::Ordering::SeqCst),
                 )
             {
-                launch_internal_turn(
-                    &background_subagent_resume_prompt(),
-                    ui,
-                    agent,
-                    in_flight_tools,
-                    current_cancel,
-                    current_query,
-                    turn_start,
-                    active_turn,
-                );
+                if let Some(bridge) = bridge_opt {
+                    launch_internal_turn(
+                        &background_subagent_resume_prompt(),
+                        ui,
+                        bridge,
+                        session_id.as_str(),
+                        lvl,
+                        "build",
+                        in_flight_tools,
+                        current_cancel,
+                        current_query,
+                        turn_start,
+                        active_turn,
+                    );
+                }
             } else {
                 *pending_delegate_turn = Some((pending_session, at));
             }
@@ -227,20 +250,16 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
     // The idle memory pass. A short session can end before the every-N-turns interval
     // fires, so once the conversation has been quiet for a while the tick runs one
     // pass over what is already there.
-    let busy = active_turn.is_some()
-        || compacting.load(std::sync::atomic::Ordering::SeqCst)
-        || !queue.is_empty();
+    let busy =
+        *active_turn || compacting.load(std::sync::atomic::Ordering::SeqCst) || !queue.is_empty();
     if idle_pass.tick(
         turns.len(),
         busy,
         config.memory.background_idle_secs,
         std::time::Instant::now(),
     ) {
-        let agent = agent.clone();
-        tokio::spawn(async move {
-            let agent = agent.lock().await;
-            agent.spawn_memory_pass_now().await;
-        });
+        // Web-only: memory passes run on the daemon; the classic tick only
+        // notes idleness. The daemon's background saver owns the pass.
     }
 }
 
@@ -362,11 +381,13 @@ pub(super) async fn job(
     let Env {
         ui,
         store,
-        agent,
         plan_mode,
         compacting,
         in_flight_tools,
         session_id,
+        web_bridge,
+        approval_policy,
+        config,
         ..
     } = env;
     let ReplState {
@@ -436,7 +457,7 @@ pub(super) async fn job(
             .len();
         if active_goal.is_none()
             && can_auto_resume(
-                active_turn.is_some(),
+                *active_turn,
                 compacting.load(std::sync::atomic::Ordering::SeqCst),
                 queue.len(),
                 &draft,
@@ -445,16 +466,23 @@ pub(super) async fn job(
                 plan_mode.load(std::sync::atomic::Ordering::SeqCst),
             )
         {
-            launch_internal_turn(
-                &background_job_resume_prompt(),
-                ui,
-                agent,
-                in_flight_tools,
-                current_cancel,
-                current_query,
-                turn_start,
-                active_turn,
-            );
+            let lvl = harness_core::approval_policy_of(approval_policy)
+                .effective_level(config.tools.approval);
+            if let Some(bridge) = web_bridge.as_ref() {
+                launch_internal_turn(
+                    &background_job_resume_prompt(),
+                    ui,
+                    bridge,
+                    session_id.as_str(),
+                    lvl,
+                    "build",
+                    in_flight_tools,
+                    current_cancel,
+                    current_query,
+                    turn_start,
+                    active_turn,
+                );
+            }
         } else {
             // Busy now: remember the moment and the session so the tick can act once
             // the composer is quiet, unless a turn started after it and replayed the
@@ -478,12 +506,14 @@ pub(super) async fn subagent(
     let Env {
         ui,
         store,
-        agent,
         steer_handle,
         plan_mode,
         compacting,
         in_flight_tools,
         session_id,
+        web_bridge,
+        approval_policy,
+        config,
         ..
     } = env;
     let ReplState {
@@ -519,7 +549,7 @@ pub(super) async fn subagent(
         // replays it. An unstored completion stays pollable via `delegate_task`.
         return;
     }
-    if active_turn.is_some() {
+    if *active_turn {
         steer_handle
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -546,16 +576,23 @@ pub(super) async fn subagent(
             plan_mode.load(std::sync::atomic::Ordering::SeqCst),
         )
     {
-        launch_internal_turn(
-            &background_subagent_resume_prompt(),
-            ui,
-            agent,
-            in_flight_tools,
-            current_cancel,
-            current_query,
-            turn_start,
-            active_turn,
-        );
+        let lvl = harness_core::approval_policy_of(approval_policy)
+            .effective_level(config.tools.approval);
+        if let Some(bridge) = web_bridge.as_ref() {
+            launch_internal_turn(
+                &background_subagent_resume_prompt(),
+                ui,
+                bridge,
+                session_id.as_str(),
+                lvl,
+                "build",
+                in_flight_tools,
+                current_cancel,
+                current_query,
+                turn_start,
+                active_turn,
+            );
+        }
     } else {
         pending_delegate_turn
             .get_or_insert_with(|| (session_id.clone(), std::time::Instant::now()));

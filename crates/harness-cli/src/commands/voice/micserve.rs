@@ -1,43 +1,12 @@
 //! Remote audio daemon and binary framing protocol (`micserve` / `micwire`).
 //! Reconstructed from binary analysis of agy audio subsystem (`google3/third_party/jetski/cli/audio`).
 
-use std::io::{Read, Write};
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use harness_core::HarnessError;
-
-#[allow(dead_code)]
-pub const DEFAULT_MIC_SERVE_ADDR: &str = "127.0.0.1:4713";
-#[allow(dead_code)]
-pub const DEFAULT_SAMPLE_RATE: u32 = 16_000;
-
-/// Check if a remote mic server daemon is configured via environment variables.
-#[allow(dead_code)]
-pub fn is_mic_server_configured() -> Option<String> {
-    for var in [
-        "MIC_SERVER",
-        "MICS_SERVER",
-        "MIC_ENGINE_ADDR",
-        "AGY_MIC_SERVER",
-    ] {
-        if let Ok(val) = std::env::var(var) {
-            let trimmed = val.trim();
-            if !trimmed.is_empty() {
-                return Some(trimmed.to_string());
-            }
-        }
-    }
-    None
-}
-
-/// Construct `SPEAKER rate={rate}\n` handshake line.
-#[allow(dead_code)]
-pub fn speaker_hello(rate: u32) -> String {
-    format!("SPEAKER rate={rate}\n")
-}
 
 /// Parse `SPEAKER rate={rate}` handshake line.
 pub fn parse_speaker_hello(line: &str) -> Option<u32> {
@@ -47,32 +16,6 @@ pub fn parse_speaker_hello(line: &str) -> Option<u32> {
     } else {
         None
     }
-}
-
-/// Write a length-prefixed binary frame (4-byte big-endian length prefix).
-#[allow(dead_code)]
-pub fn write_frame<W: Write>(w: &mut W, data: &[u8]) -> std::io::Result<()> {
-    let len = data.len() as u32;
-    w.write_all(&len.to_be_bytes())?;
-    w.write_all(data)?;
-    w.flush()
-}
-
-/// Read a length-prefixed binary frame (4-byte big-endian length prefix).
-#[allow(dead_code)]
-pub fn read_frame<R: Read>(r: &mut R) -> std::io::Result<Vec<u8>> {
-    let mut len_buf = [0u8; 4];
-    r.read_exact(&mut len_buf)?;
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len > 10 * 1024 * 1024 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("Frame length {len} exceeds 10MB limit"),
-        ));
-    }
-    let mut buf = vec![0u8; len];
-    r.read_exact(&mut buf)?;
-    Ok(buf)
 }
 
 /// Run the `micserve` audio daemon to forward local microphone and speaker over TCP.

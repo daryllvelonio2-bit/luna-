@@ -373,6 +373,7 @@ pub(crate) fn render_modal(
             title,
             prompt,
             value,
+            placeholder,
             secret,
             ..
         } => {
@@ -387,8 +388,13 @@ pub(crate) fn render_modal(
             let inner = draw_modal_frame(frame, rect, title, "enter · esc");
             let actual_w = inner.width as usize;
             let actual_h = inner.height as usize;
+            // Hint-only: an empty field shows the dimmed placeholder, and the first keystroke
+            // replaces it. The value itself is never pre-filled.
+            let showing_hint = value.is_empty() && placeholder.is_some();
             let masked = if *secret {
                 "*".repeat(value.chars().count())
+            } else if showing_hint {
+                placeholder.clone().unwrap_or_default()
             } else {
                 value.clone()
             };
@@ -415,9 +421,16 @@ pub(crate) fn render_modal(
             if lines.len() + 2 <= actual_h {
                 lines.push(Line::default());
             }
+            // The hint reads as a placeholder: dim text with a dim caret, not the coral caret a
+            // real (typed) value gets.
+            let (field_color, caret) = if showing_hint {
+                (text_muted(), " ")
+            } else {
+                (accent_coral(), "_")
+            };
             lines.push(Line::from(Span::styled(
-                format!(" {}_", shown),
-                Style::default().fg(accent_coral()).bg(bg_elevated()),
+                format!(" {shown}{caret}"),
+                Style::default().fg(field_color).bg(bg_elevated()),
             )));
             if actual_h > 0 {
                 let cur_x = (inner.x + 1 + shown.width() as u16)
@@ -1488,18 +1501,21 @@ pub(crate) fn render_modal(
         }
         ActiveModal::SubagentsModal {
             items,
+            jobs,
+            tab,
             selected,
             active_only,
+            ..
         } => {
-            let (w, h) = responsive_modal_size(screen, 6, 4, 54, 88, 12, 24);
-            let rect = centered_rect(screen, w, h);
+            let rect = drawer_rect(screen);
             st.modal_rect = Some(rect);
-            render_subagents_modal(frame, rect, items, *selected, *active_only, spinner_tick);
+            render_drawer(frame, rect, items, jobs, *tab, *selected, *active_only);
         }
         ActiveModal::SubagentInspector {
             items,
             current_idx,
             scroll,
+            ..
         } => {
             let (w, h) = responsive_modal_size(screen, 4, 2, 60, 110, 14, 38);
             let rect = centered_rect(screen, w, h);
@@ -1584,7 +1600,158 @@ pub(crate) fn render_modal(
             }
             frame.render_widget(Paragraph::new(lines), inner);
         }
+        ActiveModal::UpdateAvailable {
+            status,
+            expanded,
+            selected,
+            scroll,
+        } => {
+            // Measure at the widest the popup can get, then size to fit: collapsed
+            // is a small confirmation; expanded grows to the notes (capped).
+            let est_w = screen.width.saturating_sub(6).clamp(20, 76) as usize;
+            let est_inner = est_w.saturating_sub(2);
+            let body = update_popup_lines(status, *expanded, *selected, est_inner);
+            let has_notes = !status.release_notes.trim().is_empty();
+            let desired_h = (body.len() as u16 + 2).clamp(9, 26);
+            let (w, h) = responsive_modal_size(screen, 6, 4, 46, 76, 9, desired_h);
+            let rect = centered_rect(screen, w, h);
+            st.modal_rect = Some(rect);
+            let hint = if has_notes {
+                "↑/↓ · space details · enter · esc later"
+            } else {
+                "↑/↓ · enter · esc later"
+            };
+            let inner = draw_modal_frame(frame, rect, "Update available", hint);
+            let inner_w = inner.width as usize;
+            let body = if inner_w == est_inner {
+                body
+            } else {
+                update_popup_lines(status, *expanded, *selected, inner_w)
+            };
+            let visible = (inner.height as usize).max(1);
+            let max_scroll = body.len().saturating_sub(visible);
+            let clamped = (*scroll).min(max_scroll);
+            if clamped != *scroll {
+                *scroll = clamped;
+            }
+            let rows: Vec<Line<'static>> = body.into_iter().skip(clamped).take(visible).collect();
+            frame.render_widget(Paragraph::new(rows), inner);
+        }
     }
+}
+
+/// The update popup's buttons, in selection order.
+pub(crate) const UPDATE_CHOICES: [&str; 2] = ["Update now", "Update later"];
+
+/// Build the popup body lines: version summary, an expandable release-notes
+/// block, then the two choices. Pure over `(status, expanded, selected)` so the
+/// layout is testable without a terminal.
+pub(crate) fn update_popup_lines(
+    status: &crate::commands::update::UpdateStatus,
+    expanded: bool,
+    selected: usize,
+    inner_w: usize,
+) -> Vec<Line<'static>> {
+    let sel = selected.min(UPDATE_CHOICES.len() - 1);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+
+    let summary = format!("{} → {}", status.current_label(), status.latest_label());
+    lines.push(Line::from(vec![
+        Span::styled(" ", Style::default().bg(bg_elevated())),
+        Span::styled(
+            "A newer version of Luna is available",
+            Style::default().fg(text_muted()).bg(bg_elevated()),
+        ),
+    ]));
+    lines.push(Line::from(vec![
+        Span::styled(" ", Style::default().bg(bg_elevated())),
+        Span::styled(
+            truncate_str(&summary, inner_w.saturating_sub(2)),
+            Style::default()
+                .fg(text_primary())
+                .bg(bg_elevated())
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]));
+
+    let notes = status.release_notes.trim();
+    if !notes.is_empty() {
+        let marker = if expanded { "▾" } else { "▸" };
+        let toggle = format!(" {marker} View details");
+        let toggle_w = toggle.width() + 1;
+        let hint = " space / enter to expand ";
+        let url_part = if expanded && !status.release_url.is_empty() {
+            format!(" · {}", status.release_url)
+        } else {
+            String::new()
+        };
+        lines.push(Line::default());
+        lines.push(Line::from(vec![
+            Span::styled(
+                toggle,
+                Style::default()
+                    .fg(cyan_link())
+                    .bg(bg_elevated())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                truncate_str(
+                    &format!("{hint}{url_part}"),
+                    inner_w.saturating_sub(toggle_w + 1),
+                ),
+                Style::default().fg(text_dim()).bg(bg_elevated()),
+            ),
+        ]));
+        if expanded {
+            let body_w = inner_w.saturating_sub(4).max(8);
+            for raw in notes.lines() {
+                let line = raw.trim_end();
+                if line.is_empty() {
+                    lines.push(Line::default());
+                    continue;
+                }
+                for wrapped in wrap_plain_text(line, body_w) {
+                    lines.push(Line::from(Span::styled(
+                        format!("   {wrapped}"),
+                        Style::default().fg(text_primary()).bg(bg_elevated()),
+                    )));
+                }
+            }
+        }
+    } else if !status.release_url.is_empty() {
+        lines.push(Line::from(Span::styled(
+            truncate_str(&format!(" {}", status.release_url), inner_w),
+            Style::default().fg(text_dim()).bg(bg_elevated()),
+        )));
+    }
+
+    lines.push(Line::default());
+    for (idx, choice) in UPDATE_CHOICES.iter().enumerate() {
+        let is_sel = idx == sel;
+        let bg = if is_sel { bg_selected() } else { bg_elevated() };
+        let prefix = if is_sel { " ▸ " } else { "   " };
+        let text = format!("{prefix}{choice}");
+        let pad = inner_w.saturating_sub(text.width());
+        lines.push(Line::from(vec![
+            Span::styled(
+                text,
+                Style::default()
+                    .fg(if is_sel {
+                        accent_coral()
+                    } else {
+                        text_primary()
+                    })
+                    .bg(bg)
+                    .add_modifier(if is_sel {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+            Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+        ]));
+    }
+    lines
 }
 
 pub(crate) fn draw_modal_frame(frame: &mut Frame, rect: Rect, title: &str, hint: &str) -> Rect {
