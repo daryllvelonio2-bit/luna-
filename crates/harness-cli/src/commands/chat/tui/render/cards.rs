@@ -328,15 +328,18 @@ pub(crate) fn render_single_settled_turn(
         total -= dropped.content.width();
         // A dropped span may orphan its " · " separator at the tail.
         if matches!(footer_spans.last().map(|s| s.content.as_ref()), Some(" · ")) {
-            total -= footer_spans.pop().expect("separator present").content.width();
+            total -= footer_spans
+                .pop()
+                .expect("separator present")
+                .content
+                .width();
         }
     }
     if total > max_w {
         // Ellipsis-truncate the joined line as a last resort (mode/model
         // segment only survives at extreme widths).
         let joined: String = footer_spans.iter().map(|s| s.content.as_ref()).collect();
-        let cut =
-            crate::commands::chat::render::truncate_to_cells(&joined, max_w.max(1));
+        let cut = crate::commands::chat::render::truncate_to_cells(&joined, max_w.max(1));
         footer_spans = vec![Span::styled(
             cut,
             Style::default().fg(text_muted()).bg(bg_canvas()),

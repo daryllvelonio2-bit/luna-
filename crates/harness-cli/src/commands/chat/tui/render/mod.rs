@@ -132,9 +132,7 @@ fn render_session_loading(
     // Title budget accounts for the fixed prefix and the elapsed readout,
     // so the proof-of-life `(2.5s)` never clips off at narrow widths.
     let fixed = 2usize /* spinner + space */ + "Loading … ()".chars().count() + elapsed_text.chars().count();
-    let title_budget = (area.width as usize)
-        .saturating_sub(fixed)
-        .max(4);
+    let title_budget = (area.width as usize).saturating_sub(fixed).max(4);
     let title = truncate_to_cells(&switching.title, title_budget);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
