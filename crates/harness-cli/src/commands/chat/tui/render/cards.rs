@@ -1128,13 +1128,19 @@ pub(crate) fn render_active_turn_process(
 
     // Live streaming reply text. Re-parsing the WHOLE accumulated reply on
     // every frame is O(reply²) over a long stream, so append-only growth
-    // inside a 50ms window reuses the last render (settle replay from the
-    // store is the correctness backstop). Width changes always re-parse.
+    // inside a 50ms window reuses the last render — but only while the
+    // user is scrolled up reading history. When following the tail
+    // (`scroll_from_bottom == 0`), freshness wins: the user is watching
+    // the newest lines arrive. Settle replay from the store remains the
+    // correctness backstop either way. Width changes always re-parse.
     if !snap.content.trim().is_empty() {
-        let append_only = snap.content.starts_with(live_content_cache.content.as_str());
-        let debounced = live_content_cache.rendered_at.is_some_and(|t| {
-            t.elapsed() < std::time::Duration::from_millis(50)
-        }) && append_only;
+        let append_only =
+            snap.content.starts_with(live_content_cache.content.as_str());
+        let debounced = st.scroll_from_bottom > 0
+            && live_content_cache
+                .rendered_at
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50))
+            && append_only;
         if (live_content_cache.content != snap.content
             || live_content_cache.card_inner_w != card_inner_w)
             && !debounced
@@ -1146,8 +1152,7 @@ pub(crate) fn render_active_turn_process(
             live_content_cache.lines.clear();
             live_content_cache.code_regions.clear();
             let (rendered, code_blocks) = render_markdown_with_code(&snap.content, card_inner_w);
-
-          for mline in rendered {
+            for mline in rendered {
                 let mut spans = vec![Span::styled("  ", Style::default().bg(bg_canvas()))];
                 spans.extend(mline.spans);
                 live_content_cache.lines.push(Line::from(spans));
