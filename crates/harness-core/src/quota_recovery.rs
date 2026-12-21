@@ -188,7 +188,7 @@ impl QuotaRecovery {
 
     async fn run_cycle(
         &self,
-        segment_key: &str,
+        _segment_key: &str,
         ip_before: Option<String>,
         progress: &mut impl FnMut(&AgentEvent),
     ) -> RecoveryOutcome {
