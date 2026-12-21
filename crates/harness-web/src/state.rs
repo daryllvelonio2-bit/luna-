@@ -1853,10 +1853,7 @@ mod tests {
     /// Production sites in this module build the event field with
     /// `usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0)`; pin that exact
     /// idiom so a dropped or default-zero replacement fails here.
-    fn turn_finished_event(
-        session_id: &str,
-        usage: Option<&harness_core::TokenUsage>,
-    ) -> AppEvent {
+    fn turn_finished_event(session_id: &str, usage: Option<&harness_core::TokenUsage>) -> AppEvent {
         AppEvent::TurnFinished {
             session_id: session_id.to_string(),
             reply: "done".to_string(),
@@ -2037,10 +2034,7 @@ mod tests {
             &state.event_tx,
             turn_finished_event("s_wake_cache", Some(&usage)),
         );
-        let AppEvent::TurnFinished {
-            cached_tokens, ..
-        } = rx.recv().await.unwrap()
-        else {
+        let AppEvent::TurnFinished { cached_tokens, .. } = rx.recv().await.unwrap() else {
             panic!("expected TurnFinished via wakeup forwarder");
         };
         assert_eq!(cached_tokens, 321);

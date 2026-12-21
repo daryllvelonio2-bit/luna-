@@ -233,7 +233,7 @@ fn parse_5k_message_history_within_budget() {
         elapsed < std::time::Duration::from_secs(2),
         "5k-message parse exceeded budget: {elapsed:?}"
     );
-    eprintln!("95k parse smoke: {elapsed:?} for {} turns", turns.len());
+    eprintln!("5k parse smoke: {elapsed:?} for {} turns", turns.len());
 }
 
 /// A replay that opens inside a turn — the window landed past the user message that anchors it
