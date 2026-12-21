@@ -291,6 +291,17 @@ pub(crate) fn render_single_settled_turn(
                 Style::default().fg(text_muted()).bg(bg_canvas()),
             ));
         }
+        // Cancelled/interrupted turns know their clock but not their
+        // tokens: mark them so they never read as completed (classic parity).
+        if stats.prompt_tokens.is_none()
+            && stats.completion_tokens.is_none()
+            && stats.duration > std::time::Duration::ZERO
+        {
+            footer_spans.push(Span::styled(
+                " · interrupted",
+                Style::default().fg(text_dim()).bg(bg_canvas()),
+            ));
+        }
     } else if let Some(toks) = meta.and_then(|m| m.output_tokens) {
         // Legacy path: completion tokens without full stats (older meta).
         if dur_secs > 0.05 && toks > 0 {
