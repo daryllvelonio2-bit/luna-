@@ -152,7 +152,14 @@ impl ChatUi {
         let idx = {
             let slot = caret_slot(self.caret_key());
             let stored = slot.1;
-            let v = clamped_caret(len, if stored == usize::MAX { None } else { Some(stored) });
+            let v = clamped_caret(
+                len,
+                if stored == usize::MAX {
+                    None
+                } else {
+                    Some(stored)
+                },
+            );
             slot.1 = v;
             v
         };
@@ -173,7 +180,14 @@ impl ChatUi {
         let idx = {
             let slot = caret_slot(self.caret_key());
             let stored = slot.1;
-            let v = clamped_caret(len, if stored == usize::MAX { None } else { Some(stored) });
+            let v = clamped_caret(
+                len,
+                if stored == usize::MAX {
+                    None
+                } else {
+                    Some(stored)
+                },
+            );
             slot.1 = v;
             v
         };
@@ -196,7 +210,14 @@ impl ChatUi {
         let idx = {
             let slot = caret_slot(self.caret_key());
             let stored = slot.1;
-            let v = clamped_caret(len, if stored == usize::MAX { None } else { Some(stored) });
+            let v = clamped_caret(
+                len,
+                if stored == usize::MAX {
+                    None
+                } else {
+                    Some(stored)
+                },
+            );
             slot.1 = v;
             v
         };
@@ -219,7 +240,14 @@ impl ChatUi {
         let idx = {
             let slot = caret_slot(self.caret_key());
             let stored = slot.1;
-            let v = clamped_caret(len, if stored == usize::MAX { None } else { Some(stored) });
+            let v = clamped_caret(
+                len,
+                if stored == usize::MAX {
+                    None
+                } else {
+                    Some(stored)
+                },
+            );
             slot.1 = v;
             v
         };
@@ -332,7 +360,11 @@ impl ChatUi {
     }
 
     pub fn prompt_row_at(&self, buf: &str, cursor: usize) -> String {
-        format!("{}{}", PROMPT.bold().yellow(), self.visible_input_at(buf, cursor))
+        format!(
+            "{}{}",
+            PROMPT.bold().yellow(),
+            self.visible_input_at(buf, cursor)
+        )
     }
 
     /// Columns from the start of the prompt row to the caret, for the window
@@ -353,7 +385,11 @@ impl ChatUi {
         } else {
             let before = caret.min(room.saturating_sub(1));
             let start = caret - before;
-            if start > 0 { start + 1 } else { start }
+            if start > 0 {
+                start + 1
+            } else {
+                start
+            }
         };
         let vis_caret = usize::from(lo > 0) + caret.saturating_sub(lo);
         let _ = window;
@@ -471,7 +507,11 @@ impl ChatUi {
         } else {
             let before = caret.min(room.saturating_sub(1));
             let start = caret - before;
-            if start > 0 { start + 1 } else { start }
+            if start > 0 {
+                start + 1
+            } else {
+                start
+            }
         };
         let before_caret = usize::from(lo > 0) + caret.saturating_sub(lo);
         let after = window.chars().count().saturating_sub(before_caret);

@@ -464,7 +464,10 @@ mod tests {
             KeyCode::Char('O'),
             KeyModifiers::SHIFT
         )));
-        assert!(!is_ctrl_shift_o(&key(KeyCode::Char('o'), KeyModifiers::NONE)));
+        assert!(!is_ctrl_shift_o(&key(
+            KeyCode::Char('o'),
+            KeyModifiers::NONE
+        )));
         // Nearby letters with the same modifiers are not this key.
         assert!(!is_ctrl_shift_o(&key(KeyCode::Char('p'), shift_ctrl)));
         assert!(!is_ctrl_shift_o(&key(KeyCode::Char('t'), shift_ctrl)));

@@ -83,7 +83,9 @@ fn footer_shows_cost_only_when_pricing_is_known() {
     priced.cost_usd = Some(0.012_34);
     let footer = format_turn_footer(&priced, 200).expect("footer present");
     assert!(footer.contains("$0.0123"), "known cost: {footer}");
-    assert!(!format_turn_footer(&stats_fixture(), 200).expect("footer present").contains('$'));
+    assert!(!format_turn_footer(&stats_fixture(), 200)
+        .expect("footer present")
+        .contains('$'));
 }
 
 #[test]
