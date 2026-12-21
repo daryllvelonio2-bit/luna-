@@ -919,7 +919,46 @@ pub(crate) struct WrappedComposer {
     pub(crate) cursor_col: usize,
 }
 
-pub(crate) fn styled_composer_line_spans(line: &str) -> Vec<Span<'static>> {
+/// Semantic role of one composer span.
+///
+/// The composer highlights two embedded token forms inside otherwise plain
+/// text: image placeholders (`[Image …]`) and collapsed pastes
+/// (`[Pasted ~…]`). Tagging each span with its role lets callers branch on
+/// meaning instead of re-matching literal prefixes or foreground colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComposerSpanKind {
+    /// Ordinary composer text.
+    Text,
+    /// An `[Image …]` placeholder token.
+    ImageToken,
+    /// A `[Pasted ~…]` collapsed-paste token.
+    PastedToken,
+}
+
+/// A styled composer span paired with its [`ComposerSpanKind`].
+#[derive(Debug, Clone)]
+pub(crate) struct TaggedComposerSpan {
+    pub(crate) kind: ComposerSpanKind,
+    pub(crate) span: Span<'static>,
+}
+
+impl TaggedComposerSpan {
+    pub(crate) fn is_image_token(&self) -> bool {
+        self.kind == ComposerSpanKind::ImageToken
+    }
+
+    pub(crate) fn is_pasted_token(&self) -> bool {
+        self.kind == ComposerSpanKind::PastedToken
+    }
+
+    pub(crate) fn is_text(&self) -> bool {
+        self.kind == ComposerSpanKind::Text
+    }
+}
+
+/// Split one composer line into tagged spans, preserving [`styled_composer_line_spans`]
+/// segmentation and styling exactly: same spans, same order, same styles.
+pub(crate) fn tagged_composer_line_spans(line: &str) -> Vec<TaggedComposerSpan> {
     let mut spans = Vec::new();
     let mut rest = line;
     while !rest.is_empty() {
@@ -932,43 +971,62 @@ pub(crate) fn styled_composer_line_spans(line: &str) -> Vec<Span<'static>> {
             (None, None) => None,
         };
         let Some((pos, is_image)) = next else {
-            spans.push(Span::styled(
-                rest.to_string(),
-                Style::default().fg(text_primary()).bg(bg_surface()),
-            ));
+            spans.push(TaggedComposerSpan {
+                kind: ComposerSpanKind::Text,
+                span: Span::styled(
+                    rest.to_string(),
+                    Style::default().fg(text_primary()).bg(bg_surface()),
+                ),
+            });
             break;
         };
         if pos > 0 {
-            spans.push(Span::styled(
-                rest[..pos].to_string(),
-                Style::default().fg(text_primary()).bg(bg_surface()),
-            ));
+            spans.push(TaggedComposerSpan {
+                kind: ComposerSpanKind::Text,
+                span: Span::styled(
+                    rest[..pos].to_string(),
+                    Style::default().fg(text_primary()).bg(bg_surface()),
+                ),
+            });
         }
         let after = &rest[pos..];
         if let Some(end) = after.find(']') {
             let token = &after[..=end];
-            let fg = if is_image {
-                accent_coral()
+            let (kind, fg) = if is_image {
+                (ComposerSpanKind::ImageToken, accent_coral())
             } else {
-                yellow_warn()
+                (ComposerSpanKind::PastedToken, yellow_warn())
             };
-            spans.push(Span::styled(
-                token.to_string(),
-                Style::default()
-                    .fg(fg)
-                    .bg(bg_elevated())
-                    .add_modifier(Modifier::BOLD),
-            ));
+            spans.push(TaggedComposerSpan {
+                kind,
+                span: Span::styled(
+                    token.to_string(),
+                    Style::default()
+                        .fg(fg)
+                        .bg(bg_elevated())
+                        .add_modifier(Modifier::BOLD),
+                ),
+            });
             rest = &after[end + 1..];
         } else {
-            spans.push(Span::styled(
-                after.to_string(),
-                Style::default().fg(text_primary()).bg(bg_surface()),
-            ));
+            spans.push(TaggedComposerSpan {
+                kind: ComposerSpanKind::Text,
+                span: Span::styled(
+                    after.to_string(),
+                    Style::default().fg(text_primary()).bg(bg_surface()),
+                ),
+            });
             break;
         }
     }
     spans
+}
+
+pub(crate) fn styled_composer_line_spans(line: &str) -> Vec<Span<'static>> {
+    tagged_composer_line_spans(line)
+        .into_iter()
+        .map(|tagged| tagged.span)
+        .collect()
 }
 
 pub(crate) fn wrap_composer_lines(
