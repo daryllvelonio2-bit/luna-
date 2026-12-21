@@ -554,15 +554,73 @@ pub(crate) async fn open_connect_reset_cooldowns(env: &Env<'_>, st: &mut TuiStat
 }
 
 pub(crate) fn read_subagent_log_tail(log_path: &str, max_lines: usize) -> Vec<String> {
-    let Ok(body) = std::fs::read_to_string(log_path) else {
+    use std::io::{Read, Seek, SeekFrom};
+
+    fn tail_lines(body: &str, max_lines: usize) -> Vec<String> {
+        let all: Vec<String> = body.lines().map(str::to_string).collect();
+        if all.len() <= max_lines {
+            all
+        } else {
+            all[all.len() - max_lines..].to_vec()
+        }
+    }
+
+    let Ok(file) = std::fs::File::open(log_path) else {
         return Vec::new();
     };
-    let all: Vec<String> = body.lines().map(str::to_string).collect();
-    if all.len() <= max_lines {
-        all
-    } else {
-        all[all.len() - max_lines..].to_vec()
+    let Ok(len) = file.metadata().map(|m| m.len()) else {
+        return Vec::new();
+    };
+
+    const TAIL_WINDOW: u64 = 64 * 1024;
+    if len <= TAIL_WINDOW {
+        let Ok(body) = std::fs::read_to_string(log_path) else {
+            return Vec::new();
+        };
+        return tail_lines(&body, max_lines);
     }
+
+    // Large file: seek to the tail window, align to the first newline at the
+    // byte level (dropping the partial first line, including any multi-byte
+    // char split by the seek), then strictly decode the aligned remainder.
+    // A decode failure there falls back to the whole-file read below, matching
+    // the previous `read_to_string` behavior exactly.
+    let mut file = file;
+    let seek_back = TAIL_WINDOW.min(len);
+    if file.seek(SeekFrom::End(-(seek_back as i64))).is_err() {
+        let Ok(body) = std::fs::read_to_string(log_path) else {
+            return Vec::new();
+        };
+        return tail_lines(&body, max_lines);
+    }
+    let mut bytes = Vec::with_capacity(seek_back as usize);
+    if file.read_to_end(&mut bytes).is_err() {
+        let Ok(body) = std::fs::read_to_string(log_path) else {
+            return Vec::new();
+        };
+        return tail_lines(&body, max_lines);
+    }
+    let aligned_bytes = match bytes.iter().position(|&b| b == b'\n') {
+        Some(pos) => &bytes[pos + 1..],
+        None => &bytes[..],
+    };
+    let Ok(aligned_owned) = String::from_utf8(aligned_bytes.to_vec()) else {
+        let Ok(body) = std::fs::read_to_string(log_path) else {
+            return Vec::new();
+        };
+        return tail_lines(&body, max_lines);
+    };
+    let aligned = aligned_owned.as_str();
+    let aligned_lines = aligned.lines().count();
+    // Lines are huge: the window doesn't hold `max_lines` complete lines.
+    // Fall back to the previous whole-file behavior (identical output).
+    if aligned_lines < max_lines {
+        let Ok(body) = std::fs::read_to_string(log_path) else {
+            return Vec::new();
+        };
+        return tail_lines(&body, max_lines);
+    }
+    tail_lines(aligned, max_lines)
 }
 
 pub(crate) fn worker_turns_from_history(

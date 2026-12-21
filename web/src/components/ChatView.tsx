@@ -1021,17 +1021,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [pendingSudo]);
 
-  // Keep viewport anchored to bottom during live turns without laggy smooth-scroll fighting tokens
+  // Scroll anchoring: follow the tail only while the user is near the
+  // bottom. Once they scroll up to read, never yank them back — not even
+  // when a turn ends (the old idle branch snapped on any messages change).
+  const followRef = useRef(true);
+  const prevSessionForScrollRef = useRef(sessionId);
   useEffect(() => {
     const el = messagesAreaRef.current;
     if (!el) return;
+    if (prevSessionForScrollRef.current !== sessionId) {
+      prevSessionForScrollRef.current = sessionId;
+      followRef.current = true;
+    }
     const raf = requestAnimationFrame(() => {
-      if (turnRunning) {
-        const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-        if (distanceFromBottom < 260) {
-          el.scrollTop = el.scrollHeight;
-        }
-      } else if (messages.length > 0) {
+      if (followRef.current) {
         el.scrollTop = el.scrollHeight;
       }
     });
@@ -1419,14 +1422,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       <div className={`chat-split-layout ${activePlugin && pluginPanelOpen ? 'split-open' : ''}`}>
         <div className="chat-main-pane">
-          <div className="messages-area" ref={messagesAreaRef}>
+          <div
+            className="messages-area"
+            ref={messagesAreaRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+              followRef.current = distance < 260;
+            }}
+          >
             <div className="messages-column">
           {hiddenTurnCount > 0 && (
             <div className="load-earlier-wrap">
               <button
                 type="button"
                 className="load-earlier-btn"
-                onClick={() => setVisibleTurnLimit((v) => v + 40)}
+                onClick={() => {
+                  const el = messagesAreaRef.current;
+                  const prevHeight = el ? el.scrollHeight : 0;
+                  setVisibleTurnLimit((v) => v + 40);
+                  // Anchor compensation: prepended turns grow scrollHeight;
+                  // shift scrollTop by the delta so the first visible turn
+                  // stays put instead of jumping down.
+                  if (el) {
+                    requestAnimationFrame(() => {
+                      const delta = el.scrollHeight - prevHeight;
+                      if (delta > 0) el.scrollTop += delta;
+                    });
+                  }
+                }}
               >
                 Show earlier messages ({hiddenTurnCount} hidden)
               </button>
