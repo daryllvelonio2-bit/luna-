@@ -2,8 +2,6 @@
 
 use super::*;
 
-use harness_core::SessionStore;
-
 /// Replay a session's stored transcript and fold it into display turns.
 ///
 /// One home for the sequence every resync/settle path repeated inline
