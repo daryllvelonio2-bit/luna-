@@ -829,10 +829,15 @@ pub(crate) fn render_active_turn_process(
     // and replayed on later frames; without this a long turn re-parsed and re-wrapped every
     // earlier step on every 80ms animation frame, and input lagged worse the longer it ran.
     let theme_hash = {
+        use harness_core::ThemeMode;
         let mut h: u64 = FNV_SEED;
-        fnv_str(
+        fnv_mix(
             &mut h,
-            &format!("{:?}", crate::commands::chat::tui::theme::active_theme()),
+            match crate::commands::chat::tui::theme::active_theme() {
+                ThemeMode::Dark => 0,
+                ThemeMode::Light => 1,
+                ThemeMode::Transparent => 2,
+            },
         );
         h
     };
@@ -1077,11 +1082,23 @@ pub(crate) fn render_active_turn_process(
                     } else {
                         tail_text(trimmed, bounded_render_budget(block_limit.unwrap_or(50)))
                     };
-                if live_reasoning_cache.reasoning != render_src
-                    || live_reasoning_cache.card_inner_w != reasoning_inner_w
+                // Mirror the live-content debounce: append-only growth inside a 50ms
+                // window reuses the last render while the user is scrolled up
+                // reading history; following the tail always re-parses for freshness.
+                let append_only =
+                    render_src.starts_with(live_reasoning_cache.reasoning.as_str());
+                let debounced = scrolled_up
+                    && live_reasoning_cache
+                        .rendered_at
+                        .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50))
+                    && append_only;
+                if (live_reasoning_cache.reasoning != render_src
+                    || live_reasoning_cache.card_inner_w != reasoning_inner_w)
+                    && !debounced
                 {
                     live_reasoning_cache.reasoning = render_src.to_string();
                     live_reasoning_cache.card_inner_w = reasoning_inner_w;
+                    live_reasoning_cache.rendered_at = Some(std::time::Instant::now());
                     live_reasoning_cache.lines = render_markdown(render_src, reasoning_inner_w);
                 }
                 let skip = if view_mode == LiveThinkingView::Expanded {

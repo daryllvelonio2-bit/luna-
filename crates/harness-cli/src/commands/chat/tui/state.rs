@@ -1028,6 +1028,9 @@ pub struct LiveReasoningCache {
     pub reasoning: String,
     pub card_inner_w: usize,
     pub lines: Vec<Line<'static>>,
+    /// Last full-parse time; append-only growth inside the debounce window
+    /// reuses `lines` instead of re-parsing (see `render_active_turn_process`).
+    pub rendered_at: Option<std::time::Instant>,
 }
 
 pub use modals::*;
