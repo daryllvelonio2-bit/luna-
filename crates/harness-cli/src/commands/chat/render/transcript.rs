@@ -36,6 +36,12 @@ pub struct TurnProcessItem {
     pub duration_secs: Option<f32>,
     /// Whether the tool execution returned an error.
     pub is_error: bool,
+    /// Cached `(added, deleted)` counts for `diff_lines`, computed once
+    /// when the diff was extracted. `None` means "not computed yet" —
+    /// `item_diff_counts` falls back to counting/extraction. Caching avoids
+    /// re-running `extract_tool_diff` (disk read + `similar` diff) on every
+    /// replay, footer render, and compaction pre/post sum.
+    pub diff_counts: Option<(usize, usize)>,
 }
 
 impl TurnProcessItem {
@@ -56,7 +62,8 @@ impl TurnProcessItem {
             arguments: None,
             duration_secs,
             is_error: false,
-        }
+            diff_counts: None,
+            }
     }
 
     /// Construct an intermediate assistant prose segment emitted before a tool call.
@@ -71,7 +78,8 @@ impl TurnProcessItem {
             arguments: None,
             duration_secs: None,
             is_error: false,
-        }
+            diff_counts: None,
+            }
     }
 
     /// Construct an injected user message card emitted into an active turn.
@@ -87,7 +95,8 @@ impl TurnProcessItem {
             arguments: None,
             duration_secs: None,
             is_error: false,
-        }
+            diff_counts: None,
+            }
     }
 
     /// Whether this item represents an inline reasoning segment rather than a tool call.
@@ -819,7 +828,8 @@ fn steer_item(content: &str) -> Option<TurnProcessItem> {
         arguments: None,
         duration_secs: None,
         is_error: false,
-    })
+        diff_counts: None,
+        })
 }
 
 /// Fold an assistant message into the turn: reasoning, intermediate prose, tool calls, then reply text.
@@ -869,16 +879,20 @@ fn tool_call_item(call: &ToolCall) -> TurnProcessItem {
     } else {
         Vec::new()
     };
+    // Cache the counts now: replay used to re-extract (disk read + similar
+    // diff) on every footer render and compaction pre/post sum.
+    let diff_counts = Some(super::diff::count_diff_lines(&diff_lines));
     TurnProcessItem {
         tool_name: call.name.clone(),
         call_formatted: format_tool_call(&call.name, &call.arguments),
         result_formatted: String::new(),
         diff_lines,
-        output: String::new(),
-        output_dropped: 0,
-        arguments: Some(call.arguments.clone()),
-        duration_secs: None,
+        output: Strin
+
+[tool argument clipped when replayed: middle omitted]
+
         is_error: false,
+        diff_counts,
     }
 }
 

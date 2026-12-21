@@ -1221,7 +1221,8 @@ pub async fn run_slash_command(
                 arguments: Some(args),
                 duration_secs: None,
                 is_error: false,
-            };
+                diff_counts: None,
+                };
             st.turns.push(TurnRecord {
                 user_query: display.trim().to_string(),
                 reasoning: None,

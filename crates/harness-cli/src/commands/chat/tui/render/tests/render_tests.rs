@@ -63,7 +63,8 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
             arguments: Some(serde_json::json!({ "path": "." })),
             duration_secs: Some(0.2),
             is_error: false,
-        },
+            diff_counts: None,
+            },
         TurnProcessItem::thinking_with_duration("round 2 reasoning", Some(2.0)),
         TurnProcessItem {
             tool_name: "terminal".to_string(),
@@ -75,7 +76,8 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
             arguments: Some(serde_json::json!({ "command": "ls -la /home/janelle" })),
             duration_secs: Some(0.4),
             is_error: false,
-        },
+            diff_counts: None,
+            },
     ];
     let snap = TuiLiveSnapshot {
         reasoning: "round 3 active reasoning".to_string(),
@@ -205,7 +207,8 @@ fn active_tool_collapses_previous_thinking_only_when_auto_hide_is_on() {
             arguments: Some(serde_json::json!({ "pattern": "todo" })),
             duration_secs: None,
             is_error: false,
-        },
+            diff_counts: None,
+            },
     ];
     let snap = TuiLiveSnapshot::default();
 
@@ -463,7 +466,8 @@ fn completed_turn_renders_interleaved_thinking_prose_and_tool_cards() {
                 arguments: Some(serde_json::json!({ "path": "." })),
                 duration_secs: None,
                 is_error: false,
-            },
+                diff_counts: None,
+                },
             TurnProcessItem::thinking_with_duration("second thought", Some(2.0)),
             TurnProcessItem::assistant_text("Found it. Let me inspect."),
             TurnProcessItem {
@@ -476,7 +480,8 @@ fn completed_turn_renders_interleaved_thinking_prose_and_tool_cards() {
                 arguments: Some(serde_json::json!({ "path": "README.md" })),
                 duration_secs: None,
                 is_error: false,
-            },
+                diff_counts: None,
+                },
             TurnProcessItem::thinking_with_duration("final thought", Some(0.5)),
         ],
         duration: Duration::from_secs(3),
@@ -652,7 +657,8 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
             arguments: Some(serde_json::json!({ "path": "src/lib.rs" })),
             duration_secs: None,
             is_error: false,
-        }],
+            diff_counts: None,
+            }],
         duration: Duration::from_secs(2),
         reply: "Done.".to_string(),
         command_output: false,
@@ -1220,7 +1226,8 @@ fn tool_cards_in_box_truncate_to_ten_lines_and_expand_on_click() {
         arguments: Some(serde_json::json!({ "command": "cargo check" })),
         duration_secs: Some(1.0),
         is_error: false,
-    };
+        diff_counts: None,
+        };
 
     // When closed (open = false)
     let mut out_closed = Vec::new();
@@ -1328,7 +1335,8 @@ fn tool_output_with_tabs_and_diffs_never_exceeds_width() {
         arguments: None,
         duration_secs: Some(0.5),
         is_error: false,
-    };
+        diff_counts: None,
+        };
 
     let mut out = Vec::new();
     let mut hits = Vec::new();

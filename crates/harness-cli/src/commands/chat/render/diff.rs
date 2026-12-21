@@ -288,6 +288,9 @@ pub fn item_diff_counts(item: &crate::commands::chat::render::TurnProcessItem) -
     if item.is_error {
         return (0, 0);
     }
+    if let Some(counts) = item.diff_counts {
+        return counts;
+    }
     if !item.diff_lines.is_empty() {
         return count_diff_lines(&item.diff_lines);
     }

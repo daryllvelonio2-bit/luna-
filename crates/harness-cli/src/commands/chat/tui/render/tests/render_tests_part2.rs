@@ -30,7 +30,8 @@ fn test_subagent_inspector_lines_formatting() {
                 arguments: None,
                 duration_secs: Some(0.2),
                 is_error: false,
-            }],
+                diff_counts: None,
+                }],
             duration: std::time::Duration::from_secs(14),
             reply: "The repository contains a modular CLI harness.".to_string(),
             command_output: false,
@@ -429,7 +430,8 @@ fn test_turn_footer_renders_additions_and_deletions() {
             arguments: None,
             duration_secs: Some(1.2),
             is_error: false,
-        }],
+            diff_counts: None,
+            }],
         duration: std::time::Duration::from_millis(2200),
         reply: "Patch applied successfully.".to_string(),
         command_output: false,
@@ -522,7 +524,8 @@ fn test_total_code_changes_across_sessions() {
             arguments: None,
             duration_secs: None,
             is_error: false,
-        }],
+            diff_counts: None,
+            }],
         duration: std::time::Duration::ZERO,
         reply: "".to_string(),
         command_output: false,
@@ -539,7 +542,8 @@ fn test_total_code_changes_across_sessions() {
         arguments: None,
         duration_secs: None,
         is_error: false,
-    }];
+        diff_counts: None,
+        }];
 
     let (added, deleted) = st.total_code_changes(Some(&in_flight));
     assert_eq!(added, 3);
@@ -586,7 +590,8 @@ fn read_only_turns_never_animate_the_diff_counter() {
             arguments: Some(serde_json::json!({ "path": "src/lib.rs" })),
             duration_secs: Some(0.3),
             is_error: false,
-        }],
+            diff_counts: None,
+            }],
         duration: std::time::Duration::ZERO,
         reply: String::new(),
         command_output: false,
@@ -628,7 +633,8 @@ fn diff_counter_never_resets_down_to_low_value() {
         arguments: None,
         duration_secs: None,
         is_error: false,
-    }];
+        diff_counts: None,
+        }];
 
     st.update_diff_counter(Some(&in_flight));
     assert_eq!(st.diff_anim_target_added, 2);
@@ -703,7 +709,8 @@ fn diff_counter_is_session_only_and_ignores_context_signs() {
             arguments: None,
             duration_secs: None,
             is_error: false,
-        }],
+            diff_counts: None,
+            }],
         duration: Duration::ZERO,
         reply: String::new(),
         command_output: false,
@@ -1342,7 +1349,8 @@ fn multiline_cd_command_shows_subsequent_lines_without_hiding() {
         })),
         duration_secs: Some(0.4),
         is_error: false,
-    };
+        diff_counts: None,
+        };
 
     let mut out = Vec::new();
     let mut hits = Vec::new();
@@ -1384,7 +1392,8 @@ fn command_header_truncates_after_three_blocks_and_expands_on_click() {
         })),
         duration_secs: Some(1.2),
         is_error: false,
-    };
+        diff_counts: None,
+        };
 
     // Collapsed: first 3 command lines + clickable truncation indicator.
     let mut out_closed = Vec::new();
@@ -1466,7 +1475,8 @@ fn running_command_header_truncates_and_expands_on_click() {
             arguments: Some(serde_json::json!({ "command": command })),
             duration_secs: None,
             is_error: false,
-        },
+            diff_counts: None,
+            },
     ];
     let make_snap = |tool_output_expanded: bool| TuiLiveSnapshot {
         activity_call: Some("$ cd /tmp/work".to_string()),
@@ -1678,7 +1688,8 @@ fn opencode_subagent_tool_card_hides_prompt_and_routes_click_to_inspector() {
         })),
         duration_secs: Some(0.2),
         is_error: false,
-    };
+        diff_counts: None,
+        };
 
     let mut out = Vec::new();
     let mut hits = Vec::new();
@@ -1751,7 +1762,8 @@ fn delegate_task_single_background_spawn_matches_opencode_card_design() {
         })),
         duration_secs: Some(0.1),
         is_error: false,
-    };
+        diff_counts: None,
+        };
 
     let mut out = Vec::new();
     let mut hits = Vec::new();
@@ -1806,7 +1818,8 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         })),
         duration_secs: Some(0.1),
         is_error: false,
-    };
+        diff_counts: None,
+        };
 
     let click_batch = subagent_click_target(
         &batch_item.tool_name,
@@ -1851,7 +1864,8 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         })),
         duration_secs: Some(0.1),
         is_error: false,
-    };
+        diff_counts: None,
+        };
     let mut z_out = Vec::new();
     let mut z_hits = Vec::new();
     push_completed_tool_card(
@@ -1884,7 +1898,8 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         arguments: Some(serde_json::json!({ "action": "list" })),
         duration_secs: Some(0.05),
         is_error: false,
-    };
+        diff_counts: None,
+        };
     let mut l_out = Vec::new();
     let mut l_hits = Vec::new();
     push_completed_tool_card(

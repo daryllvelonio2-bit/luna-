@@ -211,6 +211,7 @@ impl ObserverState {
         } else {
             Vec::new()
         };
+        let diff_counts = Some(crate::commands::chat::render::count_diff_lines(&diff_lines));
         if name != "todo_list" {
             self.ui.begin_block(OutputBlockKind::Tool);
             // The call goes into the live region the instant it is invoked, so a slow tool is
@@ -233,7 +234,8 @@ impl ObserverState {
                     arguments: Some(arguments),
                     duration_secs: None,
                     is_error: false,
-                });
+                    diff_counts,
+                    });
         }
     }
 
@@ -241,7 +243,8 @@ impl ObserverState {
         &self,
         name: String,
         is_error: bool,
-        output: String,
+        diff_counts: None,
+output: String,
         elapsed_secs: f32,
     ) {
         if name == "todo_list" {
