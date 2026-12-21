@@ -50,7 +50,9 @@ pub(crate) fn drawer_visible_index(rel_row: usize, window_start: usize) -> Optio
     rel_row.checked_sub(3).map(|row| window_start + row)
 }
 
-/// The visible-list index a drawer click selects, clamped to the list length.
+/// The visible-list index a drawer click selects, or `None` for rows outside
+/// the rendered window (tab bar, blank separator, fill/footer) or past the
+/// last visible row.
 pub(crate) fn drawer_click_index(
     rel_row: usize,
     selected: usize,
@@ -64,6 +66,10 @@ pub(crate) fn drawer_click_index(
     let sel = selected.min(visible_len.saturating_sub(1));
     let window_start = drawer_window_start(sel, list_h);
     let idx = drawer_visible_index(rel_row, window_start)?;
+    // Rows below the visible window (blank fill and the footer) select nothing.
+    if idx >= window_start + list_h {
+        return None;
+    }
     (idx < visible_len).then_some(idx)
 }
 
@@ -90,7 +96,6 @@ fn drawer_status_word(status: &str) -> String {
 /// The filtered view of one tab's rows: (label, status word, original index) for each
 /// visible row. `selected` movement code indexes into this filtered list.
 pub(crate) fn drawer_visible_subs(
-
     items: &[SubagentUiEntry],
     active_only: bool,
 ) -> Vec<(String, String, usize)> {

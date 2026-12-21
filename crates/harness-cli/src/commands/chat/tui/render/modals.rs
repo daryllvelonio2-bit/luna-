@@ -938,6 +938,7 @@ pub(crate) fn render_modal(
             let total_preview = preview_lines.len();
             let max_dscroll = total_preview.saturating_sub(preview_budget);
             let dscroll = (*diff_scroll).min(max_dscroll);
+            *diff_scroll = dscroll;
             let range_badge = if preview_budget > 0 && total_preview > preview_budget {
                 format!(
                     " {}-{} / {} ",
@@ -1052,6 +1053,7 @@ pub(crate) fn render_modal(
                 let box_inner_w = box_w.saturating_sub(3);
                 let max_scroll = reply_rendered.len().saturating_sub(reply_budget);
                 let scroll = (*reply_scroll).min(max_scroll);
+                *reply_scroll = scroll;
                 for rline in reply_rendered.iter().skip(scroll).take(reply_budget) {
                     let mut spans = vec![
                         Span::styled(" ", Style::default().bg(bg_approval())),
@@ -1513,7 +1515,7 @@ pub(crate) fn render_modal(
             let desc_max = inner_w.saturating_sub(key_col + 2);
             let lines: Vec<Line<'static>> = help_rows
                 .iter()
-                .skip((*scroll).min(max_scroll))
+                .skip(clamped_scroll)
                 .take(visible_h)
                 .map(|(k, v)| {
                     if k.is_empty() {

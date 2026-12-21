@@ -145,3 +145,72 @@ fn approval_ask_and_suggest_take_different_routes() {
         ApprovalSubmitOutcome::Pending
     );
 }
+
+#[test]
+fn drawer_click_index_skips_tab_and_blank_rows() {
+    use super::super::render::subagents::{drawer_click_index, drawer_visible_index};
+
+    // Rect rows 0..=2 are border, tab bar, and the blank separator.
+    assert_eq!(drawer_visible_index(0, 0), None);
+    assert_eq!(drawer_visible_index(1, 0), None);
+    assert_eq!(drawer_visible_index(2, 0), None);
+    assert_eq!(drawer_visible_index(3, 0), Some(0));
+    assert_eq!(drawer_visible_index(4, 0), Some(1));
+}
+
+#[test]
+fn drawer_click_index_follows_the_render_window() {
+    use super::super::render::subagents::drawer_click_index;
+
+    // Height 9: inner height 7, list_h 4. Selection 6 -> window start 3.
+    assert_eq!(drawer_click_index(3, 6, 9, 10), Some(3));
+    assert_eq!(drawer_click_index(4, 6, 9, 10), Some(4));
+    assert_eq!(drawer_click_index(6, 6, 9, 10), Some(6));
+    // Rows below the 4-row window (blank fill / footer) select nothing.
+    assert_eq!(drawer_click_index(7, 0, 9, 10), None);
+    assert_eq!(drawer_click_index(8, 6, 9, 10), None);
+    // Clicks past the last visible row select nothing.
+    assert_eq!(drawer_click_index(3, 0, 9, 0), None);
+    assert_eq!(drawer_click_index(9, 0, 9, 2), None);
+}
+
+#[test]
+fn drawer_visible_lists_use_the_render_filters() {
+    use super::super::render::subagents::{drawer_visible_jobs, drawer_visible_subs};
+    use super::super::state::{DrawerTab, SubagentUiEntry};
+
+    let sub = |status: &str| SubagentUiEntry {
+        id: status.to_string(),
+        agent: "worker".to_string(),
+        title: status.to_string(),
+        status: status.to_string(),
+        activity: String::new(),
+        elapsed_secs: 0,
+        turns: Vec::new(),
+        log_tail: Vec::new(),
+    };
+    let subs = vec![sub("running"), sub("paused"), sub("completed")];
+    let active = drawer_visible_subs(&subs, true);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].2, 0);
+
+    let job = |status: &str, daemon: bool| harness_core::tasks::JobSummary {
+        id: status.to_string(),
+        command: "cmd".to_string(),
+        workdir: String::new(),
+        status: status.to_string(),
+        elapsed_secs: 0,
+        log_path: String::new(),
+        is_daemon: daemon,
+    };
+    let jobs = vec![
+        job("pending", false),
+        job("queued", true),
+        job("running", false),
+        job("completed", false),
+    ];
+    let shell_active = drawer_visible_jobs(&jobs, DrawerTab::Shell, true);
+    assert_eq!(shell_active.len(), 2);
+    assert_eq!(shell_active[0].2, 0);
+    assert_eq!(shell_active[1].2, 2);
+}

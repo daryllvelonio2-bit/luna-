@@ -8,6 +8,9 @@ use super::super::super::interactive::state::{Env, Flow};
 use super::super::actions::{
     create_new_session, open_session_picker, switch_to_session, sync_slash_popup,
 };
+use super::super::render::subagents::{
+    drawer_click_index, drawer_visible_jobs, drawer_visible_subs,
+};
 use super::super::render::{
     filtered_models, filtered_palette_items, filtered_providers, filtered_sessions,
 };
@@ -36,8 +39,35 @@ pub async fn handle_mouse(
                     *selected = selected.saturating_sub(1);
                 }
                 ActiveModal::TextModal { scroll, .. }
-                | ActiveModal::SubagentInspector { scroll, .. } => {
+                | ActiveModal::SubagentInspector { scroll, .. }
+                | ActiveModal::Help { scroll } => {
                     *scroll = scroll.saturating_sub(3);
+                }
+                ActiveModal::SubagentsModal {
+                    selected,
+                    selected_sub,
+                    selected_job,
+                    items,
+                    jobs,
+                    tab,
+                    active_only,
+                    ..
+                } => {
+                    let count = drawer_visible_count(items, jobs, *tab, *active_only);
+                    let current = match *tab {
+                        DrawerTab::Subagents => *selected_sub,
+                        _ => *selected_job,
+                    };
+                    let next = if count == 0 {
+                        0
+                    } else {
+                        current.saturating_sub(1).min(count.saturating_sub(1))
+                    };
+                    match tab {
+                        DrawerTab::Subagents => *selected_sub = next,
+                        _ => *selected_job = next,
+                    }
+                    *selected = next;
                 }
                 ActiveModal::Clarify {
                     scroll,
@@ -107,17 +137,27 @@ pub async fn handle_mouse(
                     selected,
                     selected_sub,
                     selected_job,
+                    items,
+                    jobs,
                     tab,
+                    active_only,
                     ..
                 } => {
-                    match tab {
-                        DrawerTab::Subagents => *selected_sub += 1,
-                        _ => *selected_job += 1,
-                    }
-                    *selected = match *tab {
+                    let count = drawer_visible_count(items, jobs, *tab, *active_only);
+                    let current = match *tab {
                         DrawerTab::Subagents => *selected_sub,
                         _ => *selected_job,
                     };
+                    let next = if count == 0 {
+                        0
+                    } else {
+                        (current + 1).min(count.saturating_sub(1))
+                    };
+                    match tab {
+                        DrawerTab::Subagents => *selected_sub = next,
+                        _ => *selected_job = next,
+                    }
+                    *selected = next;
                 }
                 ActiveModal::McpList { entries, selected } => {
                     *selected = (*selected + 1).min(entries.len().saturating_sub(1));
@@ -130,6 +170,9 @@ pub async fn handle_mouse(
                     *scroll = (*scroll + 3).min(max_s);
                 }
                 ActiveModal::SubagentInspector { scroll, .. } => {
+                    *scroll += 3;
+                }
+                ActiveModal::Help { scroll } => {
                     *scroll += 3;
                 }
                 ActiveModal::Clarify {
@@ -175,7 +218,7 @@ pub async fn handle_mouse(
                             active_only,
                         } = &mut st.modal
                         {
-                            if rel_row <= 1 {
+                            if rel_row == 1 {
                                 let rel_col = mouse.column - r.x;
                                 *tab = if rel_col < 12 {
                                     DrawerTab::Subagents
@@ -188,47 +231,26 @@ pub async fn handle_mouse(
                                     DrawerTab::Subagents => *selected_sub,
                                     _ => *selected_job,
                                 };
-                            } else if rel_row >= 2 {
-                                let idx = (rel_row - 2) as usize;
-                                match tab {
-                                    DrawerTab::Subagents => {
-                                        let vis: Vec<usize> = items
-                                            .iter()
-                                            .enumerate()
-                                            .filter(|(_, i)| {
-                                                !*active_only
-                                                    || i.status == "running"
-                                                    || i.status == "paused"
-                                            })
-                                            .map(|(ix, _)| ix)
-                                            .collect();
-                                        if let Some(&orig) = vis.get(idx) {
-                                            *selected_sub =
-                                                vis.iter().position(|&v| v == orig).unwrap_or(0);
+                            } else if rel_row >= 3 {
+                                let idx = drawer_click_index(
+                                    rel_row as usize,
+                                    *selected,
+                                    r.height,
+                                    match *tab {
+                                        DrawerTab::Subagents => {
+                                            drawer_visible_subs(items, *active_only).len()
                                         }
-                                        *selected = *selected_sub;
+                                        _ => drawer_visible_jobs(jobs, *tab, *active_only).len(),
+                                    },
+                                );
+                                if let Some(idx) = idx {
+                                    match tab {
+                                        DrawerTab::Subagents => *selected_sub = idx,
+                                        _ => *selected_job = idx,
                                     }
-                                    _ => {
-                                        let vis: Vec<usize> = jobs
-                                            .iter()
-                                            .enumerate()
-                                            .filter(|(_, j)| {
-                                                (match *tab {
-                                                    DrawerTab::Shell => !j.is_daemon,
-                                                    DrawerTab::Terminals => j.is_daemon,
-                                                    DrawerTab::Subagents => false,
-                                                }) && (!*active_only || j.status == "running")
-                                            })
-                                            .map(|(ix, _)| ix)
-                                            .collect();
-                                        if vis.get(idx).is_some() {
-                                            *selected_job = idx;
-                                        }
-                                        *selected = *selected_job;
-                                    }
+                                    *selected = idx;
                                 }
                             }
-                            let _ = (items.len(), jobs.len());
                         }
                     }
                 }
@@ -314,6 +336,18 @@ pub async fn handle_mouse(
         _ => {}
     }
     Ok(Flow::Continue)
+}
+
+fn drawer_visible_count(
+    items: &[super::super::state::SubagentUiEntry],
+    jobs: &[harness_core::tasks::JobSummary],
+    tab: DrawerTab,
+    active_only: bool,
+) -> usize {
+    match tab {
+        DrawerTab::Subagents => drawer_visible_subs(items, active_only).len(),
+        DrawerTab::Shell | DrawerTab::Terminals => drawer_visible_jobs(jobs, tab, active_only).len(),
+    }
 }
 
 pub fn clear_selection(st: &mut TuiState) {
