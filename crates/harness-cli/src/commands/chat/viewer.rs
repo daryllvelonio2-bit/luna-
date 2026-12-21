@@ -320,6 +320,44 @@ async fn handle_viewer_key(
                 select_task(tasks, ctx, state, idx).await;
             }
         }
+        AppKey::Char('r') | AppKey::Char('R') => {
+            // Persistent agents: resume a paused child, or wake a finished one
+            // on its same session. Running children and shell jobs are no-ops.
+            if let (Some(dt), Some(task)) = (ctx.delegate_tool, tasks.get(state.selected_idx)) {
+                if task_is_subagent(task) {
+                    let _ = dt.resume_full(&task.id, None).await;
+                }
+            }
+            if refresh_viewer(ctx, tasks, state).await {
+                // refreshed
+            } else {
+                return false;
+            }
+        }
+        AppKey::Char('t') | AppKey::Char('T') => {
+            // Talk to the selected persistent agent: prompt for one line, then
+            // steer it if running or wake it if finished. Shell jobs no-op.
+            let target = tasks.get(state.selected_idx).filter(|task| task_is_subagent(task));
+            if let (Some(dt), Some(task)) = (ctx.delegate_tool, target) {
+                let id = task.id.clone();
+                let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+                let text = dialoguer::Input::<String>::new()
+                    .with_prompt(format!("Message subagent [{id}]"))
+                    .interact_text()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let _ = execute!(io::stdout(), EnterAlternateScreen, Hide);
+                if !text.is_empty() {
+                    let _ = dt.talk(&id, &text).await;
+                }
+            }
+            if refresh_viewer(ctx, tasks, state).await {
+                // refreshed
+            } else {
+                return false;
+            }
+        }
         AppKey::Char('x') | AppKey::Char('X') => {
             // Kill / cancel active job or subagent
             let task = tasks.get(state.selected_idx);
@@ -518,7 +556,7 @@ fn render_viewer_frame(
         "BACKGROUND TASKS".bold(),
         format!("[{} active • {} total]", running_count, all_tasks.len()).dimmed()
     );
-    let header_right = "[Tab: next • x: kill • q: close]".dimmed().to_string();
+    let header_right = "[Tab: next • r: resume • t: talk • x: kill • q: close]".dimmed().to_string();
     let left_len = dialoguer::console::strip_ansi_codes(&header_left)
         .chars()
         .count();
@@ -591,7 +629,7 @@ fn render_viewer_frame(
 
     println!("{divider}");
     let pos_str = format!(
-        "Lines {}-{} of {} • [↑/↓ j/k: scroll • Tab: switch task • x: kill • q: exit]",
+        "Lines {}-{} of {} • [↑/↓ j/k: scroll • Tab: switch task • r: resume • t: talk • x: kill • q: exit]",
         if total_lines == 0 { 0 } else { eff_offset + 1 },
         (eff_offset + visible.len()).min(total_lines),
         total_lines
