@@ -246,6 +246,13 @@ pub enum PickerLoad {
         provider: String,
         items: Vec<ModelPickerItem>,
     },
+    /// Startup-deferred session chrome: the stored session name and the
+    /// session-pinned skills, read off-loop so neither sits between the
+    /// terminal opening and its first frame.
+    StartupChrome {
+        session_name: String,
+        session_pinned_skills: Vec<String>,
+    },
 }
 
 /// A session switch currently loading in the background.

@@ -1159,6 +1159,9 @@ pub struct TuiState {
     pub spinner_tick: usize,
     pub cwd_label: String,
     pub session_pinned_skills: Vec<String>,
+    /// Stored session name read off-loop at startup (see `PickerLoad::StartupChrome`);
+    /// applied to the status line by the loop once it lands. `None` until then.
+    pub startup_session_name: Option<String>,
     pub version: String,
     pub last_rendered_rect: (u16, u16),
     /// Provider list shown by the first step of `/models`. Refreshed off-loop so the modal never
@@ -1275,6 +1278,19 @@ pub struct TuiState {
     /// Receiver polled by the event loop for deferred tab refreshes.
     pub(crate) tabs_refresh_rx:
         tokio::sync::mpsc::UnboundedReceiver<Vec<harness_core::SessionRecord>>,
+    /// Sender handed to the startup prompt-history file read. The task reads
+    /// `history.txt` on a blocking thread and sends the entries here; the loop
+    /// merges them ahead of the turn-derived seed (see
+    /// `merge_prompt_history_file`) so the first frame never waits on disk.
+    pub(crate) history_load_tx:
+        tokio::sync::mpsc::UnboundedSender<Vec<String>>,
+    /// Receiver polled by the event loop for the deferred history read.
+    pub(crate) history_load_rx:
+        tokio::sync::mpsc::UnboundedReceiver<Vec<String>>,
+    /// Length of the turn-derived prompt-history seed at startup, so the
+    /// deferred file merge can tell post-startup entries from seed entries
+    /// and shift a live history cursor by the inserted file count.
+    pub(crate) startup_history_seed_len: usize,
     /// Incoming `AppEvent`s from `luna web`'s `/api/ws` for the displayed session.
     pub(crate) remote_event_rx:
         Option<tokio::sync::mpsc::UnboundedReceiver<harness_app::events::AppEvent>>,
