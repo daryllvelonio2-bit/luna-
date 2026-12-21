@@ -12,7 +12,7 @@ import { useEffect, useRef } from 'react';
 export function useModalA11y<T extends HTMLElement>(
   isOpen: boolean,
   onEscape: () => void,
-): React.RefObject<T | null> {
+): React.RefObject<T> {
   const ref = useRef<T | null>(null);
   const escapeRef = useRef(onEscape);
   escapeRef.current = onEscape;

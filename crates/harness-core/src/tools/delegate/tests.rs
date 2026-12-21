@@ -1638,7 +1638,11 @@ async fn a_blocking_child_keeps_its_snapshot_after_finish() {
         .await
         .expect("blocking spawn succeeds");
     assert!(!result.is_error, "{}", result.content);
-    assert!(result.content.contains("**Status:** Completed"), "{}", result.content);
+    assert!(
+        result.content.contains("**Status:** Completed"),
+        "{}",
+        result.content
+    );
 
     // The blocking result names the child positionally, not by id; recover the id
     // from the finished task record the join loop stored.
