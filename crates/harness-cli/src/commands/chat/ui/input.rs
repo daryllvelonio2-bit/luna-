@@ -468,7 +468,7 @@ impl ChatUi {
         let drawn_width = self
             .drawn_metrics
             .lock()
-            .unwrap()
+            .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|m| m.width)
             .unwrap_or(0);
