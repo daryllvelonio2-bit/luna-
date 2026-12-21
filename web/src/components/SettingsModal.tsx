@@ -180,7 +180,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .catch(() => {});
   }, []);
 
-  const cardRef = useModalA11y(isOpen, onClose);
+  const cardRef = useModalA11y<HTMLDivElement>(isOpen, onClose);
 
   useEffect(() => {
     if (!isOpen) return;

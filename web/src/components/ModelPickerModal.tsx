@@ -151,7 +151,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
-  const cardRef = useModalA11y(isOpen, onClose);
+  const cardRef = useModalA11y<HTMLDivElement>(isOpen, onClose);
 
   useEffect(() => {
     if (!isOpen) return;

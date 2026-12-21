@@ -1028,8 +1028,7 @@ pub(crate) fn render_conversation(
                 || st.settled_cache.process_expanded != st.process_expanded
                 || st.settled_cache.auto_hide_thinking != st.auto_hide_thinking
                 || st.settled_cache.block_limit != st.block_limit
-                || st.settled_cache.theme
-                    != crate::commands::chat::tui::theme::active_theme()
+                || st.settled_cache.theme != crate::commands::chat::tui::theme::active_theme()
                 || st.settled_cache.expanded_thinking != st.expanded_thinking
                 || st.settled_cache.expanded_tools != st.expanded_tools
                 || st.settled_cache.expanded_turns != st.expanded_turns
