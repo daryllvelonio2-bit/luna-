@@ -1564,7 +1564,6 @@ pub(crate) fn render_modal(
             let start = (*selected).saturating_sub(list_h.saturating_sub(1));
             for (idx, entry) in entries.iter().enumerate().skip(start).take(list_h) {
 
-[tool argument clipped when replayed: middle omitted]
 
                 let is_sel = idx == *selected;
                 let prefix = if is_sel { " ▸ " } else { "   " };
