@@ -124,14 +124,27 @@ async fn run_viewer_loop(
     tasks: &mut Vec<JobSummary>,
     state: &mut ViewerState,
 ) {
-    /// Refresh cadence: the job table re-renders twice a second, which reads as live without
-    /// redrawing on every store tick.
+    /// Refresh cadence while a task is running: the job table re-renders twice a
+    /// second, which reads as live without redrawing on every store tick.
     const VIEWER_REFRESH_MS: u64 = 500;
+    /// Refresh cadence once nothing is running: statuses then only move on
+    /// completion, so a slow poll is plenty and the idle viewer costs almost
+    /// nothing. Keys still wake it instantly.
+    const VIEWER_IDLE_REFRESH_MS: u64 = 5_000;
     let mut refresh_interval = tokio::time::interval(Duration::from_millis(VIEWER_REFRESH_MS));
+    refresh_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
+        // Sleep until the next refresh is due instead of ticking on a fixed
+        // cadence: `interval` wakes on its own schedule, which would spin the
+        // store reads twice a second even with every task finished.
+        let wait = if tasks.iter().any(|t| t.status == "running") {
+            Duration::from_millis(VIEWER_REFRESH_MS)
+        } else {
+            Duration::from_millis(VIEWER_IDLE_REFRESH_MS)
+        };
         tokio::select! {
-            _ = refresh_interval.tick() => {
+            _ = tokio::time::sleep(wait) => {
                 if !refresh_viewer(ctx, tasks, state).await {
                     break;
                 }

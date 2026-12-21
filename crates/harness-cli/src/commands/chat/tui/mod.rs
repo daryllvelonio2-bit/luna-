@@ -187,8 +187,10 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     let mut animation = tokio::time::interval(ANIMATION_INTERVAL);
     animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    let mut idle_tick = tokio::time::interval(Duration::from_secs(2));
-    idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // No fixed idle interval: the loop sleeps until the next real deadline
+    // (quota refresh, work wake, idle-memory pass) instead of waking every
+    // two seconds to redraw an unchanged frame. When nothing is pending the
+    // future stays pending forever and only real input wakes the loop.
 
     let mut needs_redraw = true;
     let mut first_frame = true;
@@ -277,6 +279,82 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             .background_sessions
             .values()
             .any(|s| s.remote_turn_active);
+
+        // Whether anything the user is looking at is moving. The animation arm
+        // advances `spinner_tick` and forces a full redraw, so it must only run
+        // while that redraw changes something on screen: this session's own
+        // turn, a foreground compaction/distillation, a live modal, voice, the
+        // diff roll, or a queued message waiting on this session. A busy
+        // *background* tab or a lingering finished-delegate count used to keep
+        // this true forever, redrawing at 12.5 fps (72 bytes a frame for one
+        // tab glyph) while the viewed session sat completely idle.
+        let main_activity = st.is_turn_active()
+            || env.compacting.load(Ordering::SeqCst)
+            || env.ui.is_compacting()
+            || env.ui.is_memory_distilling()
+            || snap.compacting.is_some()
+            || snap.memory_distilling.is_some()
+            || actions::has_pending_worker_turns(&st)
+            || matches!(
+                st.modal,
+                ActiveModal::SubagentInspector { .. }
+                    | ActiveModal::SubagentsModal { .. }
+                    | ActiveModal::Approval { asking: true, .. }
+            )
+            || st.voice_speaking_detected
+            || st.voice_transcribing
+            || st.voice_is_playing.load(Ordering::SeqCst)
+            || st.is_diff_animating()
+            || !st.queue.is_empty()
+            || !st.deferred_commands.is_empty();
+
+        // Sleep straight until the next timer-driven deadline. Everything else
+        // in the idle arm is event-driven already (quota refresh notifies via
+        // `tui_notifier`, the queue drains on turn end, completions arrive over
+        // the bridge), so at true idle this future never completes and the loop
+        // costs zero wakeups — the next keystroke, event or redraw is instant.
+        let idle_deadline = {
+            let mut next: Option<std::time::Instant> = None;
+            let mut consider = |at: std::time::Instant| {
+                next = Some(match next {
+                    Some(cur) => cur.min(at),
+                    None => at,
+                });
+            };
+            // Quota countdown refresh (5 min cadence, only when a quota readout exists).
+            if !snap.quota.is_empty()
+                || snap
+                    .tokenharbor_usage
+                    .as_ref()
+                    .is_some_and(|u| !u.accounts.is_empty())
+            {
+                consider(st.quota_refreshed_at + QUOTA_REFRESH_INTERVAL);
+            }
+            // Sleeping Work run wake (interruptible by queued input, checked on wake).
+            if let Some(wake_at) = st.work_wake_at {
+                consider(wake_at);
+            }
+            // One-shot idle memory pass after the transcript goes quiet.
+            if !main_activity {
+                if let Some(at) = st
+                    .idle_pass
+                    .next_deadline(st.turns.len(), env.config.memory.background_idle_secs)
+                {
+                    consider(at);
+                }
+            }
+            // Approval prompt upkeep while a modal is asking/editing (the
+            // approval activity notify keeps a waiting decision from timing
+            // out; the animation arm covers this while a turn runs).
+            if matches!(
+                st.modal,
+                ActiveModal::Approval { asking: true, .. }
+                    | ActiveModal::Approval { reply: Some(_), .. }
+            ) {
+                consider(std::time::Instant::now() + Duration::from_secs(2));
+            }
+            next
+        };
 
         // A command deferred while a turn held the agent lock runs here, as soon as the lock is
         // free. Deferring again cannot happen: the check above and this one use the same
@@ -447,30 +525,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
             }
 
-            _ = animation.tick(), if st.is_turn_active()
-                || has_bg_active
-                || st.has_any_remote_busy()
-                || env.compacting.load(Ordering::SeqCst)
-                || env.ui.is_compacting()
-                || env.ui.is_memory_distilling()
-                || snap.compacting.is_some()
-                || snap.memory_distilling.is_some()
-                || snap.delegate_count > 0
-                || actions::has_pending_worker_turns(&st)
-                || matches!(
-                    st.modal,
-                    ActiveModal::SubagentInspector { .. }
-                        | ActiveModal::SubagentsModal { .. }
-                        | ActiveModal::Approval {
-                            asking: true,
-                            ..
-                        }
-                )
-                || st.voice_speaking_detected
-                || st.voice_transcribing
-                || st.voice_is_playing.load(Ordering::SeqCst)
-                || st.is_diff_animating()
-                || !st.queue.is_empty() => {
+            _ = animation.tick(), if main_activity => {
                 needs_redraw = true;
                 st.spinner_tick = st.spinner_tick.wrapping_add(1);
                 if matches!(
@@ -501,8 +556,50 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 actions::drain_active_queue(&env, &mut st);
             }
 
-            _ = idle_tick.tick() => {
-                needs_redraw = true;
+            _ = async {
+                match idle_deadline {
+                    Some(deadline) => {
+                        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline))
+                            .await
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                // Deadline reached: handle only what is actually due, then loop
+                // back to sleep. No unconditional redraw — an unchanged frame
+                // must stay unchanged (that was the whole idle cost).
+                let now = std::time::Instant::now();
+                if st.quota_refreshed_at.elapsed() >= QUOTA_REFRESH_INTERVAL {
+                    st.quota_refreshed_at = now;
+                    tokio::spawn(refresh_antigravity_quota_owned(
+                        env.ui.clone(),
+                        env.current_provider.clone(),
+                        env.current_model.clone(),
+                        env.cred_manager.clone(),
+                        Some(env.session_id.clone()),
+                    ));
+                }
+                if maybe_wake_work(&env, &mut st) {
+                    needs_redraw = true;
+                }
+                let busy = st.active_turn.is_some()
+                    || st.remote_turn_active
+                    || env.compacting.load(Ordering::SeqCst)
+                    || !st.queue.is_empty();
+                if st.idle_pass.tick(
+                    st.turns.len(),
+                    busy,
+                    env.config.memory.background_idle_secs,
+                    now,
+                ) {
+                    if let Some(bridge) = &env.web_bridge {
+                        let b = bridge.clone();
+                        let sid = env.session_id.clone();
+                        tokio::spawn(async move {
+                            let _ = b.remember_session(&sid).await;
+                        });
+                    }
+                }
                 if matches!(
                     st.modal,
                     ActiveModal::Approval {
@@ -515,64 +612,6 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                         }
                 ) {
                     env.approval_activity.notify_one();
-                }
-                if last_worker_sync
-                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(WORKER_SYNC_INTERVAL_MS))
-                {
-                    last_worker_sync = Some(std::time::Instant::now());
-                    actions::sync_worker_turns(&env, &mut st).await;
-                }
-                let now = std::time::Instant::now();
-                if last_subagent_refresh
-                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(SUBAGENT_REFRESH_INTERVAL_MS))
-                {
-                    last_subagent_refresh = Some(now);
-                    actions::refresh_subagents_if_open(&env, &mut st).await;
-                }
-                if env.ui.take_compaction_completed() {
-                    actions::apply_compaction_completed(&env, &mut st).await;
-                }
-                actions::drain_active_queue(&env, &mut st);
-                // Web-only: parked sessions run on the daemon; their queues
-                // drain on reselection (`resync_remote_session`), and job /
-                // subagent completions wake them server-side.
-                if st.quota_refreshed_at.elapsed() >= QUOTA_REFRESH_INTERVAL {
-                    st.quota_refreshed_at = std::time::Instant::now();
-                    tokio::spawn(refresh_antigravity_quota_owned(
-                        env.ui.clone(),
-                        env.current_provider.clone(),
-                        env.current_model.clone(),
-                        env.cred_manager.clone(),
-                        Some(env.session_id.clone()),
-                    ));
-                }
-                // Background job / subagent resume turns are driven by the
-                // daemon (it appends the completion and wakes the session);
-                // the resulting turn streams in over WS like any other.
-                // Work loop wake: a Sleeping run whose cooldown elapsed
-                // relaunches itself here (interruptible sleep — user
-                // messages drain above first, /work off clears the timer).
-                if maybe_wake_work(&env, &mut st) {
-                    needs_redraw = true;
-                }
-
-                let busy = st.active_turn.is_some()
-                    || st.remote_turn_active
-                    || env.compacting.load(Ordering::SeqCst)
-                    || !st.queue.is_empty();
-                if st.idle_pass.tick(
-                    st.turns.len(),
-                    busy,
-                    env.config.memory.background_idle_secs,
-                    std::time::Instant::now(),
-                ) {
-                    if let Some(bridge) = &env.web_bridge {
-                        let b = bridge.clone();
-                        let sid = env.session_id.clone();
-                        tokio::spawn(async move {
-                            let _ = b.remember_session(&sid).await;
-                        });
-                    }
                 }
             }
 

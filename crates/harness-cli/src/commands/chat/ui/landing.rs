@@ -73,6 +73,13 @@ impl ChatUi {
         prefix.push(String::new());
         Some(prefix)
     }
+    /// Whether the fresh-session shower is still running.
+    pub fn has_landing(&self) -> bool {
+        self.landing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_some()
+    }
     /// Advance the shower by one frame. Returns false when there is nothing to animate.
     fn advance_landing_frame(&self) -> bool {
         let mut landing = self.landing.lock().unwrap_or_else(|e| e.into_inner());

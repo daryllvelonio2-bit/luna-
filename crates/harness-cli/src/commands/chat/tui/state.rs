@@ -1512,10 +1512,6 @@ impl TuiState {
     pub(crate) fn is_turn_active(&self) -> bool {
         self.active_turn.is_some() || self.remote_turn_active
     }
-
-    pub(crate) fn has_any_remote_busy(&self) -> bool {
-        self.web_bridge.as_ref().is_some_and(|b| b.has_any_busy())
-    }
 }
 
 /// Render an odometer roll from `from` to `to` at `progress`.

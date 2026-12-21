@@ -79,6 +79,19 @@ impl IdleMemoryPass {
         }
         false
     }
+
+    /// When the next idle pass could fire, or `None` when it can never fire for the
+    /// current transcript (nothing new to pass over, or the pass is disabled).
+    ///
+    /// Lets event loops sleep straight until the deadline instead of waking on a
+    /// fixed cadence: with nothing pending the loop can park indefinitely and
+    /// still be woken instantly by real input.
+    pub(super) fn next_deadline(&self, turns: usize, idle_secs: u64) -> Option<std::time::Instant> {
+        if self.was_active || turns <= self.last_pass_turns || idle_secs == 0 {
+            return None;
+        }
+        Some(self.idle_since + std::time::Duration::from_secs(idle_secs))
+    }
 }
 
 /// Draw the transcript.

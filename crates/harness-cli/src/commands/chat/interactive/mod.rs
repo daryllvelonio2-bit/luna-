@@ -18,6 +18,7 @@ use harness_core::{HarnessError, SessionStore};
 
 use super::clear_on_exit;
 use super::setup::ChatRuntime;
+use super::status::QUOTA_REFRESH_INTERVAL;
 use super::ui::{ANIMATION_INTERVAL, LANDING_FRAME_INTERVAL};
 pub(in crate::commands::chat) use state::{Env, Flow};
 
@@ -50,6 +51,40 @@ pub(super) async fn run(runtime: &mut ChatRuntime) -> Result<(), HarnessError> {
     landing_animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
+        // Only tick while something on screen is actually moving. At idle the
+        // animation/landing intervals used to fire every 80/33 ms and repaint
+        // an unchanged frame; the timer-driven leftovers (quota countdown,
+        // idle memory pass) sleep straight until their deadline instead.
+        let animating = st.active_turn
+            || env.compacting.load(std::sync::atomic::Ordering::SeqCst)
+            || !st.queue.is_empty()
+            || st.pending_job_turn.is_some()
+            || st.pending_delegate_turn.is_some()
+            || env.ui.has_live_activity()
+            || env.ui.is_compacting()
+            || env.ui.is_memory_distilling();
+        let idle_deadline = {
+            let mut next: Option<std::time::Instant> = None;
+            let mut consider = |at: std::time::Instant| {
+                next = Some(match next {
+                    Some(cur) => cur.min(at),
+                    None => at,
+                });
+            };
+            if env.ui.has_quota_countdown() {
+                consider(st.quota_refreshed_at + QUOTA_REFRESH_INTERVAL);
+            }
+            if !animating {
+                if let Some(at) = st
+                    .idle_pass
+                    .next_deadline(st.turns.len(), env.config.memory.background_idle_secs)
+                {
+                    consider(at);
+                }
+            }
+            next
+        };
+
         tokio::select! {
             _ = async {
                 #[cfg(unix)]
@@ -71,12 +106,46 @@ pub(super) async fn run(runtime: &mut ChatRuntime) -> Result<(), HarnessError> {
                 tick::reflow(&env, &st);
             }
 
-            _ = animation.tick() => {
+            _ = animation.tick(), if animating => {
                 tick::animation(&mut env, &mut st);
             }
 
-            _ = landing_animation.tick() => {
+            _ = landing_animation.tick(), if env.ui.has_landing() && !env.ui.modal_active() => {
                 env.ui.animate_landing();
+            }
+
+            _ = async {
+                match idle_deadline {
+                    Some(deadline) => {
+                        tokio::time::sleep_until(tokio::time::Instant::from_std(deadline))
+                            .await
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                // Deadline reached: handle only what is due. The quota clock
+                // repaints itself when a minute passes; the idle pass notes
+                // idleness for the daemon saver. No unconditional animation.
+                env.ui.refresh_quota_clock();
+                if st.quota_refreshed_at.elapsed() >= QUOTA_REFRESH_INTERVAL {
+                    st.quota_refreshed_at = std::time::Instant::now();
+                    tokio::spawn(super::status::refresh_antigravity_quota_owned(
+                        env.ui.clone(),
+                        env.current_provider.clone(),
+                        env.current_model.clone(),
+                        env.cred_manager.clone(),
+                        Some(env.session_id.clone()),
+                    ));
+                }
+                let busy = st.active_turn
+                    || env.compacting.load(std::sync::atomic::Ordering::SeqCst)
+                    || !st.queue.is_empty();
+                let _ = st.idle_pass.tick(
+                    st.turns.len(),
+                    busy,
+                    env.config.memory.background_idle_secs,
+                    std::time::Instant::now(),
+                );
             }
 
             maybe_approval = env.approval_rx.recv() => {
