@@ -590,6 +590,58 @@ fn test_turn_footer_renders_additions_and_deletions() {
 }
 
 #[test]
+fn command_output_turn_bypasses_stats_footer() {
+    let turn = TurnRecord {
+        user_query: "/help".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: Vec::new(),
+        duration: std::time::Duration::from_secs(2),
+        reply: "help output".to_string(),
+        command_output: true,
+        stats: Some(crate::commands::chat::render::TurnStats {
+            started_at: None,
+            finished_at: None,
+            duration: std::time::Duration::from_secs(2),
+            prompt_tokens: Some(123),
+            completion_tokens: Some(45),
+            cached_tokens: None,
+            rounds: Some(9),
+            tool_count: 7,
+            tool_time: std::time::Duration::from_secs(1),
+            cost_usd: Some(1.25),
+        }),
+    };
+    let empty_set = std::collections::HashSet::new();
+    let empty_turns = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_single_settled_turn(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        None,
+        false,
+        true,
+        None,
+        &empty_set,
+        &empty_set,
+        &empty_turns,
+        &empty_turns,
+        "Build",
+        "model",
+        80,
+        76,
+    );
+    let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("help output"), "command output: {text}");
+    assert!(!text.contains("123"), "slash output must hide prompt tokens: {text}");
+    assert!(!text.contains("$1.2500"), "slash output must hide cost: {text}");
+    assert!(!text.contains("9 rounds"), "slash output must hide rounds: {text}");
+}
+
+#[test]
 fn test_total_code_changes_across_sessions() {
     let mut st = test_dummy_tui_state();
     st.turns.push(TurnRecord {

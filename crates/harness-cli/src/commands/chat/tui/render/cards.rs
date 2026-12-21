@@ -235,7 +235,11 @@ pub(crate) fn render_single_settled_turn(
     // replay dropped the event payload); replayed turns have none and keep
     // the bare `Mode · Model` footer. Parts come from the shared
     // `turn_footer_parts` so this line and the classic REPL's cannot drift.
-    let stats = meta.and_then(|m| m.stats.as_ref()).or(turn.stats.as_ref());
+    let stats = if turn.command_output {
+        None
+    } else {
+        meta.and_then(|m| m.stats.as_ref()).or(turn.stats.as_ref())
+    };
     let mode_str = if is_compaction {
         "Compacted"
     } else {
