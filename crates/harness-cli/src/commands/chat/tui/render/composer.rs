@@ -596,6 +596,41 @@ pub(crate) fn render_composer_card(
                     .add_modifier(Modifier::BOLD),
             ));
         }
+        // Width tiers: at narrow widths drop lowest-value spans in order
+        // (voice tail, provider parenthetical, thinking-if-off) so mode,
+        // model and approval always survive. Span indices are fixed by
+        // construction above: [bar, pad, mode, sep, model, provider, think, sep, approval, (sep, voice)?]
+        {
+            let avail = rect.width as usize;
+            let span_w = |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
+            if span_w(&footer_spans) > avail {
+                // 1) voice badge + its separator (last two spans when present)
+                if st.voice_active && footer_spans.len() >= 2 {
+                    footer_spans.truncate(footer_spans.len() - 2);
+                }
+            }
+            if span_w(&footer_spans) > avail {
+                // 2) thinking label + preceding separator (indices ..6)
+                if footer_spans.len() > 7 {
+                    footer_spans.drain(6..8);
+                }
+            }
+            if span_w(&footer_spans) > avail {
+                // 3) provider span (index 5)
+                if footer_spans.len() > 5 {
+                    footer_spans.remove(5);
+                }
+            }
+            if span_w(&footer_spans) > avail {
+                // 4) ellipsis-truncate the model segment (last resort)
+                let joined: String = footer_spans.iter().map(|s| s.content.as_ref()).collect();
+                let cut = truncate_str(&joined, avail.max(1));
+                footer_spans = vec![Span::styled(
+                    cut,
+                    Style::default().fg(text_muted()).bg(bg_surface()),
+                )];
+            }
+        }
         let footer = Line::from(footer_spans);
         frame.render_widget(
             Paragraph::new(footer),
@@ -818,7 +853,33 @@ pub(crate) fn render_composer_hint_row(
         ));
     }
 
+    // Right-side protection: essentials (ctx / TH / ctrl+p at the tail) must
+    // never clip. Drop right spans from the FRONT (lowest value first:
+    // memory filter, distilling, subagents, diff, activity) until the row
+    // fits; cwd (already truncated above) yields next.
+    {
+        let avail = rect.width as usize;
+        let mut right_w_now: usize = right_spans.iter().map(|s| s.content.width()).sum();
+        let mut left_w_now: usize = left_spans.iter().map(|s| s.content.width()).sum();
+        while left_w_now + right_w_now > avail && !right_spans.is_empty() {
+            let dropped = right_spans.remove(0);
+            right_w_now -= dropped.content.width();
+        }
+        if left_w_now + right_w_now > avail && !st.is_turn_active() {
+            // Truncate cwd span (last left span) to whatever remains.
+            let keep = avail.saturating_sub(right_w_now);
+            if let Some(last) = left_spans.last_mut() {
+                let cut = truncate_str(last.content.as_ref(), keep);
+                left_w_now -= last.content.width();
+                *last = Span::styled(cut, last.style);
+                left_w_now += left_spans.last().map(|s| s.content.width()).unwrap_or(0);
+            }
+            let _ = left_w_now;
+        }
+    }
+
     let left_w: usize = left_spans.iter().map(|s| s.content.width()).sum();
+    let right_w: usize = right_spans.iter().map(|s| s.content.width()).sum();
     let spacer = (rect.width as usize).saturating_sub(left_w + right_w);
 
     let mut spans = left_spans;

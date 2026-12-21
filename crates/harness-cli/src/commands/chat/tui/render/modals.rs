@@ -356,7 +356,19 @@ pub(crate) fn render_modal(
             let list_h = (inner.height as usize).max(1);
             let sel = (*selected).min(items.len().saturating_sub(1));
             let scroll = sel.saturating_sub(list_h.saturating_sub(1));
-            let lines: Vec<Line<'static>> = items
+            let lines: Vec<Line<'static>> = if items.is_empty() {
+                vec![Line::from(Span::styled(
+                    truncate_str(
+                        "  No items",
+                        (inner.width as usize).saturating_sub(1),
+                    ),
+
+[tool argument clipped when replayed: middle omitted]
+
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                ))]
+            } else {
+                items
                 .iter()
                 .enumerate()
                 .skip(scroll)
@@ -384,7 +396,8 @@ pub(crate) fn render_modal(
                         Span::styled(" ".repeat(pad), Style::default().bg(bg)),
                     ])
                 })
-                .collect();
+                .collect()
+            };
             frame.render_widget(Paragraph::new(lines), inner);
         }
         ActiveModal::InputModal {
@@ -470,7 +483,16 @@ pub(crate) fn render_modal(
             let inner = draw_modal_frame(frame, rect, title, "↑/↓ · pgup/pgdn · esc");
             let visible = (inner.height as usize).max(1);
             let max_scroll = lines.len().saturating_sub(visible);
-            let rows: Vec<Line<'static>> = lines
+            let rows: Vec<Line<'static>> = if lines.is_empty() {
+                vec![Line::from(Span::styled(
+                    truncate_str(
+                        "  (empty)",
+                        (inner.width as usize).saturating_sub(1),
+                    ),
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                ))]
+            } else {
+                lines
                 .iter()
                 .skip((*scroll).min(max_scroll))
                 .take(visible)
@@ -480,7 +502,8 @@ pub(crate) fn render_modal(
                         Style::default().fg(text_primary()).bg(bg_elevated()),
                     ))
                 })
-                .collect();
+                .collect()
+            };
             frame.render_widget(Paragraph::new(rows), inner);
         }
         ActiveModal::ThinkingPicker { current, selected } => {
@@ -1805,7 +1828,7 @@ pub(crate) fn draw_modal_frame(frame: &mut Frame, rect: Rect, title: &str, hint:
                 .add_modifier(Modifier::BOLD),
         ));
     if border_text_w >= 8 && !hint.is_empty() {
-        let hint_disp = truncate_str(hint, border_text_w);
+        let hint_disp = truncate_hint_preserving_keys(hint, border_text_w);
         block = block.title_bottom(
             Line::from(Span::styled(
                 format!(" {hint_disp} "),
@@ -1817,6 +1840,28 @@ pub(crate) fn draw_modal_frame(frame: &mut Frame, rect: Rect, title: &str, hint:
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     inner
+}
+
+/// Truncate a modal hint so trailing key affordances (`esc`, `ctrl+s`)
+/// survive: if the full hint fits, keep it; else if it ends with a key
+/// phrase, show head + `…` + that tail; otherwise plain cell truncation.
+fn truncate_hint_preserving_keys(hint: &str, max_cells: usize) -> String {
+    if hint.width() <= max_cells {
+        return hint.to_string();
+    }
+    for key in ["esc later", "ctrl+s", "esc"] {
+        if let Some(pos) = hint.rfind(key) {
+            let tail = &hint[pos..];
+            let tail_w = tail.width();
+            if tail_w + 1 < max_cells {
+                let head_budget = max_cells - tail_w - 1;
+                let head = truncate_str(&hint[..pos], head_budget + 1);
+                let head = head.trim_end_matches('…');
+                return format!("{head}…{tail}");
+            }
+        }
+    }
+    truncate_str(hint, max_cells)
 }
 
 pub(crate) fn draw_approval_frame(frame: &mut Frame, rect: Rect, hint: &str) -> Rect {
