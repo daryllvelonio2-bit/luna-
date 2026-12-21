@@ -1400,10 +1400,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       {notices.length > 0 && (
-        <div className="notices-strip">
+        <div className="notices-strip" aria-live="polite" aria-atomic="false">
           {notices.map((n) => (
             <div
               key={n.id}
+              role={n.kind === 'err' ? 'alert' : undefined}
               className={`notice-pill ${n.kind === 'err' ? 'notice-pill-err' : ''}`}
             >
               <span>{n.text}</span>

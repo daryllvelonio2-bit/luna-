@@ -38,12 +38,20 @@ function fallbackCopy(text: string): Promise<void> {
 
 const CodeBlock: React.FC<{ language: string; code: string }> = ({ language, code }) => {
   const [copied, setCopied] = useState(false);
+  const [copyFailed, setCopyFailed] = useState(false);
 
   const handleCopy = () => {
-    copyToClipboard(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    }).catch(() => {});
+    copyToClipboard(code)
+      .then(() => {
+        setCopyFailed(false);
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+      })
+      .catch(() => {
+        // Never swallow: surface the failure on the button itself.
+        setCopyFailed(true);
+        setTimeout(() => setCopyFailed(false), 1800);
+      });
   };
 
   return (
