@@ -1318,15 +1318,11 @@ fn a_memory_notice_with_detail_shows_changes_properly() {
 
 #[test]
 fn delegate_task_notification_format_contains_title_tool_and_running_time() {
-    let title =
-        crate::commands::chat::render::format_delegate_title("Extract all role credentials");
-    let dur =
-        crate::commands::chat::render::format_delegate_duration(std::time::Duration::from_secs(14));
     let notification = crate::commands::chat::render::format_delegate_notification(
         "🤖",
-        &title,
+        "Extract all role credentials",
         "read_file",
-        &dur,
+        "14s",
     );
     assert!(notification.contains("delegate:"), "{notification}");
     assert!(

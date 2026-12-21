@@ -457,15 +457,11 @@ pub fn shorten_cwd(path: &Path) -> String {
     raw
 }
 
-/// Compact token formatter matching OpenCode's `6.5K` / `1.2M` style.
+/// Compact token formatter. Delegates to the one shared implementation
+/// (`render::humanize_footer_tokens`): sub-10k exact, then `k`/`M` — the
+/// same digits the status line and turn footers print.
 pub fn humanize_tokens(tokens: u32) -> String {
-    if tokens >= 1_000_000 {
-        format!("{:.1}M", tokens as f64 / 1_000_000.0)
-    } else if tokens >= 1_000 {
-        format!("{:.1}K", tokens as f64 / 1_000.0)
-    } else {
-        tokens.to_string()
-    }
+    crate::commands::chat::render::humanize_footer_tokens(tokens)
 }
 
 #[cfg(test)]

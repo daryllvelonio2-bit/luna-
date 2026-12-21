@@ -2,6 +2,73 @@ use super::super::*;
 use super::test_dummy_tui_state;
 use crate::commands::chat::render::TurnRecord;
 
+fn buffer_text(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>, w: u16, h: u16) -> String {
+    let buf = terminal.backend().buffer();
+    (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn session_loading_screen_shows_chilling_luna_title_and_spinner() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let mut st = test_dummy_tui_state();
+    st.session_switching = Some(crate::commands::chat::tui::state::SessionSwitching {
+        target_id: "s_big".to_string(),
+        title: "read shiina kotlin app".to_string(),
+        started: std::time::Instant::now() - std::time::Duration::from_secs_f32(2.5),
+    });
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot::default();
+    let backend = TestBackend::new(100, 32);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    let text = buffer_text(&terminal, 100, 32);
+    assert!(text.contains("luna is chilling"), "{text}");
+    assert!(text.contains("Loading read shiina kotlin app"), "{text}");
+    assert!(text.contains("2.5s"), "elapsed readout: {text}");
+}
+
+#[test]
+fn session_loading_screen_collapses_art_at_tiny_sizes() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let mut st = test_dummy_tui_state();
+    st.session_switching = Some(crate::commands::chat::tui::state::SessionSwitching {
+        target_id: "s_big".to_string(),
+        title: "tiny".to_string(),
+        started: std::time::Instant::now(),
+    });
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot::default();
+    let backend = TestBackend::new(24, 10);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    let text = buffer_text(&terminal, 24, 10);
+    assert!(!text.contains("luna is chilling"), "art collapsed: {text}");
+    assert!(text.contains("Loading"), "spinner line still shows: {text}");
+}
+
 #[test]
 fn approval_modal_renders_four_choices_input_and_reply() {
     use ratatui::backend::TestBackend;

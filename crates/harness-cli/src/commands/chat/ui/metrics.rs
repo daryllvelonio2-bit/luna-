@@ -78,32 +78,10 @@ pub fn physical_line_count(visible_len: usize, width: usize) -> usize {
 
 /// Shortens a token count for the status line: 0→"0", 999→"999", 12_345→"12.3k", 272_000→"272k".
 /// Sub-k counts stay exact because that is the range where the digits still matter.
+///
+/// This is the one implementation: the footer formatter
+/// (`render::humanize_footer_tokens`) and the TUI gauge delegate here, so
+/// every surface prints the same digits for the same count.
 pub(super) fn humanize_tokens(count: u32) -> String {
-    if count >= 1_000_000 {
-        let m = count as f64 / 1_000_000.0;
-        if count.is_multiple_of(1_000_000) {
-            format!("{}M", (count / 1_000_000))
-        } else {
-            let rounded = (m * 10.0).round() / 10.0;
-            if rounded.fract() == 0.0 {
-                format!("{}M", rounded as u64)
-            } else {
-                format!("{:.1}M", rounded)
-            }
-        }
-    } else if count >= 10_000 {
-        let k = count as f64 / 1_000.0;
-        if k >= 100.0 || count.is_multiple_of(1_000) {
-            format!("{}k", k.round() as u64)
-        } else {
-            let rounded = (k * 10.0).round() / 10.0;
-            if rounded.fract() == 0.0 {
-                format!("{}k", rounded as u64)
-            } else {
-                format!("{:.1}k", rounded)
-            }
-        }
-    } else {
-        count.to_string()
-    }
+    crate::commands::chat::render::humanize_footer_tokens(count)
 }

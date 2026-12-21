@@ -14,27 +14,6 @@ pub const BACKGROUND_SUBAGENT_RESUME_PREFIX: &str = "[background subagent finish
 /// rest; this is enough to see what happened without pinning a huge line in every replay.
 pub(crate) const MAX_JOB_TAIL_CHARS: usize = 4_000;
 
-/// Format a clean single-line title from a subagent goal.
-#[allow(dead_code)]
-pub fn format_delegate_title(goal: &str) -> String {
-    let first = goal
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or(goal)
-        .trim();
-    if first.chars().count() > 50 {
-        format!("{}…", first.chars().take(49).collect::<String>())
-    } else {
-        first.to_string()
-    }
-}
-
-/// Format duration into compact human-readable string (e.g. "4s", "1m 12s").
-#[allow(dead_code)]
-pub fn format_delegate_duration(dur: std::time::Duration) -> String {
-    format_elapsed_secs(dur.as_secs())
-}
-
 /// The same compact duration, from whole seconds.
 pub fn format_elapsed_secs(secs: u64) -> String {
     if secs < 60 {
