@@ -114,6 +114,7 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
         84,
         80,
         false,
+        false, // scrolled_up
     );
 
     let rendered: Vec<String> = out.iter().map(line_text).collect();
@@ -187,6 +188,7 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
         84,
         80,
         false,
+        false, // scrolled_up
     );
     let rendered2: Vec<String> = out2.iter().map(line_text).collect();
     assert_eq!(rendered2.join("\n"), joined);
@@ -237,6 +239,7 @@ fn active_tool_collapses_previous_thinking_only_when_auto_hide_is_on() {
             84,
             80,
             false,
+            false, // scrolled_up
         );
         out.iter().map(line_text).collect::<Vec<_>>().join("\n")
     };
@@ -770,6 +773,7 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
         84,
         80,
         false,
+        false, // scrolled_up
     );
     let live_uncapped = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(live_uncapped.contains("thought line 1"), "{live_uncapped}");
@@ -795,6 +799,7 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
         84,
         80,
         false,
+        false, // scrolled_up
     );
     let live_capped = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(!live_capped.contains("thought line 1\n"), "{live_capped}");

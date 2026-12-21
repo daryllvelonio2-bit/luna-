@@ -208,6 +208,7 @@ fn a_childs_activity_never_reaches_the_transcript() {
         84,
         80,
         false,
+        false, // scrolled_up
     );
 
     let text: Vec<String> = out.iter().map(line_text).collect();
@@ -1511,6 +1512,7 @@ fn running_command_header_truncates_and_expands_on_click() {
             80,
             76,
             false,
+            false, // scrolled_up
         );
         (out, hits)
     };

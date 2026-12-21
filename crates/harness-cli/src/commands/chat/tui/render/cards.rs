@@ -476,6 +476,7 @@ pub(crate) fn build_active_and_notice_lines(
             width,
             card_inner_w,
             pty_pane_open,
+            st.scroll_from_bottom > 0,
         );
         active_lines.push(Line::default());
     }
@@ -809,6 +810,7 @@ pub(crate) fn render_active_turn_process(
     width: usize,
     card_inner_w: usize,
     pty_pane_open: bool,
+    scrolled_up: bool,
 ) {
     // A tool call is "active" while the live activity card is on screen or a recorded step has
     // not produced a result yet. That is exactly the moment the preceding thinking block should
@@ -1136,7 +1138,7 @@ pub(crate) fn render_active_turn_process(
     if !snap.content.trim().is_empty() {
         let append_only =
             snap.content.starts_with(live_content_cache.content.as_str());
-        let debounced = st.scroll_from_bottom > 0
+        let debounced = scrolled_up
             && live_content_cache
                 .rendered_at
                 .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50))
