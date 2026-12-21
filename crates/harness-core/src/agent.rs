@@ -437,6 +437,14 @@ pub struct TurnToolCall {
 }
 
 /// Events emitted during agent execution loop for live observing.
+///
+/// TTFT instrumentation boundary: core stamps no first-token time on these
+/// events today. A future TTFT probe must observe the first
+/// [`AgentEvent::ContentDelta`]/[`AgentEvent::ToolExecuting`] here in the
+/// agent loop and carry that stamp into `TurnOutcome`; the provider
+/// streaming boundary (`StreamAccumulator` in `agent::turn`) is where the
+/// first delta is forwarded, not rendered into a footer value. Until a
+/// `first_token_ms` field exists, TTFT stays unmeasured rather than `0ms`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AgentEvent {
     /// One increment of the model's reasoning, emitted as it arrives so the UI can show thinking
@@ -601,6 +609,11 @@ pub struct TurnOutcome {
     pub usage: Option<TokenUsage>,
     /// Wall-clock time the turn took, including tool execution and retries.
     pub duration_ms: u64,
+    // No TTFT/first-token field yet: TTFT is stamped at the provider-to-agent
+    // streaming boundary (first ContentDelta/ToolExecuting forwarded by
+    // StreamAccumulator in agent::turn), not derivable from duration_ms here.
+    // A v2 slice adds an optional first_token_ms at that boundary; until then
+    // leave it absent rather than a fabricated 0.
     /// Completed model calls in this turn (rounds that produced a response).
     ///
     /// Retries of one call count once: this is the number of assistant
