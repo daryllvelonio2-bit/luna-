@@ -129,10 +129,13 @@ fn render_session_loading(
     let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
     let elapsed = switching.started.elapsed();
     let elapsed_text = format_elapsed_secs_fix(elapsed);
-    let title = truncate_to_cells(
-        &switching.title,
-        area.width.saturating_sub(4).max(8) as usize,
-    );
+    // Title budget accounts for the fixed prefix and the elapsed readout,
+    // so the proof-of-life `(2.5s)` never clips off at narrow widths.
+    let fixed = 2usize /* spinner + space */ + "Loading … ()".chars().count() + elapsed_text.chars().count();
+    let title_budget = (area.width as usize)
+        .saturating_sub(fixed)
+        .max(4);
+    let title = truncate_to_cells(&switching.title, title_budget);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let show_art = area.height >= 14 && area.width >= 40;
@@ -209,6 +212,23 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
     );
 
     if area.width < 20 || area.height < 8 {
+        // Tiny terminal: say so instead of painting a blank screen the
+        // user cannot distinguish from a hang.
+        let msg = "luna needs a bigger terminal — try widening the window";
+        let x = area.x + area.width.saturating_sub(msg.chars().count() as u16) / 2;
+        let y = area.y + area.height / 2;
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_cells(msg, area.width.saturating_sub(2) as usize),
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            ))),
+            Rect {
+                x,
+                y,
+                width: area.width,
+                height: 1,
+            },
+        );
         return;
     }
 

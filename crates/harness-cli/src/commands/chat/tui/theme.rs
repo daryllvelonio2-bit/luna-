@@ -59,7 +59,7 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
     accent_auto: Color::Rgb(250, 188, 72),
     text_primary: Color::Rgb(246, 247, 250),
     text_muted: Color::Rgb(158, 166, 182),
-    text_dim: Color::Rgb(104, 112, 128),
+    text_dim: Color::Rgb(128, 136, 152),
     logo_gray: Color::Rgb(152, 160, 176),
     green_ok: Color::Rgb(74, 214, 128),
     red_err: Color::Rgb(248, 92, 108),
@@ -97,7 +97,9 @@ pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
     accent_auto: Color::Rgb(164, 96, 0),
     text_primary: Color::Rgb(12, 14, 18),
     text_muted: Color::Rgb(66, 72, 86),
-    text_dim: Color::Rgb(106, 114, 128),
+    // WCAG: previous (106,114,128) read 4.21:1 on light surface (fails
+    // 4.5:1). (92,98,112) reads ~5.3:1 while staying dimmer than muted.
+    text_dim: Color::Rgb(92, 98, 112),
     logo_gray: Color::Rgb(92, 98, 112),
     green_ok: Color::Rgb(18, 122, 54),
     red_err: Color::Rgb(188, 28, 44),
@@ -139,7 +141,7 @@ pub const TRANSPARENT_PALETTE: ThemePalette = ThemePalette {
     accent_auto: Color::Rgb(250, 188, 72),
     text_primary: Color::Rgb(246, 247, 250),
     text_muted: Color::Rgb(158, 166, 182),
-    text_dim: Color::Rgb(104, 112, 128),
+    text_dim: Color::Rgb(128, 136, 152),
     logo_gray: Color::Rgb(152, 160, 176),
     green_ok: Color::Rgb(74, 214, 128),
     red_err: Color::Rgb(248, 92, 108),

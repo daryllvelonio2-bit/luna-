@@ -338,6 +338,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
         // tab glyph) while the viewed session sat completely idle.
         let main_activity = st.is_turn_active()
             || st.session_switching.is_some()
+            || st.picker_loading.is_some()
             || env.compacting.load(Ordering::SeqCst)
             || env.ui.is_compacting()
             || env.ui.is_memory_distilling()

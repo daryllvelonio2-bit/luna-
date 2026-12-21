@@ -222,9 +222,21 @@ pub(crate) fn render_modal(
                 ]));
             }
             if filtered.is_empty() {
+                let loading = st.picker_loading.is_some();
+                let (msg, fg) = if loading {
+                    (
+                        format!(
+                            " {} Loading providers…",
+                            SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()]
+                        ),
+                        accent_coral(),
+                    )
+                } else {
+                    (" No providers match".to_string(), text_muted())
+                };
                 lines.push(Line::from(Span::styled(
-                    truncate_str(" No providers match", inner_w),
-                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                    truncate_str(&msg, inner_w),
+                    Style::default().fg(fg).bg(bg_elevated()),
                 )));
             }
             frame.render_widget(Paragraph::new(lines), inner);
@@ -299,12 +311,18 @@ pub(crate) fn render_modal(
                     .as_deref()
                     .is_some_and(|p| p.eq_ignore_ascii_case(provider))
                 {
-                    (" Loading models…", accent_coral())
+                    (
+                        format!(
+                            " {} Loading models…",
+                            SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()]
+                        ),
+                        accent_coral(),
+                    )
                 } else {
-                    (" No models match", text_muted())
+                    (" No models match".to_string(), text_muted())
                 };
                 lines.push(Line::from(Span::styled(
-                    truncate_str(msg, inner_w),
+                    truncate_str(&msg, inner_w),
                     Style::default().fg(fg).bg(bg_elevated()),
                 )));
             }
