@@ -481,8 +481,9 @@ export interface SubagentTaskRecord {
   context?: string | null;
   status:
     | { status: 'running' }
-    | { status: 'completed'; reply: string; duration_ms: number }
-    | { status: 'failed'; error: string; duration_ms: number }
+    | { status: 'paused'; since: string }
+    | { status: 'completed'; reply: string; finished_at: string }
+    | { status: 'failed'; error: string; finished_at: string }
     | string;
   started_at: string;
   log_path?: string;
