@@ -3,6 +3,25 @@
 use super::*;
 
 pub async fn refresh_tabs(env: &Env<'_>, st: &mut TuiState) {
+    // Throttle to at most once per 500ms: bursts coalesce into the first
+    // refresh, and the next call after the window picks up the latest
+    // store state. The guard is dropped before any await.
+    static LAST_TAB_REFRESH: std::sync::OnceLock<
+        std::sync::Mutex<Option<std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    {
+        let mut last = LAST_TAB_REFRESH
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        if last.is_some_and(|prev| {
+            now.duration_since(prev) < std::time::Duration::from_millis(500)
+        }) {
+            return;
+        }
+        *last = Some(now);
+    }
     let sessions = env.store.list().await.unwrap_or_default();
     apply_session_tabs(env, st, sessions).await;
 }
