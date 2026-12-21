@@ -63,7 +63,7 @@ impl TurnProcessItem {
             duration_secs,
             is_error: false,
             diff_counts: None,
-            }
+        }
     }
 
     /// Construct an intermediate assistant prose segment emitted before a tool call.
@@ -79,7 +79,7 @@ impl TurnProcessItem {
             duration_secs: None,
             is_error: false,
             diff_counts: None,
-            }
+        }
     }
 
     /// Construct an injected user message card emitted into an active turn.
@@ -96,7 +96,7 @@ impl TurnProcessItem {
             duration_secs: None,
             is_error: false,
             diff_counts: None,
-            }
+        }
     }
 
     /// Whether this item represents an inline reasoning segment rather than a tool call.
@@ -190,7 +190,7 @@ pub fn bounded_tool_output_for(tool_name: Option<&str>, output: &str) -> (String
         .map(|t| {
             matches!(t, "terminal" | "shell" | "bash" | "exec" | "pty")
                 || super::tools::is_pty_tool(t)
-        })
+    })
         .unwrap_or(false);
 
     if !is_shell && (trimmed.starts_with('{') || trimmed.starts_with('[')) {

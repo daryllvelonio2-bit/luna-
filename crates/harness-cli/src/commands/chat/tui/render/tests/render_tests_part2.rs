@@ -31,7 +31,7 @@ fn test_subagent_inspector_lines_formatting() {
                 duration_secs: Some(0.2),
                 is_error: false,
                 diff_counts: None,
-                }],
+        }],
             duration: std::time::Duration::from_secs(14),
             reply: "The repository contains a modular CLI harness.".to_string(),
             command_output: false,
@@ -322,7 +322,7 @@ fn antigravity_footer_renders_account_and_circular_quota_windows() {
                 window: harness_providers::QuotaWindow::FiveHour,
                 remaining_fraction: 0.78,
                 reset_time: Some(reset_5h),
-            },
+        },
             harness_providers::QuotaLine {
                 window: harness_providers::QuotaWindow::Weekly,
                 remaining_fraction: 0.25,
@@ -431,7 +431,7 @@ fn test_turn_footer_renders_additions_and_deletions() {
             duration_secs: Some(1.2),
             is_error: false,
             diff_counts: None,
-            }],
+        }],
         duration: std::time::Duration::from_millis(2200),
         reply: "Patch applied successfully.".to_string(),
         command_output: false,
@@ -525,7 +525,7 @@ fn test_total_code_changes_across_sessions() {
             duration_secs: None,
             is_error: false,
             diff_counts: None,
-            }],
+        }],
         duration: std::time::Duration::ZERO,
         reply: "".to_string(),
         command_output: false,
@@ -543,7 +543,7 @@ fn test_total_code_changes_across_sessions() {
         duration_secs: None,
         is_error: false,
         diff_counts: None,
-        }];
+    }];
 
     let (added, deleted) = st.total_code_changes(Some(&in_flight));
     assert_eq!(added, 3);
@@ -591,7 +591,7 @@ fn read_only_turns_never_animate_the_diff_counter() {
             duration_secs: Some(0.3),
             is_error: false,
             diff_counts: None,
-            }],
+        }],
         duration: std::time::Duration::ZERO,
         reply: String::new(),
         command_output: false,
@@ -634,7 +634,7 @@ fn diff_counter_never_resets_down_to_low_value() {
         duration_secs: None,
         is_error: false,
         diff_counts: None,
-        }];
+    }];
 
     st.update_diff_counter(Some(&in_flight));
     assert_eq!(st.diff_anim_target_added, 2);
@@ -1272,7 +1272,7 @@ fn composer_card_footer_renders_the_approval_level_token() {
             y: 0,
             width: 100,
             height: 6,
-        };
+    };
         let in_flight = Vec::new();
         let info = FooterInfo {
             session_id: "s123",
@@ -1282,7 +1282,7 @@ fn composer_card_footer_renders_the_approval_level_token() {
             approval_level: level,
             in_flight_tools: &in_flight,
             features: Default::default(),
-        };
+    };
         let snap = TuiLiveSnapshot::default();
         let input = crate::commands::chat::tui::render::composer::wrap_composer_lines("", 0, 90);
         terminal
@@ -1350,7 +1350,7 @@ fn multiline_cd_command_shows_subsequent_lines_without_hiding() {
         duration_secs: Some(0.4),
         is_error: false,
         diff_counts: None,
-        };
+    };
 
     let mut out = Vec::new();
     let mut hits = Vec::new();

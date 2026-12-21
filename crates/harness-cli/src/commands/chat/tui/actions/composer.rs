@@ -316,7 +316,7 @@ pub(crate) fn route_profile_command(env: &mut Env<'_>, st: &mut TuiState, arg: O
                     ],
                     selected: 1,
                     action: SelectAction::ProfileDeleteConfirm { name },
-                };
+            };
             }
             None => show_profile_usage(st),
         },

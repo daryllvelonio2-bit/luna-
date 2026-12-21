@@ -358,44 +358,39 @@ pub(crate) fn render_modal(
             let scroll = sel.saturating_sub(list_h.saturating_sub(1));
             let lines: Vec<Line<'static>> = if items.is_empty() {
                 vec![Line::from(Span::styled(
-                    truncate_str(
-                        "  No items",
-                        (inner.width as usize).saturating_sub(1),
-                    ),
-
-
+                    truncate_str("  No items", (inner.width as usize).saturating_sub(1)),
                     Style::default().fg(text_muted()).bg(bg_elevated()),
                 ))]
             } else {
                 items
-                .iter()
-                .enumerate()
-                .skip(scroll)
-                .take(list_h)
-                .map(|(idx, item)| {
-                    let is_sel = idx == sel;
-                    let bg = if is_sel { bg_selected() } else { bg_elevated() };
-                    let prefix = if is_sel { " ▸ " } else { "   " };
-                    let text = format!(
-                        "{prefix}{}",
-                        truncate_str(item, (inner.width as usize).saturating_sub(3))
-                    );
-                    let pad = (inner.width as usize).saturating_sub(text.width());
-                    Line::from(vec![
-                        Span::styled(
-                            text,
-                            Style::default()
-                                .fg(if is_sel {
-                                    accent_coral()
-                                } else {
-                                    text_primary()
-                                })
-                                .bg(bg),
-                        ),
-                        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
-                    ])
-                })
-                .collect()
+                    .iter()
+                    .enumerate()
+                    .skip(scroll)
+                    .take(list_h)
+                    .map(|(idx, item)| {
+                        let is_sel = idx == sel;
+                        let bg = if is_sel { bg_selected() } else { bg_elevated() };
+                        let prefix = if is_sel { " ▸ " } else { "   " };
+                        let text = format!(
+                            "{prefix}{}",
+                            truncate_str(item, (inner.width as usize).saturating_sub(3))
+                        );
+                        let pad = (inner.width as usize).saturating_sub(text.width());
+                        Line::from(vec![
+                            Span::styled(
+                                text,
+                                Style::default()
+                                    .fg(if is_sel {
+                                        accent_coral()
+                                    } else {
+                                        text_primary()
+                                    })
+                                    .bg(bg),
+                            ),
+                            Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+                        ])
+                    })
+                    .collect()
             };
             frame.render_widget(Paragraph::new(lines), inner);
         }
@@ -484,24 +479,21 @@ pub(crate) fn render_modal(
             let max_scroll = lines.len().saturating_sub(visible);
             let rows: Vec<Line<'static>> = if lines.is_empty() {
                 vec![Line::from(Span::styled(
-                    truncate_str(
-                        "  (empty)",
-                        (inner.width as usize).saturating_sub(1),
-                    ),
+                    truncate_str("  (empty)", (inner.width as usize).saturating_sub(1)),
                     Style::default().fg(text_muted()).bg(bg_elevated()),
                 ))]
             } else {
                 lines
-                .iter()
-                .skip((*scroll).min(max_scroll))
-                .take(visible)
-                .map(|line| {
-                    Line::from(Span::styled(
-                        truncate_str(line, (inner.width as usize).saturating_sub(1)),
-                        Style::default().fg(text_primary()).bg(bg_elevated()),
-                    ))
-                })
-                .collect()
+                    .iter()
+                    .skip((*scroll).min(max_scroll))
+                    .take(visible)
+                    .map(|line| {
+                        Line::from(Span::styled(
+                            truncate_str(line, (inner.width as usize).saturating_sub(1)),
+                            Style::default().fg(text_primary()).bg(bg_elevated()),
+                        ))
+                    })
+                    .collect()
             };
             frame.render_widget(Paragraph::new(rows), inner);
         }

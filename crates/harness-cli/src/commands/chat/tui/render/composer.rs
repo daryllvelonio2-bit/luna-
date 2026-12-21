@@ -438,7 +438,10 @@ pub(crate) fn render_composer_card(
         } else {
             // Idle conversation: keep a quiet hint so the composer never
             // looks dead (landing has its own richer placeholder above).
-            ("Type a message, press Enter to send...".to_string(), text_muted())
+            (
+                "Type a message, press Enter to send...".to_string(),
+                text_muted(),
+            )
         };
         let text_area_w = inner_w.saturating_sub(2);
         let clipped = truncate_str(&placeholder, text_area_w);
@@ -606,7 +609,8 @@ pub(crate) fn render_composer_card(
         // construction above: [bar, pad, mode, sep, model, provider, think, sep, approval, (sep, voice)?]
         {
             let avail = rect.width as usize;
-            let span_w = |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
+            let span_w =
+                |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
             if span_w(&footer_spans) > avail {
                 // 1) voice badge + its separator (last two spans when present)
                 if st.voice_active && footer_spans.len() >= 2 {

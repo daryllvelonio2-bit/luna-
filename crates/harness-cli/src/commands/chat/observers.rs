@@ -235,7 +235,7 @@ impl ObserverState {
                     duration_secs: None,
                     is_error: false,
                     diff_counts,
-                    });
+                });
         }
     }
 

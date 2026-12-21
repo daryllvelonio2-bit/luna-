@@ -318,7 +318,7 @@ pub(super) async fn approval(
                 duration_secs: None,
                 is_error: false,
                 diff_counts: None,
-                });
+            });
     }
     if is_run {
         let args = request.arguments.clone();
