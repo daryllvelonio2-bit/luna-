@@ -421,16 +421,18 @@ fn status_right(s: &ChatStatus) -> String {
 /// Lay the three parts out on one row: the centre is dropped before anything is allowed to wrap,
 /// and the left is truncated when even that is not enough.
 fn fit_status_row(left: &str, center: &str, right: &str, width: usize) -> String {
+    // Cell widths throughout: char counts let wide chars overflow the row
+    // and wrap, desyncing the live-region repaint (same rule as blocks.rs).
     let right_visible = dialoguer::console::strip_ansi_codes(right).to_string();
-    let right_len = right_visible.chars().count();
-    let left_len = left.chars().count();
-    let center_len = center.chars().count();
+    let right_len = dialoguer::console::measure_text_width(&right_visible);
+    let left_len = dialoguer::console::measure_text_width(left);
+    let center_len = dialoguer::console::measure_text_width(center);
 
     // If right is already wider than available width, shorten it so it never wraps.
     let (right_str, right_len) = if right_len > width {
-        let cut = width.saturating_sub(1);
-        let truncated = format!("{}…", right_visible.chars().take(cut).collect::<String>());
-        let t_len = truncated.chars().count();
+        let truncated =
+            crate::commands::chat::render::truncate_to_cells(&right_visible, width.max(1));
+        let t_len = dialoguer::console::measure_text_width(&truncated);
         (truncated.dimmed().to_string(), t_len)
     } else {
         (right.dimmed().to_string(), right_len)
@@ -439,16 +441,11 @@ fn fit_status_row(left: &str, center: &str, right: &str, width: usize) -> String
     if left_len + right_len + 4 > width {
         let available = width.saturating_sub(right_len + 2);
         let left_truncated = if left_len > available {
-            if available == 0 {
-                String::new()
-            } else {
-                let cut = available.saturating_sub(1);
-                format!("{}…", left.chars().take(cut).collect::<String>())
-            }
+            crate::commands::chat::render::truncate_to_cells(left, available.max(1))
         } else {
             left.to_string()
         };
-        let left_len = left_truncated.chars().count();
+        let left_len = dialoguer::console::measure_text_width(&left_truncated);
         let spaces = width.saturating_sub(left_len + right_len);
         format!(
             "{}{}{}",
