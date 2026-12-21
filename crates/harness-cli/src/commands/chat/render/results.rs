@@ -223,7 +223,14 @@ pub fn format_process_header(
     duration: Option<Duration>,
     has_reasoning: bool,
 ) -> String {
-    format_process_header_for_width(expanded, tools_count, tool_names, duration, has_reasoning, 0)
+    format_process_header_for_width(
+        expanded,
+        tools_count,
+        tool_names,
+        duration,
+        has_reasoning,
+        0,
+    )
 }
 
 /// Width-bounded form of [`format_process_header`].
@@ -251,7 +258,9 @@ pub fn format_process_header_for_width(
     };
     let full_meta = process_header_parts(tools_count, tool_names, duration, has_reasoning);
     let header = format!("{} {}{}{}", glyph, "Process".bold(), full_meta, hint);
-    if width == 0 || dialoguer::console::measure_text_width(&strip_ansi_codes_clone(&header)) <= width {
+    if width == 0
+        || dialoguer::console::measure_text_width(&strip_ansi_codes_clone(&header)) <= width
+    {
         return header;
     }
 

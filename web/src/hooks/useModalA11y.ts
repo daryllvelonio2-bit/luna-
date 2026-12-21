@@ -23,14 +23,14 @@ export function useModalA11y<T extends HTMLElement>(
     const node = ref.current;
 
     // Move focus to the first focusable control (or the dialog itself).
-    const focusable = () =>
-      node
-        ? (Array.from(
-            node.querySelectorAll<HTMLElement>(
-              'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
-            ) as HTMLElement[]
-          ).filter((el) => !el.hasAttribute('disabled'))
-        : [];
+    const focusable = () => {
+      if (!node) return [];
+      return Array.from(
+        node.querySelectorAll<HTMLElement>(
+          'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])',
+        ),
+      ).filter((el) => !el.hasAttribute('disabled'));
+    };
     const initial = focusable()[0] ?? node;
     initial?.focus?.();
 
