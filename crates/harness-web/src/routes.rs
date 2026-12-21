@@ -671,18 +671,20 @@ struct CreateSessionReq {
 
 async fn create_session(
     State(state): State<Arc<WebState>>,
-    Json(payload): Json<CreateSessionReq>,
+    payload: Option<Json<CreateSessionReq>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let sid = create_store_session(&state.store)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
-    if let Some(agent_id) = payload.plugin_agent_id {
-        state
-            .session_agents
-            .write()
-            .await
-            .insert(sid.clone(), agent_id);
+    if let Some(Json(req)) = payload {
+        if let Some(agent_id) = req.plugin_agent_id {
+            state
+                .session_agents
+                .write()
+                .await
+                .insert(sid.clone(), agent_id);
+        }
     }
 
     Ok(Json(serde_json::json!({ "session_id": sid })))
