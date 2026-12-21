@@ -138,6 +138,8 @@ type RenderTurn =
       reasoningCount: number;
       toolCount: number;
       key: string;
+      /** Summed provider usage over this turn's assistant messages (rounds). */
+      usage?: { prompt: number; completion: number; cached: number; rounds: number };
     };
 
 /** Path spellings the various providers use for the same target. */
@@ -160,6 +162,42 @@ function shortenPath(value: string, workspaceRoot?: string): string {
 function truncateEnd(value: string, max: number): string {
   const flat = value.replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/** Same token dialect as the TUI/REPL footers (exact below 10k, then k/M). */
+function humanizeWebTokens(count: number): string {
+  if (count >= 1_000_000) {
+    const m = count / 1_000_000;
+    return count % 1_000_000 === 0 ? `${count / 1_000_000}M` : `${Math.round(m * 10) / 10}M`;
+  }
+  if (count >= 10_000) {
+    const k = count / 1_000;
+    return k >= 100 || count % 1_000 === 0 ? `${Math.round(k)}k` : `${(Math.round(k * 10) / 10).toFixed(1).replace(/\.0$/, '')}k`;
+  }
+  return String(count);
+}
+
+/**
+ * Dimmed stats line for a settled web turn. Tokens only — per-message
+ * duration is not stored, so no tok/s or averages are fabricated here.
+ * Returns null when the provider reported no usage for the turn.
+ */
+function formatWebTurnFooter(
+  turn: Extract<RenderTurn, { kind: 'assistant' }>
+): string | null {
+  const u = turn.usage;
+  if (!u || (u.prompt === 0 && u.completion === 0)) return null;
+  const total = u.prompt + u.completion;
+  const parts = [`${humanizeWebTokens(total)} tok`];
+  if (u.prompt > 0 || u.completion > 0) {
+    parts.push(`↑${humanizeWebTokens(u.prompt)} ↓${humanizeWebTokens(u.completion)}`);
+  }
+  if (u.cached > 0 && u.prompt > 0) {
+    parts.push(`${Math.round((u.cached / u.prompt) * 100)}% cached`);
+  }
+  if (u.rounds > 0) parts.push(`${u.rounds} ${u.rounds === 1 ? 'round' : 'rounds'}`);
+  if (turn.toolCount > 0) parts.push(`${turn.toolCount} ${turn.toolCount === 1 ? 'tool' : 'tools'}`);
+  return parts.join(' · ');
 }
 
 interface PrimaryTarget {
@@ -431,6 +469,14 @@ function buildRenderTurns(messages: TranscriptMessageDto[]): RenderTurn[] {
     });
 
     const hasContent = Boolean(m.content && m.content.trim().length > 0);
+    if (m.role === 'assistant' && m.usage) {
+      const u = m.usage;
+      currentAssistant.usage ??= { prompt: 0, completion: 0, cached: 0, rounds: 0 };
+      currentAssistant.usage.prompt += u.prompt_tokens || 0;
+      currentAssistant.usage.completion += u.completion_tokens || 0;
+      currentAssistant.usage.cached += u.cached_tokens || 0;
+      currentAssistant.usage.rounds += 1;
+    }
     if (hasContent && m.content) {
       if (rawTools.length > 0) {
         currentAssistant.activities.push({
@@ -761,6 +807,12 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
             <MarkdownContent content={prose} />
           </div>
         ))}
+
+        {!isLive &&
+          (() => {
+            const footer = formatWebTurnFooter(turn);
+            return footer ? <div className="turn-stats-footer">{footer}</div> : null;
+          })()}
 
         {hasProse && !isLive && (
           <div className="turn-actions">

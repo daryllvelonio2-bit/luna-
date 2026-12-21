@@ -585,6 +585,25 @@ pub(crate) fn render_tab_bar(
     }
 
     let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
+    // Hidden-tab affordance: when earliest tabs were dropped to fit, say
+    // how many and make the indicator itself open the picker (same target
+    // as the `<N` count label). Without this, overflow is invisible.
+    if start_idx > 0 {
+        let hidden_label = format!(" ‹ +{} ", start_idx);
+        let hw = hidden_label.width() as u16;
+        if cursor_x + hw + 3 <= max_tabs_x {
+            st.hit_boxes.push(TabHitBox {
+                x_start: cursor_x,
+                x_end: cursor_x + hw,
+                target: TabHitTarget::OverflowButton,
+            });
+            spans.push(Span::styled(
+                hidden_label,
+                Style::default().fg(text_dim()).bg(bg_canvas()),
+            ));
+            cursor_x += hw;
+        }
+    }
     let slice = &visible_tabs[start_idx..];
     let slice_len = slice.len();
     for (rel_idx, (_, tab)) in slice.iter().enumerate() {

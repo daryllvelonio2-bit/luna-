@@ -100,6 +100,11 @@ pub struct TranscriptMessageDto {
     /// rendering every finished call the same way.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_error: Option<bool>,
+    /// Provider-reported usage for this assistant message, when stored.
+    /// Lets the web UI show the same token footer as the TUI/REPL without
+    /// inventing numbers for messages the provider never measured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<harness_core::TokenUsage>,
 }
 
 pub fn create_router(state: Arc<WebState>) -> Router {
@@ -858,6 +863,7 @@ fn message_to_dto(m: Message) -> TranscriptMessageDto {
         tool_calls,
         tool_call_id: m.tool_result.as_ref().map(|tr| tr.call_id.clone()),
         is_error: m.tool_result.as_ref().map(|tr| tr.is_error),
+        usage: m.usage,
     }
 }
 

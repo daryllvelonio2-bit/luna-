@@ -30,6 +30,12 @@ export interface TranscriptMessageDto {
   tool_call_id?: string | null;
   is_error?: boolean;
   is_summary?: boolean;
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    cached_tokens: number;
+  } | null;
 }
 
 /** One screenshot/image recorded for a session (metadata only; bytes come from the
@@ -636,6 +642,8 @@ export type AppEvent =
       duration_ms: number;
       prompt_tokens: number;
       completion_tokens: number;
+      cached_tokens?: number;
+      model_calls?: number;
     }
   | { kind: 'turn_failed'; session_id: string; error: string }
   | { kind: 'resync' }

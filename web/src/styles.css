@@ -1451,6 +1451,13 @@ select {
   gap: 8px;
 }
 
+.turn-stats-footer {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-muted, #8a8f98);
+  font-variant-numeric: tabular-nums;
+}
+
 .turn-action-btn {
   display: inline-flex;
   align-items: center;
