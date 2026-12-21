@@ -747,7 +747,8 @@ pub async fn apply_session_load(
             // clobber the pending switch's flag or error text.
             let stale = switching.as_ref().is_some_and(|s| s.target_id != target_id);
             if !stale {
-                env.ui.set_transient_error(Some(format!("Session switch failed: {error}")));
+                env.ui
+                    .set_transient_error(Some(format!("Session switch failed: {error}")));
             }
         }
     }
