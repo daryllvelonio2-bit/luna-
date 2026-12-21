@@ -1607,3 +1607,64 @@ async fn controls_survive_finish_so_snapshot_stays_some() {
         "a failed child is not killed"
     );
 }
+
+/// The old blocking path removed controls on finish, so the snapshot then answered
+/// `None`/“no live control channel”. Since the persistent-children change the blocking
+/// path keeps them too — `spawn_blocking` inserts the controls and the join loop records
+/// the finished task without removing them — so the post-return snapshot stays compatible.
+/// The background-path test above does not cover this path.
+#[tokio::test]
+async fn a_blocking_child_keeps_its_snapshot_after_finish() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let delegate = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        delegate_test_config(&tmp),
+    );
+
+    let cancel = CancellationToken::new();
+    let result = delegate
+        .execute(
+            "call_snapshot_blocking_done",
+            &json!({
+                "action": "spawn",
+                "background": false,
+                "tasks": [{ "goal": "finish blocking, then snapshot" }]
+            }),
+            &cancel,
+        )
+        .await
+        .expect("blocking spawn succeeds");
+    assert!(!result.is_error, "{}", result.content);
+    assert!(result.content.contains("**Status:** Completed"), "{}", result.content);
+
+    // The blocking result names the child positionally, not by id; recover the id
+    // from the finished task record the join loop stored.
+    let record = delegate
+        .list_tasks()
+        .await
+        .into_iter()
+        .find(|task| matches!(task.status, SubagentStatus::Completed { .. }))
+        .expect("the blocking child is recorded as completed");
+    assert_eq!(record.goal, "finish blocking, then snapshot");
+
+    let snap = delegate
+        .progress_snapshot(&record.id)
+        .await
+        .expect("controls survive a blocking finish, so the snapshot stays Some");
+    assert!(!snap.paused, "{snap:?}");
+
+    // The `delegate_task(action: "snapshot")` surface agrees with the direct API.
+    let via_tool = delegate
+        .execute(
+            "call_snapshot_blocking_tool",
+            &json!({ "action": "snapshot", "task_id": record.id }),
+            &cancel,
+        )
+        .await
+        .expect("snapshot action succeeds");
+    assert!(!via_tool.is_error, "{}", via_tool.content);
+    assert!(via_tool.content.contains("paused"), "{}", via_tool.content);
+}
