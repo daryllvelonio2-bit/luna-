@@ -522,9 +522,8 @@ fn refresh_tabs_after_settle(env: &Env<'_>, st: &TuiState) {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let now = std::time::Instant::now();
-        if last.is_some_and(|prev| {
-            now.duration_since(prev) < std::time::Duration::from_millis(500)
-        }) {
+        if last.is_some_and(|prev| now.duration_since(prev) < std::time::Duration::from_millis(500))
+        {
             return;
         }
         *last = Some(now);
@@ -865,5 +864,124 @@ pub(crate) fn cancel_remote_turn(env: &Env<'_>, st: &TuiState) {
                 ui.set_transient_error(Some(err));
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod settled_cached_tokens_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn turn_finished(cached_tokens: u32) -> AppEvent {
+        AppEvent::TurnFinished {
+            session_id: "test-session".into(),
+            reply: "ok".into(),
+            duration_ms: 1_000,
+            prompt_tokens: 10_000,
+            completion_tokens: 500,
+            cached_tokens,
+            model_calls: 2,
+            handoff: None,
+        }
+    }
+
+    /// Downstream conversion in the remote settle path: the wire `u32`
+    /// `cached_tokens` becomes `TurnStats.cached_tokens: Option<u32>` —
+    /// `0` means "not reported" (`None`, fed by old daemons' default),
+    /// any positive count passes through verbatim.
+    #[test]
+    fn cached_zero_becomes_none_positive_passes_through() {
+        let prices = harness_core::PriceTable::default();
+
+        let unreported = settled_turn_stats(&turn_finished(0), "openai", "gpt-4o", &prices)
+            .expect("TurnFinished yields stats");
+        assert_eq!(unreported.cached_tokens, None);
+
+        let reported = settled_turn_stats(&turn_finished(4_600), "openai", "gpt-4o", &prices)
+            .expect("TurnFinished yields stats");
+        assert_eq!(reported.cached_tokens, Some(4_600));
+
+        let one = settled_turn_stats(&turn_finished(1), "openai", "gpt-4o", &prices)
+            .expect("TurnFinished yields stats");
+        assert_eq!(one.cached_tokens, Some(1));
+    }
+
+    /// The converted count drives the footer-level outcomes: a positive
+    /// cached read yields a cached share, `None` (from wire `0`) never
+    /// renders one — the same zero/full-superset guards
+    /// `TurnStats::cached_share` already enforces.
+    #[test]
+    fn converted_cached_tokens_reach_footer_share() {
+        let prices = harness_core::PriceTable::default();
+
+        let reported = settled_turn_stats(&turn_finished(4_600), "openai", "gpt-4o", &prices)
+            .expect("TurnFinished yields stats");
+        // 4600 / 10000 = 46%, hidden only above prompt_tokens.
+        assert_eq!(reported.cached_share(), Some(0.46));
+        let footer =
+            crate::commands::chat::render::format_turn_footer(&reported, 200)
+                .expect("footer present");
+        assert!(footer.contains("46% cached"), "cached share: {footer}");
+
+        let unreported = settled_turn_stats(&turn_finished(0), "openai", "gpt-4o", &prices)
+            .expect("TurnFinished yields stats");
+        assert_eq!(unreported.cached_share(), None);
+        let footer =
+            crate::commands::chat::render::format_turn_footer(&unreported, 200)
+                .expect("footer present");
+        assert!(!footer.contains("cached"), "no fake share: {footer}");
+    }
+
+    /// Pricing is a `TokenUsage`-level downstream of the same wire value:
+    /// with a known cache-read rate, a positive `cached_tokens` is charged
+    /// at that cheaper rate (subset of prompt), while `0` leaves the full
+    /// prompt at the input rate. An unpriced model stays `None`.
+    #[test]
+    fn cached_tokens_drive_priced_cost_in_settle_conversion() {
+        let mut prices_map = BTreeMap::new();
+        let mut price = harness_core::ModelPrice::new(10.0, 20.0);
+        price.cached_input_per_million = Some(2.0);
+        prices_map.insert("openai/test-model".to_string(), price);
+        let priced = harness_core::PriceTable::new(prices_map);
+
+        // 10k prompt (4.6k cached @ $2/M, 5.4k fresh @ $10/M) + 500 out @ $20/M.
+        let reported = settled_turn_stats(&turn_finished(4_600), "openai", "test-model", &priced)
+            .expect("TurnFinished yields stats");
+        let expected = (5_400.0 * 10.0 + 4_600.0 * 2.0 + 500.0 * 20.0) / 1_000_000.0;
+        let cost = reported.cost_usd.expect("priced model yields a cost");
+        assert!(
+            (cost - expected).abs() < 1e-9,
+            "cached pricing: {cost} != {expected}"
+        );
+
+        let unreported = settled_turn_stats(&turn_finished(0), "openai", "test-model", &priced)
+            .expect("TurnFinished yields stats");
+        let all_fresh = (10_000.0 * 10.0 + 500.0 * 20.0) / 1_000_000.0;
+        let cost = unreported.cost_usd.expect("priced model yields a cost");
+        assert!(
+            (cost - all_fresh).abs() < 1e-9,
+            "unreported charges full prompt: {cost} != {all_fresh}"
+        );
+
+        let unpriced = settled_turn_stats(
+            &turn_finished(4_600),
+            "openai",
+            "no-such-model",
+            &priced,
+        )
+        .expect("TurnFinished yields stats");
+        assert_eq!(unpriced.cost_usd, None);
+    }
+
+    /// Non-`TurnFinished` events settle to nothing — the conversion has no
+    /// stats to attach, so no cached value leaks into the footer.
+    #[test]
+    fn non_turn_finished_events_yield_no_stats() {
+        let prices = harness_core::PriceTable::default();
+        let evt = AppEvent::TurnFailed {
+            session_id: "test-session".into(),
+            error: "boom".into(),
+        };
+        assert!(settled_turn_stats(&evt, "openai", "gpt-4o", &prices).is_none());
     }
 }
