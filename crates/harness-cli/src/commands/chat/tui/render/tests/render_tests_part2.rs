@@ -707,10 +707,7 @@ fn unreported_remote_tokens_read_as_interrupted_not_zero_tok() {
         text.contains("· interrupted"),
         "unreported tokens mark interrupted: {text}"
     );
-    assert!(
-        !text.contains("0 tok"),
-        "no fake zero-token total: {text}"
-    );
+    assert!(!text.contains("0 tok"), "no fake zero-token total: {text}");
     assert!(
         !text.contains('↑') && !text.contains('↓'),
         "no fake zero-token splits: {text}"

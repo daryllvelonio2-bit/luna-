@@ -26,7 +26,10 @@ fn footer_shows_total_split_rounds_averages_and_tps() {
     assert!(footer.contains("↓1400"), "completion split: {footer}");
     assert!(footer.contains("38% cached"), "cached share: {footer}");
     assert!(footer.contains("5 rounds"), "rounds: {footer}");
-    assert!(!footer.contains("retry"), "zero retries stay hidden: {footer}");
+    assert!(
+        !footer.contains("retry"),
+        "zero retries stay hidden: {footer}"
+    );
     assert!(footer.contains("avg 10s/round"), "avg/round: {footer}");
     assert!(footer.contains("3 tools"), "tools: {footer}");
     assert!(footer.contains("avg 1.8s/tool"), "avg/tool: {footer}");
@@ -98,7 +101,10 @@ fn footer_hides_fake_zeros_and_guards_tps_and_averages() {
     let footer = format_turn_footer(&prompt_only, 200).expect("footer present");
     assert!(footer.contains("12.1k tok"), "prompt-only total: {footer}");
     assert!(footer.contains("↑12.1k"), "prompt split kept: {footer}");
-    assert!(!footer.contains('↓'), "zero completion split hidden: {footer}");
+    assert!(
+        !footer.contains('↓'),
+        "zero completion split hidden: {footer}"
+    );
 }
 
 #[test]
@@ -107,7 +113,9 @@ fn footer_shows_cost_only_when_pricing_is_known() {
     priced.cost_usd = Some(0.012_34);
     let footer = format_turn_footer(&priced, 200).expect("footer present");
     assert!(footer.contains("$0.0123"), "known cost: {footer}");
-    assert!(!format_turn_footer(&stats_fixture(), 200).expect("footer present").contains('$'));
+    assert!(!format_turn_footer(&stats_fixture(), 200)
+        .expect("footer present")
+        .contains('$'));
 
     let mut retried = stats_fixture();
     retried.model_retries = 2;

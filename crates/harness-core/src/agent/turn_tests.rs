@@ -377,14 +377,14 @@ impl ModelProvider for ScriptedProvider {
         let call = self.attempts.fetch_add(1, AtomicOrdering::SeqCst);
         match self.replies.get(call) {
             Some(ScriptedReply::Answer(text)) => Ok(Message::assistant(*text)),
-            Some(ScriptedReply::ToolCall(name)) => Ok(Message::assistant_with_tools(vec![
-                ToolCall {
+            Some(ScriptedReply::ToolCall(name)) => {
+                Ok(Message::assistant_with_tools(vec![ToolCall {
                     id: format!("call_{call}"),
                     name: (*name).to_string(),
                     arguments: json!({}),
                     signature: None,
-                },
-            ])),
+                }]))
+            }
             Some(ScriptedReply::ToolCallArgs(name, arguments)) => {
                 Ok(Message::assistant_with_tools(vec![ToolCall {
                     id: format!("call_{call}"),
@@ -452,7 +452,9 @@ impl ModelProvider for InnerLoopProvider {
                 output: "[workspace]".to_string(),
                 is_error: false,
             }),
-            Ok(StreamEvent::ContentDelta("Read: the workspace.".to_string())),
+            Ok(StreamEvent::ContentDelta(
+                "Read: the workspace.".to_string(),
+            )),
             Ok(StreamEvent::Completed {
                 finish_reason: Some("stop".to_string()),
                 usage: None,
@@ -565,19 +567,11 @@ impl NotesEngine for CountingNotes {
         unreachable!("not used by these tests")
     }
 
-    async fn search_notes(
-        &self,
-        _query: &str,
-        _limit: usize,
-    ) -> Result<Vec<Note>, HarnessError> {
+    async fn search_notes(&self, _query: &str, _limit: usize) -> Result<Vec<Note>, HarnessError> {
         Ok(Vec::new())
     }
 
-    async fn list_notes(
-        &self,
-        _limit: usize,
-        _offset: usize,
-    ) -> Result<Vec<Note>, HarnessError> {
+    async fn list_notes(&self, _limit: usize, _offset: usize) -> Result<Vec<Note>, HarnessError> {
         Ok(Vec::new())
     }
 
@@ -658,7 +652,10 @@ impl Tool for NamedOkTool {
     }
 }
 
-fn counting_agent<P>(provider: Arc<P>, registry: Arc<DefaultToolRegistry>) -> Agent<P, CountingMemory, CountingNotes, DefaultToolRegistry>
+fn counting_agent<P>(
+    provider: Arc<P>,
+    registry: Arc<DefaultToolRegistry>,
+) -> Agent<P, CountingMemory, CountingNotes, DefaultToolRegistry>
 where
     P: ModelProvider + 'static,
 {
@@ -933,7 +930,11 @@ async fn model_calls_counts_an_inner_loop_call_once() {
         1,
         "one streamed call, no buffered fallback"
     );
-    assert_eq!(outcome.tool_calls.len(), 1, "the provider-executed tool ran");
+    assert_eq!(
+        outcome.tool_calls.len(),
+        1,
+        "the provider-executed tool ran"
+    );
     assert_eq!(
         outcome.model_calls, 1,
         "the inner loop is one model call, however many steps it ran inside"

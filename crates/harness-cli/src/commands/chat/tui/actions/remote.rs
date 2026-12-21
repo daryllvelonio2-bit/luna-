@@ -921,17 +921,15 @@ mod settled_cached_tokens_tests {
             .expect("TurnFinished yields stats");
         // 4600 / 10000 = 46%, hidden only above prompt_tokens.
         assert_eq!(reported.cached_share(), Some(0.46));
-        let footer =
-            crate::commands::chat::render::format_turn_footer(&reported, 200)
-                .expect("footer present");
+        let footer = crate::commands::chat::render::format_turn_footer(&reported, 200)
+            .expect("footer present");
         assert!(footer.contains("46% cached"), "cached share: {footer}");
 
         let unreported = settled_turn_stats(&turn_finished(0), "openai", "gpt-4o", &prices)
             .expect("TurnFinished yields stats");
         assert_eq!(unreported.cached_share(), None);
-        let footer =
-            crate::commands::chat::render::format_turn_footer(&unreported, 200)
-                .expect("footer present");
+        let footer = crate::commands::chat::render::format_turn_footer(&unreported, 200)
+            .expect("footer present");
         assert!(!footer.contains("cached"), "no fake share: {footer}");
     }
 
@@ -966,13 +964,9 @@ mod settled_cached_tokens_tests {
             "unreported charges full prompt: {cost} != {all_fresh}"
         );
 
-        let unpriced = settled_turn_stats(
-            &turn_finished(4_600),
-            "openai",
-            "no-such-model",
-            &priced,
-        )
-        .expect("TurnFinished yields stats");
+        let unpriced =
+            settled_turn_stats(&turn_finished(4_600), "openai", "no-such-model", &priced)
+                .expect("TurnFinished yields stats");
         assert_eq!(unpriced.cost_usd, None);
     }
 
