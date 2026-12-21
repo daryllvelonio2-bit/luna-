@@ -160,19 +160,10 @@ pub(crate) fn has_antigravity_footer(snap: &TuiLiveSnapshot) -> bool {
         || !snap.quota.is_empty()
 }
 
+/// Delegates to the one shared thresholds implementation in
+/// `chat::status` (identical answers, one definition).
 pub(crate) fn quota_circle_glyph(remaining_fraction: f64) -> &'static str {
-    let f = remaining_fraction.clamp(0.0, 1.0);
-    if f >= 0.875 {
-        "●"
-    } else if f >= 0.625 {
-        "◕"
-    } else if f >= 0.375 {
-        "◑"
-    } else if f >= 0.125 {
-        "◔"
-    } else {
-        "○"
-    }
+    crate::commands::chat::status::tokenharbor_circle_glyph(remaining_fraction)
 }
 
 pub(crate) fn quota_circle_color(remaining_fraction: f64) -> Color {

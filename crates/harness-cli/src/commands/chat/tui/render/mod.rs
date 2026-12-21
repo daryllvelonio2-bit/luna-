@@ -128,7 +128,16 @@ fn render_session_loading(
     ];
     let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
     let elapsed = switching.started.elapsed();
-    let elapsed_text = format_elapsed_secs_fix(elapsed);
+    let elapsed_text = {
+        let secs = elapsed.as_secs_f64();
+        if elapsed.as_secs() >= 60 {
+            format_elapsed_secs(elapsed.as_secs())
+        } else if secs < 10.0 {
+            format!("{secs:.1}s")
+        } else {
+            format!("{}s", elapsed.as_secs())
+        }
+    };
     // Title budget accounts for the fixed prefix and the elapsed readout,
     // so the proof-of-life `(2.5s)` never clips off at narrow widths.
     let fixed = 2usize /* spinner + space */ + "Loading … ()".chars().count() + elapsed_text.chars().count();
@@ -179,18 +188,6 @@ fn render_session_loading(
         height: block_h.max(1),
     };
     frame.render_widget(Paragraph::new(lines), rect);
-}
-
-/// Elapsed seconds for the loading screen: `0.4s`, `3s`, `1m 12s`.
-fn format_elapsed_secs_fix(dur: std::time::Duration) -> String {
-    let secs = dur.as_secs_f64();
-    if dur.as_secs() >= 60 {
-        format_elapsed_secs(dur.as_secs())
-    } else if secs < 10.0 {
-        format!("{secs:.1}s")
-    } else {
-        format!("{}s", dur.as_secs())
-    }
 }
 
 /// Draw one complete TUI frame.
