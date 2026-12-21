@@ -93,7 +93,13 @@ pub fn sync_slash_popup(env: &Env<'_>, st: &mut TuiState) {
 /// Approvals are a separate axis (`/approvals`): this function must never
 /// touch `allow_all_session` / the approval policy. The `yolo` badge simply
 /// reflects the current approvals state, whatever the mode.
+///
+/// Announcement invariant: a user-initiated change (mode actually differs)
+/// emits one explicit `Working mode changed to X` transient notice so the
+/// current mode is never assumed. Reapplies with the same mode (session
+/// restore/switch/new carry the client-side mode) stay silent — no spam.
 pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
+    let previous = st.mode;
     st.mode = mode;
     env.plan_mode
         .store(mode == AgentMode::Plan, Ordering::SeqCst);
@@ -147,6 +153,12 @@ pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
         }
     }
     super::sync_working_mode_remote(env, st);
+    if mode != previous {
+        env.ui.set_transient_error(Some(format!(
+            "Working mode changed to {}",
+            mode.label()
+        )));
+    }
 }
 
 /// Build the [`harness_core::PersistentControls`] for a Work objective from
