@@ -299,20 +299,27 @@ pub async fn interrupt_job(env: &Env<'_>, st: &mut TuiState, id: &str) {
 }
 
 pub async fn pause_or_resume_subagent(env: &Env<'_>, st: &mut TuiState, id: &str) {
-    let is_paused = match &st.modal {
+    let status = match &st.modal {
         ActiveModal::SubagentsModal { items, .. } => items
             .iter()
             .find(|i| i.id == id)
-            .is_some_and(|i| i.status.starts_with("paused")),
+            .map(|i| i.status.clone())
+            .unwrap_or_default(),
         ActiveModal::SubagentInspector {
             items, current_idx, ..
         } => items
             .get(*current_idx)
-            .is_some_and(|i| i.status.starts_with("paused")),
-        _ => false,
+            .map(|i| i.status.clone())
+            .unwrap_or_default(),
+        _ => String::new(),
     };
-    let _ = is_paused;
-    let action = if is_paused { "resume" } else { "pause" };
+    let is_paused = status.starts_with("paused");
+    let is_finished = status.starts_with("completed") || status.starts_with("failed");
+    let action = if is_paused || is_finished {
+        "resume_full"
+    } else {
+        "pause"
+    };
     let outcome = match &env.web_bridge {
         Some(bridge) => bridge
             .control_subagent(env.session_id.as_str(), id, action, None)
@@ -328,6 +335,9 @@ pub async fn pause_or_resume_subagent(env: &Env<'_>, st: &mut TuiState, id: &str
     match outcome.as_deref() {
         Some("paused") => env.ui.emit_above(&format!("Paused subagent [{id}]")),
         Some("resumed") => env.ui.emit_above(&format!("Resumed subagent [{id}]")),
+        Some("ResumedWithMessage") => {
+            env.ui.emit_above(&format!("Subagent [{id}]: woke and resumed"))
+        }
         Some(_) => env.ui.emit_above(&format!("Toggled subagent [{id}]")),
         None => env
             .ui
