@@ -1,3 +1,7 @@
+> ⚠️ **ENVIRONMENT BRANCH — `env/shiina-aarch64-alpine-musl` ONLY**
+> This branch is for exactly one device/environment: **aarch64 + Alpine Linux v3.22.7 + musl libc 1.2.5** (Shiina Android-phone sandbox, target `aarch64-unknown-linux-musl`). See [`docs/ENV_SHIINA_AARCH64_ALPINE_MUSL.md`](docs/ENV_SHIINA_AARCH64_ALPINE_MUSL.md).
+> **Do NOT merge this branch into `main` or any other branch, and do not open a PR from it.** Changes from `main`/other branches may be brought **into** this branch only.
+
 # Luna Agent Guidelines (`agents.md`)
 
 ## 1. Core Principles
