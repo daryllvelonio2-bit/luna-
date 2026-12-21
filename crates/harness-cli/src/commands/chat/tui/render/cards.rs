@@ -331,18 +331,25 @@ pub(crate) fn render_single_settled_turn(
     // Width-aware footer with explicit drop priority, lowest value first:
     // 1) the whole diff segment (` · +a -d`) as ONE unit — popping raw tail
     //    spans could leave a lone `+2` with deletions silently gone;
-    // 2) tai
-
-[tool argument clipped when replayed: middle omitted]
-
-  total -= dropped.content.width();
-        // A dropped span may orphan its " · " separator at the tail.
+    // 2) tail spans (averages, then rates). A dropped span may orphan its
+    //    " · " separator, which goes with it. `width` is the card width.
+    let max_w = width.saturating_sub(2);
+    let mut total: usize = footer_spans.iter().map(|s| s.content.width()).sum();
+    if total > max_w && turn_added + turn_deleted > 0 {
+        // Diff segment is the last 4 spans: " · ", "+a", " ", "-d".
+        let n = footer_spans.len();
+        if n >= 4 {
+            let seg: Vec<_> = footer_spans.drain(n - 4..).collect();
+            total -= seg.iter().map(|s| s.content.width()).sum::<usize>();
+        }
+    }
+    while total > max_w && footer_spans.len() > 3 {
+        let Some(dropped) = footer_spans.pop() else { break };
+        total -= dropped.content.width();
         if matches!(footer_spans.last().map(|s| s.content.as_ref()), Some(" · ")) {
-            total -= footer_spans
-                .pop()
-                .expect("separator present")
-                .content
-                .width();
+            if let Some(sep) = footer_spans.pop() {
+                total -= sep.content.width();
+            }
         }
     }
     if total > max_w {

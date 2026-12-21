@@ -75,10 +75,28 @@ fn session_loading_screen_collapses_art_at_tiny_sizes() {
 
 #[test]
 fn session_loading_elapsed_survives_narrow_width_with_long_title() {
-    use
-
-[tool argument clipped when replayed: middle omitted]
-
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let mut st = test_dummy_tui_state();
+    st.session_switching = Some(crate::commands::chat::tui::state::SessionSwitching {
+        target_id: "s_big".to_string(),
+        title: "a very long session title that must not clip the elapsed time".to_string(),
+        started: std::time::Instant::now() - std::time::Duration::from_secs_f32(2.5),
+    });
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot::default();
+    let backend = TestBackend::new(34, 12);
+    let mut terminal = Terminal::new(backend).unwrap();
+    terminal.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
     let text = buffer_text(&terminal, 34, 12);
     assert!(text.contains("Loading"), "loading line: {text}");
     assert!(text.contains("2.5s"), "elapsed proof-of-life must not clip: {text}");
