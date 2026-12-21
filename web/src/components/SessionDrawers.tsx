@@ -87,6 +87,8 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   const [heartbeat, setHeartbeat] = useState<HeartbeatPayload | null>(null);
   const [loadingArtifacts, setLoadingArtifacts] = useState(false);
   const [copiedArtifactId, setCopiedArtifactId] = useState<string | null>(null);
+  const [subagentMessages, setSubagentMessages] = useState<Record<string, string>>({});
+  const [busySubagents, setBusySubagents] = useState<Record<string, boolean>>({});
 
   const refreshCheckpoints = useCallback(async () => {
     if (!sessionId) return;
@@ -290,6 +292,29 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
     if (typeof status === 'string') return status;
     if (status && typeof status === 'object') return status.status;
     return 'unknown';
+  };
+
+  const controlSubagent = async (
+    taskId: string,
+    action: 'steer' | 'queue' | 'interrupt' | 'talk' | 'resume' | 'resume_full',
+    text?: string,
+  ) => {
+    if (!sessionId) return;
+    setBusySubagents((prev) => ({ ...prev, [taskId]: true }));
+    try {
+      const res = await api.controlTask(sessionId, taskId, action, text);
+      const outcome = 'outcome' in res ? res.outcome : null;
+      if (!outcome) throw new Error('No outcome returned for that agent.');
+      onNotify(`Subagent ${taskId}: ${outcome}`);
+      if (text) {
+        setSubagentMessages((prev) => ({ ...prev, [taskId]: '' }));
+      }
+      await refreshTasks();
+    } catch (err) {
+      onError(String(err));
+    } finally {
+      setBusySubagents((prev) => ({ ...prev, [taskId]: false }));
+    }
   };
 
   const handleDeleteArtifact = async (artifact: ArtifactInfo) => {
@@ -601,6 +626,10 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                 <div className="hairline-list">
                   {subagents.map((s) => {
                     const st = formatSubagentStatus(s.status);
+                    const isFinished = st.startsWith('completed') || st.startsWith('failed');
+                    const isActive = st === 'running' || st.startsWith('paused');
+                    const message = subagentMessages[s.id] || '';
+                    const busy = !!busySubagents[s.id];
                     return (
                       <div key={s.id} className="hairline-row">
                         <div className="hairline-row-main">
@@ -608,6 +637,83 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                           <div className="hairline-row-meta">
                             {s.id} · {st}
                           </div>
+                          {(isActive || isFinished) && sessionId && (
+                            <div className="inline-row" style={{ marginTop: 6, gap: 6 }}>
+                              <input
+                                type="text"
+                                className="form-input flex-1"
+                                placeholder={
+                                  isFinished
+                                    ? 'Message to wake this agent…'
+                                    : 'Message this agent…'
+                                }
+                                value={message}
+                                disabled={busy}
+                                onChange={(e) =>
+                                  setSubagentMessages((prev) => ({
+                                    ...prev,
+                                    [s.id]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter' && message.trim()) {
+                                    e.preventDefault();
+                                    void controlSubagent(
+                                      s.id,
+                                      isFinished ? 'talk' : 'steer',
+                                      message.trim(),
+                                    );
+                                  }
+                                }}
+                              />
+                              {isActive && (
+                                <>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-xs"
+                                    disabled={busy || !message.trim()}
+                                    onClick={() =>
+                                      void controlSubagent(s.id, 'queue', message.trim())
+                                    }
+                                  >
+                                    Queue
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-secondary btn-xs"
+                                    disabled={busy || !message.trim()}
+                                    onClick={() =>
+                                      void controlSubagent(s.id, 'interrupt', message.trim())
+                                    }
+                                  >
+                                    Interrupt
+                                  </button>
+                                </>
+                              )}
+                              {isFinished && (
+                                <button
+                                  type="button"
+                                  className="btn btn-primary btn-xs"
+                                  disabled={busy || !message.trim()}
+                                  onClick={() =>
+                                    void controlSubagent(s.id, 'talk', message.trim())
+                                  }
+                                >
+                                  Talk
+                                </button>
+                              )}
+                              {(isFinished || st.startsWith('paused')) && (
+                                <button
+                                  type="button"
+                                  className="btn btn-secondary btn-xs"
+                                  disabled={busy}
+                                  onClick={() => void controlSubagent(s.id, 'resume_full')}
+                                >
+                                  Resume
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
                         {st === 'running' && sessionId && (
                           <button
