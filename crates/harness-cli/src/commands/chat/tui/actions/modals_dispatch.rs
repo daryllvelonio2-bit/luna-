@@ -1277,9 +1277,11 @@ pub async fn run_input_action(
                     Some(harness_core::tools::delegate::SubagentControlOutcome::Interrupted) => {
                         env.ui.emit_above(&format!("Subagent [{id}]: interrupted"))
                     }
-                    Some(harness_core::tools::delegate::SubagentControlOutcome::ResumedWithMessage) => {
-                        env.ui.emit_above(&format!("Subagent [{id}]: woke with your message"))
-                    }
+                    Some(
+                        harness_core::tools::delegate::SubagentControlOutcome::ResumedWithMessage,
+                    ) => env
+                        .ui
+                        .emit_above(&format!("Subagent [{id}]: woke with your message")),
                     Some(harness_core::tools::delegate::SubagentControlOutcome::Queued) => {
                         env.ui.emit_above(&format!("Subagent [{id}]: queued"))
                     }

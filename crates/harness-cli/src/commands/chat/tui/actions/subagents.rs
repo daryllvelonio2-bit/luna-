@@ -335,9 +335,9 @@ pub async fn pause_or_resume_subagent(env: &Env<'_>, st: &mut TuiState, id: &str
     match outcome.as_deref() {
         Some("paused") => env.ui.emit_above(&format!("Paused subagent [{id}]")),
         Some("resumed") => env.ui.emit_above(&format!("Resumed subagent [{id}]")),
-        Some("ResumedWithMessage") => {
-            env.ui.emit_above(&format!("Subagent [{id}]: woke and resumed"))
-        }
+        Some("ResumedWithMessage") => env
+            .ui
+            .emit_above(&format!("Subagent [{id}]: woke and resumed")),
         Some(_) => env.ui.emit_above(&format!("Toggled subagent [{id}]")),
         None => env
             .ui
