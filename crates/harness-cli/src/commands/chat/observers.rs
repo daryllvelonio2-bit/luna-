@@ -62,6 +62,9 @@ impl ObserverState {
             harness_core::AgentEvent::ReasoningDelta(text) => {
                 self.ui.push_reasoning(&text);
             }
+            harness_core::AgentEvent::ThinkingEncrypted => {
+                self.ui.push_thinking_encrypted();
+            }
             harness_core::AgentEvent::ContentDelta(text) => {
                 self.ui.push_content(&text);
             }

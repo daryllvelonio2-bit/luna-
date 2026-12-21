@@ -85,7 +85,14 @@ fn from_leaf(leaf: &str) -> ModelCapabilities {
         || leaf.contains("glm-z1")
         || leaf.contains("gemini-2.5")
         || leaf.contains("gemini-3")
-        || leaf.contains("gemini-4");
+        || leaf.contains("gemini-4")
+        // Zen free models whose reasoning arrives encrypted (`reasoning_details`):
+        // probed live — Muse Ember reports 328 reasoning tokens that way, and Big
+        // Pickle mixes plaintext and encrypted blocks. The claim drives the thinking
+        // indicator and reasoning replay decisions; the text itself stays ciphertext.
+        || leaf.contains("muse-ember")
+        || leaf.contains("muse-spark")
+        || leaf.contains("big-pickle");
     caps.reasoning = reasoning;
 
     // --- Prompt caching -----------------------------------------------------------------------

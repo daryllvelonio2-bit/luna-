@@ -89,6 +89,10 @@ pub(super) struct MemoryDistillation {
 pub(super) struct LiveRegion {
     pub(super) reasoning: String,
     pub(super) reasoning_started: Option<std::time::Instant>,
+    /// The model is thinking on an encrypted channel: reasoning text stays empty by
+    /// design, so this flag (plus `reasoning_started`) is the only proof of work. The
+    /// live region shows a thinking line from it instead of a blank screen.
+    pub(super) thinking_encrypted: bool,
     pub(super) content: String,
     /// One entry per in-flight call, oldest first. A parallel batch pushes several, and
     /// each keeps its own start instant — the old single slot was overwritten by every

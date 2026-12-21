@@ -225,6 +225,11 @@ impl TokenUsage {
 pub enum StreamEvent {
     ContentDelta(String),
     ReasoningDelta(String),
+    /// The model is thinking, but its reasoning channel is encrypted (Zen/OpenRouter
+    /// `reasoning_details` of type `reasoning.encrypted`): no readable text exists to
+    /// emit. Carries no payload — it only proves work is happening, so UIs can show a
+    /// thinking indicator instead of a dead screen while content is still coming.
+    ThinkingEncrypted,
     ToolCallDelta {
         index: usize,
         id: Option<String>,

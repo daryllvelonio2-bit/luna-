@@ -202,6 +202,59 @@ fn a_vision_model_request_still_carries_the_image_part() {
     assert!(body.to_string().contains("image_url"));
 }
 
+/// All three reasoning wire shapes Zen/free gateways use (probed live): plaintext
+/// `reasoning_content`, plaintext `reasoning_details` blocks, and encrypted
+/// `reasoning_details`, which must surface as ThinkingEncrypted — never as the
+/// ciphertext text itself.
+#[test]
+fn reasoning_details_all_three_wire_shapes_are_read() {
+    fn events(delta: serde_json::Value) -> Vec<StreamEvent> {
+        delta_events(&json!({"choices": [{"delta": delta}]}))
+            .into_iter()
+            .collect::<Result<Vec<_>, _>>()
+            .expect("no error events")
+    }
+
+    let plain = events(json!({"reasoning_content": "thinking aloud"}));
+    assert_eq!(
+        plain,
+        vec![StreamEvent::ReasoningDelta("thinking aloud".into())]
+    );
+
+    let detailed = events(json!({
+        "reasoning_details": [
+            {"type": "reasoning.text", "text": "step one"},
+            {"type": "reasoning.summary", "summary": [{"type": "summary_text", "text": "step two"}]},
+        ]
+    }));
+    assert_eq!(
+        detailed,
+        vec![
+            StreamEvent::ReasoningDelta("step one".into()),
+            StreamEvent::ReasoningDelta("step two".into()),
+        ]
+    );
+
+    let encrypted = events(json!({
+        "reasoning_details": [
+            {"type": "reasoning.encrypted", "data": "ciphertext-that-must-never-render"}
+        ]
+    }));
+    assert_eq!(encrypted, vec![StreamEvent::ThinkingEncrypted]);
+
+    // Mixed: plaintext present, so no encrypted marker is needed.
+    let mixed = events(json!({
+        "reasoning_details": [
+            {"type": "reasoning.text", "text": "visible thought"},
+            {"type": "reasoning.encrypted", "data": "ciphertext"},
+        ]
+    }));
+    assert_eq!(
+        mixed,
+        vec![StreamEvent::ReasoningDelta("visible thought".into())]
+    );
+}
+
 /// A cache read is reported in two shapes and both are read: the OpenAI shape nests it under
 /// `prompt_tokens_details`, Anthropic puts `cache_read_input_tokens` beside the other counts.
 #[test]

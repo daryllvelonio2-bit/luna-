@@ -130,6 +130,11 @@ impl StreamAccumulator {
                 }
                 self.reasoning.push_str(&text);
             }
+            StreamEvent::ThinkingEncrypted => {
+                if let Some(observer) = observer {
+                    observer(AgentEvent::ThinkingEncrypted);
+                }
+            }
             StreamEvent::ContentDelta(text) => {
                 if let Some(observer) = observer {
                     observer(AgentEvent::ContentDelta(text.clone()));

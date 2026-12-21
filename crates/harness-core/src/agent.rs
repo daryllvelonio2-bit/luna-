@@ -442,6 +442,10 @@ pub enum AgentEvent {
     /// One increment of the model's reasoning, emitted as it arrives so the UI can show thinking
     /// while it is still being produced. Concatenating every delta yields the turn's reasoning.
     ReasoningDelta(String),
+    /// The model is thinking on an encrypted reasoning channel (Zen/OpenRouter
+    /// `reasoning.encrypted`): no readable reasoning text exists. UIs show a thinking
+    /// indicator from this instead of leaving the turn apparently idle.
+    ThinkingEncrypted,
     /// One increment of the model's visible reply text, emitted as it arrives so a TUI can
     /// stream the response live. Concatenating every delta yields the turn's final reply.
     ContentDelta(String),

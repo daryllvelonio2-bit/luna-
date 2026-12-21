@@ -24,6 +24,17 @@ impl ChatUi {
         drop(live);
         self.notify_tui();
     }
+    /// The model is thinking on an encrypted channel: start the thinking clock so the
+    /// live region shows elapsed thinking instead of nothing until content arrives.
+    pub fn push_thinking_encrypted(&self) {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        if live.reasoning_started.is_none() {
+            live.reasoning_started = Some(std::time::Instant::now());
+        }
+        live.thinking_encrypted = true;
+        drop(live);
+        self.notify_tui();
+    }
     pub fn push_content(&self, text: &str) {
         self.live
             .lock()

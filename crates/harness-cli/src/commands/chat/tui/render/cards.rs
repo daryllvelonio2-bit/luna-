@@ -1002,6 +1002,25 @@ pub(crate) fn render_active_turn_process(
         );
     }
 
+    // Encrypted reasoning (Zen/OpenRouter `reasoning.encrypted`, e.g. Muse Ember):
+    // no readable text exists, but the model is demonstrably thinking — show the
+    // elapsed header with no body instead of nothing, while no content/tool is up yet.
+    if snap.reasoning.trim().is_empty()
+        && snap.thinking_encrypted
+        && snap.content.trim().is_empty()
+        && snap.activity_call.is_none()
+    {
+        let secs = snap.reasoning_secs.unwrap_or(turn_secs);
+        let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
+        out.push(Line::from(vec![
+            Span::styled("  │ ", Style::default().fg(border_subtle()).bg(bg_canvas())),
+            Span::styled(
+                format!("{spinner} Thought: {secs:.1}s (encrypted)"),
+                Style::default().fg(accent_coral()).bg(bg_canvas()),
+            ),
+        ]));
+    }
+
     // Current round's live reasoning block (positioned after all earlier tools/thinking)
     if !snap.reasoning.trim().is_empty() {
         let trimmed = snap.reasoning.trim();

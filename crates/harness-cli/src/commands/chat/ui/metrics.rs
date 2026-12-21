@@ -26,8 +26,18 @@ pub(super) fn tool_tail_limit(live: &LiveRegion) -> usize {
 }
 
 pub(super) fn reasoning_window(live: &LiveRegion, width: usize, chrome: usize) -> Vec<String> {
-    let all = if live.reasoning.is_empty() {
-        Vec::new()
+    let all = if live.reasoning.trim().is_empty() {
+        // Encrypted reasoning: no text will ever arrive. Show elapsed thinking so the
+        // region is not blank while the model works.
+        if live.thinking_encrypted {
+            let secs = live
+                .reasoning_started
+                .map(|started| started.elapsed().as_secs_f32())
+                .unwrap_or(0.0);
+            vec![format!("Thought: {secs:.1}s (encrypted)")]
+        } else {
+            Vec::new()
+        }
     } else {
         reasoning_rows(&live.reasoning, width)
     };

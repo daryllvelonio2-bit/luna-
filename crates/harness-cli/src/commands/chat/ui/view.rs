@@ -107,6 +107,9 @@ pub const MAX_CHROME_ROWS: usize = 6;
 pub struct TuiLiveSnapshot {
     pub reasoning: String,
     pub reasoning_secs: Option<f32>,
+    /// The model is thinking on an encrypted channel (no readable reasoning text):
+    /// the card shows elapsed thinking from `reasoning_secs` with no body.
+    pub thinking_encrypted: bool,
     pub content: String,
     pub activity_call: Option<String>,
     pub activity_tool_name: Option<String>,
@@ -330,6 +333,7 @@ impl ChatUi {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.reasoning.clear();
         live.reasoning_started = None;
+        live.thinking_encrypted = false;
         live.content.clear();
         live.rows.clear();
         live.activities.clear();
@@ -347,6 +351,7 @@ impl ChatUi {
             snap.reasoning_secs = live
                 .reasoning_started
                 .map(|started| started.elapsed().as_secs_f32());
+            snap.thinking_encrypted = live.thinking_encrypted;
             snap.content = live.content.clone();
             if let Some(act) = live.activities.last() {
                 snap.activity_call = Some(act.call.clone());

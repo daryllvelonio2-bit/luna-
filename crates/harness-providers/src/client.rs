@@ -152,6 +152,44 @@ fn append_choice_events(
         }
     }
 
+    // `reasoning_details` is the OpenRouter/Zen spelling: an array of typed blocks.
+    // Plaintext blocks carry `text` (or a `summary` array of them) and are real
+    // reasoning. Encrypted blocks (`reasoning.encrypted`) carry ciphertext in `data` —
+    // no readable text exists — but their arrival still proves the model is thinking, so
+    // surface ThinkingEncrypted to start the TUI's thinking indicator instead of leaving
+    // the turn looking dead until content appears.
+    if let Some(details) = delta.get("reasoning_details").and_then(|d| d.as_array()) {
+        let mut saw_encrypted = false;
+        for detail in details {
+            let kind = detail.get("type").and_then(|t| t.as_str()).unwrap_or("");
+            if kind == "reasoning.encrypted" {
+                saw_encrypted = true;
+                continue;
+            }
+            if let Some(text) = detail.get("text").and_then(|t| t.as_str()) {
+                if !text.is_empty() {
+                    events.push(Ok(E::ReasoningDelta(text.to_string())));
+                }
+            }
+            if let Some(summary) = detail.get("summary").and_then(|s| s.as_array()) {
+                for part in summary {
+                    if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
+                        if !text.is_empty() {
+                            events.push(Ok(E::ReasoningDelta(text.to_string())));
+                        }
+                    }
+                }
+            }
+        }
+        if saw_encrypted
+            && !events
+                .iter()
+                .any(|e| matches!(e, Ok(E::ReasoningDelta(t)) if !t.is_empty()))
+        {
+            events.push(Ok(E::ThinkingEncrypted));
+        }
+    }
+
     if let Some(text) = delta.get("content").and_then(|c| c.as_str()) {
         if !text.is_empty() {
             events.push(Ok(E::ContentDelta(text.to_string())));
