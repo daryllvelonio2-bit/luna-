@@ -1559,7 +1559,16 @@ pub(crate) fn render_modal(
         } => {
             let rect = drawer_rect(screen);
             st.modal_rect = Some(rect);
-            render_drawer(frame, rect, items, jobs, *tab, *selected, *active_only);
+            render_drawer(
+                frame,
+                rect,
+                items,
+                jobs,
+                *tab,
+                *selected,
+                *active_only,
+                spinner_tick,
+            );
         }
         ActiveModal::SubagentInspector {
             items,

@@ -176,9 +176,11 @@ fn tab_bar_line(width: usize, active: DrawerTab) -> Line<'static> {
 }
 
 /// The bottom hint row: muted labels, primary-tone keys, like the reference footer.
-fn drawer_footer_line() -> Line<'static> {
+/// On narrow drawers the lowest-value hints (pause/queue/steer) drop so the
+/// always-useful interrupt/show-inactive/tabs hints survive and nothing clips.
+fn drawer_footer_line(width: usize) -> Line<'static> {
     let bg = bg_elevated();
-    let spans = vec![
+    let mut spans = vec![
         Span::styled(" interrupt ", Style::default().fg(text_muted()).bg(bg)),
         Span::styled("ctrl+d", Style::default().fg(text_primary()).bg(bg)),
         Span::styled("  show inactive ", Style::default().fg(text_muted()).bg(bg)),
@@ -192,6 +194,12 @@ fn drawer_footer_line() -> Line<'static> {
         Span::styled("  pause ", Style::default().fg(text_muted()).bg(bg)),
         Span::styled("p", Style::default().fg(text_primary()).bg(bg)),
     ];
+    // Drop lowest-value hints from the tail (pause, then queue, then steer)
+    // until the row fits, so narrow widths never clip mid-hint.
+    let total_width = |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
+    while spans.len() >= 2 && total_width(&spans) > width {
+        spans.truncate(spans.len() - 2);
+    }
     Line::from(spans)
 }
 
@@ -204,6 +212,7 @@ pub(crate) fn render_drawer(
     tab: DrawerTab,
     selected: usize,
     active_only: bool,
+    spinner_tick: usize,
 ) {
     let inner = draw_modal_frame(frame, rect, "", "");
     if inner.height < 3 || inner.width < 10 {
@@ -236,49 +245,77 @@ pub(crate) fn render_drawer(
     } else {
         let scroll = drawer_window_start(sel, list_h);
         for (vi, (label, status, _)) in visible.iter().enumerate().skip(scroll).take(list_h) {
-            rows.push(drawer_row(label, status, vi == sel, inner.width as usize));
+            rows.push(drawer_row(
+                label,
+                status,
+                vi == sel,
+                inner.width as usize,
+                spinner_tick,
+            ));
         }
     }
 
     while rows.len() + 1 < inner.height as usize {
         rows.push(Line::default());
     }
-    rows.push(drawer_footer_line());
+    rows.push(drawer_footer_line(inner.width as usize));
 
     frame.render_widget(Paragraph::new(rows), inner);
 }
 
 /// One drawer row: a plain left label and a right-aligned status, on the selection
-/// wash when selected. Mirrors the reference exactly — no spinner, no elapsed time.
-fn drawer_row(label: &str, status: &str, selected: bool, width: usize) -> Line<'static> {
+/// wash when selected. Running rows lead with an animated spinner so live work
+/// is visible at a glance; finished/failed rows keep the plain label.
+fn drawer_row(
+    label: &str,
+    status: &str,
+    selected: bool,
+    width: usize,
+    spinner_tick: usize,
+) -> Line<'static> {
     let bg = if selected {
         bg_selected()
     } else {
         bg_elevated()
     };
-    let status_color = if status.eq_ignore_ascii_case("running") {
+    let running = status.eq_ignore_ascii_case("running");
+    let status_color = if running {
         text_primary()
     } else {
         text_muted()
     };
-    let avail = width.saturating_sub(status.width() + 4);
+    let prefix = if running {
+        format!(" {} ", SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()])
+    } else {
+        " ".to_string()
+    };
+    let prefix_w = prefix.width();
+    let avail = width.saturating_sub(status.width() + 4 + prefix_w);
     let label_t = truncate_str(label, avail);
-    let pad = width.saturating_sub(label_t.width() + status.width() + 2);
-    Line::from(vec![
-        Span::styled(
-            format!(" {label_t}"),
-            Style::default().fg(text_primary()).bg(bg),
-        ),
-        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
-        Span::styled(
-            status.to_string(),
-            Style::default()
-                .fg(status_color)
-                .bg(bg)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(" ", Style::default().bg(bg)),
-    ])
+    let pad = width.saturating_sub(prefix_w + label_t.width() + status.width() + 2);
+    let mut spans = Vec::with_capacity(4);
+    if running {
+        spans.push(Span::styled(
+            prefix,
+            Style::default().fg(accent_coral()).bg(bg),
+        ));
+    } else {
+        spans.push(Span::styled(prefix, Style::default().bg(bg)));
+    }
+    spans.push(Span::styled(
+        label_t,
+        Style::default().fg(text_primary()).bg(bg),
+    ));
+    spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
+    spans.push(Span::styled(
+        status.to_string(),
+        Style::default()
+            .fg(status_color)
+            .bg(bg)
+            .add_modifier(Modifier::BOLD),
+    ));
+    spans.push(Span::styled(" ", Style::default().bg(bg)));
+    Line::from(spans)
 }
 
 pub(crate) fn render_subagent_inspector(
