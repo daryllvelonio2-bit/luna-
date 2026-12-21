@@ -811,6 +811,7 @@ fn composer_line_highlights_image_and_pasted_tokens() {
 #[test]
 fn ensure_settled_transcript_caches_and_appends_incrementally() {
     let (picker_tx, picker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (session_load_tx, session_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut st = TuiState {
@@ -896,6 +897,9 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         picker_loading: None,
         picker_tx,
         picker_rx,
+        session_switching: None,
+        session_load_tx,
+        session_load_rx,
         approval_reply_tx,
         approval_reply_rx,
         voice_active: false,

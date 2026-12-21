@@ -35,6 +35,24 @@ pub async fn handle_key(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     key: KeyEvent,
 ) -> Result<Flow, HarnessError> {
+    // Session switch loading: the conversation is being swapped underneath.
+    // Only quit (double Ctrl+C) and resize-safe no-ops pass; everything else
+    // is swallowed so a keystroke cannot land in the session about to be
+    // replaced. The load itself runs on a background task, so this never
+    // blocks waiting — it just waits for the apply arm.
+    if st.session_switching.is_some() {
+        if key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C'))
+        {
+            if let Some(armed) = st.ctrl_c_armed {
+                if armed.elapsed().as_secs() < 2 {
+                    return Ok(Flow::Break);
+                }
+            }
+            st.ctrl_c_armed = Some(std::time::Instant::now());
+        }
+        return Ok(Flow::Continue);
+    }
     // Copy selected text to clipboard on Ctrl+C or Ctrl+Insert when a selection exists
     if (key.modifiers.contains(KeyModifiers::CONTROL)
         && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('C')))

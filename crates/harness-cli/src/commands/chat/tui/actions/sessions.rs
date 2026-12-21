@@ -489,12 +489,26 @@ pub(crate) async fn restore_background_session(
 
 /// Switch the active TUI session in-place without leaving the alternate screen.
 /// Works even while the current session is running a turn in the background.
+///
+/// Cached (parked) sessions restore in-memory and stay on the old inline
+/// path — they never froze. Cold sessions set `session_switching`, spawn
+/// the lock/get/replay/parse on a background task, and return immediately:
+/// the loop draws the chilling-Luna loading screen (spinner included in
+/// `main_activity`) and applies the prepared session via
+/// [`apply_session_load`] when it lands. Failure surfaces as a transient
+/// error and clears the flag; the picker the user came from is the
+/// caller's to restore (same contract as before).
 pub async fn switch_to_session(
     env: &mut Env<'_>,
     st: &mut TuiState,
     target_id: &str,
 ) -> Result<(), HarnessError> {
     if target_id == *env.session_id {
+        return Ok(());
+    }
+    // One switch at a time: a second click while loading is ignored rather
+    // than racing two applies onto the same loop.
+    if st.session_switching.is_some() {
         return Ok(());
     }
 
@@ -524,122 +538,224 @@ pub async fn switch_to_session(
         return Ok(());
     }
 
-    let new_lock = crate::commands::chat::tui::session_lock::TuiSessionLock::acquire(
-        &crate::commands::web::runtime_dir(env.config),
-        target_id,
-    )?;
-
-    let record = env.store.get(target_id).await?;
-    for (prov, cred_id) in &record.credential_priorities {
-        env.cred_manager
-            .set_session_priority_credential(target_id, prov, cred_id);
-    }
-    let (target_provider, target_model) = match record.model.clone() {
-        Some((p, m)) if !p.is_empty() && !m.is_empty() => (p, m),
-        _ => (env.current_provider.clone(), env.current_model.clone()),
-    };
-
-    let replayed = env
-        .store
-        .replay_transcript(target_id, env.config.session.resume_max_messages)
-        .await?;
-
-    // Web-only: the daemon owns the target session's runtime (opened on
-    // demand). No local agent bundle is instantiated; UI state is reset below
-    // and the bridge repoints its event stream at the target session.
-    let ctx_max = context_window(
-        env.config,
-        env.discovery.as_ref(),
-        &target_provider,
-        &target_model,
-    );
-
-    let turns = parse_turns_from_history(&replayed.history);
-    let turn_meta: Vec<TurnMeta> = turns
+    // Cold path: capture the title for the loading screen, then hand the
+    // slow work to a background task. Nothing loop-owned is touched here.
+    let title = st
+        .tabs
         .iter()
-        .map(|_| TurnMeta {
-            mode: st.mode.label().to_string(),
-            model: target_model.clone(),
-            output_tokens: None,
-            stats: None,
-        })
-        .collect();
-    let initial_len = turns.len();
-
-    park_or_discard_current_session(env, st).await;
-
-    *env.session_id = target_id.to_string();
-    st.session_lock = Some(new_lock);
-    st.remote_turn_active = false;
-    if let Some(ref bridge) = env.web_bridge {
-        bridge.set_session(target_id);
-    }
-    *env.current_provider = target_provider.clone();
-    *env.current_model = target_model.clone();
-
-    env.todo_scope.set_session(target_id);
-    todo::refresh_panel(&env.ui, &env.todo_scope);
-    apply_agent_mode(env, st, st.mode);
-    sync_delegate_wiring(env, st).await;
-
-    st.turns = turns;
-    st.turn_meta = turn_meta;
-    st.settled_cache.clear();
-    st.live_content_cache = Default::default();
-    st.live_reasoning_cache = Default::default();
-    st.active_item_cache.clear();
-    st.expanded_thinking.clear();
-    st.expanded_tools.clear();
-    st.expanded_turns.clear();
-    st.collapsed_turns.clear();
-    st.expanded_live_thinking.clear();
-    st.expanded_live_tools.clear();
-    st.live_thinking_view = LiveThinkingView::Tail;
-    st.process_expanded = false;
-    st.jump_to_latest();
-    st.selection = None;
-    st.pending_transcript_click = None;
-    st.selection_notice = None;
-    st.idle_pass = IdleMemoryPass::new(initial_len);
-    st.pending_images = Arc::new(Mutex::new(Vec::new()));
-    st.memory_project_filter = None;
-    st.reset_diff_counter();
-
-    env.ui.set_status(&target_model, 0, ctx_max);
-    env.ui.set_session_name(&record.name);
-    env.ui.clear_live_state();
-    env.ui.clear_transient_error();
-    st.promote_pending_modal();
-    super::hydrate_remote_active_turn(env, st).await;
-
-    // Web-only: token estimate comes from the daemon session state.
-    if let Some(bridge) = &env.web_bridge {
-        let ui_tokens = env.ui.clone();
-        let b = bridge.clone();
-        let sid = target_id.to_string();
-        tokio::spawn(async move {
-            if let Ok(state) = b.fetch_session_state(&sid).await {
-                if let Some(used) = state.get("context_tokens").and_then(|v| v.as_u64()) {
-                    ui_tokens.update_status(used as u32, ctx_max);
-                }
-            }
-        });
-    }
-
-    let ui_bg = env.ui.clone();
-    let prov_bg = target_provider.clone();
-    let mod_bg = target_model.clone();
-    let cred_bg = env.cred_manager.clone();
-    let sid_bg = target_id.to_string();
-    tokio::spawn(async move {
-        refresh_antigravity_status_if_needed(&ui_bg, &prov_bg, &mod_bg, &cred_bg, Some(&sid_bg))
-            .await;
+        .find(|t| t.id == target_id)
+        .map(|t| t.title.clone())
+        .unwrap_or_else(|| target_id.to_string());
+    st.session_switching = Some(crate::commands::chat::tui::state::SessionSwitching {
+        target_id: target_id.to_string(),
+        title,
+        started: std::time::Instant::now(),
     });
-
-    if !st.tabs.iter().any(|t| t.id == *env.session_id) {
-        refresh_tabs(env, st).await;
-    }
+    spawn_session_load(env, st, target_id);
     Ok(())
+}
+
+/// Spawn the cold load (lock holder is acquired on apply; here: record +
+/// replay + parse) on a background task. Mirrors the picker loads: the
+/// loop never awaits this, it applies the result when it lands.
+fn spawn_session_load(env: &Env<'_>, st: &TuiState, target_id: &str) {
+    let tx = st.session_load_tx.clone();
+    let store = env.store.clone();
+    let config = env.config.clone();
+    let discovery = env.discovery.clone();
+    let cred_manager = env.cred_manager.clone();
+    let current_provider = env.current_provider.clone();
+    let current_model = env.current_model.clone();
+    let mode_label = st.mode.label().to_string();
+    let target = target_id.to_string();
+    tokio::spawn(async move {
+        let load = async {
+            let record = store.get(&target).await?;
+            for (prov, cred_id) in &record.credential_priorities {
+                cred_manager.set_session_priority_credential(&target, prov, cred_id);
+            }
+            let (target_provider, target_model) = match record.model.clone() {
+                Some((p, m)) if !p.is_empty() && !m.is_empty() => (p, m),
+                _ => (current_provider.clone(), current_model.clone()),
+            };
+            let replayed = store
+                .replay_transcript(&target, config.session.resume_max_messages)
+                .await?;
+            let ctx_max = context_window_for(&config, discovery.as_ref(), &target_provider, &target_model);
+            let turns = parse_turns_from_history(&replayed.history);
+            let turn_meta: Vec<TurnMeta> = turns
+                .iter()
+                .map(|_| TurnMeta {
+                    mode: mode_label.clone(),
+                    model: target_model.clone(),
+                    output_tokens: None,
+                    stats: None,
+                })
+                .collect();
+            Ok::<_, HarnessError>(crate::commands::chat::tui::state::SessionLoad::Prepared {
+                target_id: target.clone(),
+                record,
+                target_provider,
+                target_model,
+                turns,
+                turn_meta,
+                ctx_max,
+            })
+        }
+        .await;
+        let msg = match load {
+            Ok(prepared) => prepared,
+            Err(e) => crate::commands::chat::tui::state::SessionLoad::Failed {
+                target_id: target,
+                error: e.to_string(),
+            },
+        };
+        let _ = tx.send(msg);
+    });
+}
+
+/// Context-window lookup for the background loader (same helper the inline
+/// path used; kept as a tiny adapter so the spawn stays readable).
+fn context_window_for(
+    config: &harness_core::Config,
+    discovery: &harness_providers::ModelDiscovery,
+    provider: &str,
+    model: &str,
+) -> u32 {
+    crate::commands::context_window::context_window(config, discovery, provider, model)
+}
+
+/// Apply a finished background session load on the event loop: park/swap
+/// atomically, clear the loading flag, announce the restored mode once.
+/// On failure: clear the flag and surface the error (the caller restores
+/// its picker; the mouse path just shows the transient error).
+pub async fn apply_session_load(
+    env: &mut Env<'_>,
+    st: &mut TuiState,
+    load: crate::commands::chat::tui::state::SessionLoad,
+) {
+    use crate::commands::chat::tui::state::SessionLoad;
+    let switching = st.session_switching.take();
+    match load {
+        SessionLoad::Prepared {
+            target_id,
+            record,
+            target_provider,
+            target_model,
+            turns,
+            turn_meta,
+            ctx_max,
+        } => {
+            // A load for a session the user already left (switch restarted)
+            // or that is no longer the pending one: drop it silently.
+            let pending_matches = switching
+                .as_ref()
+                .is_some_and(|s| s.target_id == target_id);
+            if !pending_matches && switching.is_some() {
+                return;
+            }
+            if target_id == *env.session_id {
+                return;
+            }
+            let new_lock = match crate::commands::chat::tui::session_lock::TuiSessionLock::acquire(
+                &crate::commands::web::runtime_dir(env.config),
+                &target_id,
+            ) {
+                Ok(lock) => lock,
+                Err(e) => {
+                    env.ui.set_transient_error(Some(format!(
+                        "Session switch failed: {e}"
+                    )));
+                    return;
+                }
+            };
+            let initial_len = turns.len();
+            park_or_discard_current_session(env, st).await;
+            *env.session_id = target_id.clone();
+            st.session_lock = Some(new_lock);
+            st.remote_turn_active = false;
+            if let Some(ref bridge) = env.web_bridge {
+                bridge.set_session(&target_id);
+            }
+            *env.current_provider = target_provider.clone();
+            *env.current_model = target_model.clone();
+            env.todo_scope.set_session(&target_id);
+            todo::refresh_panel(&env.ui, &env.todo_scope);
+            apply_agent_mode(env, st, st.mode);
+            sync_delegate_wiring(env, st).await;
+            st.turns = turns;
+            st.turn_meta = turn_meta;
+            st.settled_cache.clear();
+            st.live_content_cache = Default::default();
+            st.live_reasoning_cache = Default::default();
+            st.active_item_cache.clear();
+            st.expanded_thinking.clear();
+            st.expanded_tools.clear();
+            st.expanded_turns.clear();
+            st.collapsed_turns.clear();
+            st.expanded_live_thinking.clear();
+            st.expanded_live_tools.clear();
+            st.live_thinking_view = LiveThinkingView::Tail;
+            st.process_expanded = false;
+            st.jump_to_latest();
+            st.selection = None;
+            st.pending_transcript_click = None;
+            st.selection_notice = None;
+            st.idle_pass = IdleMemoryPass::new(initial_len);
+            st.pending_images = Arc::new(Mutex::new(Vec::new()));
+            st.memory_project_filter = None;
+            st.reset_diff_counter();
+            env.ui.set_status(&target_model, 0, ctx_max);
+            env.ui.set_session_name(&record.name);
+            env.ui.clear_live_state();
+            env.ui.clear_transient_error();
+            st.promote_pending_modal();
+            super::hydrate_remote_active_turn(env, st).await;
+            if let Some(bridge) = &env.web_bridge {
+                let ui_tokens = env.ui.clone();
+                let b = bridge.clone();
+                let sid = target_id.clone();
+                tokio::spawn(async move {
+                    if let Ok(state) = b.fetch_session_state(&sid).await {
+                        if let Some(used) =
+                            state.get("context_tokens").and_then(|v| v.as_u64())
+                        {
+                            ui_tokens.update_status(used as u32, ctx_max);
+                        }
+                    }
+                });
+            }
+            let ui_bg = env.ui.clone();
+            let prov_bg = target_provider.clone();
+            let mod_bg = target_model.clone();
+            let cred_bg = env.cred_manager.clone();
+            let sid_bg = target_id.clone();
+            tokio::spawn(async move {
+                refresh_antigravity_status_if_needed(
+                    &ui_bg,
+                    &prov_bg,
+                    &mod_bg,
+                    &cred_bg,
+                    Some(&sid_bg),
+                )
+                .await;
+            });
+            if !st.tabs.iter().any(|t| t.id == *env.session_id) {
+                refresh_tabs(env, st).await;
+            }
+            // Restored-mode announcement: the switch itself is the user
+            // action, so say which mode the session came back in, once.
+            env.ui.set_transient_error(Some(format!(
+                "Working mode: {}",
+                st.mode.label()
+            )));
+        }
+        SessionLoad::Failed { error, .. } => {
+            env.ui.set_transient_error(Some(format!(
+                "Session switch failed: {error}"
+            )));
+        }
+    }
 }
 
 /// Open a brand new session tab and switch into it (works even while another session is busy).

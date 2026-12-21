@@ -39,7 +39,16 @@ pub async fn handle_event(
             }
             handle_key(env, st, terminal, key).await
         }
-        Event::Mouse(mouse) => handle_mouse(env, st, mouse).await,
+        Event::Mouse(mouse) => {
+            // While a session switch loads, tab clicks and transcript
+            // clicks must not fire into the session being replaced.
+            // Resize still flows (ratatui autoresizes on draw).
+            if st.session_switching.is_some() {
+                return Ok(Flow::Continue);
+            }
+            handle_mouse(env, st, mouse).await
+        }
+        Event::Paste(_) if st.session_switching.is_some() => Ok(Flow::Continue),
         Event::Paste(text) => {
             handle_paste(env, st, &text);
             Ok(Flow::Continue)

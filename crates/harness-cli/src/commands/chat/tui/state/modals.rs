@@ -248,6 +248,43 @@ pub enum PickerLoad {
     },
 }
 
+/// A session switch currently loading in the background.
+///
+/// `started` drives the elapsed readout on the loading screen; `title` is
+/// the target session's display name captured at click time (the picker is
+/// already gone by the time the load finishes). Invariant: `Some` only
+/// between the click that started the load and the loop applying (or
+/// failing) the prepared session — it is in `main_activity`, so the
+/// spinner ticks instead of freezing with the old frame.
+#[derive(Debug, Clone)]
+pub struct SessionSwitching {
+    pub target_id: String,
+    pub title: String,
+    pub started: std::time::Instant,
+}
+
+/// What a background cold session load hands back to the event loop.
+///
+/// `Ok` carries everything the swap needs except loop-owned state
+/// (parking the current session, bridge repointing happen on apply);
+/// `Err` restores the picker / transient error instead of stranding the
+/// user on the loading screen.
+pub enum SessionLoad {
+    Prepared {
+        target_id: String,
+        record: harness_core::SessionRecord,
+        target_provider: String,
+        target_model: String,
+        turns: Vec<crate::commands::chat::render::TurnRecord>,
+        turn_meta: Vec<TurnMeta>,
+        ctx_max: u32,
+    },
+    Failed {
+        target_id: String,
+        error: String,
+    },
+}
+
 /// Model entry shown in the Model Picker modal.
 #[derive(Debug, Clone)]
 pub struct ModelPickerItem {

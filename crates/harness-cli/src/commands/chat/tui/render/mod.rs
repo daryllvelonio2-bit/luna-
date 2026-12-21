@@ -108,6 +108,87 @@ pub(crate) fn pty_pane_rect(transcript: Rect) -> Option<Rect> {
     })
 }
 
+/// Centered "chilling Luna" loading screen shown while a session switch
+/// loads in the background. Dimmed and empty on purpose: the old frame is
+/// gone (it is about to be replaced), the spinner + elapsed prove the loop
+/// is alive, and the target title says what is coming. At tiny sizes the
+/// ASCII collapses to spinner + title so nothing wraps.
+fn render_session_loading(
+    frame: &mut Frame,
+    area: Rect,
+    st: &TuiState,
+    switching: &crate::commands::chat::tui::state::SessionSwitching,
+) {
+    const ART: [&str; 5] = [
+        "  ∧,,,∧",
+        " (˶ᵔᵕᵔ˶)  ~ luna is chilling…",
+        "  /づ♡━○○○",
+        "    ししし",
+        "  (˶ᵔᵕᵔ˶)",
+    ];
+    let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
+    let elapsed = switching.started.elapsed();
+    let elapsed_text = format_elapsed_secs_fix(elapsed);
+    let title = truncate_to_cells(&switching.title, area.width.saturating_sub(4).max(8) as usize);
+
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let show_art = area.height >= 14 && area.width >= 40;
+    if show_art {
+        for row in ART {
+            lines.push(Line::from(Span::styled(
+                row.to_string(),
+                Style::default().fg(text_dim()).bg(bg_canvas()),
+            )));
+        }
+        lines.push(Line::default());
+    }
+    lines.push(Line::from(vec![
+        Span::styled(
+            format!("{spinner} "),
+            Style::default().fg(accent_coral()).bg(bg_canvas()),
+        ),
+        Span::styled(
+            format!("Loading {title}… ({elapsed_text})"),
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        ),
+    ]);
+    if show_art {
+        lines.push(Line::from(Span::styled(
+            "one moment — large sessions take a few seconds to replay".to_string(),
+            Style::default().fg(text_dim()).bg(bg_canvas()),
+        )));
+    }
+
+    let block_h = lines.len() as u16;
+    let y = area.y + area.height.saturating_sub(block_h) / 2;
+    let text_w = lines
+        .iter()
+        .map(|l| l.width())
+        .max()
+        .unwrap_or(0)
+        .min(area.width as usize) as u16;
+    let x = area.x + area.width.saturating_sub(text_w) / 2;
+    let rect = Rect {
+        x,
+        y,
+        width: text_w.max(1),
+        height: block_h.max(1),
+    };
+    frame.render_widget(Paragraph::new(lines), rect);
+}
+
+/// Elapsed seconds for the loading screen: `0.4s`, `3s`, `1m 12s`.
+fn format_elapsed_secs_fix(dur: std::time::Duration) -> String {
+    let secs = dur.as_secs_f64();
+    if dur.as_secs() >= 60 {
+        format_elapsed_secs(dur.as_secs())
+    } else if secs < 10.0 {
+        format!("{secs:.1}s")
+    } else {
+        format!("{}s", dur.as_secs())
+    }
+}
+
 /// Draw one complete TUI frame.
 pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: &FooterInfo<'_>) {
     st.update_diff_counter(Some(info.in_flight_tools));
@@ -125,6 +206,16 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
     );
 
     if area.width < 20 || area.height < 8 {
+        return;
+    }
+
+    // Session switch in flight: the whole frame is the loading screen.
+    // It replaces the conversation (which is about to be swapped anyway)
+    // and stays responsive because the load runs on a background task —
+    // resize, quit and the spinner tick all keep working. Input is
+    // blocked in `input::keys` while this flag is set.
+    if let Some(switching) = st.session_switching.clone() {
+        render_session_loading(frame, area, st, &switching);
         return;
     }
 

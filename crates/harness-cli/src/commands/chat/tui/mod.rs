@@ -337,6 +337,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
         // this true forever, redrawing at 12.5 fps (72 bytes a frame for one
         // tab glyph) while the viewed session sat completely idle.
         let main_activity = st.is_turn_active()
+            || st.session_switching.is_some()
             || env.compacting.load(Ordering::SeqCst)
             || env.ui.is_compacting()
             || env.ui.is_memory_distilling()
@@ -513,6 +514,13 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             maybe_picker = st.picker_rx.recv() => {
                 if let Some(load) = maybe_picker {
                     actions::apply_picker_load(&mut st, load);
+                    needs_redraw = true;
+                }
+            }
+
+            maybe_session_load = st.session_load_rx.recv() => {
+                if let Some(load) = maybe_session_load {
+                    actions::apply_session_load(&mut env, &mut st, load).await;
                     needs_redraw = true;
                 }
             }
@@ -805,6 +813,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
 
     let initial_turns_len = turns.len();
     let (picker_tx, picker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (session_load_tx, session_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
     let voice_speech_queue = crate::commands::voice::VoiceSpeechQueue::new();
@@ -891,6 +900,9 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         picker_loading: None,
         picker_tx: picker_tx.clone(),
         picker_rx,
+        session_switching: None,
+        session_load_tx,
+        session_load_rx,
         approval_reply_tx,
         approval_reply_rx,
         voice_active,

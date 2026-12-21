@@ -1164,6 +1164,15 @@ pub struct TuiState {
     pub picker_tx: tokio::sync::mpsc::UnboundedSender<PickerLoad>,
     /// Receiver polled by the event loop to fill picker modals in place.
     pub picker_rx: tokio::sync::mpsc::UnboundedReceiver<PickerLoad>,
+    /// In-flight session switch loading on a background task (`None` when idle).
+    /// While `Some`, the loading screen replaces the conversation and input
+    /// is blocked except quit; the spinner ticks because it is part of
+    /// `main_activity` in the event loop.
+    pub session_switching: Option<SessionSwitching>,
+    /// Sender handed to the background cold-load task.
+    pub session_load_tx: tokio::sync::mpsc::UnboundedSender<SessionLoad>,
+    /// Receiver polled by the event loop to apply a prepared session.
+    pub session_load_rx: tokio::sync::mpsc::UnboundedReceiver<SessionLoad>,
     /// Sender handed to background approval-assistant model calls.
     pub approval_reply_tx: tokio::sync::mpsc::UnboundedSender<ApprovalReply>,
     /// Receiver polled by the event loop to display approval-assistant answers in place.
