@@ -369,29 +369,11 @@ async fn handle_viewer_key(
                     let _ = dt.kill(&task.id).await;
                 }
             }
-            *tasks = collect_tasks(ctx.bg_queue, ctx.delegate_tool).await;
-            if tasks.is_empty() {
+            if refresh_viewer(ctx, tasks, state).await {
+                // refreshed
+            } else {
                 return false;
             }
-            clamp_selection(tasks, state);
-            state.width = super::ui::get_terminal_width().max(40);
-            state.body = task_body(
-                &tasks[state.selected_idx],
-                ctx.store,
-                ctx.process_expanded,
-                state.width,
-            )
-            .await;
-            let (eff, max) = render_viewer_frame(
-                &tasks[state.selected_idx],
-                tasks,
-                state.selected_idx,
-                state.scroll_offset,
-                &state.body,
-                state.width,
-            );
-            state.scroll_offset = eff;
-            state.max_offset = max;
         }
         AppKey::Escape
         | AppKey::Char('q')
@@ -930,5 +912,27 @@ mod tests {
             task_elapsed_secs(&SubagentStatus::Running, started_at, now),
             500
         );
+    }
+
+    /// Regression: every viewer key that mutates task state (`r`/`t`/`x`) must
+    /// reload through the shared `refresh_viewer` path. The kill handler used to
+    /// hand-roll its own reload; re-centering it on `refresh_viewer` keeps the
+    /// blocking-delegate snapshot/list body fresh after a finish or kill.
+    #[test]
+    fn every_mutating_viewer_key_refreshes_through_refresh_viewer() {
+        let src = include_str!("viewer.rs");
+        for key in ["AppKey::Char('r')", "AppKey::Char('t')", "AppKey::Char('x')"] {
+            let start = src.find(key).expect("viewer key arm exists");
+            let rest = &src[start..];
+            let end = rest[1..]
+                .find("\n        AppKey::")
+                .map(|i| i + 1)
+                .unwrap_or(rest.len());
+            let arm = &rest[..end];
+            assert!(
+                arm.contains("refresh_viewer(ctx, tasks, state).await"),
+                "{key} must refresh via refresh_viewer: {arm}"
+            );
+        }
     }
 }
