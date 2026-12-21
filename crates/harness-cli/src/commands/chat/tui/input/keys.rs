@@ -132,6 +132,17 @@ pub async fn handle_key(
         return Ok(Flow::Continue);
     }
 
+    // Ctrl+Shift+O toggles the todo panel (classic parity). Must come
+    // before plain Ctrl+O: on terminals without kitty enhancement both
+    // collapse to Char('o')+CONTROL and this arm simply never fires.
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && key.modifiers.contains(KeyModifiers::SHIFT)
+        && matches!(key.code, KeyCode::Char('o') | KeyCode::Char('O'))
+    {
+        env.ui.toggle_todo_collapsed();
+        return Ok(Flow::Continue);
+    }
+
     // Ctrl+O toggles thinking/tool expansion (or live tool output tail while running).
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
         // One key, both views: the process expansion is what decides whether the card that is

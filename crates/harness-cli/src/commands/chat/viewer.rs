@@ -388,6 +388,12 @@ async fn task_body(
     log_body(task)
 }
 
+/// Rows loaded for a viewer transcript. Matches the `session.resume_max_messages` default
+/// (1000). The store's replay window is turn-anchored: a bound that would land inside a turn
+/// is pulled back to that turn's user message, so the last turn always arrives whole — even
+/// when it alone exceeds the limit — and the viewer keeps only that last turn below.
+const VIEWER_REPLAY_LIMIT: usize = 1000;
+
 /// Render the child session behind a delegate/worker with the parent CLI's own renderer.
 ///
 /// The viewer deliberately reads the display transcript (`replay_transcript`) rather than the
@@ -399,9 +405,9 @@ async fn transcript_body(
     expanded: bool,
     width: usize,
 ) -> TaskBody {
-    match store.replay_transcript(&task.id, usize::MAX).await {
+    match store.replay_transcript(&task.id, VIEWER_REPLAY_LIMIT).await {
         Ok(outcome) => {
-            let messages = outcome.history.len();
+            let messages = outcome.total;
             // A worker is a fork: its session holds the parent conversation as context before the
             // task prompt. The viewer is about what the worker did, so show the latest turn — the
             // task and its work — rather than pasting the parent transcript underneath a header

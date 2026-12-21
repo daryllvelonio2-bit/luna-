@@ -4,11 +4,11 @@
 //! `luna web` the single execution host for active sessions, so a session
 //! started in the TUI streams live in the web/mobile app and vice versa.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use harness_app::events::AppEvent;
@@ -91,6 +91,7 @@ pub(crate) struct WebBridge {
     event_tx: mpsc::UnboundedSender<AppEvent>,
     notifier: Arc<Notify>,
     statuses: Arc<RwLock<RemoteSessionStatuses>>,
+    session_tasks_memo: Arc<Mutex<HashMap<String, (Instant, Vec<SubagentTaskRecord>)>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -335,6 +336,7 @@ impl WebBridge {
             event_tx: event_tx.clone(),
             notifier: notifier.clone(),
             statuses: Arc::new(RwLock::new(RemoteSessionStatuses::default())),
+            session_tasks_memo: Arc::new(Mutex::new(HashMap::new())),
         };
 
         bridge.refresh_busy_sessions().await;
@@ -563,6 +565,14 @@ impl WebBridge {
     }
 
     pub async fn fetch_session_tasks(&self, session_id: &str) -> Option<Vec<SubagentTaskRecord>> {
+        let now = Instant::now();
+        if let Ok(guard) = self.session_tasks_memo.lock() {
+            if let Some((cached_at, cached)) = guard.get(session_id) {
+                if now.duration_since(*cached_at) < Duration::from_millis(400) {
+                    return Some(cached.clone());
+                }
+            }
+        }
         #[derive(Deserialize)]
         struct TasksPayload {
             #[serde(default)]
@@ -580,7 +590,19 @@ impl WebBridge {
         if !resp.status().is_success() {
             return None;
         }
-        resp.json::<TasksPayload>().await.ok().map(|p| p.subagents)
+        let tasks = resp.json::<TasksPayload>().await.ok().map(|p| p.subagents);
+        if let Some(tasks_ref) = &tasks {
+            if let Ok(mut guard) = self.session_tasks_memo.lock() {
+                let _ = guard.insert(session_id.to_string(), (Instant::now(), tasks_ref.clone()));
+            }
+        }
+        tasks
+    }
+
+    fn invalidate_session_tasks_memo(&self, session_id: &str) {
+        if let Ok(mut guard) = self.session_tasks_memo.lock() {
+            guard.remove(session_id);
+        }
     }
 
     pub async fn refresh_busy_sessions(&self) {
@@ -930,9 +952,12 @@ impl WebBridge {
             let text = resp.text().await.unwrap_or_default();
             return Err(format!("subagent control failed ({status}): {text}"));
         }
-        resp.json::<serde_json::Value>()
+        let value = resp
+            .json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("decode subagent control response: {e}"))
+            .map_err(|e| format!("decode subagent control response: {e}"))?;
+        self.invalidate_session_tasks_memo(session_id);
+        Ok(value)
     }
 
     pub async fn kill_subagent_or_job(
@@ -955,11 +980,14 @@ impl WebBridge {
         if !resp.status().is_success() {
             return Err(format!("kill task failed: {}", resp.status()));
         }
-        resp.json::<serde_json::Value>()
+        let killed = resp
+            .json::<serde_json::Value>()
             .await
             .ok()
             .and_then(|v| v.get("killed").and_then(|k| k.as_bool()))
-            .ok_or_else(|| "kill task response missing killed".to_string())
+            .ok_or_else(|| "kill task response missing killed".to_string())?;
+        self.invalidate_session_tasks_memo(session_id);
+        Ok(killed)
     }
 
     pub async fn fetch_jobs(&self, session_id: &str) -> Result<serde_json::Value, String> {

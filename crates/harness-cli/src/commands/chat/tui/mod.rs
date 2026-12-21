@@ -73,7 +73,14 @@ impl TuiTerminalGuard {
             io::stdout(),
             EnterAlternateScreen,
             EnableMouseCapture,
-            EnableBracketedPaste
+            EnableBracketedPaste,
+            // Kitty keyboard enhancement: makes Shift+Enter, Ctrl+Shift+O
+            // and friends distinguishable instead of collapsing into their
+            // plain counterparts. Falls back harmlessly on terminals that
+            // ignore CSI > flags.
+            crossterm::event::PushKeyboardEnhancementFlags(
+                crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
+            )
         ) {
             let _ = crossterm::terminal::disable_raw_mode();
             return Err(e.into());
@@ -86,6 +93,7 @@ impl Drop for TuiTerminalGuard {
     fn drop(&mut self) {
         let _ = crossterm::execute!(
             io::stdout(),
+            crossterm::event::PopKeyboardEnhancementFlags,
             DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen,
