@@ -6,7 +6,7 @@ use harness_core::{Message, Role, StoredMessage, ToolCall, TurnToolCall};
 use super::blocks::{reasoning_rows, right_aligned_user_message, truncate_to_cells, LUNA_LABEL};
 use super::diff::{extract_tool_diff_no_disk, is_diff_or_write_tool};
 use super::notices::{BACKGROUND_JOB_RESUME_PREFIX, BACKGROUND_SUBAGENT_RESUME_PREFIX};
-use super::results::{format_process_header, format_tool_result_for};
+use super::results::{format_process_header_for_width, format_tool_result_for};
 use super::tools::format_tool_call;
 
 /// Synthetic `tool_name` for settled reasoning segments stored chronologically in `tool_items`.
@@ -1020,12 +1020,13 @@ fn push_process_turn(lines: &mut Vec<String>, turn: &TurnRecord, expanded: bool,
 
     push_rows(
         lines,
-        &format_process_header(
+        &format_process_header_for_width(
             expanded,
             tools_count,
             &tool_names,
             Some(turn.duration),
             has_reasoning,
+            width,
         ),
     );
 

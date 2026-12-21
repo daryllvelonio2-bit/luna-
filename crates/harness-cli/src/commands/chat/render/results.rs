@@ -223,18 +223,63 @@ pub fn format_process_header(
     duration: Option<Duration>,
     has_reasoning: bool,
 ) -> String {
+    format_process_header_for_width(expanded, tools_count, tool_names, duration, has_reasoning, 0)
+}
+
+/// Width-bounded form of [`format_process_header`].
+///
+/// Priority under pressure is glyph + `Process` + the expand/collapse hint,
+/// then the tools/thinking meta. Tool-name detail drops before the hint is
+/// clipped mid-token.
+pub fn format_process_header_for_width(
+    expanded: bool,
+    tools_count: usize,
+    tool_names: &[String],
+    duration: Option<Duration>,
+    has_reasoning: bool,
+    width: usize,
+) -> String {
     let glyph = if expanded {
         "▼".cyan().bold()
     } else {
         "▶".cyan().bold()
     };
-    let meta = process_header_parts(tools_count, tool_names, duration, has_reasoning);
     let hint = if expanded {
         " · Ctrl+O to collapse".dimmed()
     } else {
         " · Ctrl+O to expand".dimmed()
     };
-    format!("{} {}{}{}", glyph, "Process".bold(), meta, hint)
+    let full_meta = process_header_parts(tools_count, tool_names, duration, has_reasoning);
+    let header = format!("{} {}{}{}", glyph, "Process".bold(), full_meta, hint);
+    if width == 0 || dialoguer::console::measure_text_width(&strip_ansi_codes_clone(&header)) <= width {
+        return header;
+    }
+
+    let mut compact_parts = Vec::new();
+    if tools_count > 0 {
+        compact_parts.push(if tools_count == 1 {
+            "1 tool".to_string()
+        } else {
+            format!("{tools_count} tools")
+        });
+    }
+    if has_reasoning {
+        compact_parts.push("thinking".to_string());
+    }
+    let compact_meta = if compact_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", compact_parts.join(" · "))
+    };
+    let compact = format!("{} {}{}{}", glyph, "Process".bold(), compact_meta, hint);
+    if dialoguer::console::measure_text_width(&strip_ansi_codes_clone(&compact)) <= width {
+        return compact;
+    }
+    super::blocks::truncate_to_cells(&strip_ansi_codes_clone(&compact), width)
+}
+
+fn strip_ansi_codes_clone(text: &str) -> String {
+    dialoguer::console::strip_ansi_codes(text).to_string()
 }
 
 /// Render a tool result as the line that closes a tool call: an error's first line, a short
