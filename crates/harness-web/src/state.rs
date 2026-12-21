@@ -1626,6 +1626,7 @@ mod tests {
                 duration_ms: 10,
                 prompt_tokens: 1,
                 completion_tokens: 1,
+                handoff: None,
             },
         );
         assert!(!state.active_turn_snapshot("s_wake").active);
@@ -1819,6 +1820,7 @@ mod tests {
             duration_ms: 10,
             prompt_tokens: 1,
             completion_tokens: 1,
+            handoff: None,
         });
         assert!(!state.active_turn_snapshot("s_prog").active);
     }
