@@ -316,7 +316,7 @@ pub(crate) fn route_profile_command(env: &mut Env<'_>, st: &mut TuiState, arg: O
                     ],
                     selected: 1,
                     action: SelectAction::ProfileDeleteConfirm { name },
-            };
+                };
             }
             None => show_profile_usage(st),
         },
@@ -1222,7 +1222,7 @@ pub async fn run_slash_command(
                 duration_secs: None,
                 is_error: false,
                 diff_counts: None,
-                };
+            };
             st.turns.push(TurnRecord {
                 user_query: display.trim().to_string(),
                 reasoning: None,

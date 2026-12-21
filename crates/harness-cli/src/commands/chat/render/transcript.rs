@@ -190,7 +190,7 @@ pub fn bounded_tool_output_for(tool_name: Option<&str>, output: &str) -> (String
         .map(|t| {
             matches!(t, "terminal" | "shell" | "bash" | "exec" | "pty")
                 || super::tools::is_pty_tool(t)
-    })
+        })
         .unwrap_or(false);
 
     if !is_shell && (trimmed.starts_with('{') || trimmed.starts_with('[')) {
@@ -829,7 +829,7 @@ fn steer_item(content: &str) -> Option<TurnProcessItem> {
         duration_secs: None,
         is_error: false,
         diff_counts: None,
-        })
+    })
 }
 
 /// Fold an assistant message into the turn: reasoning, intermediate prose, tool calls, then reply text.

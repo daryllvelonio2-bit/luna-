@@ -31,7 +31,7 @@ fn test_subagent_inspector_lines_formatting() {
                 duration_secs: Some(0.2),
                 is_error: false,
                 diff_counts: None,
-        }],
+            }],
             duration: std::time::Duration::from_secs(14),
             reply: "The repository contains a modular CLI harness.".to_string(),
             command_output: false,
@@ -322,7 +322,7 @@ fn antigravity_footer_renders_account_and_circular_quota_windows() {
                 window: harness_providers::QuotaWindow::FiveHour,
                 remaining_fraction: 0.78,
                 reset_time: Some(reset_5h),
-        },
+            },
             harness_providers::QuotaLine {
                 window: harness_providers::QuotaWindow::Weekly,
                 remaining_fraction: 0.25,
@@ -710,7 +710,7 @@ fn diff_counter_is_session_only_and_ignores_context_signs() {
             duration_secs: None,
             is_error: false,
             diff_counts: None,
-            }],
+        }],
         duration: Duration::ZERO,
         reply: String::new(),
         command_output: false,
@@ -1272,7 +1272,7 @@ fn composer_card_footer_renders_the_approval_level_token() {
             y: 0,
             width: 100,
             height: 6,
-    };
+        };
         let in_flight = Vec::new();
         let info = FooterInfo {
             session_id: "s123",
@@ -1282,7 +1282,7 @@ fn composer_card_footer_renders_the_approval_level_token() {
             approval_level: level,
             in_flight_tools: &in_flight,
             features: Default::default(),
-    };
+        };
         let snap = TuiLiveSnapshot::default();
         let input = crate::commands::chat::tui::render::composer::wrap_composer_lines("", 0, 90);
         terminal
@@ -1393,7 +1393,7 @@ fn command_header_truncates_after_three_blocks_and_expands_on_click() {
         duration_secs: Some(1.2),
         is_error: false,
         diff_counts: None,
-        };
+    };
 
     // Collapsed: first 3 command lines + clickable truncation indicator.
     let mut out_closed = Vec::new();
@@ -1476,7 +1476,7 @@ fn running_command_header_truncates_and_expands_on_click() {
             duration_secs: None,
             is_error: false,
             diff_counts: None,
-            },
+        },
     ];
     let make_snap = |tool_output_expanded: bool| TuiLiveSnapshot {
         activity_call: Some("$ cd /tmp/work".to_string()),
@@ -1899,7 +1899,7 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         duration_secs: Some(0.05),
         is_error: false,
         diff_counts: None,
-        };
+    };
     let mut l_out = Vec::new();
     let mut l_hits = Vec::new();
     push_completed_tool_card(
