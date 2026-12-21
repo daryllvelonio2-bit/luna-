@@ -1002,3 +1002,85 @@ pub(crate) fn push_subagent_background_card_body(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn drawer_buffer_text(
+        terminal: &Terminal<TestBackend>,
+        width: u16,
+        height: u16,
+    ) -> String {
+        let buffer = terminal.backend().buffer();
+        (0..height)
+            .map(|y| {
+                (0..width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn render_drawer_snapshot(
+        items: &[SubagentUiEntry],
+        active_only: bool,
+    ) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_drawer(
+                    frame,
+                    Rect::new(0, 0, 80, 9),
+                    items,
+                    &[],
+                    DrawerTab::Subagents,
+                    0,
+                    active_only,
+                    0,
+                );
+            })
+            .unwrap();
+        drawer_buffer_text(&terminal, 80, 12)
+    }
+
+    #[test]
+    fn drawer_snapshot_after_finish_stays_visible_with_terminal_status() {
+        let mut entry = SubagentUiEntry {
+            id: "sub_finished_1".to_string(),
+            agent: "explore".to_string(),
+            title: "Audit drawer".to_string(),
+            status: "running".to_string(),
+            activity: "running".to_string(),
+            elapsed_secs: 3,
+            turns: Vec::new(),
+            log_tail: Vec::new(),
+        };
+
+        // While running, the drawer shows the spinner and Running status.
+        let running = render_drawer_snapshot(&[entry.clone()], true);
+        assert!(running.contains("Running"), "{running}");
+        assert!(running.contains("⠋"), "{running}");
+
+        // After finish, the snapshot must not drop the row or keep spinning:
+        // it stays findable once inactive rows are shown (`active_only = false`)
+        // and reads Completed with no spinner glyph.
+        entry.status = "completed".to_string();
+        entry.activity = "completed".to_string();
+
+        let visible = drawer_visible_subs(&[entry.clone()], false);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].0, "Explore: Audit drawer");
+        assert_eq!(visible[0].1, "Completed");
+        assert_eq!(visible[0].2, 0);
+
+        let finished = render_drawer_snapshot(&[entry], false);
+        assert!(finished.contains("Completed"), "{finished}");
+        assert!(finished.contains("Audit drawer"), "{finished}");
+        assert!(!finished.contains("Running"), "{finished}");
+        assert!(!finished.contains("⠋"), "{finished}");
+    }
+}
