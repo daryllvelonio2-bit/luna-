@@ -6,7 +6,10 @@ use super::*;
 pub async fn collect_subagent_entries(
     env: &Env<'_>,
     web_bridge: Option<&crate::commands::chat::tui::web_bridge::WebBridge>,
-) -> Vec<SubagentUiEntry> {
+) -> (
+    Vec<SubagentUiEntry>,
+    std::collections::HashMap<String, harness_core::tools::delegate::SubagentTaskRecord>,
+) {
     // Web-only: the daemon owns subagents/jobs. Local queues stay empty.
     let mut entries = Vec::new();
     let mut tasks: Vec<harness_core::tasks::JobSummary> = Vec::new();
@@ -153,7 +156,7 @@ pub async fn collect_subagent_entries(
         });
     }
 
-    entries
+    (entries, sub_records)
 }
 
 fn parse_delegate_goal(goal: &str) -> (String, String) {
@@ -330,7 +333,8 @@ pub async fn pause_or_resume_subagent(env: &Env<'_>, st: &mut TuiState, id: &str
 }
 
 pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
-    let items = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
+    let (items, _sub_records) =
+        collect_subagent_entries(env, env.web_bridge.as_ref()).await;
     let jobs = drawer_jobs(env, st).await;
     if items.is_empty() && jobs.is_empty() {
         env.ui
@@ -351,7 +355,8 @@ pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
 }
 
 pub async fn open_subagent_inspector(env: &Env<'_>, st: &mut TuiState, target_id: &str) {
-    let items = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
+    let (items, _sub_records) =
+        collect_subagent_entries(env, env.web_bridge.as_ref()).await;
     if items.is_empty() {
         env.ui.emit_above("No subagents found");
         return;
@@ -406,19 +411,10 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
     ) {
         return;
     }
-    let fresh_items = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
+    let (fresh_items, sub_records) =
+        collect_subagent_entries(env, env.web_bridge.as_ref()).await;
     let fresh_jobs = drawer_jobs(env, st).await;
     let now = chrono::Utc::now();
-    // Web-only: records come from the daemon tasks endpoint.
-    let mut sub_records: std::collections::HashMap<
-        String,
-        harness_core::tools::delegate::SubagentTaskRecord,
-    > = std::collections::HashMap::new();
-    if let Some(bridge) = &env.web_bridge {
-        if let Some(tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
-            sub_records = tasks.into_iter().map(|r| (r.id.clone(), r)).collect();
-        }
-    }
     match &mut st.modal {
         ActiveModal::SubagentsModal {
             items,

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ArrowUpCircle, ChevronDown, ChevronRight, X } from 'lucide-react';
 import { MarkdownContent } from './MarkdownContent';
+import { useModalA11y } from '../hooks/useModalA11y';
 import type { UpdateCheckResponse } from '../types';
 
 interface UpdateAvailableModalProps {
@@ -24,6 +25,7 @@ export const UpdateAvailableModal: React.FC<UpdateAvailableModalProps> = ({
   onUpdateLater,
 }) => {
   const [expanded, setExpanded] = useState(false);
+  const cardRef = useModalA11y<HTMLDivElement>(isOpen, onUpdateLater);
 
   if (!isOpen || !update || !update.has_update) return null;
 
@@ -33,10 +35,12 @@ export const UpdateAvailableModal: React.FC<UpdateAvailableModalProps> = ({
   return (
     <div className="modal-backdrop" onClick={onUpdateLater}>
       <div
+        ref={cardRef}
         className="modal-card update-modal-card"
         role="dialog"
         aria-modal="true"
         aria-label="Update available"
+        tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="modal-header">

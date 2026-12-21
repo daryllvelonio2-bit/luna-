@@ -50,6 +50,7 @@ fn drawer_status_word(status: &str) -> String {
 /// The filtered view of one tab's rows: (label, status word, original index) for each
 /// visible row. `selected` movement code indexes into this filtered list.
 fn drawer_visible_subs(
+
     items: &[SubagentUiEntry],
     active_only: bool,
 ) -> Vec<(String, String, usize)> {
