@@ -1109,13 +1109,18 @@ fn push_retained_output(lines: &mut Vec<String>, item: &TurnProcessItem, width: 
 fn push_turn_reply(lines: &mut Vec<String>, turn: &TurnRecord, width: usize) {
     if !turn.reply.is_empty() {
         lines.push(String::new());
-        push_rows(lines, &LUNA_LABEL.bold().green().to_string());
-        push_rows(lines, reply_for_display(&turn.reply));
-    }
-    if !turn.command_output {
-        if let Some(stats) = &turn.stats {
-            if let Some(footer) = format_turn_footer(stats, width.saturating_sub(2)) {
-                lines.push(format!("  {}", footer.dimmed()));
+
+[tool argument clipped when replayed: middle omitted]
+
+  format!("  {}", footer.dimmed()));
+            }
+            // Cancelled/interrupted turns know their clock but not their
+            // tokens: mark them so they never read as completed turns.
+            let interrupted = stats.prompt_tokens.is_none()
+                && stats.completion_tokens.is_none()
+                && stats.duration > std::time::Duration::ZERO;
+            if interrupted {
+                lines.push("  (interrupted)".dimmed().to_string());
             }
         }
     }
