@@ -1544,7 +1544,8 @@ pub(crate) fn render_modal(
             let (w, h) = responsive_modal_size(screen, 4, 2, 54, 88, 12, 24);
             let rect = centered_rect(screen, w, h);
             st.modal_rect = Some(rect);
-            let inner = draw_modal_frame(frame, rect, "Skills list", "↑/↓ move · space toggle · esc");
+            let inner =
+                draw_modal_frame(frame, rect, "Skills list", "↑/↓ move · space toggle · esc");
             let inner_w = inner.width as usize;
             let name_w = entries
                 .iter()
@@ -1563,8 +1564,6 @@ pub(crate) fn render_modal(
             let list_h = (inner.height as usize).max(1);
             let start = (*selected).saturating_sub(list_h.saturating_sub(1));
             for (idx, entry) in entries.iter().enumerate().skip(start).take(list_h) {
-
-
                 let is_sel = idx == *selected;
                 let prefix = if is_sel { " ▸ " } else { "   " };
                 let row = format!(

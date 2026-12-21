@@ -1981,8 +1981,9 @@ pub(crate) fn push_compaction_running_card(
 ) {
     // Same pacing as the classic compaction line: hold each glyph 2 ticks
     // so a long fold reads as a pulse, not a flicker (classic: 160ms/frame).
-    let spinner = SPINNER_FRAMES
-        [(spinner_tick / crate::commands::chat::render::COMPACTION_SPIN_HOLD) % SPINNER_FRAMES.len()];
+    let spinner = SPINNER_FRAMES[(spinner_tick
+        / crate::commands::chat::render::COMPACTION_SPIN_HOLD)
+        % SPINNER_FRAMES.len()];
     let why = if forced { "requested" } else { "automatic" };
     out.push(Line::default());
     push_compaction_divider(out, width);
