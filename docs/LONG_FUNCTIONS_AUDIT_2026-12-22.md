@@ -56,3 +56,13 @@ content/tool delta in the agent loop, add an optional `first_token_ms` to
 `TurnOutcome`, default it through the daemon `TurnFinished` event, and only
 then format it in footers. Until that slice lands, TTFT stays a documented
 v2 candidate rather than a fabricated `0ms` footer value.
+
+## Large-history parsing (2026-12-22)
+
+`parse_turns_from_history` is linear, but every production caller first bounds
+the replay through `session.resume_max_messages` (default 1,000 messages).
+Session switching and inspector replay already run that bounded parse off the
+immediate event path. Chunking the parser itself would therefore change only
+internal batching, not the amount loaded; a real improvement requires a
+streaming/paged store replay API. The ignored 5k-message smoke test guards
+against accidental quadratic behavior meanwhile.
