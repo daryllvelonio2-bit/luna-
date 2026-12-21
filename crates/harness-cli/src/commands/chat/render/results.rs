@@ -206,10 +206,6 @@ pub fn process_header_parts(
     } else if has_reasoning {
         parts.push("thinking".to_string());
     }
-        }
-    } else if has_reasoning {
-        parts.push("thinking".to_string());
-    }
     if parts.is_empty() {
         String::new()
     } else {
