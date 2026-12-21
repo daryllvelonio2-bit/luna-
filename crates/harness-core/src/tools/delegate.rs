@@ -578,6 +578,7 @@ fn subagent_tool_command(name: &str, arguments: &serde_json::Value) -> String {
 ///
 /// Shared by delegated children and workers so both show up in the existing subagent UI and both
 /// report their result back the same way.
+#[allow(clippy::too_many_arguments)]
 async fn record_subagent_finish(
     tasks_state: &Arc<RwLock<HashMap<String, SubagentTaskRecord>>>,
     controls_state: &Arc<RwLock<HashMap<String, Arc<SubagentControls>>>>,
@@ -663,7 +664,9 @@ fn prune_finished_tasks(
         })
         .map(|record| (record.started_at, record.id.clone()))
         .collect();
-    let excess = finished_killed.len().saturating_sub(SUBAGENT_FINISHED_HISTORY);
+    let excess = finished_killed
+        .len()
+        .saturating_sub(SUBAGENT_FINISHED_HISTORY);
     if excess == 0 {
         return Vec::new();
     }
@@ -1208,8 +1211,13 @@ impl DelegateTaskTool {
     /// Remove a pruned id from every ancillary map, so retention pruning itself
     /// cannot leave a killed id's controls/wake context/cancel token behind.
     async fn cleanup_pruned_ids(&self, pruned: &[String]) {
-        remove_pruned_from_ancillary_maps(pruned, &self.controls, &self.wake_contexts, &self.cancels)
-            .await;
+        remove_pruned_from_ancillary_maps(
+            pruned,
+            &self.controls,
+            &self.wake_contexts,
+            &self.cancels,
+        )
+        .await;
     }
 
     /// Prune killed finished records beyond the cap and clean their ancillary entries.

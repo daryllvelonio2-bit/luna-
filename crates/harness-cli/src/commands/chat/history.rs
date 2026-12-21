@@ -24,7 +24,13 @@ pub(super) fn load_prompt_history(
     let seed_turns = prompt_history_from_turns(initial_turns);
     let mut prompts = seed_turns.clone();
     let file_entries = prompt_history_file_entries(path);
-    merge_prompt_history_file(&mut prompts, &file_entries, &seed_turns, seed_turns.len(), |_| {});
+    merge_prompt_history_file(
+        &mut prompts,
+        &file_entries,
+        &seed_turns,
+        seed_turns.len(),
+        |_| {},
+    );
     prompts
 }
 
@@ -37,7 +43,12 @@ pub(super) fn prompt_history_file_entries(path: Option<&std::path::Path>) -> Vec
         if let Ok(content) = std::fs::read_to_string(p) {
             for line in content.lines() {
                 let trimmed = line.trim();
-                if !trimmed.is_empty() && entries.last().map(|s: &String| s != trimmed).unwrap_or(true) {
+                if !trimmed.is_empty()
+                    && entries
+                        .last()
+                        .map(|s: &String| s != trimmed)
+                        .unwrap_or(true)
+                {
                     entries.push(trimmed.to_string());
                 }
             }

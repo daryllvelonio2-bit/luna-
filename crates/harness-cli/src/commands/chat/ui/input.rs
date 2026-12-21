@@ -79,10 +79,9 @@ fn caret_window(buf: &str, cursor: usize, room: usize) -> String {
 /// the word before them. Pure, so the edit is testable without a terminal.
 fn delete_word_before_chars(buf: &str, idx: usize) -> usize {
     let prefix: String = buf.chars().take(idx).collect();
-    let mut keep = prefix.chars().count();
     // Trailing spaces first.
     let trimmed = prefix.trim_end_matches(' ');
-    keep = trimmed.chars().count();
+    let keep = trimmed.chars().count();
     // Then the word itself: everything after the last space.
     let base = match trimmed.rfind(' ') {
         Some(pos) => pos + ' '.len_utf8(),
@@ -118,7 +117,7 @@ impl ChatUi {
     /// The caret's char index in a buffer of `buf_len` chars: the stored caret
     /// clamped to the buffer, or the end of the line when no caret was ever set.
     pub fn caret_index(&self, buf_len: usize) -> usize {
-        let slot = caret_slot(self.caret_key());
+        let mut slot = caret_slot(self.caret_key());
         let stored = slot.1;
         let idx = if stored == usize::MAX {
             None
@@ -150,7 +149,7 @@ impl ChatUi {
         let mut buf = self.input_buf.lock().unwrap_or_else(|e| e.into_inner());
         let len = buf.chars().count();
         let idx = {
-            let slot = caret_slot(self.caret_key());
+            let mut slot = caret_slot(self.caret_key());
             let stored = slot.1;
             let v = clamped_caret(
                 len,
@@ -178,7 +177,7 @@ impl ChatUi {
         let mut buf = self.input_buf.lock().unwrap_or_else(|e| e.into_inner());
         let len = buf.chars().count();
         let idx = {
-            let slot = caret_slot(self.caret_key());
+            let mut slot = caret_slot(self.caret_key());
             let stored = slot.1;
             let v = clamped_caret(
                 len,
@@ -208,7 +207,7 @@ impl ChatUi {
             return;
         }
         let idx = {
-            let slot = caret_slot(self.caret_key());
+            let mut slot = caret_slot(self.caret_key());
             let stored = slot.1;
             let v = clamped_caret(
                 len,
@@ -238,7 +237,7 @@ impl ChatUi {
         let mut buf = self.input_buf.lock().unwrap_or_else(|e| e.into_inner());
         let len = buf.chars().count();
         let idx = {
-            let slot = caret_slot(self.caret_key());
+            let mut slot = caret_slot(self.caret_key());
             let stored = slot.1;
             let v = clamped_caret(
                 len,

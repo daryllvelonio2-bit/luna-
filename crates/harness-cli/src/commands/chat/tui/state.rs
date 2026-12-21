@@ -1282,11 +1282,9 @@ pub struct TuiState {
     /// `history.txt` on a blocking thread and sends the entries here; the loop
     /// merges them ahead of the turn-derived seed (see
     /// `merge_prompt_history_file`) so the first frame never waits on disk.
-    pub(crate) history_load_tx:
-        tokio::sync::mpsc::UnboundedSender<Vec<String>>,
+    pub(crate) history_load_tx: tokio::sync::mpsc::UnboundedSender<Vec<String>>,
     /// Receiver polled by the event loop for the deferred history read.
-    pub(crate) history_load_rx:
-        tokio::sync::mpsc::UnboundedReceiver<Vec<String>>,
+    pub(crate) history_load_rx: tokio::sync::mpsc::UnboundedReceiver<Vec<String>>,
     /// Length of the turn-derived prompt-history seed at startup, so the
     /// deferred file merge can tell post-startup entries from seed entries
     /// and shift a live history cursor by the inserted file count.

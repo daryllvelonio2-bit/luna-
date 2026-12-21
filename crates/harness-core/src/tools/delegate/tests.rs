@@ -1086,9 +1086,15 @@ fn non_killed_finished_children_are_retained_and_only_excess_killed_are_pruned()
 
     // No killed ids: nothing is prunable, every non-killed record stays addressable.
     let pruned = prune_finished_tasks(&mut tasks, Some(&HashSet::new()));
-    assert!(pruned.is_empty(), "nothing killed, nothing pruned: {pruned:?}");
+    assert!(
+        pruned.is_empty(),
+        "nothing killed, nothing pruned: {pruned:?}"
+    );
     assert_eq!(tasks.len(), SUBAGENT_FINISHED_HISTORY + 9);
-    assert!(tasks.contains_key("sub_000"), "oldest paused/completed/failed kept");
+    assert!(
+        tasks.contains_key("sub_000"),
+        "oldest paused/completed/failed kept"
+    );
     assert!(tasks.contains_key("sub_running"), "running child is kept");
 
     // Mark the finished ones killed, past the cap: only the oldest killed are pruned.
@@ -1101,7 +1107,10 @@ fn non_killed_finished_children_are_retained_and_only_excess_killed_are_pruned()
     assert_eq!(pruned.len(), 8, "excess killed finished pruned: {pruned:?}");
     assert!(pruned.contains(&"sub_000".to_string()));
     assert!(!tasks.contains_key("sub_000"), "oldest killed is dropped");
-    assert!(tasks.contains_key("sub_running"), "running child is never pruned");
+    assert!(
+        tasks.contains_key("sub_running"),
+        "running child is never pruned"
+    );
     let kept_killed = tasks
         .values()
         .filter(|r| !matches!(r.status, SubagentStatus::Running))
@@ -1129,11 +1138,7 @@ async fn pruning_a_killed_child_cleans_its_ancillary_maps() {
         let id = format!("sub_killed_{i:03}");
         let controls = Arc::new(SubagentControls::new());
         controls.killed.store(true, Ordering::SeqCst);
-        delegate
-            .controls
-            .write()
-            .await
-            .insert(id.clone(), controls);
+        delegate.controls.write().await.insert(id.clone(), controls);
         delegate
             .cancels
             .write()
@@ -1246,11 +1251,18 @@ async fn pruning_a_killed_child_cleans_its_ancillary_maps() {
         .map(|i| format!("sub_killed_{i:03}"))
         .filter(|id| !remaining_killed.contains(id))
         .collect();
-    assert_eq!(pruned_ids.len(), 4, "four excess killed pruned: {pruned_ids:?}");
+    assert_eq!(
+        pruned_ids.len(),
+        4,
+        "four excess killed pruned: {pruned_ids:?}"
+    );
     {
         let controls = delegate.controls.read().await;
         for id in &pruned_ids {
-            assert!(!controls.contains_key(id), "controls leaked for pruned {id}");
+            assert!(
+                !controls.contains_key(id),
+                "controls leaked for pruned {id}"
+            );
         }
     }
     {
@@ -1327,7 +1339,10 @@ async fn kill_on_a_completed_child_is_terminal_and_preserves_the_record() {
         },
     );
 
-    assert!(delegate.kill(&id).await, "killing a completed child succeeds");
+    assert!(
+        delegate.kill(&id).await,
+        "killing a completed child succeeds"
+    );
     assert!(
         controls.killed.load(Ordering::SeqCst),
         "kill flags the controls terminal"
@@ -1361,9 +1376,18 @@ async fn kill_on_a_completed_child_is_terminal_and_preserves_the_record() {
 
     // Every wake verb refuses a killed finished child.
     assert!(delegate.talk(&id, "hello").await.is_none(), "talk refuses");
-    assert!(delegate.queue_message(&id, "hello").await.is_none(), "queue refuses");
-    assert!(delegate.steer(&id, "hello").await.is_none(), "steer refuses");
-    assert!(delegate.interrupt(&id, "hello").await.is_none(), "interrupt refuses");
+    assert!(
+        delegate.queue_message(&id, "hello").await.is_none(),
+        "queue refuses"
+    );
+    assert!(
+        delegate.steer(&id, "hello").await.is_none(),
+        "steer refuses"
+    );
+    assert!(
+        delegate.interrupt(&id, "hello").await.is_none(),
+        "interrupt refuses"
+    );
     assert!(delegate.resume(&id).await.is_none(), "resume refuses");
     assert!(
         delegate.resume_full(&id, Some("hello")).await.is_none(),
@@ -1394,11 +1418,7 @@ async fn a_failed_wake_spawn_rolls_back_to_the_prior_finished_status() {
     );
     let id = "sub_wake_rollback".to_string();
     let controls = Arc::new(SubagentControls::new());
-    delegate
-        .controls
-        .write()
-        .await
-        .insert(id.clone(), controls);
+    delegate.controls.write().await.insert(id.clone(), controls);
     // Deliberately no wake context: spawn_wake's first lookup misses.
     let finished_at = Utc::now();
     delegate.tasks_state.write().await.insert(
@@ -1424,7 +1444,7 @@ async fn a_failed_wake_spawn_rolls_back_to_the_prior_finished_status() {
     let record = recorded_task(&delegate, &id).await;
     assert!(
         matches!(&record.status, SubagentStatus::Completed { reply, finished_at: restored }
-            if reply == "already done" && restored == finished_at),
+            if reply == "already done" && restored == &finished_at),
         "the prior finished status is restored, not a Running ghost: {record:?}"
     );
 }

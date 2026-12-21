@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use harness_app::events::AppEvent;
-use harness_core::AgentEvent;
+use harness_core::{AgentEvent, SessionStore};
 use tokio_util::sync::CancellationToken;
 
 use super::super::super::interactive::state::Env;

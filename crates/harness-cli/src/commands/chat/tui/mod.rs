@@ -56,9 +56,7 @@ use super::status::{
 use super::todo;
 use super::ui::ANIMATION_INTERVAL;
 use crate::commands::context_window::context_window;
-use actions::{
-    handle_background_turn_end, handle_turn_end, maybe_wake_work, run_slash_command,
-};
+use actions::{handle_background_turn_end, handle_turn_end, maybe_wake_work, run_slash_command};
 use render::{draw, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
 use state::{
     ActiveModal, AgentMode, BackgroundSession, ComposerState, LiveThinkingView, SlashPopupState,

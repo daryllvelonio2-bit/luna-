@@ -248,7 +248,6 @@ pub struct TurnStats {
     pub rounds: Option<u32>,
     /// Model-call resends after retryable failures. `0` stays hidden; the
     /// legacy default for replayed/hand-built stats is also zero.
-    #[serde(default)]
     pub model_retries: u32,
     /// Tool calls that ran, counted from the turn's process items.
     pub tool_count: usize,

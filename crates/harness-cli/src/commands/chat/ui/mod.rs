@@ -29,6 +29,7 @@ pub(crate) mod test_support;
 // from the test module, which is why some are flagged as unused in a plain binary build.
 #[allow(unused_imports)]
 pub use consts::{ANIMATION_INTERVAL, LANDING_FRAME_INTERVAL, MIN_LIVE_REASONING_ROWS};
+#[allow(unused_imports)]
 pub use input::collapsed_paste_text;
 #[allow(unused_imports)]
 pub(crate) use metrics::finished_reasoning_text;
