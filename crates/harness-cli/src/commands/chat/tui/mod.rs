@@ -776,14 +776,26 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     };
     env.ui
         .set_status(env.current_model.as_str(), ctx_used, ctx_max);
-    refresh_antigravity_status_if_needed(
-        &env.ui,
-        env.current_provider.as_str(),
-        env.current_model.as_str(),
-        &env.cred_manager,
-        Some(env.session_id.as_str()),
-    )
-    .await;
+    // Quota/status is a network fetch: spawn it like the picker/catalog
+    // warm-ups instead of blocking the first frame on it. The readout pops
+    // in via `notify_tui`; a missed first beat is invisible.
+    {
+        let ui = env.ui.clone();
+        let provider = env.current_provider.clone();
+        let model = env.current_model.clone();
+        let creds = env.cred_manager.clone();
+        let session_id = env.session_id.clone();
+        tokio::spawn(async move {
+            refresh_antigravity_status_if_needed(
+                &ui,
+                provider.as_str(),
+                model.as_str(),
+                &creds,
+                Some(session_id.as_str()),
+            )
+            .await;
+        });
+    }
 
     let stored_name = env
         .store

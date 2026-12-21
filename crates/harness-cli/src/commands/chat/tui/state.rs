@@ -1017,6 +1017,9 @@ pub struct LiveContentCache {
     pub lines: Vec<Line<'static>>,
     /// Code-block regions of the cached render, so copy hit boxes survive cache hits.
     pub code_regions: Vec<crate::commands::chat::tui::markdown::CodeBlockRegion>,
+    /// Last full-parse time; append-only growth inside the debounce window
+    /// reuses `lines` instead of re-parsing (see `render_active_turn_process`).
+    pub rendered_at: Option<std::time::Instant>,
 }
 
 /// Cached rendered markdown lines for active live reasoning.

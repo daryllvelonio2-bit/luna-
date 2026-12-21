@@ -1126,17 +1126,26 @@ pub(crate) fn render_active_turn_process(
         }
     }
 
-    // Live streaming reply text
+    // Live streaming reply text. Re-parsing the WHOLE accumulated reply on
+    // every frame is O(reply²) over a long stream, so append-only growth
+    // inside a 50ms window reuses the last render (settle replay from the
+    // store is the correctness backstop). Width changes always re-parse.
     if !snap.content.trim().is_empty() {
-        if live_content_cache.content != snap.content
-            || live_content_cache.card_inner_w != card_inner_w
+        let append_only = snap.content.starts_with(live_content_cache.content.as_str());
+        let debounced = live_content_cache.rendered_at.is_some_and(|t| {
+            t.elapsed() < std::time::Duration::from_millis(50)
+        }) && append_only;
+        if (live_content_cache.content != snap.content
+            || live_content_cache.card_inner_w != card_inner_w)
+            && !debounced
         {
             live_content_cache.content = snap.content.clone();
             live_content_cache.card_inner_w = card_inner_w;
-            live_content_cache.lines.clear();
-            live_content_cache.code_regions.clear();
-            let (rendered, code_blocks) = render_markdown_with_code(&snap.content, card_inner_w);
-            for mline in rendered {
+            live_content_cache.rendered_at = Some(std::time::Instant::now());
+
+[tool argument clipped when replayed: middle omitted]
+
+          for mline in rendered {
                 let mut spans = vec![Span::styled("  ", Style::default().bg(bg_canvas()))];
                 spans.extend(mline.spans);
                 live_content_cache.lines.push(Line::from(spans));
@@ -1155,6 +1164,7 @@ pub(crate) fn render_active_turn_process(
         live_content_cache.content.clear();
         live_content_cache.lines.clear();
         live_content_cache.code_regions.clear();
+        live_content_cache.rendered_at = None;
         if snap.reasoning.trim().is_empty() && snap.activity_call.is_none() {
             let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
             out.push(Line::from(vec![
