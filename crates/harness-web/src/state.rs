@@ -1060,6 +1060,9 @@ impl WebState {
                         harness_core::tools::delegate::SubagentStatus::Running => {
                             ("finished", String::new())
                         }
+                        harness_core::tools::delegate::SubagentStatus::Paused { .. } => {
+                            ("paused", String::new())
+                        }
                     };
                     let sys_text = format!(
                         "[background subagent finished]\n\
@@ -1267,6 +1270,7 @@ impl WebState {
                         .await;
                 }
                 let usage = turn_outcome.usage;
+                let handoff = turn_outcome.handoff.clone();
                 let summary_raw = turn_outcome.reply.trim();
                 let summary: String = summary_raw.chars().take(280).collect();
                 self.emit_event(AppEvent::TurnFinished {
@@ -1275,6 +1279,7 @@ impl WebState {
                     duration_ms: elapsed,
                     prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
                     completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
+                    handoff,
                 });
                 Ok(DeliveryReceipt {
                     delivered_at: Utc::now(),
@@ -1509,6 +1514,7 @@ fn spawn_wakeup_turn(
                             .await;
                     }
                     let usage = turn_outcome.usage;
+                    let handoff = turn_outcome.handoff.clone();
                     emit_wakeup_event(
                         web_state.as_ref(),
                         &wake_tx,
@@ -1521,6 +1527,7 @@ fn spawn_wakeup_turn(
                                 .as_ref()
                                 .map(|u| u.completion_tokens)
                                 .unwrap_or(0),
+                            handoff,
                         },
                     );
                 }

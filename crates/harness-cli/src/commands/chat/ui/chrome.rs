@@ -256,7 +256,7 @@ impl ChatUi {
                     SubagentStatus::Failed { error, .. } => {
                         self.finish_delegate_task_with_result(&id, false, error);
                     }
-                    SubagentStatus::Running => {}
+                    SubagentStatus::Running | SubagentStatus::Paused { .. } => {}
                 }
             } else {
                 self.finish_delegate_task(&id);

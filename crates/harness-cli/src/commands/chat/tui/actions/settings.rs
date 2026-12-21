@@ -280,7 +280,14 @@ pub(crate) async fn apply_memory_cards_choice(env: &mut Env<'_>, st: &mut TuiSta
         return;
     }
     env.config.memory.cards_per_turn = n;
-    env.agent.lock().await.set_memory_cards_per_turn(n);
+    if let Some(bridge) = &env.web_bridge {
+        let _ = bridge
+            .set_session_config(
+                env.session_id.as_str(),
+                serde_json::json!({ "memory_cards_per_turn": n }),
+            )
+            .await;
+    }
     notify_setting_change(st, format!("Memory cards per turn set to {n} (saved)"));
 }
 
@@ -588,30 +595,33 @@ pub(crate) fn worker_label_from_context(context: Option<&str>) -> Option<String>
         .map(|name| format!("worker:{name}"))
 }
 
-pub(crate) async fn sync_delegate_wiring(env: &Env<'_>) {
-    crate::commands::chat::setup::wire_delegate_notifications(
-        &env.delegate_tool,
-        &env.ui,
-        &env.delegate_tx,
-        env.session_id.as_str(),
-    );
-    env.delegate_tool.set_steer_handle(env.steer_handle.clone());
-    let records = env.delegate_tool.list_tasks().await;
-    for rec in records {
-        if matches!(
-            rec.status,
-            harness_core::tools::delegate::SubagentStatus::Running
-        ) {
-            let label = match worker_label_from_context(rec.context.as_deref()) {
-                Some(worker) => {
-                    let name = worker.strip_prefix("worker:").unwrap_or(&worker);
-                    format!("[{name}] {}", rec.goal)
+pub(crate) async fn sync_delegate_wiring(env: &Env<'_>, _st: &mut TuiState) {
+    // Web-only: delegate wiring/notifications live on the daemon runtime.
+    // The client only resyncs its UI task list from the tasks endpoint.
+    match &env.web_bridge {
+        Some(bridge) => {
+            if let Some(tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
+                for rec in &tasks {
+                    use harness_core::tools::delegate::SubagentStatus;
+                    let label = match worker_label_from_context(rec.context.as_deref()) {
+                        Some(worker) => {
+                            let name = worker.strip_prefix("worker:").unwrap_or(&worker);
+                            format!("[{name}] {}", rec.goal)
+                        }
+                        None => rec.goal.clone(),
+                    };
+                    if matches!(rec.status, SubagentStatus::Running) {
+                        env.ui.start_delegate_task(&rec.id, &label);
+                    } else {
+                        env.ui.finish_delegate_task(&rec.id);
+                    }
                 }
-                None => rec.goal.clone(),
-            };
-            env.ui.start_delegate_task(&rec.id, &label);
-        } else {
-            env.ui.finish_delegate_task(&rec.id);
+            }
+        }
+        None => {
+            env.ui.set_transient_error(Some(
+                "luna web daemon is not connected; subagent list unavailable".into(),
+            ));
         }
     }
 }

@@ -206,6 +206,7 @@ pub struct ChatApprover {
     fallback_notifier: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
+#[allow(dead_code)]
 impl ChatApprover {
     pub fn new(
         request_tx: mpsc::UnboundedSender<(
@@ -473,6 +474,7 @@ pub fn approval_settings(config: &Config) -> ApprovalSettings {
 }
 
 /// Gate knobs for a session whose approver carries an `auto` decider.
+#[allow(dead_code)]
 pub fn approval_settings_with_decider(config: &Config, decider_active: bool) -> ApprovalSettings {
     ApprovalSettings {
         timeout: Duration::from_secs(config.tools.approval_timeout_secs),

@@ -801,12 +801,8 @@ fn make_bg_slot(
     )));
     crate::commands::chat::tui::state::BackgroundSession {
         session_id: session_id.to_string(),
-        agent,
         ui: Arc::new(crate::commands::chat::ui::ChatUi::new(false)),
         in_flight_tools: Arc::new(Mutex::new(Vec::new())),
-        interruptions: Arc::new(Mutex::new(Vec::new())),
-        steer_handle: Arc::new(Mutex::new(VecDeque::new())),
-        interrupt_handle: Arc::new(harness_core::InterruptHandle::default()),
         compacting: Arc::new(AtomicBool::new(false)),
         provider: "openai".to_string(),
         model: "gpt-4o".to_string(),
@@ -826,8 +822,6 @@ fn make_bg_slot(
         scroll_from_bottom: 0,
         scroll_anchor_top: None,
         queue: VecDeque::new(),
-        current_cancel: tokio_util::sync::CancellationToken::new(),
-        active_turn: None,
         remote_turn_active: false,
         active_goal: None,
         active_work: None,

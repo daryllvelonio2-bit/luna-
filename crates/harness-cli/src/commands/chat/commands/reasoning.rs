@@ -7,10 +7,105 @@ use tokio::sync::mpsc;
 use harness_core::{HarnessError, ReasoningEffort};
 
 use crate::commands::chat::keys::AppKey;
+use crate::commands::chat::tui::web_bridge::WebBridge;
 use crate::commands::chat::ui::ChatUi;
 use crate::commands::chat::ChatAgent;
 
 use super::picker::select_from_rx;
+
+/// Web-only variant: effort lives on the daemon agent, not a local stub.
+pub(crate) async fn handle_thinking_switch_remote(
+    bridge: &WebBridge,
+    session_id: &str,
+    ui: &ChatUi,
+    current: Option<ReasoningEffort>,
+    arg: Option<&str>,
+) -> Result<(), HarnessError> {
+    let chosen = parse_effort_arg(ui, arg, true)?;
+    let Some(chosen) = chosen else {
+        return Ok(());
+    };
+    bridge
+        .set_session_reasoning(session_id, chosen.map(|e| e.to_string()))
+        .await
+        .map_err(HarnessError::ConfigurationError)?;
+    let _ = current;
+    ui.emit_above(&format!(
+        "{} Thinking level set to '{}'",
+        "✔".green().bold(),
+        chosen
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "off".to_string())
+    ));
+    Ok(())
+}
+
+pub(crate) async fn handle_reasoning_switch_remote(
+    bridge: &WebBridge,
+    session_id: &str,
+    ui: &ChatUi,
+    current: Option<ReasoningEffort>,
+    arg: Option<&str>,
+) -> Result<(), HarnessError> {
+    let chosen = parse_effort_arg(ui, arg, false)?;
+    let Some(chosen) = chosen else {
+        return Ok(());
+    };
+    bridge
+        .set_session_reasoning(session_id, chosen.map(|e| e.to_string()))
+        .await
+        .map_err(HarnessError::ConfigurationError)?;
+    let _ = current;
+    ui.emit_above(&format!(
+        "{} Reasoning effort set to '{}'",
+        "✔".green().bold(),
+        chosen
+            .map(|e| e.to_string())
+            .unwrap_or_else(|| "off".to_string())
+    ));
+    Ok(())
+}
+
+fn parse_effort_arg(
+    ui: &ChatUi,
+    arg: Option<&str>,
+    is_thinking: bool,
+) -> Result<Option<Option<ReasoningEffort>>, HarnessError> {
+    let concept = if is_thinking {
+        "thinking level"
+    } else {
+        "reasoning effort"
+    };
+    let Some(s) = arg else {
+        // No picker in piped/classic remote path: report current via daemon state is caller's job.
+        ui.emit_above(&format!(
+            "{} Usage: /{} <off|minimal|low|medium|high|xhigh|max>",
+            "•".cyan(),
+            if is_thinking { "thinking" } else { "reasoning" }
+        ));
+        return Ok(None);
+    };
+    if s.eq_ignore_ascii_case("off")
+        || s.eq_ignore_ascii_case("none")
+        || s.eq_ignore_ascii_case("disabled")
+        || s == "0"
+        || s.eq_ignore_ascii_case("false")
+    {
+        return Ok(Some(None));
+    }
+    match ReasoningEffort::from_str_loose(s) {
+        Some(e) => Ok(Some(Some(e))),
+        None => {
+            ui.emit_above(&format!(
+                "{} Unknown {} '{}'. Available: minimal, low, medium, high, xhigh, max, off",
+                "✖".red().bold(),
+                concept,
+                s
+            ));
+            Ok(None)
+        }
+    }
+}
 
 pub(crate) async fn handle_thinking_switch(
     key_rx: Option<&mut mpsc::UnboundedReceiver<AppKey>>,

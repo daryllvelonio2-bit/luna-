@@ -101,7 +101,13 @@ impl<'a> SlashContext<'a> {
         &mut self,
         arg: Option<&str>,
     ) -> Result<SlashOutcome, HarnessError> {
-        handle_memory_command(self.ui, self.toggles, self.agent, arg).await;
+        match self.web_bridge {
+            Some(bridge) => {
+                handle_memory_command_remote(bridge, self.session_id, self.ui, self.toggles, arg)
+                    .await
+            }
+            None => handle_memory_command(self.ui, self.toggles, self.agent, arg).await,
+        }
         Ok(SlashOutcome::Continue)
     }
 
@@ -109,7 +115,22 @@ impl<'a> SlashContext<'a> {
         &mut self,
         arg: Option<&str>,
     ) -> Result<SlashOutcome, HarnessError> {
-        handle_feature_toggle(self.ui, self.toggles, self.agent, Feature::Notes, arg).await;
+        match self.web_bridge {
+            Some(bridge) => {
+                handle_feature_toggle_remote(
+                    bridge,
+                    self.session_id,
+                    self.ui,
+                    self.toggles,
+                    Feature::Notes,
+                    arg,
+                )
+                .await
+            }
+            None => {
+                handle_feature_toggle(self.ui, self.toggles, self.agent, Feature::Notes, arg).await
+            }
+        }
         Ok(SlashOutcome::Continue)
     }
 

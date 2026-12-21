@@ -68,6 +68,14 @@ pub fn extra_router() -> Router<Arc<WebState>> {
             "/api/sessions/{session_id}/reasoning",
             post(set_session_reasoning),
         )
+        .route(
+            "/api/sessions/{session_id}/config",
+            post(set_session_config),
+        )
+        .route(
+            "/api/sessions/{session_id}/tui-output",
+            post(set_session_tui_output),
+        )
         .route("/api/sessions/{session_id}/compact", post(compact_session))
         .route(
             "/api/sessions/{session_id}/compaction-model",
@@ -102,6 +110,23 @@ pub fn extra_router() -> Router<Arc<WebState>> {
         .route(
             "/api/sessions/{session_id}/tasks/{task_id}/kill",
             post(kill_task),
+        )
+        .route(
+            "/api/sessions/{session_id}/tasks/{task_id}/control",
+            post(control_task),
+        )
+        .route("/api/sessions/{session_id}/jobs", get(list_jobs))
+        .route(
+            "/api/sessions/{session_id}/jobs/{job_id}/poll",
+            get(poll_job),
+        )
+        .route(
+            "/api/sessions/{session_id}/jobs/{job_id}/kill",
+            post(kill_job),
+        )
+        .route(
+            "/api/sessions/{session_id}/jobs/{job_id}/input",
+            post(send_job_input),
         )
         .route("/api/sessions/{session_id}/worker", post(run_worker))
         // Usage, settings, profiles, heartbeat
@@ -731,7 +756,14 @@ async fn get_session_state(
         let approvals_enabled = rt.approvals_enabled();
         let approval_level = rt.approval_level().as_str();
         let todo_snap = read_todo_snapshot(&rt.todo_scope.path());
-        let (reasoning_effort, memory_project_filter, context_tokens, context_window) = {
+        let (
+            reasoning_effort,
+            memory_project_filter,
+            context_tokens,
+            context_window,
+            auto_compact_threshold,
+            auto_compact_percent,
+        ) = {
             if let Ok(ag) = rt.agent.try_lock() {
                 let effort = ag.reasoning_effort().map(|e| e.to_string());
                 let filter = ag.memory_project_filter().map(str::to_string);
@@ -742,7 +774,8 @@ async fn get_session_state(
                     &rt.current_provider,
                     &rt.current_model,
                 );
-                (effort, filter, tokens, window)
+                let (_, ac_threshold, ac_percent) = ag.auto_compact_settings();
+                (effort, filter, tokens, window, ac_threshold, ac_percent)
             } else {
                 let window = harness_app::context_window::context_window(
                     &rt.config,
@@ -750,7 +783,14 @@ async fn get_session_state(
                     &rt.current_provider,
                     &rt.current_model,
                 );
-                (None, None, 0, window)
+                (
+                    None,
+                    None,
+                    0,
+                    window,
+                    rt.config.agent.auto_compact_threshold,
+                    rt.config.agent.auto_compact_percent.unwrap_or(50),
+                )
             }
         };
 
@@ -763,6 +803,8 @@ async fn get_session_state(
             "context_tokens": context_tokens,
             "context_window": context_window,
             "memory_project_filter": memory_project_filter,
+            "auto_compact_threshold": auto_compact_threshold,
+            "auto_compact_percent": auto_compact_percent,
             "goal": goal,
             "queued_messages": queued_messages,
             "todos": todo_snap.items,
@@ -1184,6 +1226,343 @@ async fn remember_session(
     })))
 }
 
+/// Live per-session agent settings the terminal fronts used to mutate on a local
+/// agent copy. In web-only mode every front end sends here and the daemon owns
+/// the single agent instance.
+#[derive(Deserialize, Default)]
+struct SessionConfigReq {
+    voice_mode: Option<bool>,
+    memory_enabled: Option<bool>,
+    notes_enabled: Option<bool>,
+    skills_enabled: Option<bool>,
+    mcp_enabled: Option<bool>,
+    memory_project_filter: Option<String>,
+    memory_project_filter_clear: Option<bool>,
+    memory_cards_per_turn: Option<usize>,
+    auto_compact_enabled: Option<bool>,
+    auto_compact_threshold: Option<usize>,
+    auto_compact_percent: Option<usize>,
+    pinned_skills: Option<Vec<String>>,
+    persistent_objective: Option<String>,
+    persistent_deadline_secs: Option<u64>,
+    persistent_max_stalled_rounds: Option<usize>,
+    persistent_max_denials: Option<u64>,
+    persistent_clear: Option<bool>,
+    persistent_disarm: Option<bool>,
+    orchestrator_prompt: Option<String>,
+    orchestrator_plain_prompt: Option<String>,
+    orchestrator_clear: Option<bool>,
+    orchestrator_tools: Option<String>,
+    provider: Option<String>,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+    tools_hidden: Option<Vec<String>>,
+    tools_banned: Option<Vec<String>>,
+    tools_shown: Option<Vec<String>>,
+    tools_unbanned: Option<Vec<String>>,
+    subagent_pool: Option<Vec<SubagentPoolReq>>,
+    subagent_fallbacks: Option<Vec<SubagentPoolReq>>,
+    background_saver: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SubagentPoolReq {
+    provider: String,
+    model: String,
+    reasoning_effort: Option<String>,
+}
+
+async fn set_session_config(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(payload): Json<SessionConfigReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let handle = state
+        .get_or_open_session(&session_id, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let cfg_snap = state.config.read().await.clone();
+    let rt = handle.runtime.lock().await;
+    let mut ag = rt.agent.lock().await;
+
+    fn build_pool_entries(
+        pool: Vec<SubagentPoolReq>,
+        rt: &harness_app::AppRuntime,
+        cfg_snap: &harness_core::Config,
+        session_id: &str,
+    ) -> Result<Vec<harness_core::tools::delegate::SubagentPoolEntry>, (StatusCode, String)> {
+        let mut entries = Vec::with_capacity(pool.len());
+        for item in pool {
+            let client = GenericProviderClient::new(
+                item.provider.clone(),
+                item.model.clone(),
+                rt.cred_manager.clone(),
+                rt.discovery.clone(),
+                cfg_snap.providers.get(&item.provider),
+            )
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+            .with_session_id(session_id);
+            let effort = parse_reasoning_effort(item.reasoning_effort.as_deref())?;
+            entries.push(harness_core::tools::delegate::SubagentPoolEntry {
+                client: Arc::new(client),
+                effort,
+                provider_id: item.provider,
+                model: item.model,
+            });
+        }
+        Ok(entries)
+    }
+
+    if let Some(v) = payload.voice_mode {
+        ag.set_voice_mode(v);
+    }
+    if let Some(v) = payload.memory_enabled {
+        ag.set_memory_enabled(v);
+        rt.feature_toggles
+            .set(harness_app::features::Feature::Memory, v);
+    }
+    if let Some(v) = payload.notes_enabled {
+        ag.set_notes_enabled(v);
+        rt.feature_toggles
+            .set(harness_app::features::Feature::Notes, v);
+    }
+    if let Some(v) = payload.skills_enabled {
+        ag.set_skills_enabled(v);
+        rt.feature_toggles
+            .set(harness_app::features::Feature::Skills, v);
+    }
+    if let Some(v) = payload.mcp_enabled {
+        ag.set_mcp_enabled(v);
+        rt.feature_toggles
+            .set(harness_app::features::Feature::Mcp, v);
+        if v {
+            let registry = ag.registry().clone();
+            harness_app::ensure_mcp_servers_registered(&registry, &cfg_snap)
+                .await
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+        }
+    }
+    if payload.memory_project_filter_clear.unwrap_or(false) {
+        ag.set_memory_project_filter(None);
+    } else if let Some(filter) = payload.memory_project_filter.as_deref() {
+        ag.set_memory_project_filter(Some(filter.to_string()));
+    }
+    if let Some(n) = payload.memory_cards_per_turn {
+        ag.set_memory_cards_per_turn(n);
+    }
+    if let Some(v) = payload.auto_compact_enabled {
+        ag.set_auto_compact_enabled(v);
+    }
+    if let Some(v) = payload.auto_compact_threshold {
+        ag.set_auto_compact_threshold(v);
+    }
+    if let Some(v) = payload.auto_compact_percent {
+        ag.set_auto_compact_percent(v);
+    }
+    if let Some(names) = payload.pinned_skills.clone() {
+        let skills = harness_plugins::SkillLoader::load_skills_from_dir(&cfg_snap.paths.skills_dir)
+            .unwrap_or_default();
+        let resolved = harness_plugins::resolve_pinned_instructions(
+            &names,
+            &skills,
+            Some(&cfg_snap.paths.skills_dir),
+        );
+        ag.set_pinned_skills(names.clone());
+        ag.set_pinned_skill_instructions(resolved);
+    }
+    if payload.persistent_disarm.unwrap_or(false) {
+        ag.disarm_persistent();
+    }
+    if payload.persistent_clear.unwrap_or(false) {
+        ag.set_persistent(None);
+    } else if let Some(objective) = payload
+        .persistent_objective
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let ws = &cfg_snap.work;
+        let controls = harness_core::PersistentControls::new(
+            objective,
+            None,
+            payload.persistent_deadline_secs.unwrap_or(ws.deadline_secs),
+            payload
+                .persistent_max_stalled_rounds
+                .map(|v| v as u64)
+                .unwrap_or_else(|| ws.max_stalled_rounds.max(1)),
+            payload
+                .persistent_max_denials
+                .unwrap_or_else(|| ws.max_consecutive_approval_denials.max(1) as u64),
+        );
+        ag.set_persistent(Some(controls));
+    }
+    if payload.orchestrator_clear.unwrap_or(false) {
+        ag.set_orchestrator_prompt(None);
+    } else if let Some(prompt) = payload.orchestrator_prompt.clone() {
+        ag.set_orchestrator_prompt(Some(prompt));
+    }
+    if let Some(prompt) = payload.orchestrator_plain_prompt.clone() {
+        ag.set_orchestrator_plain_prompt(Some(prompt));
+    }
+    if let (Some(provider), Some(model)) = (payload.provider.as_deref(), payload.model.as_deref()) {
+        let client = GenericProviderClient::new(
+            provider.to_string(),
+            model.to_string(),
+            rt.cred_manager.clone(),
+            rt.discovery.clone(),
+            cfg_snap.providers.get(provider),
+        )
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .with_session_id(&session_id);
+        ag.set_provider(Arc::new(client));
+        if let Some(effort_str) = payload.reasoning_effort.as_deref() {
+            ag.set_reasoning_effort(parse_reasoning_effort(Some(effort_str))?);
+        }
+    }
+    if let Some(mode) = payload.orchestrator_tools.as_deref() {
+        let registry = ag.registry().clone();
+        match mode {
+            "planner" => {
+                registry
+                    .set_tools_hidden(&["patch", "write_file", "delegate_task", "hand_back"], true)
+                    .await;
+                registry
+                    .set_tools_banned(&["patch", "write_file", "delegate_task", "hand_back"], true)
+                    .await;
+                registry.set_tools_hidden(&["implement"], false).await;
+                registry.set_tools_banned(&["implement"], false).await;
+            }
+            "executor" => {
+                registry
+                    .set_tools_hidden(&["patch", "write_file", "hand_back"], false)
+                    .await;
+                registry
+                    .set_tools_banned(&["patch", "write_file", "hand_back"], false)
+                    .await;
+                registry
+                    .set_tools_hidden(&["implement", "delegate_task"], true)
+                    .await;
+                registry
+                    .set_tools_banned(&["implement", "delegate_task"], true)
+                    .await;
+            }
+            "off" => {
+                registry
+                    .set_tools_hidden(&["patch", "write_file", "delegate_task"], false)
+                    .await;
+                registry
+                    .set_tools_banned(&["patch", "write_file", "delegate_task"], false)
+                    .await;
+                registry
+                    .set_tools_hidden(&["implement", "hand_back"], true)
+                    .await;
+                registry
+                    .set_tools_banned(&["implement", "hand_back"], true)
+                    .await;
+            }
+            other => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    format!("unknown orchestrator_tools mode: {other}"),
+                ));
+            }
+        }
+    }
+    if let Some(names) = payload.tools_hidden.as_deref() {
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        ag.registry().set_tools_hidden(&refs, true).await;
+    }
+    if let Some(names) = payload.tools_shown.as_deref() {
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        ag.registry().set_tools_hidden(&refs, false).await;
+    }
+    if let Some(names) = payload.tools_banned.as_deref() {
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        ag.registry().set_tools_banned(&refs, true).await;
+    }
+    if let Some(names) = payload.tools_unbanned.as_deref() {
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        ag.registry().set_tools_banned(&refs, false).await;
+    }
+    if let Some(saver_mode) = payload.background_saver.as_deref() {
+        match saver_mode {
+            "off" => ag.set_background_saver(None),
+            "on" => {
+                let prov = cfg_snap
+                    .memory
+                    .background_provider
+                    .clone()
+                    .unwrap_or_else(|| rt.current_provider.clone());
+                let modl = cfg_snap
+                    .memory
+                    .background_model
+                    .clone()
+                    .unwrap_or_else(|| rt.current_model.clone());
+                let mem_dyn: Arc<dyn MemoryEngine> = rt.memory.clone();
+                let notes_dyn: Arc<dyn NotesEngine> = rt.notes.clone();
+                let saver = build_saver_for(
+                    &cfg_snap,
+                    &mem_dyn,
+                    notes_dyn,
+                    &prov,
+                    &modl,
+                    &session_id,
+                    rt.cred_manager.clone(),
+                    rt.discovery.clone(),
+                )
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                ag.set_background_saver(Some(Arc::new(saver)));
+            }
+            other => {
+                return Err((
+                    StatusCode::BAD_REQUEST,
+                    format!("unknown background_saver mode: {other}"),
+                ))
+            }
+        }
+    }
+    drop(ag);
+    if let Some(pool) = payload.subagent_pool {
+        rt.delegate_tool
+            .set_subagent_pool(build_pool_entries(pool, &rt, &cfg_snap, &session_id)?);
+    }
+    if let Some(pool) = payload.subagent_fallbacks {
+        rt.delegate_tool.set_subagent_fallbacks(build_pool_entries(
+            pool,
+            &rt,
+            &cfg_snap,
+            &session_id,
+        )?);
+    }
+    let (_, _, auto_compact_percent) = {
+        let ag = rt.agent.lock().await;
+        ag.auto_compact_settings()
+    };
+    Ok(Json(serde_json::json!({
+        "auto_compact_percent": auto_compact_percent,
+        "applied": true,
+    })))
+}
+
+#[derive(Deserialize)]
+struct TuiOutputReq {
+    enabled: bool,
+}
+
+async fn set_session_tui_output(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(payload): Json<TuiOutputReq>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let handle = state
+        .get_or_open_session(&session_id, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rt = handle.runtime.lock().await;
+    rt.agent.lock().await.set_tui_output(payload.enabled);
+    Ok(StatusCode::OK)
+}
+
 #[derive(Deserialize)]
 struct MemoryScopeReq {
     project: Option<String>,
@@ -1441,6 +1820,7 @@ async fn manage_goal(
                         duration_ms: elapsed,
                         prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
                         completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
+                        handoff: outcome.handoff.clone(),
                     });
 
                     match GoalRunState::evaluate_reply(&reply) {
@@ -1535,6 +1915,129 @@ async fn kill_task(
         _ => false,
     };
     Ok(Json(serde_json::json!({ "killed": killed })))
+}
+
+#[derive(Deserialize)]
+struct TaskControlReq {
+    action: String,
+    text: Option<String>,
+}
+
+async fn control_task(
+    State(state): State<Arc<WebState>>,
+    Path((session_id, task_id)): Path<(String, String)>,
+    Json(payload): Json<TaskControlReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let map = state.sessions.lock().await;
+    let handle = map
+        .get(&session_id)
+        .cloned()
+        .ok_or_else(|| (StatusCode::NOT_FOUND, "Session not active".into()))?;
+    drop(map);
+    let rt = handle.runtime.lock().await;
+    let outcome = match payload.action.as_str() {
+        "steer" => {
+            rt.delegate_tool
+                .steer(&task_id, payload.text.as_deref().unwrap_or(""))
+                .await
+        }
+        "queue" => {
+            rt.delegate_tool
+                .queue_message(&task_id, payload.text.as_deref().unwrap_or(""))
+                .await
+        }
+        "interrupt" => {
+            rt.delegate_tool
+                .interrupt(&task_id, payload.text.as_deref().unwrap_or(""))
+                .await
+        }
+        "pause" => rt.delegate_tool.pause(&task_id).await,
+        "resume" => rt.delegate_tool.resume(&task_id).await,
+        "progress" => {
+            let snap = rt.delegate_tool.progress_snapshot(&task_id).await;
+            return Ok(Json(serde_json::json!({ "progress": snap })));
+        }
+        other => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("unknown task action: {other}"),
+            ));
+        }
+    };
+    Ok(Json(serde_json::json!({ "outcome": outcome })))
+}
+
+async fn list_jobs(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let handle = state
+        .get_or_open_session(&session_id, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rt = handle.runtime.lock().await;
+    Ok(Json(serde_json::json!({ "jobs": rt.bg_queue.list() })))
+}
+
+#[derive(Deserialize)]
+struct JobPollQuery {
+    tail_lines: Option<usize>,
+}
+
+async fn poll_job(
+    State(state): State<Arc<WebState>>,
+    Path((session_id, job_id)): Path<(String, String)>,
+    Query(query): Query<JobPollQuery>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let handle = state
+        .get_or_open_session(&session_id, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rt = handle.runtime.lock().await;
+    let result = rt
+        .bg_queue
+        .poll(&job_id, query.tail_lines.unwrap_or(200))
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::to_value(result).map_err(|e| {
+        (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
+    })?))
+}
+
+async fn kill_job(
+    State(state): State<Arc<WebState>>,
+    Path((session_id, job_id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let handle = state
+        .get_or_open_session(&session_id, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rt = handle.runtime.lock().await;
+    let killed = rt
+        .bg_queue
+        .kill(&job_id)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "killed": killed })))
+}
+
+#[derive(Deserialize)]
+struct JobInputReq {
+    input: String,
+}
+
+async fn send_job_input(
+    State(state): State<Arc<WebState>>,
+    Path((session_id, job_id)): Path<(String, String)>,
+    Json(payload): Json<JobInputReq>,
+) -> Result<StatusCode, (StatusCode, String)> {
+    let handle = state
+        .get_or_open_session(&session_id, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rt = handle.runtime.lock().await;
+    rt.bg_queue
+        .send_input(&job_id, &payload.input)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(StatusCode::OK)
 }
 
 #[derive(Deserialize)]

@@ -52,7 +52,9 @@ async fn disabled_hooks_run_nothing() {
     );
 
     // `enabled: false` — even with trust_workspace set, nothing runs.
-    let runner = HookRunner::load(dir.path(), &settings(false, true)).unwrap();
+    // Isolate from the real ~/.luna/hooks.json: `load` merges the user's own hooks, which
+    // would make `is_empty` depend on whoever runs the test suite.
+    let runner = HookRunner::load_with_user_file(dir.path(), &settings(false, true), None).unwrap();
     assert!(runner.is_empty(), "disabled hooks must not load");
     runner
         .run(HookEvent::SessionStart, &HookContext::default())
@@ -72,7 +74,10 @@ async fn project_hooks_need_trust() {
         ),
     );
 
-    let untrusted = HookRunner::load(dir.path(), &settings(true, false)).unwrap();
+    // Isolate from the real ~/.luna/hooks.json (see disabled_hooks_run_nothing): with no user
+    // hooks file, "untrusted" must mean exactly zero loaded hooks.
+    let untrusted =
+        HookRunner::load_with_user_file(dir.path(), &settings(true, false), None).unwrap();
     assert!(
         untrusted.is_empty(),
         "a repository-supplied hook file must be ignored until it is trusted"
@@ -82,7 +87,7 @@ async fn project_hooks_need_trust() {
         .await;
     assert!(!marker.exists());
 
-    let trusted = HookRunner::load(dir.path(), &settings(true, true)).unwrap();
+    let trusted = HookRunner::load_with_user_file(dir.path(), &settings(true, true), None).unwrap();
     assert_eq!(trusted.len(), 1);
     trusted
         .run(HookEvent::SessionStart, &HookContext::default())
@@ -517,7 +522,9 @@ async fn run_agent_with_hooks(
     let memory = Arc::new(StubMemory);
     let notes = Arc::new(StubNotes);
 
-    let runner = HookRunner::load(workspace, &settings(true, trust_workspace)).unwrap();
+    // Isolate from the real ~/.luna/hooks.json: a user pre_tool_use hook would also fire here.
+    let runner =
+        HookRunner::load_with_user_file(workspace, &settings(true, trust_workspace), None).unwrap();
     let agent = Agent::new(provider, memory, notes, registry, AgentConfig::default())
         .with_approval(Arc::new(AllowAll), ApprovalSettings::default())
         .with_hooks(Arc::new(runner));

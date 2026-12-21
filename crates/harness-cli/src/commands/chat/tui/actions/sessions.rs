@@ -113,11 +113,16 @@ pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
             st.work_wake_at = None;
             // Disarm the in-turn persistent controls too: a running persistent
             // turn then ends on its next plain answer instead of being kept
-            // open by a run the user just stopped. Try-lock only — this
-            // function is sync, and a contended agent is mid-turn, whose
-            // controls are shared anyway (`disarm` needs no agent lock).
-            if let Ok(agent) = env.agent.try_lock() {
-                agent.disarm_persistent();
+            // open by a run the user just stopped. Web-only: the controls
+            // live on the daemon session.
+            if let Some(bridge) = &env.web_bridge {
+                let sid = env.session_id.clone();
+                let b = bridge.clone();
+                tokio::spawn(async move {
+                    let _ = b
+                        .set_session_config(&sid, serde_json::json!({ "persistent_disarm": true }))
+                        .await;
+                });
             }
         }
     } else if let Some(run) = &st.active_work {
@@ -126,11 +131,20 @@ pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
         // agent is behind a mutex, so arm from a spawned task; the launch
         // that follows in the same command races it harmlessly (arming is
         // read per model call, so a late arm still applies mid-turn).
-        let controls = persistent_controls_for(&env.config.work, &run.objective);
-        let agent = env.agent.clone();
-        tokio::spawn(async move {
-            agent.lock().await.set_persistent(Some(controls));
+        let ws = &env.config.work;
+        let body = serde_json::json!({
+            "persistent_objective": run.objective,
+            "persistent_deadline_secs": ws.deadline_secs,
+            "persistent_max_stalled_rounds": ws.max_stalled_rounds.max(1),
+            "persistent_max_denials": ws.max_consecutive_approval_denials.max(1),
         });
+        if let Some(bridge) = &env.web_bridge {
+            let sid = env.session_id.clone();
+            let b = bridge.clone();
+            tokio::spawn(async move {
+                let _ = b.set_session_config(&sid, body).await;
+            });
+        }
     }
     super::sync_working_mode_remote(env, st);
 }
@@ -170,8 +184,8 @@ pub fn set_approval_level(env: &Env<'_>, level: harness_core::ApprovalLevel) -> 
 }
 
 /// Sync the current local approval level to `luna web` when a remote bridge is attached.
-pub(crate) fn sync_approval_level_remote(env: &Env<'_>, st: &TuiState) {
-    let Some(bridge) = st.web_bridge.clone() else {
+pub(crate) fn sync_approval_level_remote(env: &Env<'_>, _st: &TuiState) {
+    let Some(bridge) = env.web_bridge.clone() else {
         return;
     };
     let sid = env.session_id.clone();
@@ -259,12 +273,8 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
 
     let slot = BackgroundSession {
         session_id: old_id.clone(),
-        agent: env.agent.clone(),
         ui: env.ui.clone(),
         in_flight_tools: env.in_flight_tools.clone(),
-        interruptions: env.interruptions.clone(),
-        steer_handle: env.steer_handle.clone(),
-        interrupt_handle: env.interrupt_handle.clone(),
         compacting: env.compacting.clone(),
         provider: env.current_provider.clone(),
         model: env.current_model.clone(),
@@ -284,8 +294,6 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         scroll_from_bottom: st.scroll_from_bottom,
         scroll_anchor_top: st.scroll_anchor_top,
         queue: std::mem::take(&mut st.queue),
-        current_cancel: std::mem::take(&mut st.current_cancel),
-        active_turn: st.active_turn.take(),
         remote_turn_active: st.remote_turn_active,
         active_goal: st.active_goal.take(),
         active_work: st.active_work.take(),
@@ -340,12 +348,8 @@ pub(crate) async fn restore_background_session(
     slot: BackgroundSession,
 ) {
     *env.session_id = slot.session_id;
-    env.agent = slot.agent;
     env.ui = slot.ui;
     env.in_flight_tools = slot.in_flight_tools;
-    env.interruptions = slot.interruptions;
-    env.steer_handle = slot.steer_handle;
-    env.interrupt_handle = slot.interrupt_handle;
     env.compacting = slot.compacting;
     *env.current_provider = slot.provider;
     *env.current_model = slot.model;
@@ -371,8 +375,8 @@ pub(crate) async fn restore_background_session(
     st.pending_transcript_click = None;
     st.selection_notice = None;
     st.queue = slot.queue;
-    st.current_cancel = slot.current_cancel;
-    st.active_turn = slot.active_turn;
+    st.current_cancel = CancellationToken::new();
+    st.active_turn = None;
     st.active_goal = slot.active_goal;
     st.active_work = slot.active_work;
     st.work_wake_at = slot.work_wake_at;
@@ -395,7 +399,7 @@ pub(crate) async fn restore_background_session(
     st.pending_modals = slot.pending_modals;
     st.session_lock = slot.session_lock;
     st.remote_turn_active = slot.remote_turn_active;
-    if let Some(ref bridge) = st.web_bridge {
+    if let Some(ref bridge) = env.web_bridge {
         bridge.set_session(env.session_id.as_str());
     }
     st.active_orchestrator = slot
@@ -405,14 +409,6 @@ pub(crate) async fn restore_background_session(
         if let Some(orch) = env.config.orchestrators.get(name) {
             // No subagent pool: the executor model takes over this session by provider switch
             // (`enter_phase`), it is never spawned as a `delegate_task` child.
-            env.delegate_tool.set_subagent_pool(Vec::new());
-            crate::commands::chat::commands::apply_subagent_fallbacks(
-                &env.delegate_tool,
-                env.config,
-                &env.cred_manager,
-                &env.discovery,
-                env.session_id,
-            );
             // Resume in the phase the session was parked in: a hand-off may have landed (or be
             // about to) while it was in the background, and relabelling it planner here would
             // run the executor's stint on the planner's prompt and tools.
@@ -426,38 +422,41 @@ pub(crate) async fn restore_background_session(
                     super::orchestrator::build_orchestrator_prompt_block(name, orch)
                 }
             };
-            if let Ok(mut ag) = env.agent.try_lock() {
-                // Executor phase: plain prompt + block, never the orchestrator template.
-                match slot.phase {
-                    super::orchestrator::Phase::Planner => {
-                        ag.set_orchestrator_prompt(Some(prompt_block))
-                    }
-                    super::orchestrator::Phase::Executor => {
-                        ag.set_orchestrator_plain_prompt(Some(prompt_block))
-                    }
-                }
-            }
-            if let Ok(ag) = env.agent.try_lock() {
-                let registry = ag.registry().clone();
-                super::orchestrator::apply_phase_tools(&registry, slot.phase).await;
+            // Web-only: prompt block + phase toolset live on the daemon session.
+            if let Some(bridge) = &env.web_bridge {
+                let prompt_key = match slot.phase {
+                    super::orchestrator::Phase::Planner => "orchestrator_prompt",
+                    super::orchestrator::Phase::Executor => "orchestrator_plain_prompt",
+                };
+                let tools_mode = match slot.phase {
+                    super::orchestrator::Phase::Planner => "planner",
+                    super::orchestrator::Phase::Executor => "executor",
+                };
+                let _ = bridge
+                    .set_session_config(
+                        env.session_id.as_str(),
+                        serde_json::json!({
+                            "subagent_pool": [],
+                            prompt_key: prompt_block,
+                            "orchestrator_tools": tools_mode,
+                        }),
+                    )
+                    .await;
             }
         }
     } else {
-        env.delegate_tool.set_subagent_pool(Vec::new());
-        crate::commands::chat::commands::apply_subagent_fallbacks(
-            &env.delegate_tool,
-            env.config,
-            &env.cred_manager,
-            &env.discovery,
-            env.session_id,
-        );
-        if let Ok(mut ag) = env.agent.try_lock() {
-            ag.set_orchestrator_prompt(None);
-        }
-        // No orchestrator active: restore the default toolset.
-        if let Ok(ag) = env.agent.try_lock() {
-            let registry = ag.registry().clone();
-            super::orchestrator::apply_orchestrator_tools(&registry, false).await;
+        // Web-only: clear any parked orchestrator state on the daemon session.
+        if let Some(bridge) = &env.web_bridge {
+            let _ = bridge
+                .set_session_config(
+                    env.session_id.as_str(),
+                    serde_json::json!({
+                        "subagent_pool": [],
+                        "orchestrator_clear": true,
+                        "orchestrator_tools": "off",
+                    }),
+                )
+                .await;
         }
     }
     st.promote_pending_modal();
@@ -469,146 +468,11 @@ pub(crate) async fn restore_background_session(
     env.todo_scope.set_session(env.session_id.as_str());
     todo::refresh_panel(&env.ui, &env.todo_scope);
     apply_agent_mode(env, st, st.mode);
-    if st.web_bridge.is_some() && st.active_turn.is_none() {
+    if env.web_bridge.is_some() && st.active_turn.is_none() {
         super::resync_remote_session(env, st).await;
     } else {
         super::hydrate_remote_active_turn(env, st).await;
     }
-}
-
-type SessionRuntimeBundle = (
-    Arc<tokio::sync::Mutex<crate::commands::chat::ChatAgent>>,
-    Arc<ChatUi>,
-    Arc<Mutex<Vec<TurnProcessItem>>>,
-    Arc<Mutex<Vec<InterruptNotice>>>,
-    Arc<Mutex<VecDeque<String>>>,
-    Arc<harness_core::InterruptHandle>,
-    Arc<AtomicBool>,
-    u32,
-);
-
-/// Build an independent `ChatAgent` + `ChatUi` bundle for a newly-activated session without
-/// touching any currently running session's `agent` lock.
-pub(crate) fn instantiate_session_runtime(
-    env: &Env<'_>,
-    st: &TuiState,
-    session_id: &str,
-    provider: &str,
-    model: &str,
-    reasoning_effort: Option<ReasoningEffort>,
-) -> Result<SessionRuntimeBundle, HarnessError> {
-    let client = Arc::new(
-        GenericProviderClient::new(
-            provider.to_string(),
-            model.to_string(),
-            env.cred_manager.clone(),
-            env.discovery.clone(),
-            env.config.providers.get(provider),
-        )?
-        .with_session_id(session_id),
-    );
-    let ctx_max = context_window(env.config, env.discovery.as_ref(), provider, model);
-
-    let ui = Arc::new(ChatUi::new_with_tui_notify(
-        env.ui.is_attended,
-        env.ui.tui_notifier(),
-    ));
-    ui.set_tui_mode(true);
-    ui.set_display_block_limit(env.config.display.block_limit);
-
-    let in_flight_tools: Arc<Mutex<Vec<TurnProcessItem>>> = Arc::new(Mutex::new(Vec::new()));
-    let interruptions: Arc<Mutex<Vec<InterruptNotice>>> = Arc::new(Mutex::new(Vec::new()));
-    let compacting = Arc::new(AtomicBool::new(false));
-    let todo_scope =
-        harness_core::tools::TodoScope::new(env.config.paths.todos_dir.clone(), session_id);
-    let observer = agent_observer(
-        ui.clone(),
-        in_flight_tools.clone(),
-        interruptions.clone(),
-        todo_scope,
-        compacting.clone(),
-    );
-
-    let mut ag = st.template_agent.fork_for_session(
-        client,
-        SessionBinding {
-            store: env.store.clone(),
-            session_id: session_id.to_string(),
-            resume_max_messages: env.config.session.resume_max_messages,
-        },
-        observer,
-        reasoning_effort,
-        Some(ctx_max as usize),
-    );
-    // Same rule as the model picker: never default compaction onto an OpenCode agent route.
-    if env.compact_model.is_none()
-        && env.compact_provider.is_none()
-        && !harness_providers::is_opencode_agent_route(provider)
-    {
-        if let Ok(comp_client) = GenericProviderClient::new(
-            provider.to_string(),
-            model.to_string(),
-            env.cred_manager.clone(),
-            env.discovery.clone(),
-            env.config.providers.get(provider),
-        ) {
-            ag.set_compaction(Some(CompactionSetup {
-                provider: Arc::new(comp_client.with_session_id(session_id)),
-                model: model.to_string(),
-            }));
-        }
-    }
-
-    if env.config.memory.mode.is_background() {
-        let memory_dyn: Arc<dyn MemoryEngine> = st.template_agent.memory().clone();
-        let notes_dyn: Arc<dyn harness_core::NotesEngine> = st.template_agent.notes().clone();
-        let saver_provider = env
-            .config
-            .memory
-            .background_provider
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(provider);
-        let saver_model = env
-            .config
-            .memory
-            .background_model
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .unwrap_or(model);
-        if let Ok(saver) = crate::commands::chat::memory_writer::build_saver_for(
-            env.config,
-            &memory_dyn,
-            notes_dyn,
-            saver_provider,
-            saver_model,
-            session_id,
-            env.cred_manager.clone(),
-            env.discovery.clone(),
-        ) {
-            ag.set_background_saver(Some(Arc::new(saver)));
-        }
-    } else {
-        ag.set_background_saver(None);
-    }
-    ag.set_memory_enabled(env.feature_toggles.enabled(Feature::Memory));
-    ag.set_notes_enabled(env.feature_toggles.enabled(Feature::Notes));
-    ag.set_skills_enabled(env.feature_toggles.enabled(Feature::Skills));
-    ag.set_mcp_enabled(env.feature_toggles.enabled(Feature::Mcp));
-
-    let steer_handle = ag.steer_handle();
-    let interrupt_handle = ag.interrupt_handle();
-    let agent = Arc::new(tokio::sync::Mutex::new(ag));
-    Ok((
-        agent,
-        ui,
-        in_flight_tools,
-        interruptions,
-        steer_handle,
-        interrupt_handle,
-        compacting,
-        ctx_max,
-    ))
 }
 
 /// Switch the active TUI session in-place without leaving the alternate screen.
@@ -626,7 +490,7 @@ pub async fn switch_to_session(
         park_or_discard_current_session(env, st).await;
         restore_background_session(env, st, existing).await;
         st.promote_pending_modal();
-        sync_delegate_wiring(env).await;
+        sync_delegate_wiring(env, st).await;
         let ui_bg = env.ui.clone();
         let prov_bg = env.current_provider.clone();
         let mod_bg = env.current_model.clone();
@@ -668,23 +532,15 @@ pub async fn switch_to_session(
         .replay_transcript(target_id, env.config.session.resume_max_messages)
         .await?;
 
-    let (
-        agent,
-        ui,
-        in_flight_tools,
-        interruptions,
-        steer_handle,
-        interrupt_handle,
-        compacting,
-        ctx_max,
-    ) = instantiate_session_runtime(
-        env,
-        st,
-        target_id,
+    // Web-only: the daemon owns the target session's runtime (opened on
+    // demand). No local agent bundle is instantiated; UI state is reset below
+    // and the bridge repoints its event stream at the target session.
+    let ctx_max = context_window(
+        env.config,
+        env.discovery.as_ref(),
         &target_provider,
         &target_model,
-        st.reasoning_effort,
-    )?;
+    );
 
     let turns = parse_turns_from_history(&replayed.history);
     let turn_meta: Vec<TurnMeta> = turns
@@ -702,23 +558,16 @@ pub async fn switch_to_session(
     *env.session_id = target_id.to_string();
     st.session_lock = Some(new_lock);
     st.remote_turn_active = false;
-    if let Some(ref bridge) = st.web_bridge {
+    if let Some(ref bridge) = env.web_bridge {
         bridge.set_session(target_id);
     }
-    env.agent = agent.clone();
-    env.ui = ui.clone();
-    env.in_flight_tools = in_flight_tools;
-    env.interruptions = interruptions;
-    env.steer_handle = steer_handle;
-    env.interrupt_handle = interrupt_handle;
-    env.compacting = compacting;
     *env.current_provider = target_provider.clone();
     *env.current_model = target_model.clone();
 
     env.todo_scope.set_session(target_id);
     todo::refresh_panel(&env.ui, &env.todo_scope);
     apply_agent_mode(env, st, st.mode);
-    sync_delegate_wiring(env).await;
+    sync_delegate_wiring(env, st).await;
 
     st.turns = turns;
     st.turn_meta = turn_meta;
@@ -750,17 +599,19 @@ pub async fn switch_to_session(
     st.promote_pending_modal();
     super::hydrate_remote_active_turn(env, st).await;
 
-    let ui_tokens = env.ui.clone();
-    let agent_tokens = agent.clone();
-    tokio::spawn(async move {
-        let used = agent_tokens
-            .lock()
-            .await
-            .estimate_session_tokens()
-            .await
-            .unwrap_or(0);
-        ui_tokens.update_status(used, ctx_max);
-    });
+    // Web-only: token estimate comes from the daemon session state.
+    if let Some(bridge) = &env.web_bridge {
+        let ui_tokens = env.ui.clone();
+        let b = bridge.clone();
+        let sid = target_id.to_string();
+        tokio::spawn(async move {
+            if let Ok(state) = b.fetch_session_state(&sid).await {
+                if let Some(used) = state.get("context_tokens").and_then(|v| v.as_u64()) {
+                    ui_tokens.update_status(used as u32, ctx_max);
+                }
+            }
+        });
+    }
 
     let ui_bg = env.ui.clone();
     let prov_bg = target_provider.clone();
@@ -780,30 +631,24 @@ pub async fn switch_to_session(
 
 /// Open a brand new session tab and switch into it (works even while another session is busy).
 pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<(), HarnessError> {
-    let new_id = resolve_session(env.store.as_ref(), SessionSelection::New).await?;
+    // Web-only: the daemon creates the session row; this client just adopts it.
+    let new_id = match &env.web_bridge {
+        Some(bridge) => bridge.create_session().await.map_err(|e| {
+            HarnessError::ConfigurationError(format!("create session via luna web failed: {e}"))
+        })?,
+        None => {
+            return Err(HarnessError::ConfigurationError(
+                "luna web daemon is not connected - cannot create a session".to_string(),
+            ));
+        }
+    };
     let provider = env.current_provider.clone();
     let model = env.current_model.clone();
     let _ = env.store.set_model(&new_id, &provider, &model).await;
+    let ctx_max = context_window(env.config, env.discovery.as_ref(), &provider, &model);
 
     let saved_toggles = env.feature_toggles.snapshot();
     env.feature_toggles.sync_from_config(env.config);
-    let (
-        agent,
-        ui,
-        in_flight_tools,
-        interruptions,
-        steer_handle,
-        interrupt_handle,
-        compacting,
-        ctx_max,
-    ) = match instantiate_session_runtime(env, st, &new_id, &provider, &model, st.reasoning_effort)
-    {
-        Ok(bundle) => bundle,
-        Err(err) => {
-            env.feature_toggles.restore(saved_toggles);
-            return Err(err);
-        }
-    };
     let new_toggles = env.feature_toggles.snapshot();
     env.feature_toggles.restore(saved_toggles);
 
@@ -818,21 +663,14 @@ pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<
     *env.session_id = new_id.clone();
     st.session_lock = Some(new_lock);
     st.remote_turn_active = false;
-    if let Some(ref bridge) = st.web_bridge {
+    if let Some(ref bridge) = env.web_bridge {
         bridge.set_session(&new_id);
     }
-    env.agent = agent;
-    env.ui = ui;
-    env.in_flight_tools = in_flight_tools;
-    env.interruptions = interruptions;
-    env.steer_handle = steer_handle;
-    env.interrupt_handle = interrupt_handle;
-    env.compacting = compacting;
 
     env.todo_scope.set_session(&new_id);
     env.ui.set_todo_panel(None);
     apply_agent_mode(env, st, st.mode);
-    sync_delegate_wiring(env).await;
+    sync_delegate_wiring(env, st).await;
 
     st.turns.clear();
     st.turn_meta.clear();

@@ -4,6 +4,7 @@
 
 use std::process::{Command, Stdio};
 
+#[allow(dead_code)]
 pub fn notify_fallback(reason: &str) {
     let title = "Luna needs your approval";
     let body = format!("Decision model didn't answer. {reason}");
@@ -44,6 +45,7 @@ pub fn notify_fallback(reason: &str) {
     }
 }
 
+#[allow(dead_code)]
 fn truncate(text: &str, max: usize) -> String {
     let mut out: String = text.chars().take(max).collect();
     if text.chars().count() > max {

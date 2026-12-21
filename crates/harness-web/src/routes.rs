@@ -945,6 +945,7 @@ fn spawn_session_turn(
                             .await;
                     }
                     let usage = turn_outcome.usage;
+                    let handoff = turn_outcome.handoff.clone();
                     {
                         let pm = state.plugin_manager.clone();
                         let s = session_id.clone();
@@ -967,6 +968,7 @@ fn spawn_session_turn(
                         duration_ms: elapsed,
                         prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
                         completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
+                        handoff,
                     });
                 }
                 Err(err) => {

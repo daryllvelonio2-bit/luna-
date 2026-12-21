@@ -28,13 +28,17 @@ pub use catalog::{command_entries, CommandEntry, SlashCommand, SLASH_COMMANDS};
 pub(crate) use dispatch::{execute_slash_command, SlashOutcome};
 use features::parse_profile_command;
 pub(crate) use features::{
-    handle_feature_toggle, handle_memory_command, is_bare_feature_command, Feature, FeatureToggles,
+    handle_feature_toggle, handle_feature_toggle_remote, handle_memory_command,
+    handle_memory_command_remote, is_bare_feature_command, Feature, FeatureToggles,
 };
 pub(crate) use models::{
-    apply_compact_model_choice, apply_default_model_choice, handle_compact_model_switch,
-    handle_default_model_switch, handle_model_switch,
+    apply_compact_model_choice, handle_compact_model_switch, handle_default_model_switch,
+    handle_model_switch,
 };
-pub(crate) use reasoning::{handle_reasoning_switch, handle_thinking_switch};
+pub(crate) use reasoning::{
+    handle_reasoning_switch, handle_reasoning_switch_remote, handle_thinking_switch,
+    handle_thinking_switch_remote,
+};
 pub(super) use session_ops::draw_transcript;
 pub(crate) use session_ops::{
     apply_auto_compact_values, handle_auto_compact_command, handle_compact_command,

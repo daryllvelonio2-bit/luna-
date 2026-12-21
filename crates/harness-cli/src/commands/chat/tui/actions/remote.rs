@@ -10,7 +10,6 @@ use tokio_util::sync::CancellationToken;
 use super::super::super::interactive::state::Env;
 use super::super::super::observers::agent_observer;
 use super::super::super::render::{parse_turns_from_history, TurnProcessItem};
-use super::super::super::turn::launch_turn;
 use super::super::state::{ActiveModal, AgentMode, PendingModal, TuiState};
 use super::{refresh_tabs, sync_turn_meta_len};
 use crate::commands::context_window::context_window;
@@ -26,7 +25,7 @@ pub(crate) fn remote_working_mode(mode: AgentMode) -> &'static str {
 /// Sync the current local working mode (`default` / `work` / `plan`) to `luna web`
 /// when a remote bridge is attached.
 pub(crate) fn sync_working_mode_remote(env: &Env<'_>, st: &TuiState) {
-    let Some(bridge) = st.web_bridge.clone() else {
+    let Some(bridge) = env.web_bridge.clone() else {
         return;
     };
     if tokio::runtime::Handle::try_current().is_err() {
@@ -53,7 +52,7 @@ pub(crate) fn send_remote_mid_turn_message(
     env: &Env<'_>,
     st: &mut TuiState,
 ) {
-    let Some(bridge) = st.web_bridge.clone() else {
+    let Some(bridge) = env.web_bridge.clone() else {
         return;
     };
     env.in_flight_tools
@@ -86,6 +85,10 @@ fn parse_save_status(status: &str) -> harness_core::SaveStatus {
         "deleted" => harness_core::SaveStatus::Deleted,
         _ => harness_core::SaveStatus::Saved,
     }
+}
+
+pub(crate) fn app_event_to_agent_event_pub(evt: &AppEvent) -> Option<AgentEvent> {
+    app_event_to_agent_event(evt)
 }
 
 fn app_event_to_agent_event(evt: &AppEvent) -> Option<AgentEvent> {
@@ -192,7 +195,7 @@ async fn apply_remote_active_snapshot(
     st: &mut TuiState,
     snap: crate::commands::chat::tui::web_bridge::RemoteActiveTurn,
 ) {
-    if let Some(ref bridge) = st.web_bridge {
+    if let Some(ref bridge) = env.web_bridge {
         if let Some(tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
             env.ui.sync_remote_delegate_tasks(&tasks);
         }
@@ -224,7 +227,7 @@ async fn apply_remote_active_snapshot(
     }
 
     st.remote_turn_active = true;
-    if let Some(ref bridge) = st.web_bridge {
+    if let Some(ref bridge) = env.web_bridge {
         bridge.mark_session_busy(env.session_id.as_str());
     }
     st.current_query = clean_query;
@@ -277,7 +280,7 @@ pub(crate) async fn hydrate_remote_active_turn(env: &Env<'_>, st: &mut TuiState)
     if st.active_turn.is_some() {
         return;
     }
-    let Some(ref bridge) = st.web_bridge else {
+    let Some(ref bridge) = env.web_bridge else {
         return;
     };
     let Some(snap) = bridge.fetch_active_turn(env.session_id.as_str()).await else {
@@ -305,7 +308,7 @@ pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) 
         sync_turn_meta_len(env, st);
     }
 
-    let Some(bridge) = st.web_bridge.clone() else {
+    let Some(bridge) = env.web_bridge.clone() else {
         return;
     };
     bridge.refresh_busy_sessions().await;
@@ -317,8 +320,10 @@ pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) 
     refresh_tabs(env, st).await;
 }
 
-/// Submit a user turn through `luna web` when connected (and no local-only
-/// orchestrator is active), otherwise fall back to local `launch_turn`.
+/// Submit a user turn through `luna web`, the single execution host.
+///
+/// Web-only: there is no local fallback. A missing bridge (daemon died) is a
+/// visible error, never a silent local agent.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn launch_remote_or_local_turn(
     query: &str,
@@ -337,25 +342,12 @@ pub(crate) fn launch_remote_or_local_turn_with_mode(
     env: &Env<'_>,
     st: &mut TuiState,
 ) {
-    let use_remote = st.web_bridge.is_some() && st.active_orchestrator.is_none();
-    if !use_remote {
-        launch_turn(
-            query,
-            display,
-            &env.ui,
-            &st.turns,
-            st.process_expanded,
-            &st.pending_images,
-            &env.plan_mode,
-            &env.agent,
-            &env.in_flight_tools,
-            &mut st.current_cancel,
-            &mut st.current_query,
-            &mut st.turn_start,
-            &mut st.active_turn,
-        );
+    let Some(bridge) = env.web_bridge.clone() else {
+        env.ui.set_transient_error(Some(
+            "luna web daemon is not connected - restart Luna (chat requires the daemon)".into(),
+        ));
         return;
-    }
+    };
 
     let images = std::mem::take(&mut *st.pending_images.lock().unwrap_or_else(|e| e.into_inner()));
     let inlined_query = crate::commands::prompt_images::inline_image_paths(query);
@@ -388,7 +380,6 @@ pub(crate) fn launch_remote_or_local_turn_with_mode(
         .clear();
     env.ui.clear_live_state();
 
-    let bridge = st.web_bridge.clone().expect("checked above");
     let session_id = env.session_id.clone();
     bridge.mark_session_busy(&session_id);
     let approval_level = env.approval_level();
@@ -489,6 +480,10 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                     error.to_string().trim_start_matches("✖ ").to_string(),
                 ));
             }
+            let handoff = match &evt {
+                AppEvent::TurnFinished { handoff, .. } => handoff.clone(),
+                _ => None,
+            };
             st.remote_turn_active = false;
             env.ui.set_turn_active(false);
             env.ui.clear_live_state();
@@ -511,6 +506,49 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 st.jump_to_latest();
             }
             refresh_tabs(env, st).await;
+            // Orchestrator hand-off: the daemon turn ended by handing control
+            // to the preset's other model. Switch phase on the daemon and
+            // continue the same session there (web-only equivalent of the old
+            // local `enter_phase` + internal turn).
+            if let Some(handoff) = handoff {
+                if let Some(name) = st.active_orchestrator.clone() {
+                    if let Some(orch) = env.config.orchestrators.get(&name).cloned() {
+                        let phase: super::orchestrator::Phase = handoff.clone().into();
+                        let block =
+                            super::orchestrator::build_handoff_block(&name, &orch, &handoff);
+                        let spec = super::orchestrator::phase_spec(&orch, phase, 0);
+                        match super::orchestrator::switch_agent_phase(
+                            env,
+                            st,
+                            &spec,
+                            st.reasoning_effort,
+                            block,
+                            phase,
+                        )
+                        .await
+                        {
+                            Ok(switched) => {
+                                st.phase = phase;
+                                st.reasoning_effort = switched.effort;
+                                *env.current_provider = switched.provider;
+                                *env.current_model = switched.model.clone();
+                                launch_remote_or_local_turn_with_mode(
+                                    super::orchestrator::HANDOFF_CONTINUE_PROMPT,
+                                    None,
+                                    Some("steer"),
+                                    env,
+                                    st,
+                                );
+                            }
+                            Err(error) => {
+                                env.ui.set_transient_error(Some(format!(
+                                    "Orchestrator hand-off failed: {error}"
+                                )));
+                            }
+                        }
+                    }
+                }
+            }
             drain_active_queue(env, st);
         }
         AppEvent::ModelChanged {
@@ -534,7 +572,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             request,
             ..
         } => {
-            if let Some(bridge) = st.web_bridge.clone() {
+            if let Some(bridge) = env.web_bridge.clone() {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 st.pending_modals.push_back(PendingModal::Approval {
                     req: request,
@@ -570,7 +608,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             request,
             ..
         } => {
-            if let Some(bridge) = st.web_bridge.clone() {
+            if let Some(bridge) = env.web_bridge.clone() {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 st.pending_modals.push_back(PendingModal::Clarify {
                     req: request,
@@ -605,7 +643,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             command,
             ..
         } => {
-            if let Some(bridge) = st.web_bridge.clone() {
+            if let Some(bridge) = env.web_bridge.clone() {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 st.pending_modals.push_back(PendingModal::Sudo {
                     prompt: format!("sudo password for: {command}"),
@@ -654,7 +692,7 @@ pub(crate) fn cancel_remote_turn(env: &Env<'_>, st: &TuiState) {
     if !st.remote_turn_active {
         return;
     }
-    if let Some(ref bridge) = st.web_bridge {
+    if let Some(ref bridge) = env.web_bridge {
         let bridge = bridge.clone();
         let sid = env.session_id.clone();
         let ui = env.ui.clone();

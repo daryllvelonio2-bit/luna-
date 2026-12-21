@@ -42,7 +42,14 @@ pub async fn activate_voice(env: &Env<'_>, st: &mut TuiState) {
         env.cred_manager.clone(),
         env.config.voice.voice_name.clone(),
     );
-    env.agent.lock().await.set_voice_mode(true);
+    if let Some(bridge) = &env.web_bridge {
+        let _ = bridge
+            .set_session_config(
+                env.session_id.as_str(),
+                serde_json::json!({ "voice_mode": true }),
+            )
+            .await;
+    }
 
     if let Some(old) = st.voice_cancel.take() {
         old.cancel();
@@ -70,7 +77,14 @@ pub async fn activate_voice(env: &Env<'_>, st: &mut TuiState) {
 
 pub async fn deactivate_voice(env: &Env<'_>, st: &mut TuiState) {
     st.voice_active = false;
-    env.agent.lock().await.set_voice_mode(false);
+    if let Some(bridge) = &env.web_bridge {
+        let _ = bridge
+            .set_session_config(
+                env.session_id.as_str(),
+                serde_json::json!({ "voice_mode": false }),
+            )
+            .await;
+    }
 
     if let Some(cancel) = st.voice_cancel.take() {
         cancel.cancel();
@@ -235,7 +249,7 @@ pub async fn flush_voice_pending_autosend(
 }
 
 pub(crate) fn dispatch_voice_turn_direct(env: &Env<'_>, st: &mut TuiState, trimmed: &str) {
-    if st.remote_turn_active && st.web_bridge.is_some() {
+    if st.remote_turn_active && env.web_bridge.is_some() {
         let notice = "↳ Voice redirecting active turn".to_string();
         super::send_remote_mid_turn_message(
             trimmed.to_string(),

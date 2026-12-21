@@ -103,7 +103,7 @@ pub async fn submit_composer(
         return Ok(Flow::Continue);
     }
 
-    if st.remote_turn_active && st.web_bridge.is_some() {
+    if st.remote_turn_active && env.web_bridge.is_some() {
         let text = submitted.expanded_text;
         let images =
             std::mem::take(&mut *st.pending_images.lock().unwrap_or_else(|e| e.into_inner()));
@@ -927,7 +927,20 @@ pub async fn run_slash_command(
                 {
                     let controls =
                         super::sessions::persistent_controls_for(&env.config.work, &objective);
-                    env.agent.lock().await.set_persistent(Some(controls));
+                    let _ = &controls;
+                    if let Some(bridge) = &env.web_bridge {
+                        let _ = bridge
+                            .set_session_config(
+                                env.session_id.as_str(),
+                                serde_json::json!({
+                                    "persistent_objective": objective,
+                                    "persistent_deadline_secs": env.config.work.deadline_secs,
+                                    "persistent_max_stalled_rounds": env.config.work.max_stalled_rounds.max(1),
+                                    "persistent_max_denials": env.config.work.max_consecutive_approval_denials.max(1) as u64,
+                                }),
+                            )
+                            .await;
+                    }
                 }
                 if st.active_turn.is_none() && !st.remote_turn_active && agent_is_free(&env.agent) {
                     if let Some(r) = st.active_work.as_mut() {
@@ -939,16 +952,10 @@ pub async fn run_slash_command(
                         .map(|r| r.continuation_prompt())
                         .unwrap_or_else(|| objective.clone());
                     st.work_wake_at = None;
-                    launch_internal_turn(
-                        &prompt,
-                        &env.ui,
-                        &env.agent,
-                        &env.in_flight_tools,
-                        &mut st.current_cancel,
-                        &mut st.current_query,
-                        &mut st.turn_start,
-                        &mut st.active_turn,
-                    );
+                    if env.web_bridge.is_some() {
+                        st.remote_turn_active = true;
+                        super::launch_remote_or_local_turn(&prompt, None, env, st);
+                    }
                 }
                 return Ok(Flow::Continue);
             }
@@ -990,7 +997,20 @@ pub async fn run_slash_command(
             {
                 let controls =
                     super::sessions::persistent_controls_for(&env.config.work, &objective);
-                env.agent.lock().await.set_persistent(Some(controls));
+                let _ = &controls;
+                if let Some(bridge) = &env.web_bridge {
+                    let _ = bridge
+                        .set_session_config(
+                            env.session_id.as_str(),
+                            serde_json::json!({
+                                "persistent_objective": objective,
+                                "persistent_deadline_secs": env.config.work.deadline_secs,
+                                "persistent_max_stalled_rounds": env.config.work.max_stalled_rounds.max(1),
+                                "persistent_max_denials": env.config.work.max_consecutive_approval_denials.max(1) as u64,
+                            }),
+                        )
+                        .await;
+                }
             }
             if st.active_turn.is_none() && !st.remote_turn_active && agent_is_free(&env.agent) {
                 let display = format!("/work {objective}");
@@ -1026,7 +1046,7 @@ pub async fn run_slash_command(
                 return Ok(Flow::Continue);
             }
             Some(crate::commands::chat::turn::ComposerCommand::Steer(text))
-                if st.web_bridge.is_some() =>
+                if env.web_bridge.is_some() =>
             {
                 let notice = format!("⏩ Steered into active turn: {text}");
                 let label = format!("Steer: {text}");
@@ -1044,12 +1064,13 @@ pub async fn run_slash_command(
             _ => {}
         }
     }
+    let mut _local_active = st.active_turn.is_some();
     if handle_composer_command(
         cmd,
         &mut st.queue,
         &env.steer_handle,
         &env.ui,
-        &mut st.active_turn,
+        &mut _local_active,
         &mut st.active_goal,
         &st.current_cancel,
         &env.interrupt_handle,
@@ -1059,7 +1080,8 @@ pub async fn run_slash_command(
         st.turn_start,
         &st.current_query,
         st.process_expanded,
-        &env.agent,
+        env.web_bridge.as_ref(),
+        env.session_id.as_str(),
         context_window(
             env.config,
             env.discovery.as_ref(),
@@ -1114,6 +1136,7 @@ pub async fn run_slash_command(
         Some(env.delegate_tool.as_ref()),
         Some(&st.pending_images),
         &env.display_settings,
+        env.web_bridge.as_ref(),
     )
     .await?;
 

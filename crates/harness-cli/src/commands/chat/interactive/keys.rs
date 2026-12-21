@@ -136,7 +136,7 @@ fn handle_ctrl_o(env: &mut Env<'_>, st: &mut ReplState) -> Result<Flow, HarnessE
     // Ctrl+O: toggle process expansion if transcript turns exist.
     // In standard terminals where Ctrl+Shift+O arrives as 0x0F (Ctrl+O),
     // fall back to toggling the todo panel when no process turns exist.
-    if st.active_turn.is_none() && !st.turns.is_empty() {
+    if !st.active_turn && !st.turns.is_empty() {
         st.process_expanded = !st.process_expanded;
         if env.ui.is_attended {
             crate::commands::clear_screen();
@@ -351,7 +351,8 @@ async fn cancel_turn(env: &mut Env<'_>, st: &mut ReplState) -> bool {
         st.turn_start,
         &st.current_query,
         st.process_expanded,
-        &env.agent,
+        env.web_bridge.as_ref(),
+        env.session_id.as_str(),
         context_window(
             env.config,
             &env.discovery,
@@ -374,7 +375,7 @@ fn handle_resize(env: &mut Env<'_>, st: &mut ReplState) {
     // Reflow everything the same way the signal path above does.
     crate::commands::clear_screen();
     redraw_transcript(&st.turns, st.process_expanded);
-    if st.active_turn.is_some() {
+    if st.active_turn {
         if !st.current_query.trim().is_empty() {
             println!();
             println!(

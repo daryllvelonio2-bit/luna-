@@ -109,27 +109,22 @@ pub(super) async fn run(runtime: &mut ChatRuntime) -> Result<(), HarnessError> {
                 }
             }
 
-            turn_res = async {
-                if let Some(ref mut handle) = st.active_turn {
-                    handle.await
+            maybe_remote = async {
+                if let Some(ref mut rx) = env.remote_event_rx {
+                    rx.recv().await
                 } else {
                     std::future::pending().await
                 }
             } => {
-                turn_end::handle(&mut env, &mut st, turn_res).await;
+                if let Some(evt) = maybe_remote {
+                    turn_end::remote_event(&mut env, &mut st, evt).await;
+                }
             }
         }
     }
 
-    {
-        let ag = env.agent.lock().await;
-        if let Err(error) = ag
-            .emit_hook_event(harness_core::HookEvent::SessionEnd, None)
-            .await
-        {
-            tracing::warn!("session_end hook failed: {}", error);
-        }
-    }
+    // SessionEnd hooks run on the daemon agent (web-only); the local stub
+    // agent has no hook registry to emit to.
 
     clear_on_exit();
     let session_record = env.store.get(env.session_id).await.ok();

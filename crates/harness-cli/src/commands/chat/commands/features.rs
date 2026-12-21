@@ -118,10 +118,6 @@ impl FeatureToggles {
         };
         slot.store(enabled, Ordering::SeqCst);
     }
-
-    pub(crate) fn notes_atomic(&self) -> Arc<AtomicBool> {
-        self.notes.clone()
-    }
 }
 
 /// Parse the argument of `/memory`, `/notes`, `/skills`, or `/mcp`.
@@ -220,6 +216,130 @@ pub(crate) async fn handle_feature_toggle(
 /// - `/memory reset|all|default`: clears project scope back to all memories
 /// - `/memory list|projects`: lists known project scopes
 /// - `/memory <project>`: sets project scope for this session
+///
+/// Web-only variant: the daemon owns the agent, so the toggle and the project
+/// filter are written through its HTTP routes.
+pub(crate) async fn handle_memory_command_remote(
+    bridge: &crate::commands::chat::tui::web_bridge::WebBridge,
+    session_id: &str,
+    ui: &ChatUi,
+    toggles: &FeatureToggles,
+    arg: Option<&str>,
+) {
+    let raw = arg.unwrap_or("").trim();
+    if raw.is_empty() {
+        let enabled = toggles.enabled(Feature::Memory);
+        let scope = bridge
+            .fetch_session_state(session_id)
+            .await
+            .ok()
+            .and_then(|v| {
+                v.get("memory_project_filter")
+                    .and_then(|f| f.as_str())
+                    .map(str::to_string)
+            });
+        ui.emit_above(&format!(
+            "{} Memory is {} for this session (scope: {})",
+            "•".cyan(),
+            if enabled {
+                "ON".green().bold().to_string()
+            } else {
+                "OFF".dimmed().to_string()
+            },
+            scope.as_deref().unwrap_or("all projects (default)").bold()
+        ));
+        ui.emit_above(&format!(
+            "{} Usage: /memory [on|off|<project>|reset]",
+            "•".dimmed()
+        ));
+        return;
+    }
+    if let Ok(Some(enabled)) = parse_feature_arg(Some(raw)) {
+        match bridge
+            .set_session_config(session_id, serde_json::json!({ "memory_enabled": enabled }))
+            .await
+        {
+            Ok(_) => {
+                toggles.set(Feature::Memory, enabled);
+                ui.emit_above(&format!(
+                    "{} Memory is {} for this session",
+                    "•".cyan(),
+                    if enabled {
+                        "ON".green().bold().to_string()
+                    } else {
+                        "OFF".dimmed().to_string()
+                    }
+                ));
+            }
+            Err(error) => ui.emit_above(&format!("{} {}", "✖".red().bold(), error)),
+        }
+        return;
+    }
+    let lower = raw.to_ascii_lowercase();
+    let project = if matches!(lower.as_str(), "reset" | "all" | "default" | "clear") {
+        None
+    } else {
+        Some(raw)
+    };
+    match bridge.set_memory_scope(session_id, project).await {
+        Ok(()) => ui.emit_above(&format!(
+            "{} Memory scope set to {}",
+            "•".cyan(),
+            project.unwrap_or("all projects").bold()
+        )),
+        Err(error) => ui.emit_above(&format!("{} {}", "✖".red().bold(), error)),
+    }
+}
+
+/// Web-only `/notes`, `/skills`, `/mcp`: the daemon agent's feature flags.
+pub(crate) async fn handle_feature_toggle_remote(
+    bridge: &crate::commands::chat::tui::web_bridge::WebBridge,
+    session_id: &str,
+    ui: &ChatUi,
+    toggles: &FeatureToggles,
+    feature: Feature,
+    arg: Option<&str>,
+) {
+    let key = match feature {
+        Feature::Memory => "memory_enabled",
+        Feature::Notes => "notes_enabled",
+        Feature::Skills => "skills_enabled",
+        Feature::Mcp => "mcp_enabled",
+    };
+    let current = toggles.enabled(feature);
+    let enabled = match parse_feature_arg(arg) {
+        Ok(Some(value)) => value,
+        Ok(None) => !current,
+        Err(_) => {
+            ui.emit_above(&format!(
+                "{} Usage: /{} [on|off]",
+                "•".dimmed(),
+                key.trim_end_matches("_enabled")
+            ));
+            return;
+        }
+    };
+    match bridge
+        .set_session_config(session_id, serde_json::json!({ key: enabled }))
+        .await
+    {
+        Ok(_) => {
+            toggles.set(feature, enabled);
+            ui.emit_above(&format!(
+                "{} {} is {} for this session",
+                "•".cyan(),
+                key.trim_end_matches("_enabled"),
+                if enabled {
+                    "ON".green().bold().to_string()
+                } else {
+                    "OFF".dimmed().to_string()
+                }
+            ));
+        }
+        Err(error) => ui.emit_above(&format!("{} {}", "✖".red().bold(), error)),
+    }
+}
+
 pub(crate) async fn handle_memory_command(
     ui: &ChatUi,
     toggles: &FeatureToggles,

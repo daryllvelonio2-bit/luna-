@@ -1,7 +1,241 @@
-//! subagents
+//! The background-work drawer (Subagents / Shell / Terminals) plus the subagent inspector.
 
+use super::super::state::DrawerTab;
 use super::*;
 
+const DRAWER_HEIGHT: u16 = 9;
+
+/// The drawer rect: full width, pinned to the bottom of the screen with a one-row margin.
+pub(crate) fn drawer_rect(screen: Rect) -> Rect {
+    let h = DRAWER_HEIGHT.min(screen.height.saturating_sub(2).max(3));
+    Rect {
+        x: screen.x + 1,
+        y: screen.y + screen.height.saturating_sub(h + 1).max(screen.y),
+        width: screen.width.saturating_sub(2),
+        height: h,
+    }
+}
+
+/// Whether a job status counts as still active for the drawer's "show inactive" filter.
+pub(crate) fn job_is_active_pub(status: &str) -> bool {
+    job_is_active(status)
+}
+fn job_is_active(status: &str) -> bool {
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "running" | "pending" | "queued" | "in_progress"
+    )
+}
+
+/// Human status word for a drawer row, right-aligned like the screenshot's "Running".
+fn drawer_status_word(status: &str) -> String {
+    if status.eq_ignore_ascii_case("running") {
+        "Running".to_string()
+    } else if status.eq_ignore_ascii_case("completed") {
+        "Completed".to_string()
+    } else if let Some(rest) = status.strip_prefix("failed") {
+        let rest = rest.trim_start_matches([':', ' ']);
+        if rest.is_empty() {
+            "Failed".to_string()
+        } else {
+            format!("Failed: {rest}")
+        }
+    } else if status.is_empty() {
+        "—".to_string()
+    } else {
+        status.to_string()
+    }
+}
+
+/// The filtered view of one tab's rows: (label, status word, original index) for each
+/// visible row. `selected` movement code indexes into this filtered list.
+fn drawer_visible_subs(
+    items: &[SubagentUiEntry],
+    active_only: bool,
+) -> Vec<(String, String, usize)> {
+    items
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| !active_only || i.status == "running")
+        .map(|(idx, i)| {
+            (
+                format!("{}: {}", capitalize_first(&i.agent), i.title),
+                drawer_status_word(&i.status),
+                idx,
+            )
+        })
+        .collect()
+}
+
+fn drawer_visible_jobs(
+    jobs: &[harness_core::tasks::JobSummary],
+    tab: DrawerTab,
+    active_only: bool,
+) -> Vec<(String, String, usize)> {
+    jobs.iter()
+        .enumerate()
+        .filter(|(_, j)| {
+            let in_tab = match tab {
+                DrawerTab::Shell => !j.is_daemon,
+                DrawerTab::Terminals => j.is_daemon,
+                DrawerTab::Subagents => false,
+            };
+            in_tab && (!active_only || job_is_active(&j.status))
+        })
+        .map(|(idx, j)| {
+            let label = j.command.lines().next().unwrap_or("").trim().to_string();
+            (label, drawer_status_word(&j.status), idx)
+        })
+        .collect()
+}
+
+fn capitalize_first(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => String::new(),
+    }
+}
+
+/// The tab bar: active tab bright/bold, the others muted, `esc` muted far right.
+fn tab_bar_line(width: usize, active: DrawerTab) -> Line<'static> {
+    let bg = bg_elevated();
+    let mut spans: Vec<Span<'static>> = vec![Span::styled(" ", Style::default().bg(bg))];
+    for (idx, tab) in [DrawerTab::Subagents, DrawerTab::Shell, DrawerTab::Terminals]
+        .iter()
+        .enumerate()
+    {
+        if idx > 0 {
+            spans.push(Span::styled("  ", Style::default().bg(bg)));
+        }
+        let style = if *tab == active {
+            Style::default()
+                .fg(text_primary())
+                .bg(bg)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(text_muted()).bg(bg)
+        };
+        spans.push(Span::styled(tab.label().to_string(), style));
+    }
+    let used: usize = spans.iter().map(|s| s.content.width()).sum();
+    let pad = width.saturating_sub(used + 4);
+    spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
+    spans.push(Span::styled(
+        "esc",
+        Style::default().fg(text_muted()).bg(bg),
+    ));
+    spans.push(Span::styled(" ", Style::default().bg(bg)));
+    Line::from(spans)
+}
+
+/// The bottom hint row: muted labels, primary-tone keys, like the reference footer.
+fn drawer_footer_line() -> Line<'static> {
+    let bg = bg_elevated();
+    let spans = vec![
+        Span::styled(" interrupt ", Style::default().fg(text_muted()).bg(bg)),
+        Span::styled("ctrl+d", Style::default().fg(text_primary()).bg(bg)),
+        Span::styled("  show inactive ", Style::default().fg(text_muted()).bg(bg)),
+        Span::styled("ctrl+a", Style::default().fg(text_primary()).bg(bg)),
+        Span::styled("  tabs ", Style::default().fg(text_muted()).bg(bg)),
+        Span::styled("←/→", Style::default().fg(text_primary()).bg(bg)),
+        Span::styled("  steer ", Style::default().fg(text_muted()).bg(bg)),
+        Span::styled("s", Style::default().fg(text_primary()).bg(bg)),
+        Span::styled("  queue ", Style::default().fg(text_muted()).bg(bg)),
+        Span::styled("q", Style::default().fg(text_primary()).bg(bg)),
+        Span::styled("  pause ", Style::default().fg(text_muted()).bg(bg)),
+        Span::styled("p", Style::default().fg(text_primary()).bg(bg)),
+    ];
+    Line::from(spans)
+}
+
+/// The drawer itself: tab bar, rows (or an empty-state line), blank fill, footer hint.
+pub(crate) fn render_drawer(
+    frame: &mut Frame,
+    rect: Rect,
+    items: &[SubagentUiEntry],
+    jobs: &[harness_core::tasks::JobSummary],
+    tab: DrawerTab,
+    selected: usize,
+    active_only: bool,
+) {
+    let inner = draw_modal_frame(frame, rect, "", "");
+    if inner.height < 3 || inner.width < 10 {
+        return;
+    }
+    let visible = match tab {
+        DrawerTab::Subagents => drawer_visible_subs(items, active_only),
+        DrawerTab::Shell | DrawerTab::Terminals => drawer_visible_jobs(jobs, tab, active_only),
+    };
+    let sel = selected.min(visible.len().saturating_sub(1));
+    let list_h = (inner.height as usize).saturating_sub(3).max(1);
+
+    let mut rows: Vec<Line<'static>> = Vec::new();
+    rows.push(tab_bar_line(inner.width as usize, tab));
+    rows.push(Line::default());
+
+    if visible.is_empty() {
+        let msg = match (tab, active_only) {
+            (DrawerTab::Subagents, true) => "No active subagents. ctrl+a shows inactive.",
+            (DrawerTab::Subagents, false) => "No subagent tasks recorded.",
+            (DrawerTab::Shell, true) => "No active shell jobs. ctrl+a shows inactive.",
+            (DrawerTab::Shell, false) => "No shell jobs recorded.",
+            (DrawerTab::Terminals, true) => "No active terminals. ctrl+a shows inactive.",
+            (DrawerTab::Terminals, false) => "No terminals recorded.",
+        };
+        rows.push(Line::from(Span::styled(
+            format!(" {msg}"),
+            Style::default().fg(text_muted()).bg(bg_elevated()),
+        )));
+    } else {
+        let scroll = sel.saturating_sub(list_h.saturating_sub(1).max(1));
+        for (vi, (label, status, _)) in visible.iter().enumerate().skip(scroll).take(list_h) {
+            rows.push(drawer_row(label, status, vi == sel, inner.width as usize));
+        }
+    }
+
+    while rows.len() + 1 < inner.height as usize {
+        rows.push(Line::default());
+    }
+    rows.push(drawer_footer_line());
+
+    frame.render_widget(Paragraph::new(rows), inner);
+}
+
+/// One drawer row: a plain left label and a right-aligned status, on the selection
+/// wash when selected. Mirrors the reference exactly — no spinner, no elapsed time.
+fn drawer_row(label: &str, status: &str, selected: bool, width: usize) -> Line<'static> {
+    let bg = if selected {
+        bg_selected()
+    } else {
+        bg_elevated()
+    };
+    let status_color = if status.eq_ignore_ascii_case("running") {
+        text_primary()
+    } else {
+        text_muted()
+    };
+    let avail = width.saturating_sub(status.width() + 4);
+    let label_t = truncate_str(label, avail);
+    let pad = width.saturating_sub(label_t.width() + status.width() + 2);
+    Line::from(vec![
+        Span::styled(
+            format!(" {label_t}"),
+            Style::default().fg(text_primary()).bg(bg),
+        ),
+        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+        Span::styled(
+            status.to_string(),
+            Style::default()
+                .fg(status_color)
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ", Style::default().bg(bg)),
+    ])
+}
+
+#[allow(dead_code)]
 pub(crate) fn render_subagents_modal(
     frame: &mut Frame,
     rect: Rect,

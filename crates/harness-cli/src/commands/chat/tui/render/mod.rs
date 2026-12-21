@@ -429,7 +429,7 @@ pub(crate) fn render_tab_bar(
         } else if let Some(slot) = background_sessions.get(tab_id) {
             if slot.has_pending_popup() || remote_attention {
                 TabIndicator::NeedsAttention
-            } else if slot.active_turn.is_some() || remote_busy {
+            } else if slot.remote_turn_active || remote_busy {
                 TabIndicator::Busy
             } else if slot.has_unread_done || remote_done {
                 TabIndicator::Done

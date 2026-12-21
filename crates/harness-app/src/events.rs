@@ -20,6 +20,11 @@ pub enum AppEvent {
         duration_ms: u64,
         prompt_tokens: u32,
         completion_tokens: u32,
+        /// Orchestrator hand-off payload, when the turn ended by handing
+        /// control to the preset's other model. Defaulted so older peers
+        /// that predate the field still parse.
+        #[serde(default)]
+        handoff: Option<harness_core::TurnHandoff>,
     },
     TurnFailed {
         session_id: String,
@@ -403,6 +408,7 @@ pub fn from_subagent_event(session_id: &str, event: SubagentTaskEvent) -> AppEve
                     reply.lines().next().unwrap_or("completed").to_string(),
                 ),
                 SubagentStatus::Failed { error, .. } => (false, error.clone()),
+                SubagentStatus::Paused { .. } => (true, "paused".to_string()),
                 SubagentStatus::Running => (true, "finished".to_string()),
             };
             AppEvent::SubagentFinished {

@@ -44,6 +44,9 @@ pub(super) async fn run_tail(
         in_flight_tools,
         interruptions,
         display_settings,
+        web_bridge,
+        compacting: _,
+        approval_policy,
         ..
     } = env;
     let ReplState {
@@ -77,7 +80,8 @@ pub(super) async fn run_tail(
         *turn_start,
         current_query,
         *process_expanded,
-        agent,
+        web_bridge.as_ref(),
+        session_id.as_str(),
         context_window(config, discovery, current_provider, current_model),
     )
     .await
@@ -85,7 +89,7 @@ pub(super) async fn run_tail(
         return Ok(Flow::Continue);
     }
 
-    if (cmd == "/goal" || cmd.starts_with("/goal ")) && active_turn.is_some() {
+    if (cmd == "/goal" || cmd.starts_with("/goal ")) && *active_turn {
         ui.emit_above(&format!(
             "{} A turn is currently running. Use {} or {} first.",
             "✖".red().bold(),
@@ -136,12 +140,22 @@ pub(super) async fn run_tail(
         Some(delegate_tool.as_ref()),
         Some(pending_images),
         display_settings,
+        web_bridge.as_ref(),
     )
     .await?;
-    finish_slash_command(ui, turns, display, *process_expanded, active_turn.is_none());
+    finish_slash_command(ui, turns, display, *process_expanded, !*active_turn);
     match outcome {
         SlashOutcome::Exit => Ok(Flow::Break),
         SlashOutcome::Turn { prompt, display } => {
+            let Some(bridge) = web_bridge.as_ref() else {
+                ui.set_transient_error(Some(
+                    "luna web daemon is not connected - restart Luna (chat requires the daemon)"
+                        .into(),
+                ));
+                return Ok(Flow::Continue);
+            };
+            let lvl = harness_core::approval_policy_of(approval_policy)
+                .effective_level(config.tools.approval);
             launch_turn(
                 &prompt,
                 Some(&display),
@@ -150,7 +164,14 @@ pub(super) async fn run_tail(
                 *process_expanded,
                 pending_images,
                 plan_mode,
-                agent,
+                bridge,
+                session_id.as_str(),
+                lvl,
+                if plan_mode.load(std::sync::atomic::Ordering::SeqCst) {
+                    "plan"
+                } else {
+                    "build"
+                },
                 in_flight_tools,
                 current_cancel,
                 current_query,
@@ -166,6 +187,15 @@ pub(super) async fn run_tail(
         } => {
             ui.set_goal_status(Some((state.iteration, state.max_iterations)));
             *active_goal = Some(state);
+            let Some(bridge) = web_bridge.as_ref() else {
+                ui.set_transient_error(Some(
+                    "luna web daemon is not connected - restart Luna (chat requires the daemon)"
+                        .into(),
+                ));
+                return Ok(Flow::Continue);
+            };
+            let lvl = harness_core::approval_policy_of(approval_policy)
+                .effective_level(config.tools.approval);
             launch_turn(
                 &prompt,
                 Some(&display),
@@ -174,7 +204,14 @@ pub(super) async fn run_tail(
                 *process_expanded,
                 pending_images,
                 plan_mode,
-                agent,
+                bridge,
+                session_id.as_str(),
+                lvl,
+                if plan_mode.load(std::sync::atomic::Ordering::SeqCst) {
+                    "plan"
+                } else {
+                    "build"
+                },
                 in_flight_tools,
                 current_cancel,
                 current_query,

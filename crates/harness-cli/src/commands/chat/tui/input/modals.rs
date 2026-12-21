@@ -1,5 +1,7 @@
 //! Modal window keyboard input handling for the TUI.
 
+use super::super::state::DrawerTab;
+
 use std::io;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -17,8 +19,8 @@ use super::super::render::{
     filtered_models, filtered_palette_items, filtered_providers, filtered_sessions,
 };
 use super::super::state::{
-    self as state, ActiveModal, ApprovalInputMode, ModelTarget, TuiState, APPROVAL_ASK_INDEX,
-    APPROVAL_CHOICE_COUNT, APPROVAL_SUGGEST_INDEX,
+    self as state, ActiveModal, ApprovalInputMode, ModelTarget, SubagentUiEntry, TuiState,
+    APPROVAL_ASK_INDEX, APPROVAL_CHOICE_COUNT, APPROVAL_SUGGEST_INDEX,
 };
 use super::handle_paste;
 use crate::commands::clarify::{ClarifyAnswer, ClarifyResponse};
@@ -1562,117 +1564,529 @@ pub async fn handle_modal_key(
         },
         ActiveModal::SubagentsModal {
             items,
-            mut selected,
+            jobs,
+            mut tab,
+            selected: _,
+            mut selected_sub,
+            mut selected_job,
             mut active_only,
         } => {
             if key.code == KeyCode::Esc {
                 return Ok(Flow::Continue);
             }
-            let filtered_indices: Vec<usize> = items
+            #[allow(unused_assignments)]
+            let mut selected = match tab {
+                DrawerTab::Subagents => selected_sub,
+                _ => selected_job,
+            };
+            let sub_visible: Vec<usize> = items
                 .iter()
                 .enumerate()
-                .filter(|(_, i)| !active_only || i.status == "running")
+                .filter(|(_, i)| !active_only || (i.status == "running" || i.status == "paused"))
                 .map(|(idx, _)| idx)
                 .collect();
+            let job_visible: Vec<usize> = jobs
+                .iter()
+                .enumerate()
+                .filter(|(_, j)| {
+                    let in_tab = match tab {
+                        DrawerTab::Shell => !j.is_daemon,
+                        DrawerTab::Terminals => j.is_daemon,
+                        DrawerTab::Subagents => false,
+                    };
+                    in_tab
+                        && (!active_only
+                            || crate::commands::chat::tui::render::subagents::job_is_active_pub(
+                                &j.status,
+                            ))
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            let visible_len = match tab {
+                DrawerTab::Subagents => sub_visible.len(),
+                _ => job_visible.len(),
+            };
+            let is_ctrl = |c: char| {
+                key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char(c)
+            };
+
+            let mut rebuild = |items: Vec<SubagentUiEntry>,
+                               jobs: Vec<harness_core::tasks::JobSummary>,
+                               tab: DrawerTab,
+                               selected: usize,
+                               selected_sub: usize,
+                               selected_job: usize,
+                               active_only: bool| {
+                st.modal = ActiveModal::SubagentsModal {
+                    items,
+                    jobs,
+                    tab,
+                    selected,
+                    selected_sub,
+                    selected_job,
+                    active_only,
+                };
+            };
 
             match key.code {
+                KeyCode::Left => {
+                    selected_sub = selected;
+                    selected_job = selected;
+                    tab = tab.prev();
+                    selected = match tab {
+                        DrawerTab::Subagents => selected_sub,
+                        _ => selected_job,
+                    };
+                    rebuild(
+                        items,
+                        jobs,
+                        tab,
+                        selected,
+                        selected_sub,
+                        selected_job,
+                        active_only,
+                    );
+                }
+                KeyCode::Right => {
+                    selected_sub = selected;
+                    selected_job = selected;
+                    tab = tab.next();
+                    selected = match tab {
+                        DrawerTab::Subagents => selected_sub,
+                        _ => selected_job,
+                    };
+                    rebuild(
+                        items,
+                        jobs,
+                        tab,
+                        selected,
+                        selected_sub,
+                        selected_job,
+                        active_only,
+                    );
+                }
                 KeyCode::Up | KeyCode::Char('k') => {
-                    if !filtered_indices.is_empty() {
+                    if visible_len > 0 {
                         selected = if selected == 0 {
-                            filtered_indices.len().saturating_sub(1)
+                            visible_len - 1
                         } else {
                             selected - 1
                         };
                     }
-                    st.modal = ActiveModal::SubagentsModal {
+                    match tab {
+                        DrawerTab::Subagents => selected_sub = selected,
+                        _ => selected_job = selected,
+                    }
+                    rebuild(
                         items,
+                        jobs,
+                        tab,
                         selected,
+                        selected_sub,
+                        selected_job,
                         active_only,
-                    };
+                    );
                 }
                 KeyCode::Down | KeyCode::Char('j') => {
-                    if !filtered_indices.is_empty() {
-                        selected = (selected + 1) % filtered_indices.len();
+                    if visible_len > 0 {
+                        selected = (selected + 1) % visible_len;
                     }
-                    st.modal = ActiveModal::SubagentsModal {
+                    match tab {
+                        DrawerTab::Subagents => selected_sub = selected,
+                        _ => selected_job = selected,
+                    }
+                    rebuild(
                         items,
+                        jobs,
+                        tab,
                         selected,
+                        selected_sub,
+                        selected_job,
                         active_only,
-                    };
+                    );
                 }
-                KeyCode::Tab | KeyCode::Char('a')
-                    if key.modifiers.contains(KeyModifiers::CONTROL)
-                        || key.code == KeyCode::Tab =>
-                {
+                KeyCode::Char('a') if is_ctrl('a') => {
                     active_only = !active_only;
                     selected = 0;
-                    st.modal = ActiveModal::SubagentsModal {
+                    selected_sub = 0;
+                    selected_job = 0;
+                    rebuild(
                         items,
+                        jobs,
+                        tab,
                         selected,
+                        selected_sub,
+                        selected_job,
                         active_only,
-                    };
+                    );
                 }
-                KeyCode::Enter => {
-                    if let Some(&orig_idx) = filtered_indices.get(selected) {
-                        st.modal = ActiveModal::SubagentInspector {
-                            items,
-                            current_idx: orig_idx,
-                            scroll: 0,
-                        };
+                KeyCode::Tab if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    // Tab cycles drawer tabs (like ←/→) in this surface.
+                    selected_sub = selected;
+                    selected_job = selected;
+                    tab = if key.modifiers.contains(KeyModifiers::SHIFT) {
+                        tab.prev()
                     } else {
-                        st.modal = ActiveModal::SubagentsModal {
-                            items,
-                            selected,
-                            active_only,
-                        };
-                    }
+                        tab.next()
+                    };
+                    selected = match tab {
+                        DrawerTab::Subagents => selected_sub,
+                        _ => selected_job,
+                    };
+                    rebuild(
+                        items,
+                        jobs,
+                        tab,
+                        selected,
+                        selected_sub,
+                        selected_job,
+                        active_only,
+                    );
                 }
-                KeyCode::Char('x') | KeyCode::Char('c')
-                    if key.modifiers.contains(KeyModifiers::CONTROL)
-                        || key.code == KeyCode::Char('x') =>
-                {
-                    if let Some(&orig_idx) = filtered_indices.get(selected) {
-                        if let Some(target) = items.get(orig_idx) {
-                            let target_id = target.id.clone();
-                            st.modal = ActiveModal::SubagentsModal {
+                KeyCode::BackTab => {
+                    selected_sub = selected;
+                    selected_job = selected;
+                    tab = tab.prev();
+                    selected = match tab {
+                        DrawerTab::Subagents => selected_sub,
+                        _ => selected_job,
+                    };
+                    rebuild(
+                        items,
+                        jobs,
+                        tab,
+                        selected,
+                        selected_sub,
+                        selected_job,
+                        active_only,
+                    );
+                }
+                KeyCode::Enter => match tab {
+                    DrawerTab::Subagents => {
+                        if let Some(&orig_idx) = sub_visible.get(selected) {
+                            st.modal = ActiveModal::SubagentInspector {
                                 items,
-                                selected,
-                                active_only,
+                                jobs,
+                                current_idx: orig_idx,
+                                scroll: 0,
                             };
+                        } else {
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                        }
+                    }
+                    _ => {
+                        if let Some(&orig_idx) = job_visible.get(selected) {
+                            let job_id = jobs[orig_idx].id.clone();
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                            actions::open_job_send_input(env, st, job_id).await;
+                        } else {
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                        }
+                    }
+                },
+                KeyCode::Char('d') if is_ctrl('d') => match tab {
+                    DrawerTab::Subagents => {
+                        if let Some(&orig_idx) = sub_visible.get(selected) {
+                            let target_id = items[orig_idx].id.clone();
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
                             actions::interrupt_subagent(env, st, &target_id).await;
                         } else {
-                            st.modal = ActiveModal::SubagentsModal {
+                            rebuild(
                                 items,
+                                jobs,
+                                tab,
                                 selected,
+                                selected_sub,
+                                selected_job,
                                 active_only,
-                            };
+                            );
+                        }
+                    }
+                    _ => {
+                        if let Some(&orig_idx) = job_visible.get(selected) {
+                            let job_id = jobs[orig_idx].id.clone();
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                            actions::interrupt_job(env, st, &job_id).await;
+                        } else {
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                        }
+                    }
+                },
+                KeyCode::Char('x') => match tab {
+                    DrawerTab::Subagents => {
+                        if let Some(&orig_idx) = sub_visible.get(selected) {
+                            let target_id = items[orig_idx].id.clone();
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                            actions::interrupt_subagent(env, st, &target_id).await;
+                        } else {
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                        }
+                    }
+                    _ => {
+                        if let Some(&orig_idx) = job_visible.get(selected) {
+                            let job_id = jobs[orig_idx].id.clone();
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                            actions::interrupt_job(env, st, &job_id).await;
+                        } else {
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                        }
+                    }
+                },
+                KeyCode::Char('s') => {
+                    if tab == DrawerTab::Subagents {
+                        if let Some(&orig_idx) = sub_visible.get(selected) {
+                            let target_id = items[orig_idx].id.clone();
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                            actions::open_subagent_message_input(env, st, target_id, "steer").await;
+                        } else {
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
                         }
                     } else {
-                        st.modal = ActiveModal::SubagentsModal {
+                        rebuild(
                             items,
+                            jobs,
+                            tab,
                             selected,
+                            selected_sub,
+                            selected_job,
                             active_only,
-                        };
+                        );
                     }
                 }
-                _ => {
-                    st.modal = ActiveModal::SubagentsModal {
+                KeyCode::Char('q') => {
+                    if tab == DrawerTab::Subagents {
+                        if let Some(&orig_idx) = sub_visible.get(selected) {
+                            let target_id = items[orig_idx].id.clone();
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                            actions::open_subagent_message_input(env, st, target_id, "queue").await;
+                        } else {
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                        }
+                    } else if let Some(&orig_idx) = job_visible.get(selected) {
+                        let job_id = jobs[orig_idx].id.clone();
+                        rebuild(
+                            items,
+                            jobs,
+                            tab,
+                            selected,
+                            selected_sub,
+                            selected_job,
+                            active_only,
+                        );
+                        actions::open_job_send_input(env, st, job_id).await;
+                    } else {
+                        rebuild(
+                            items,
+                            jobs,
+                            tab,
+                            selected,
+                            selected_sub,
+                            selected_job,
+                            active_only,
+                        );
+                    }
+                }
+                KeyCode::Char('i') => {
+                    if tab == DrawerTab::Subagents {
+                        if let Some(&orig_idx) = sub_visible.get(selected) {
+                            let target_id = items[orig_idx].id.clone();
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                            actions::open_subagent_message_input(env, st, target_id, "interrupt")
+                                .await;
+                        } else {
+                            rebuild(
+                                items,
+                                jobs,
+                                tab,
+                                selected,
+                                selected_sub,
+                                selected_job,
+                                active_only,
+                            );
+                        }
+                    } else {
+                        rebuild(
+                            items,
+                            jobs,
+                            tab,
+                            selected,
+                            selected_sub,
+                            selected_job,
+                            active_only,
+                        );
+                    }
+                }
+                KeyCode::Char('p') => match sub_visible.get(selected) {
+                    Some(&orig_idx) if tab == DrawerTab::Subagents => {
+                        let target_id = items[orig_idx].id.clone();
+                        rebuild(
+                            items,
+                            jobs,
+                            tab,
+                            selected,
+                            selected_sub,
+                            selected_job,
+                            active_only,
+                        );
+                        actions::pause_or_resume_subagent(env, st, &target_id).await;
+                    }
+                    _ => rebuild(
                         items,
+                        jobs,
+                        tab,
                         selected,
+                        selected_sub,
+                        selected_job,
                         active_only,
-                    };
+                    ),
+                },
+                _ => {
+                    rebuild(
+                        items,
+                        jobs,
+                        tab,
+                        selected,
+                        selected_sub,
+                        selected_job,
+                        active_only,
+                    );
                 }
             }
         }
         ActiveModal::SubagentInspector {
             items,
+            jobs,
             mut current_idx,
             mut scroll,
         } => {
             if key.code == KeyCode::Esc || key.code == KeyCode::Backspace {
                 st.modal = ActiveModal::SubagentsModal {
                     items,
+                    jobs,
+                    tab: DrawerTab::Subagents,
                     selected: current_idx,
+                    selected_sub: current_idx,
+                    selected_job: 0,
                     active_only: false,
                 };
                 return Ok(Flow::Continue);
@@ -1685,6 +2099,7 @@ pub async fn handle_modal_key(
                     }
                     st.modal = ActiveModal::SubagentInspector {
                         items,
+                        jobs,
                         current_idx,
                         scroll,
                     };
@@ -1696,6 +2111,7 @@ pub async fn handle_modal_key(
                     }
                     st.modal = ActiveModal::SubagentInspector {
                         items,
+                        jobs,
                         current_idx,
                         scroll,
                     };
@@ -1704,6 +2120,7 @@ pub async fn handle_modal_key(
                     scroll = scroll.saturating_sub(1);
                     st.modal = ActiveModal::SubagentInspector {
                         items,
+                        jobs,
                         current_idx,
                         scroll,
                     };
@@ -1712,6 +2129,7 @@ pub async fn handle_modal_key(
                     scroll = scroll.saturating_add(1);
                     st.modal = ActiveModal::SubagentInspector {
                         items,
+                        jobs,
                         current_idx,
                         scroll,
                     };
@@ -1720,6 +2138,7 @@ pub async fn handle_modal_key(
                     scroll = scroll.saturating_sub(10);
                     st.modal = ActiveModal::SubagentInspector {
                         items,
+                        jobs,
                         current_idx,
                         scroll,
                     };
@@ -1728,6 +2147,7 @@ pub async fn handle_modal_key(
                     scroll = scroll.saturating_add(10);
                     st.modal = ActiveModal::SubagentInspector {
                         items,
+                        jobs,
                         current_idx,
                         scroll,
                     };
@@ -1736,6 +2156,7 @@ pub async fn handle_modal_key(
                     scroll = 0;
                     st.modal = ActiveModal::SubagentInspector {
                         items,
+                        jobs,
                         current_idx,
                         scroll,
                     };
@@ -1744,6 +2165,7 @@ pub async fn handle_modal_key(
                     scroll = usize::MAX / 2;
                     st.modal = ActiveModal::SubagentInspector {
                         items,
+                        jobs,
                         current_idx,
                         scroll,
                     };
@@ -1756,6 +2178,7 @@ pub async fn handle_modal_key(
                         let target_id = target.id.clone();
                         st.modal = ActiveModal::SubagentInspector {
                             items,
+                            jobs,
                             current_idx,
                             scroll,
                         };
@@ -1763,6 +2186,7 @@ pub async fn handle_modal_key(
                     } else {
                         st.modal = ActiveModal::SubagentInspector {
                             items,
+                            jobs,
                             current_idx,
                             scroll,
                         };
@@ -1771,6 +2195,7 @@ pub async fn handle_modal_key(
                 _ => {
                     st.modal = ActiveModal::SubagentInspector {
                         items,
+                        jobs,
                         current_idx,
                         scroll,
                     };

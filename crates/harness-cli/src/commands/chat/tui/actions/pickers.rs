@@ -588,7 +588,7 @@ pub async fn apply_model_selection(
         let session_id = env.session_id.clone();
         let prov = provider.to_string();
         let mod_ = model.to_string();
-        let bridge = st.web_bridge.clone();
+        let bridge = env.web_bridge.clone();
         tokio::spawn(async move {
             let _ = store.set_model(&session_id, &prov, &mod_).await;
             if let Some(b) = bridge {

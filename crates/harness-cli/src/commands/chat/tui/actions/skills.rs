@@ -116,22 +116,18 @@ async fn refresh_agent_pins(env: &mut Env<'_>, st: &TuiState) {
             combined.push(g.clone());
         }
     }
-    let skills_slice: &[harness_plugins::Skill] =
-        env.skills_arc.as_deref().map(Vec::as_slice).unwrap_or(&[]);
-    let resolved = harness_plugins::resolve_pinned_instructions(
-        &combined,
-        skills_slice,
-        Some(&env.config.paths.skills_dir),
-    );
-    // `try_lock`: a running turn holds the agent for its whole duration. The pin is already saved,
-    // so it takes effect on the next turn instead of freezing the screen for this one.
-    match env.agent.try_lock() {
-        Ok(mut ag) => {
-            ag.set_pinned_skills(combined);
-            ag.set_pinned_skill_instructions(resolved);
+    // Web-only: pins persist on the session row + config (already saved by
+    // the caller); the daemon resolves + applies them live.
+    if let Some(bridge) = &env.web_bridge {
+        if let Err(e) = bridge
+            .set_session_config(
+                env.session_id.as_str(),
+                serde_json::json!({ "pinned_skills": combined }),
+            )
+            .await
+        {
+            env.ui
+                .set_transient_error(Some(format!("Skill saved — could not apply live ({e})")));
         }
-        Err(_) => env.ui.set_transient_error(Some(
-            "Skill saved — it applies when the current turn finishes".to_string(),
-        )),
     }
 }

@@ -252,23 +252,31 @@ pub(crate) async fn apply_default_target(
     model: &str,
     is_global: bool,
 ) -> Result<(), HarnessError> {
-    crate::commands::chat::commands::apply_default_model_choice(
-        &env.ui,
-        env.config,
-        &env.cred_manager,
-        &env.discovery,
-        &env.agent,
-        &env.store,
-        env.session_id,
-        env.current_provider,
-        env.current_model,
-        env.compact_model,
-        provider.to_string(),
-        model.to_string(),
-        is_global,
-        Some(env.delegate_tool.as_ref()),
-    )
-    .await
+    // Web-only: the daemon owns the agent; persist + apply via the bridge.
+    // (`commands/models.rs` handlers remain for classic/piped until ported.)
+    let scope = if is_global { "global" } else { "session" };
+    match &env.web_bridge {
+        Some(bridge) => bridge
+            .set_model_scoped(
+                Some(env.session_id.as_str()),
+                provider,
+                model,
+                scope,
+                "default",
+            )
+            .await
+            .map_err(HarnessError::ConfigurationError)?,
+        None => {
+            return Err(HarnessError::ConfigurationError(
+                "luna web daemon is not connected - cannot set default model".into(),
+            ))
+        }
+    }
+    if is_global {
+        env.config.model.provider = provider.to_string();
+        env.config.model.default = model.to_string();
+    }
+    Ok(())
 }
 
 pub(crate) async fn apply_bg_model_target(
@@ -322,12 +330,12 @@ pub(crate) async fn apply_bg_model_target(
 /// process's agent left the fold on the old model, so the picker looked like it did nothing.
 pub(crate) async fn sync_remote_compaction(
     env: &Env<'_>,
-    st: &TuiState,
+    _st: &TuiState,
     provider: &str,
     model: &str,
     is_global: bool,
 ) {
-    let Some(bridge) = st.web_bridge.as_ref() else {
+    let Some(bridge) = env.web_bridge.as_ref() else {
         return;
     };
     if let Err(error) = bridge

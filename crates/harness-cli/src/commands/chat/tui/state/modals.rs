@@ -7,18 +7,12 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
-use harness_core::{
-    ApprovalDecision, ApprovalRequest, HarnessError, InterruptHandle, ReasoningEffort,
-    SessionRecord, TurnOutcome,
-};
+use harness_core::{ApprovalDecision, ApprovalRequest, ReasoningEffort, SessionRecord};
 use tokio::sync::oneshot;
-use tokio_util::sync::CancellationToken;
 
 use super::super::super::helpers::IdleMemoryPass;
 use super::super::super::render::{TurnProcessItem, TurnRecord};
-use super::super::super::turn::InterruptNotice;
 use super::super::super::ui::ChatUi;
-use super::super::super::ChatAgent;
 use super::{
     AgentMode, InputAction, LiveThinkingView, ModelTarget, SelectAction, SettledTranscriptCache,
 };
@@ -87,12 +81,8 @@ impl PendingModal {
 /// Parked state for a session that is not currently displayed (and may still be running a turn).
 pub struct BackgroundSession {
     pub session_id: String,
-    pub agent: Arc<tokio::sync::Mutex<ChatAgent>>,
     pub ui: Arc<ChatUi>,
     pub in_flight_tools: Arc<Mutex<Vec<TurnProcessItem>>>,
-    pub interruptions: Arc<Mutex<Vec<InterruptNotice>>>,
-    pub steer_handle: Arc<Mutex<VecDeque<String>>>,
-    pub interrupt_handle: Arc<InterruptHandle>,
     pub compacting: Arc<AtomicBool>,
     pub provider: String,
     pub model: String,
@@ -112,8 +102,6 @@ pub struct BackgroundSession {
     pub scroll_from_bottom: usize,
     pub scroll_anchor_top: Option<usize>,
     pub queue: VecDeque<String>,
-    pub current_cancel: CancellationToken,
-    pub active_turn: Option<tokio::task::JoinHandle<Result<TurnOutcome, HarnessError>>>,
     /// Whether this parked session had a `luna web`-hosted turn in flight when
     /// parked. The queue must not drain locally while it is still running.
     pub remote_turn_active: bool,
@@ -374,13 +362,21 @@ pub enum ActiveModal {
     Help {
         scroll: usize,
     },
+    /// The background-work drawer (Ctrl+B): a bottom strip with Subagents / Shell /
+    /// Terminals tabs. `selected` indexes the *visible* (filtered) list of the active tab;
+    /// `selected_sub`/`selected_job` remember each tab's cursor independently.
     SubagentsModal {
         items: Vec<SubagentUiEntry>,
+        jobs: Vec<harness_core::tasks::JobSummary>,
+        tab: DrawerTab,
         selected: usize,
+        selected_sub: usize,
+        selected_job: usize,
         active_only: bool,
     },
     SubagentInspector {
         items: Vec<SubagentUiEntry>,
+        jobs: Vec<harness_core::tasks::JobSummary>,
         current_idx: usize,
         scroll: usize,
     },
@@ -402,6 +398,42 @@ pub enum ActiveModal {
         selected: usize,
         scroll: usize,
     },
+}
+
+/// Which tab of the background-work drawer is showing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DrawerTab {
+    Subagents,
+    Shell,
+    Terminals,
+}
+
+impl DrawerTab {
+    /// The next tab in the ←/→ cycle (wraps).
+    pub fn next(self) -> Self {
+        match self {
+            DrawerTab::Subagents => DrawerTab::Shell,
+            DrawerTab::Shell => DrawerTab::Terminals,
+            DrawerTab::Terminals => DrawerTab::Subagents,
+        }
+    }
+
+    /// The previous tab in the ←/→ cycle (wraps).
+    pub fn prev(self) -> Self {
+        match self {
+            DrawerTab::Subagents => DrawerTab::Terminals,
+            DrawerTab::Shell => DrawerTab::Subagents,
+            DrawerTab::Terminals => DrawerTab::Shell,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DrawerTab::Subagents => "Subagents",
+            DrawerTab::Shell => "Shell",
+            DrawerTab::Terminals => "Terminals",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

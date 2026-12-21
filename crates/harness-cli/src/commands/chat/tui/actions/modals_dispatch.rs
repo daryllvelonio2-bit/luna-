@@ -1262,6 +1262,38 @@ pub async fn run_input_action(
             }
             super::instructions::open_instructions_list(env.config, st);
         }
+        InputAction::DrawerSendSubagent { id, mode } => {
+            let text = value.trim().to_string();
+            if !text.is_empty() {
+                let outcome = match mode.as_str() {
+                    "interrupt" => env.delegate_tool.interrupt(&id, &text).await,
+                    _ => env.delegate_tool.steer(&id, &text).await,
+                };
+                match outcome {
+                    Some(harness_core::tools::delegate::SubagentControlOutcome::SteeredNow) => {
+                        env.ui.emit_above(&format!("Subagent [{id}]: steered now"))
+                    }
+                    Some(harness_core::tools::delegate::SubagentControlOutcome::Interrupted) => {
+                        env.ui.emit_above(&format!("Subagent [{id}]: interrupted"))
+                    }
+                    Some(_) => env.ui.emit_above(&format!("Subagent [{id}]: queued")),
+                    None => env.ui.set_transient_error(Some(format!(
+                        "Subagent [{id}] is not running (or has no live control channel)"
+                    ))),
+                }
+            }
+        }
+        InputAction::DrawerSendJob { id } => {
+            let text = value.trim().to_string();
+            if !text.is_empty() {
+                if let Err(e) = env.bg_queue.send_input(&id, &text) {
+                    env.ui
+                        .set_transient_error(Some(format!("Send to job failed: {e}")));
+                } else {
+                    env.ui.emit_above(&format!("Sent input to job [{id}]"));
+                }
+            }
+        }
         InputAction::InstructionAskBgModel => {
             let trimmed = value.trim();
             if trimmed.is_empty() {

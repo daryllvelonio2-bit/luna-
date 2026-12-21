@@ -17,14 +17,15 @@ pub use harness_core::{
 };
 
 pub async fn sync_agent_instructions(env: &Env<'_>) {
+    // Web-only: instructions persist to instructions.json (single source of
+    // truth, shared with the daemon); the daemon live-syncs active bodies
+    // into every open session on save, so the client only needs to persist.
     let active = active_instruction_bodies(env.config);
-    env.agent
-        .lock()
-        .await
-        .set_priority_instructions(active.clone());
+    let _ = active; // daemon reads instructions.json directly
+                    // Keep the local decider cell in step for the send-time gate display.
     if let Ok(cell) = env.decider_cell.lock() {
         if let Some(decider) = cell.as_ref() {
-            decider.set_instructions(active);
+            decider.set_instructions(active_instruction_bodies(env.config));
         }
     }
 }

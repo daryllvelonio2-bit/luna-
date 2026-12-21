@@ -559,7 +559,7 @@ pub type AgentObserver = Arc<dyn Fn(AgentEvent) + Send + Sync>;
 /// An orchestrator preset runs two models over one conversation: the planner reads and plans, the
 /// executor edits and verifies. The hand-off is a turn boundary, not a new session — the
 /// transcript, the approvals and the checkpoints stay the caller's.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TurnHandoff {
     /// The planner handed a finished plan to the executor model.
     Executor { plan: String },
@@ -884,6 +884,17 @@ where
     /// Obtain a clone of the steering queue handle for mid-run submission without locking the outer Agent.
     pub fn steer_handle(&self) -> Arc<Mutex<VecDeque<String>>> {
         self.steer_queue.clone()
+    }
+
+    /// Replace the steering queue (used by delegated-child control planes that need to
+    /// inject guidance into a child agent from outside its spawn task).
+    pub fn set_steer_queue(&mut self, queue: Arc<Mutex<VecDeque<String>>>) {
+        self.steer_queue = queue;
+    }
+
+    /// Replace the soft-interrupt handle (see [`Self::set_steer_queue`]).
+    pub fn set_interrupt_handle(&mut self, handle: Arc<InterruptHandle>) {
+        self.interrupt = handle;
     }
 
     /// The soft-interrupt handle: a message handed to it stops the model call in flight and

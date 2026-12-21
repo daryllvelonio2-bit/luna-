@@ -91,15 +91,40 @@ fn save_and_reopen(
     selections: Vec<harness_core::SubagentModelSpec>,
     notice: String,
 ) {
-    match crate::commands::chat::commands::save_subagent_list(
+    // Web-only: persist via config file (daemon reads it), then push the new
+    // fallback list to the live daemon session.
+    let result = crate::commands::chat::commands::save_subagent_list(
         env.config,
-        Some(&env.delegate_tool),
+        None,
         &env.cred_manager,
         &env.discovery,
         env.session_id,
-        selections,
-    ) {
+        selections.clone(),
+    );
+    match result {
         Ok(()) => {
+            if let Some(bridge) = &env.web_bridge {
+                let fallbacks: Vec<serde_json::Value> = selections
+                    .iter()
+                    .map(|s| {
+                        serde_json::json!({
+                            "provider": s.provider,
+                            "model": s.model,
+                            "reasoning_effort": s.thinking.map(|e| e.as_str()),
+                        })
+                    })
+                    .collect();
+                let sid = env.session_id.clone();
+                let b = bridge.clone();
+                tokio::spawn(async move {
+                    let _ = b
+                        .set_session_config(
+                            &sid,
+                            serde_json::json!({ "subagent_fallbacks": fallbacks }),
+                        )
+                        .await;
+                });
+            }
             notify_setting_change(st, notice);
             open_subagent_list(env, st);
         }
@@ -229,12 +254,31 @@ pub(crate) fn apply_subagent_slot_target(
     };
     crate::commands::chat::commands::save_subagent_list(
         env.config,
-        Some(&env.delegate_tool),
+        None,
         &env.cred_manager,
         &env.discovery,
         env.session_id,
-        selections,
+        selections.clone(),
     )?;
+    if let Some(bridge) = &env.web_bridge {
+        let fallbacks: Vec<serde_json::Value> = selections
+            .iter()
+            .map(|s| {
+                serde_json::json!({
+                    "provider": s.provider,
+                    "model": s.model,
+                    "reasoning_effort": s.thinking.map(|e| e.as_str()),
+                })
+            })
+            .collect();
+        let sid = env.session_id.clone();
+        let b = bridge.clone();
+        tokio::spawn(async move {
+            let _ = b
+                .set_session_config(&sid, serde_json::json!({ "subagent_fallbacks": fallbacks }))
+                .await;
+        });
+    }
     st.pending_subagent_choice = None;
     notify_setting_change(st, notice);
     open_subagent_list(env, st);

@@ -58,6 +58,12 @@ pub(super) async fn handle(
         return Ok(flow);
     }
 
+    let Some(bridge) = &env.web_bridge else {
+        env.ui.set_transient_error(Some(
+            "luna web daemon is not connected - restart Luna (chat requires the daemon)".into(),
+        ));
+        return Ok(Flow::Continue);
+    };
     launch_turn(
         &query,
         None,
@@ -66,7 +72,14 @@ pub(super) async fn handle(
         st.process_expanded,
         &st.pending_images,
         &env.plan_mode,
-        &env.agent,
+        bridge,
+        env.session_id.as_str(),
+        env.approval_level(),
+        if env.plan_mode.load(std::sync::atomic::Ordering::SeqCst) {
+            "plan"
+        } else {
+            "build"
+        },
         &env.in_flight_tools,
         &mut st.current_cancel,
         &mut st.current_query,
@@ -146,7 +159,7 @@ fn command_line(command_query: &str) -> Option<String> {
 fn handle_submission(env: &mut Env<'_>, st: &mut ReplState, query: &str) -> Option<Flow> {
     match submission(
         query,
-        st.active_turn.is_some(),
+        st.active_turn,
         env.compacting.load(std::sync::atomic::Ordering::SeqCst),
     ) {
         Submission::Queue => {

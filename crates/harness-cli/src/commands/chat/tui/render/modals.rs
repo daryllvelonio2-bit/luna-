@@ -1501,18 +1501,21 @@ pub(crate) fn render_modal(
         }
         ActiveModal::SubagentsModal {
             items,
+            jobs,
+            tab,
             selected,
             active_only,
+            ..
         } => {
-            let (w, h) = responsive_modal_size(screen, 6, 4, 54, 88, 12, 24);
-            let rect = centered_rect(screen, w, h);
+            let rect = drawer_rect(screen);
             st.modal_rect = Some(rect);
-            render_subagents_modal(frame, rect, items, *selected, *active_only, spinner_tick);
+            render_drawer(frame, rect, items, jobs, *tab, *selected, *active_only);
         }
         ActiveModal::SubagentInspector {
             items,
             current_idx,
             scroll,
+            ..
         } => {
             let (w, h) = responsive_modal_size(screen, 4, 2, 60, 110, 14, 38);
             let rect = centered_rect(screen, w, h);

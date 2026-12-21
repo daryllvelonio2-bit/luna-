@@ -618,6 +618,7 @@ pub(crate) fn subagent_record_to_summary(
     let elapsed_secs = task_elapsed_secs(&sub.status, sub.started_at, now);
     let status = match &sub.status {
         harness_core::tools::delegate::SubagentStatus::Running => "running".to_string(),
+        harness_core::tools::delegate::SubagentStatus::Paused { .. } => "paused".to_string(),
         harness_core::tools::delegate::SubagentStatus::Completed { .. } => "completed".to_string(),
         harness_core::tools::delegate::SubagentStatus::Failed { error, .. } => {
             format!("failed: {error}")
@@ -662,7 +663,8 @@ fn task_elapsed_secs(
     now: chrono::DateTime<chrono::Utc>,
 ) -> u64 {
     let ended_at = match status {
-        harness_core::tools::delegate::SubagentStatus::Running => now,
+        harness_core::tools::delegate::SubagentStatus::Running
+        | harness_core::tools::delegate::SubagentStatus::Paused { .. } => now,
         harness_core::tools::delegate::SubagentStatus::Completed { finished_at, .. }
         | harness_core::tools::delegate::SubagentStatus::Failed { finished_at, .. } => *finished_at,
     };

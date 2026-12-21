@@ -181,6 +181,13 @@ pub enum InputAction {
         id: String,
     },
     InstructionAskBgModel,
+    DrawerSendSubagent {
+        id: String,
+        mode: String,
+    },
+    DrawerSendJob {
+        id: String,
+    },
 }
 
 /// The three working principles (loop behaviour only — approvals are a

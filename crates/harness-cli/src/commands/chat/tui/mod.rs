@@ -9,17 +9,15 @@
 //! - [`actions`]: turn lifecycle, slash commands, session switching, pickers
 
 pub(in crate::commands::chat) mod actions;
-pub(in crate::commands::chat) use actions::instructions::active_instruction_bodies;
 mod input;
 mod markdown;
 mod render;
 pub(in crate::commands::chat::tui) mod session_lock;
 mod state;
 pub(in crate::commands::chat) mod theme;
-pub(in crate::commands::chat::tui) mod web_bridge;
+pub(in crate::commands::chat) mod web_bridge;
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::future::Future;
 use std::io;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -47,21 +45,16 @@ use super::commands::Feature;
 use super::helpers::IdleMemoryPass;
 use super::history::load_prompt_history;
 use super::interactive::state::{Env, Flow};
-use super::render::{
-    background_job_resume_prompt, background_subagent_resume_prompt, format_job_system_message,
-    format_subagent_system_message, parse_turns_from_history,
-};
+use super::render::parse_turns_from_history;
 use super::setup::ChatRuntime;
 use super::status::{
     refresh_antigravity_quota_owned, refresh_antigravity_status_if_needed, QUOTA_REFRESH_INTERVAL,
 };
 use super::todo;
-use super::turn::{can_auto_resume, drain_queue, launch_internal_turn};
 use super::ui::ANIMATION_INTERVAL;
 use crate::commands::context_window::context_window;
 use actions::{
-    agent_is_free, handle_background_turn_end, handle_turn_end, maybe_wake_work, refresh_tabs,
-    run_slash_command,
+    handle_background_turn_end, handle_turn_end, maybe_wake_work, refresh_tabs, run_slash_command,
 };
 use render::{draw, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
 use state::{
@@ -128,9 +121,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
         &runtime.session_id,
     )?;
     runtime.ui.set_tui_mode(true);
-    // The system prompt is built per turn, so flipping this before the first turn is enough to
-    // add the rich-output block for the full-screen renderer without touching inline/piped runs.
-    runtime.agent.lock().await.set_tui_output(true);
+    // Web-only: the system prompt is built per turn on the daemon, so the
+    // rich-output block is enabled there via the bridge (best-effort at
+    // startup; `WebBridge::set_session_tui_output`).
     let _term_guard = TuiTerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
@@ -141,23 +134,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     crate::startup_trace::mark("tui_terminal_entered");
     let mut st = init_tui_state(&mut env).await?;
     st.session_lock = Some(initial_lock);
-    let (remote_tx, remote_rx) = tokio::sync::mpsc::unbounded_channel();
-    let tui_notifier_bridge = env.ui.tui_notifier();
-    if let Some(bridge) = web_bridge::WebBridge::connect_or_start(
-        env.config,
-        env.session_id.as_str(),
-        remote_tx,
-        tui_notifier_bridge,
-    )
-    .await
-    {
-        if let Some(warning) = bridge.take_startup_warning() {
-            env.ui.set_transient_error(Some(warning));
-        }
-        st.web_bridge = Some(bridge);
-        st.remote_event_rx = Some(remote_rx);
-        actions::hydrate_remote_active_turn(&env, &mut st).await;
-    }
+    // Shared bridge: `setup::web_only` already connected the mandatory
+    // daemon and created the event channel. Keep a `TuiState` mirror for
+    // render paths that only receive `st`.
+    st.web_bridge = env.web_bridge.clone();
+    st.remote_event_rx = env.remote_event_rx.take();
+    actions::hydrate_remote_active_turn(&env, &mut st).await;
 
     // Provider picker rows in the background (see the `provider_items` field): the modal
     // opens from cached rows and `apply_picker_load` folds these in when they land.
@@ -294,12 +276,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
         let has_bg_active = st
             .background_sessions
             .values()
-            .any(|s| s.active_turn.is_some());
+            .any(|s| s.remote_turn_active);
 
         // A command deferred while a turn held the agent lock runs here, as soon as the lock is
         // free. Deferring again cannot happen: the check above and this one use the same
         // non-blocking probe, so nothing re-queues forever.
-        if !st.deferred_commands.is_empty() && !st.is_turn_active() && agent_is_free(&env.agent) {
+        if !st.deferred_commands.is_empty() && !st.is_turn_active() {
             if let Some(cmd) = st.deferred_commands.pop_front() {
                 let display = cmd.clone();
                 needs_redraw = true;
@@ -311,7 +293,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             }
         }
 
-        if st.web_bridge.as_ref().is_some_and(|b| b.take_resync()) {
+        if env.web_bridge.as_ref().is_some_and(|b| b.take_resync()) {
             actions::resync_remote_session(&mut env, &mut st).await;
             needs_redraw = true;
         }
@@ -551,59 +533,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     actions::apply_compaction_completed(&env, &mut st).await;
                 }
                 actions::drain_active_queue(&env, &mut st);
-                for slot in st.background_sessions.values_mut() {
-                    // A parked session parked mid-remote-turn drains its queue
-                    // remotely on reselection, never locally here (see
-                    // `handle_background_turn_end`).
-                    let remote_still_running = slot.remote_turn_active
-                        && st
-                            .web_bridge
-                            .as_ref()
-                            .is_some_and(|b| b.is_session_busy(&slot.session_id));
-                    if slot.active_turn.is_none()
-                        && !remote_still_running
-                        && !slot.compacting.load(Ordering::SeqCst)
-                    {
-                        if !slot.queue.is_empty() {
-                            slot.has_unread_done = false;
-                            drain_queue(
-                                &mut slot.queue,
-                                &slot.ui,
-                                &slot.turns,
-                                slot.process_expanded,
-                                &slot.pending_images,
-                                &env.plan_mode,
-                                &slot.agent,
-                                &slot.in_flight_tools,
-                                &mut slot.current_cancel,
-                                &mut slot.current_query,
-                                &mut slot.turn_start,
-                                &mut slot.active_turn,
-                            );
-                                } else if let Some((pending_session, at)) = slot.pending_delegate_turn.take() {
-                            if pending_session == slot.session_id
-                                && slot.active_goal.is_none()
-                                && slot.active_work.is_none()
-                                && !env.plan_mode.load(Ordering::SeqCst)
-                            {
-                                slot.has_unread_done = false;
-                                launch_internal_turn(
-                                    &background_subagent_resume_prompt(),
-                                    &slot.ui,
-                                    &slot.agent,
-                                    &slot.in_flight_tools,
-                                    &mut slot.current_cancel,
-                                    &mut slot.current_query,
-                                    &mut slot.turn_start,
-                                    &mut slot.active_turn,
-                                );
-                            } else if pending_session == slot.session_id {
-                                slot.pending_delegate_turn = Some((pending_session, at));
-                            }
-                        }
-                    }
-                }
-
+                // Web-only: parked sessions run on the daemon; their queues
+                // drain on reselection (`resync_remote_session`), and job /
+                // subagent completions wake them server-side.
                 if st.quota_refreshed_at.elapsed() >= QUOTA_REFRESH_INTERVAL {
                     st.quota_refreshed_at = std::time::Instant::now();
                     tokio::spawn(refresh_antigravity_quota_owned(
@@ -614,73 +546,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                         Some(env.session_id.clone()),
                     ));
                 }
-                // Background job auto-resume + idle memory pass
-                if let Some((pending_session, at)) = st.pending_job_turn.take() {
-                    if pending_session == env.session_id.as_str()
-                        && !(st.active_turn.is_some() && st.turn_start > at)
-                    {
-                        let images_len = st.pending_images.lock().unwrap_or_else(|e| e.into_inner()).len()
-                            + st.composer.image_count();
-                        let modal_up = !matches!(st.modal, ActiveModal::None);
-                        if can_auto_resume(
-                            st.active_turn.is_some() || st.remote_turn_active,
-                            env.compacting.load(Ordering::SeqCst),
-                            st.queue.len(),
-                            &st.composer.text,
-                            images_len,
-                            modal_up,
-                            env.plan_mode.load(Ordering::SeqCst),
-                        ) {
-                            launch_internal_turn(
-                                &background_job_resume_prompt(),
-                                &env.ui,
-                                &env.agent,
-                                &env.in_flight_tools,
-                                &mut st.current_cancel,
-                                &mut st.current_query,
-                                &mut st.turn_start,
-                                &mut st.active_turn,
-                            );
-                        } else {
-                            st.pending_job_turn = Some((pending_session, at));
-                        }
-                    }
-                }
-
-                // The delegate twin of the block above: a subagent that finished while this
-                // session was busy gets its reacting turn on the same idle conditions.
-                if let Some((pending_session, at)) = st.pending_delegate_turn.take() {
-                    if pending_session == env.session_id.as_str()
-                        && !(st.active_turn.is_some() && st.turn_start > at)
-                    {
-                        let images_len = st.pending_images.lock().unwrap_or_else(|e| e.into_inner()).len()
-                            + st.composer.image_count();
-                        let modal_up = !matches!(st.modal, ActiveModal::None);
-                        if can_auto_resume(
-                            st.active_turn.is_some() || st.remote_turn_active,
-                            env.compacting.load(Ordering::SeqCst),
-                            st.queue.len(),
-                            &st.composer.text,
-                            images_len,
-                            modal_up,
-                            env.plan_mode.load(Ordering::SeqCst),
-                        ) {
-                            launch_internal_turn(
-                                &background_subagent_resume_prompt(),
-                                &env.ui,
-                                &env.agent,
-                                &env.in_flight_tools,
-                                &mut st.current_cancel,
-                                &mut st.current_query,
-                                &mut st.turn_start,
-                                &mut st.active_turn,
-                            );
-                        } else {
-                            st.pending_delegate_turn = Some((pending_session, at));
-                        }
-                    }
-                }
-
+                // Background job / subagent resume turns are driven by the
+                // daemon (it appends the completion and wakes the session);
+                // the resulting turn streams in over WS like any other.
                 // Work loop wake: a Sleeping run whose cooldown elapsed
                 // relaunches itself here (interruptible sleep — user
                 // messages drain above first, /work off clears the timer).
@@ -698,214 +566,25 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     env.config.memory.background_idle_secs,
                     std::time::Instant::now(),
                 ) {
-                    let agent = env.agent.clone();
-                    tokio::spawn(async move {
-                        let ag = agent.lock().await;
-                        ag.spawn_memory_pass_now().await;
-                    });
-                }
-            }
-
-            maybe_approval = env.approval_rx.recv() => {
-                if let Some((sid, req, resp_tx)) = maybe_approval {
-                    if !resp_tx.is_closed() {
-                        let modal = state::PendingModal::Approval { req, resp_tx };
-                        let origin = sid.as_deref().unwrap_or(env.session_id.as_str());
-                        if origin == env.session_id.as_str() {
-                            st.pending_modals.push_back(modal);
-                            if st.promote_pending_modal() {
-                                needs_redraw = true;
-                            }
-                        } else if let Some(slot) = st.background_sessions.get_mut(origin) {
-                            slot.pending_modals.push_back(modal);
-                            needs_redraw = true;
-                        } else {
-                            // A delegated child runs in its own session, which is not an open tab.
-                            // Queue its request here: dropping the modal would drop the oneshot
-                            // and silently deny the child instead of asking the human. The notice
-                            // makes it clear who is asking when the prompt appears.
-                            st.pending_modals.push_back(modal);
-                            st.promote_pending_modal();
-                            needs_redraw = true;
-                        }
+                    if let Some(bridge) = &env.web_bridge {
+                        let b = bridge.clone();
+                        let sid = env.session_id.clone();
+                        tokio::spawn(async move {
+                            let _ = b.remember_session(&sid).await;
+                        });
                     }
                 }
             }
 
-            maybe_sudo = env.sudo_rx.recv() => {
-                if let Some((sid, prompt, resp_tx)) = maybe_sudo {
-                    if !resp_tx.is_closed() {
-                        let modal = state::PendingModal::Sudo { prompt, resp_tx };
-                        let origin = sid.as_deref().unwrap_or(env.session_id.as_str());
-                        if origin == env.session_id.as_str() {
-                            st.pending_modals.push_back(modal);
-                            if st.promote_pending_modal() {
-                                needs_redraw = true;
-                            }
-                        } else if let Some(slot) = st.background_sessions.get_mut(origin) {
-                            slot.pending_modals.push_back(modal);
-                            needs_redraw = true;
-                        }
-                    }
-                }
-            }
-
-            maybe_clarify = env.clarify_rx.recv() => {
-                if let Some((sid, req, resp_tx)) = maybe_clarify {
-                    if !resp_tx.is_closed() {
-                        let modal = state::PendingModal::Clarify { req, resp_tx };
-                        let origin = sid.as_deref().unwrap_or(env.session_id.as_str());
-                        if origin == env.session_id.as_str() {
-                            st.pending_modals.push_back(modal);
-                            if st.promote_pending_modal() {
-                                needs_redraw = true;
-                            }
-                        } else if let Some(slot) = st.background_sessions.get_mut(origin) {
-                            slot.pending_modals.push_back(modal);
-                            needs_redraw = true;
-                        }
-                    }
-                }
-            }
-
-            maybe_job = env.job_rx.recv() => {
-                if let Some(comp) = maybe_job {
-                    // A job belongs to the session that started it. When the user is looking at
-                    // another tab, the completion is stored in the session that owns it and
-                    // waits there for that session to pick it up; it must not wake this one.
-                    let owner = comp
-                        .session_id
-                        .clone()
-                        .unwrap_or_else(|| env.session_id.clone());
-                    let msg = harness_core::Message::system(format_job_system_message(&comp));
-                    if owner != *env.session_id {
-                        if let Err(e) = env.store.append(&owner, &msg, false).await {
-                            tracing::warn!("failed to record background job notice: {e}");
-                        } else if let Some(slot) = st.background_sessions.get_mut(&owner) {
-                            slot.pending_job_turn =
-                                Some((owner.clone(), std::time::Instant::now()));
-                        }
-                    } else {
-                        needs_redraw = true;
-                        if let Err(e) = env.store.append(env.session_id, &msg, false).await {
-                            tracing::warn!("failed to record background job notice: {e}");
-                        } else {
-                            st.pending_job_turn =
-                                Some((env.session_id.clone(), std::time::Instant::now()));
-                        }
-                    }
-                }
-            }
-
-            maybe_delegate = env.delegate_rx.recv() => {
-                if let Some(record) = maybe_delegate {
-                    // The delegate twin of the job arm above: the result belongs to the
-                    // session that spawned the child. Store the full result there first,
-                    // then steer the active turn immediately or wake the idle session right
-                    // away (falling back to `pending_delegate_turn` if the composer is busy).
-                    let owner = record
-                        .parent_session
-                        .clone()
-                        .unwrap_or_else(|| env.session_id.clone());
-                    let steer_text = format_subagent_system_message(&record);
-                    let msg = harness_core::Message::system(&steer_text);
-                    if owner != *env.session_id {
-                        if let Err(e) = env.store.append(&owner, &msg, false).await {
-                            tracing::warn!("failed to record subagent completion: {e}");
-                        } else if let Some(slot) = st.background_sessions.get_mut(&owner) {
-                            if slot.active_turn.is_some() {
-                                slot.steer_handle
-                                    .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .push_back(steer_text);
-                            } else if !slot.compacting.load(Ordering::SeqCst)
-                                && slot.queue.is_empty()
-                                && slot.active_goal.is_none()
-                                && slot.active_work.is_none()
-                                && !env.plan_mode.load(Ordering::SeqCst)
-                            {
-                                slot.has_unread_done = false;
-                                launch_internal_turn(
-                                    &background_subagent_resume_prompt(),
-                                    &slot.ui,
-                                    &slot.agent,
-                                    &slot.in_flight_tools,
-                                    &mut slot.current_cancel,
-                                    &mut slot.current_query,
-                                    &mut slot.turn_start,
-                                    &mut slot.active_turn,
-                                );
-                            } else {
-                                slot.pending_delegate_turn =
-                                    Some((owner.clone(), std::time::Instant::now()));
-                            }
-                        }
-                    } else {
-                        needs_redraw = true;
-                        if let Err(e) = env.store.append(env.session_id, &msg, false).await {
-                            tracing::warn!("failed to record subagent completion: {e}");
-                        } else if st.active_turn.is_some() {
-                            env.steer_handle
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .push_back(steer_text);
-                        } else if !st.remote_turn_active {
-                            let images_len = st
-                                .pending_images
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .len()
-                                + st.composer.image_count();
-                            let modal_up = !matches!(st.modal, ActiveModal::None);
-                            if st.active_goal.is_none()
-                                && st.active_work.is_none()
-                                && can_auto_resume(
-                                    false,
-                                    env.compacting.load(Ordering::SeqCst),
-                                    st.queue.len(),
-                                    &st.composer.text,
-                                    images_len,
-                                    modal_up,
-                                    env.plan_mode.load(Ordering::SeqCst),
-                                )
-                            {
-                                launch_internal_turn(
-                                    &background_subagent_resume_prompt(),
-                                    &env.ui,
-                                    &env.agent,
-                                    &env.in_flight_tools,
-                                    &mut st.current_cancel,
-                                    &mut st.current_query,
-                                    &mut st.turn_start,
-                                    &mut st.active_turn,
-                                );
-                            } else {
-                                st.pending_delegate_turn =
-                                    Some((env.session_id.clone(), std::time::Instant::now()));
-                            }
-                        }
-                    }
-                }
-            }
+            // Web-only: approval/sudo/clarify/job/delegate prompts arrive
+            // as `AppEvent`s over the bridge WebSocket, not local channels.
         }
     }
 
     // Cancel any running turns cleanly so exit does not hang on a held agent mutex.
     st.current_cancel.cancel();
-    for slot in st.background_sessions.values() {
-        slot.current_cancel.cancel();
-    }
 
-    // Emit SessionEnd hook cleanly
-    if let Ok(ag) = env.agent.try_lock() {
-        if let Err(error) = ag
-            .emit_hook_event(harness_core::HookEvent::SessionEnd, None)
-            .await
-        {
-            tracing::warn!("session_end hook failed: {}", error);
-        }
-    }
-
+    // Web-only: lifecycle hooks run on the daemon session.
     // Clean up current active session if it was never used (no conversation).
     if st.turns.is_empty() && !st.is_turn_active() {
         if let Ok(record) = env.store.get(env.session_id).await {
@@ -916,7 +595,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     }
     // Also clean up any empty background sessions that were never used.
     for (bg_id, slot) in &st.background_sessions {
-        if slot.turns.is_empty() && slot.active_turn.is_none() {
+        if slot.turns.is_empty() && !slot.remote_turn_active {
             if let Ok(record) = env.store.get(bg_id).await {
                 if record.message_count == 0 {
                     let _ = env.store.delete_session(bg_id).await;
@@ -1203,31 +882,13 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
 }
 
 async fn poll_any_background_turn(
-    bg: &mut HashMap<String, BackgroundSession>,
+    _bg: &mut HashMap<String, BackgroundSession>,
 ) -> Option<(
     String,
     Result<Result<TurnOutcome, HarnessError>, tokio::task::JoinError>,
 )> {
-    std::future::poll_fn(|cx| {
-        let mut finished_id: Option<String> = None;
-        let mut finished_res = None;
-        for (id, slot) in bg.iter_mut() {
-            if let Some(ref mut handle) = slot.active_turn {
-                if let std::task::Poll::Ready(res) = std::pin::Pin::new(handle).poll(cx) {
-                    finished_id = Some(id.clone());
-                    finished_res = Some(res);
-                    break;
-                }
-            }
-        }
-        if let (Some(id), Some(res)) = (finished_id, finished_res) {
-            if let Some(slot) = bg.get_mut(&id) {
-                slot.active_turn = None;
-            }
-            std::task::Poll::Ready(Some((id, res)))
-        } else {
-            std::task::Poll::Pending
-        }
-    })
-    .await
+    // Web-only: background turns run on the daemon and never resolve here;
+    // completion arrives via WS busy-badge updates and transcript resync on
+    // reselection. Kept as a pending-forever poll so the select! arm exists.
+    std::future::pending().await
 }

@@ -689,6 +689,7 @@ async fn execute_slash_command_plan_toggle_and_unrecognized() {
         None,
         None,
         &display_settings,
+        None,
     )
     .await
     .unwrap();
@@ -722,6 +723,7 @@ async fn execute_slash_command_plan_toggle_and_unrecognized() {
         None,
         None,
         &display_settings,
+        None,
     )
     .await
     .unwrap();
@@ -754,6 +756,7 @@ async fn execute_slash_command_plan_toggle_and_unrecognized() {
         None,
         None,
         &display_settings,
+        None,
     )
     .await
     .unwrap();
@@ -786,6 +789,7 @@ async fn execute_slash_command_plan_toggle_and_unrecognized() {
         None,
         None,
         &display_settings,
+        None,
     )
     .await
     .unwrap();
@@ -819,6 +823,7 @@ async fn execute_slash_command_plan_toggle_and_unrecognized() {
         None,
         None,
         &display_settings,
+        None,
     )
     .await
     .unwrap();
@@ -853,6 +858,7 @@ async fn execute_slash_command_plan_toggle_and_unrecognized() {
         None,
         None,
         &display_settings,
+        None,
     )
     .await
     .unwrap();
