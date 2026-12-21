@@ -197,6 +197,45 @@ fn parse_turns_from_history_handles_multistep_and_empty_queries() {
     assert_eq!(turns[1].reasoning.as_deref(), Some("thinking..."));
 }
 
+/// Performance smoke for very large resumed histories. Ignored by default:
+/// run with `--ignored --nocapture` when changing the parser. 2,500
+/// user/assistant pairs (5,000 messages) must parse within a generous 2s
+/// local budget; the parser is linear, so a blowup here means a new
+/// quadratic path (e.g. per-message history rescans).
+#[test]
+#[ignore]
+fn parse_5k_message_history_within_budget() {
+    use harness_core::Message;
+    use std::time::Instant;
+
+    let mut history = Vec::with_capacity(5_000);
+    for n in 0..2_500_u64 {
+        let user_id = n * 2 + 1;
+        history.push(StoredMessage {
+            id: user_id,
+            seq: user_id,
+            message: Message::user(format!("question {n}")),
+            is_summary: false,
+        });
+        history.push(StoredMessage {
+            id: user_id + 1,
+            seq: user_id + 1,
+            message: Message::assistant(format!("answer {n}")),
+            is_summary: false,
+        });
+    }
+
+    let started = Instant::now();
+    let turns = parse_turns_from_history(&history);
+    let elapsed = started.elapsed();
+    assert_eq!(turns.len(), 2_500);
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "5k-message parse exceeded budget: {elapsed:?}"
+    );
+    eprintln!("95k parse smoke: {elapsed:?} for {} turns", turns.len());
+}
+
 /// A replay that opens inside a turn — the window landed past the user message that anchors it
 /// — still holds Luna's words. Dropping them would leave the resumed session showing nothing.
 #[test]
