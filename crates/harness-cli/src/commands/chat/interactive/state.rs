@@ -91,9 +91,10 @@ pub(in crate::commands::chat) struct Env<'a> {
     pub(in crate::commands::chat) compact_model: &'a mut Option<String>,
     pub(in crate::commands::chat) display_settings:
         Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
-    /// The `auto` decision model for this session, when configured; `None` until the user picks
-    /// an approval model and writes an active priority instruction.
-    pub(in crate::commands::chat) decider: Option<Arc<harness_app::AutoDecider>>,
+    /// The shared `auto` decider cell for this session. Rebuilt live after approval-model
+    /// picks and `/instructions` edits; `None` content until both halves are configured.
+    pub(in crate::commands::chat) decider_cell:
+        Arc<std::sync::Mutex<Option<Arc<harness_app::AutoDecider>>>>,
 }
 
 impl<'a> Env<'a> {
@@ -199,7 +200,7 @@ impl<'a> Env<'a> {
             compact_provider: &mut rt.compact_provider,
             compact_model: &mut rt.compact_model,
             display_settings: rt.display_settings.clone(),
-            decider: rt.decider.clone(),
+            decider_cell: rt.decider_cell.clone(),
         }
     }
 }

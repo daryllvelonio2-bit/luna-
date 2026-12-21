@@ -22,9 +22,24 @@ pub async fn sync_agent_instructions(env: &Env<'_>) {
         .lock()
         .await
         .set_priority_instructions(active.clone());
-    if let Some(decider) = &env.decider {
-        decider.set_instructions(active);
+    if let Ok(cell) = env.decider_cell.lock() {
+        if let Some(decider) = cell.as_ref() {
+            decider.set_instructions(active);
+        }
     }
+}
+
+/// Rebuild the shared decider cell from the current config (after an approval-model pick,
+/// reset, or an instruction edit). Returns whether a decider now exists.
+pub fn refresh_decider_cell(env: &Env<'_>) -> bool {
+    let next = super::super::super::setup::build_auto_decider(
+        env.config,
+        &env.cred_manager,
+        &env.discovery,
+        env.session_id,
+    );
+    *env.decider_cell.lock().unwrap_or_else(|e| e.into_inner()) = next.clone();
+    next.is_some()
 }
 
 fn preview_label(item: &PriorityInstruction) -> String {

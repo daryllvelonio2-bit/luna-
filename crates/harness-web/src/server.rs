@@ -153,13 +153,18 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         }
     };
 
-    if let Some(runtime_dir) = state.config.read().await.paths.sessions_db.parent() {
-        let _ = std::fs::create_dir_all(runtime_dir);
-        let token_path = runtime_dir.join("web-local-token");
-        let _ = harness_core::fsutil::write_private(
-            &token_path,
-            state.auth.local_cli_token().as_bytes(),
-        );
+    // The shared local token is written only by the daemon on the default port. A second
+    // daemon started for a test (different port) must not clobber the live daemon's token —
+    // the TUI authenticates against the file, so overwriting it 401s every local call.
+    if options.port == 3080 {
+        if let Some(runtime_dir) = state.config.read().await.paths.sessions_db.parent() {
+            let _ = std::fs::create_dir_all(runtime_dir);
+            let token_path = runtime_dir.join("web-local-token");
+            let _ = harness_core::fsutil::write_private(
+                &token_path,
+                state.auth.local_cli_token().as_bytes(),
+            );
+        }
     }
 
     // Advertised root URL. Always http here: TLS flags are refused above, so an https
