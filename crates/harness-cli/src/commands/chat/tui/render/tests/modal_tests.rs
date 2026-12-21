@@ -2,7 +2,11 @@ use super::super::*;
 use super::test_dummy_tui_state;
 use crate::commands::chat::render::TurnRecord;
 
-fn buffer_text(terminal: &ratatui::Terminal<ratatui::backend::TestBackend>, w: u16, h: u16) -> String {
+fn buffer_text(
+    terminal: &ratatui::Terminal<ratatui::backend::TestBackend>,
+    w: u16,
+    h: u16,
+) -> String {
     let buf = terminal.backend().buffer();
     (0..h)
         .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>())
