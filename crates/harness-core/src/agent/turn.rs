@@ -594,6 +594,9 @@ struct TurnState {
     turn_usage: Option<TokenUsage>,
     /// Completed model calls (rounds that produced a response) so far in this turn.
     model_calls: u32,
+    /// Resends after retryable model-call failures so far in this turn.
+    /// Provider-internal transport retries below this loop are not counted.
+    model_retries: u32,
     loop_rounds: usize,
     /// The newest fold this turn starts from. A fold that lands while the turn runs rewrites the
     /// stored transcript, and the checks use this to tell "still over the bar" from "over the bar
@@ -787,6 +790,7 @@ where
                 last_reasoning: None,
                 turn_usage: None,
                 model_calls: 0,
+                model_retries: 0,
                 loop_rounds: 0,
                 fold_watermark,
                 fold_policy,
@@ -954,6 +958,7 @@ where
             usage: state.turn_usage.clone(),
             duration_ms: turn_started.elapsed().as_millis() as u64,
             model_calls: state.model_calls,
+            model_retries: state.model_retries,
             handoff: state.handoff.clone(),
         }
     }
@@ -1349,6 +1354,7 @@ where
                         && attempt < max_retries
                         && state.executed_tools.len() == tools_before_call =>
                 {
+                    state.model_retries = state.model_retries.saturating_add(1);
                     let delay = retry_delay_with_jitter(&e, attempt);
                     let delay_secs = (delay.as_secs_f64()).ceil() as u64;
                     warn!(
@@ -1632,6 +1638,7 @@ where
                             usage: state.turn_usage.clone(),
                             duration_ms: turn_started.elapsed().as_millis() as u64,
                             model_calls: state.model_calls,
+                            model_retries: state.model_retries,
                             handoff: None,
                         }));
                     }
@@ -1747,6 +1754,7 @@ where
             usage: state.turn_usage.clone(),
             duration_ms: turn_started.elapsed().as_millis() as u64,
             model_calls: state.model_calls,
+            model_retries: state.model_retries,
             // A turn that ends with a reply ends it: the hand-off, if a round asked for one, was
             // overridden by the model answering instead of waiting to be continued.
             handoff: None,

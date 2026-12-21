@@ -147,6 +147,7 @@ fn turn_stats_land_on_the_final_segment_only() {
         completion_tokens: Some(40),
         cached_tokens: None,
         rounds: Some(2),
+        model_retries: 0,
         tool_count: 0,
         tool_time: Duration::ZERO,
         cost_usd: None,

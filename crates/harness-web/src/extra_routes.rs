@@ -1822,6 +1822,7 @@ async fn manage_goal(
                         completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
                         cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                         model_calls: outcome.model_calls,
+                        model_retries: outcome.model_retries,
                         handoff: outcome.handoff.clone(),
                     });
 

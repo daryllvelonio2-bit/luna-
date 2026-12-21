@@ -311,3 +311,736 @@ fn skill_activation_unlocks_desktop_and_profile_tools_only_when_loaded_pinned_or
         &plain_msgs
     ));
 }
+
+// ---- `model_calls` counting ---------------------------------------------------
+//
+// `model_calls` is incremented exactly once per completed response, in
+// `settle_model_call` — the first thing it does, before any fold rebind or usage
+// folding. `complete_with_retry` returns at most one `ModelCall` per round, so
+// retries of one call count once and only rounds that produced a response count
+// at all. The three `TurnOutcome` construction sites (`conclude_turn`'s normal
+// and persistent-yield returns, and `handoff_outcome`) all copy
+// `state.model_calls`, so every normally-ending turn reports the same tally.
+
+use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use tokio_util::sync::CancellationToken;
+
+use crate::agent::AgentConfig;
+use crate::error::HarnessError;
+use crate::registry::DefaultToolRegistry;
+use crate::traits::{MemoryEngine, ModelProvider, NotesEngine, Tool};
+use crate::types::{
+    CompletionOptions, MemoryRecord, Message, Note, Role, StreamEvent, ToolCall, ToolDefinition,
+    ToolResult,
+};
+
+/// One scripted reply from the fake provider: a plain answer, a tool call, or a
+/// failure. Errors are produced by `complete` only — `stream` is left at the
+/// trait default (unsupported), so every call takes the buffered path and an
+/// error surfaces from exactly that path, with no stream-then-buffered double
+/// counting to reason about.
+enum ScriptedReply {
+    Answer(&'static str),
+    ToolCall(&'static str),
+    /// A tool call carrying arguments, for the hand-off case where the loop
+    /// reads its routing from them.
+    ToolCallArgs(&'static str, serde_json::Value),
+    Fail(String),
+}
+
+/// A provider that answers from a fixed script and counts every buffered call,
+/// so a test can tell attempts (retries included) apart from completed calls.
+struct ScriptedProvider {
+    replies: Vec<ScriptedReply>,
+    attempts: AtomicUsize,
+}
+
+#[async_trait]
+impl ModelProvider for ScriptedProvider {
+    fn provider_id(&self) -> &str {
+        "scripted"
+    }
+
+    async fn fetch_models(&self) -> Result<Vec<String>, HarnessError> {
+        Ok(vec!["scripted-model".to_string()])
+    }
+
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<Message, HarnessError> {
+        let call = self.attempts.fetch_add(1, AtomicOrdering::SeqCst);
+        match self.replies.get(call) {
+            Some(ScriptedReply::Answer(text)) => Ok(Message::assistant(*text)),
+            Some(ScriptedReply::ToolCall(name)) => Ok(Message::assistant_with_tools(vec![
+                ToolCall {
+                    id: format!("call_{call}"),
+                    name: (*name).to_string(),
+                    arguments: json!({}),
+                    signature: None,
+                },
+            ])),
+            Some(ScriptedReply::ToolCallArgs(name, arguments)) => {
+                Ok(Message::assistant_with_tools(vec![ToolCall {
+                    id: format!("call_{call}"),
+                    name: (*name).to_string(),
+                    arguments: arguments.clone(),
+                    signature: None,
+                }]))
+            }
+            Some(ScriptedReply::Fail(message)) => Err(HarnessError::ProviderError {
+                provider: "scripted".to_string(),
+                message: message.clone(),
+            }),
+            None => Ok(Message::assistant("script exhausted")),
+        }
+    }
+
+    async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, HarnessError> {
+        Ok(Vec::new())
+    }
+}
+
+/// A provider that answers through `stream`, for the inner-loop case: the calls
+/// it executed itself arrive as `ToolExecuting`/`ToolExecuted` events.
+struct InnerLoopProvider {
+    attempts: AtomicUsize,
+}
+
+#[async_trait]
+impl ModelProvider for InnerLoopProvider {
+    fn provider_id(&self) -> &str {
+        "inner-loop"
+    }
+
+    async fn fetch_models(&self) -> Result<Vec<String>, HarnessError> {
+        Ok(vec!["inner-loop-model".to_string()])
+    }
+
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<Message, HarnessError> {
+        self.attempts.fetch_add(1, AtomicOrdering::SeqCst);
+        Ok(Message::assistant("the buffered path must not be asked"))
+    }
+
+    async fn stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<
+        futures_util::stream::BoxStream<'static, Result<StreamEvent, HarnessError>>,
+        HarnessError,
+    > {
+        self.attempts.fetch_add(1, AtomicOrdering::SeqCst);
+        let events: Vec<Result<StreamEvent, HarnessError>> = vec![
+            Ok(StreamEvent::ToolExecuting {
+                name: "read_file".to_string(),
+                arguments: json!({ "path": "Cargo.toml" }),
+            }),
+            Ok(StreamEvent::ToolExecuted {
+                name: "read_file".to_string(),
+                output: "[workspace]".to_string(),
+                is_error: false,
+            }),
+            Ok(StreamEvent::ContentDelta("Read: the workspace.".to_string())),
+            Ok(StreamEvent::Completed {
+                finish_reason: Some("stop".to_string()),
+                usage: None,
+            }),
+        ];
+        Ok(futures_util::stream::iter(events).boxed())
+    }
+
+    async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, HarnessError> {
+        Ok(Vec::new())
+    }
+}
+
+/// A setup with no streamed content at all: a usage-only completion frame. The
+/// loop diagnoses this as an empty answer rather than concluding the turn.
+struct UsageOnlyProvider {
+    attempts: AtomicUsize,
+}
+
+#[async_trait]
+impl ModelProvider for UsageOnlyProvider {
+    fn provider_id(&self) -> &str {
+        "usage-only"
+    }
+
+    async fn fetch_models(&self) -> Result<Vec<String>, HarnessError> {
+        Ok(vec!["usage-only-model".to_string()])
+    }
+
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<Message, HarnessError> {
+        self.attempts.fetch_add(1, AtomicOrdering::SeqCst);
+        Ok(Message::assistant("the buffered path must not be asked"))
+    }
+
+    async fn stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<
+        futures_util::stream::BoxStream<'static, Result<StreamEvent, HarnessError>>,
+        HarnessError,
+    > {
+        self.attempts.fetch_add(1, AtomicOrdering::SeqCst);
+        let events: Vec<Result<StreamEvent, HarnessError>> = vec![Ok(StreamEvent::Completed {
+            finish_reason: Some("stop".to_string()),
+            usage: Some(crate::types::TokenUsage {
+                prompt_tokens: 10,
+                completion_tokens: 5,
+                total_tokens: 15,
+                cached_tokens: 0,
+            }),
+        })];
+        Ok(futures_util::stream::iter(events).boxed())
+    }
+
+    async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, HarnessError> {
+        Ok(Vec::new())
+    }
+}
+
+struct CountingMemory;
+
+#[async_trait]
+impl MemoryEngine for CountingMemory {
+    async fn retrieve(
+        &self,
+        _query: &str,
+        _limit: usize,
+    ) -> Result<Vec<MemoryRecord>, HarnessError> {
+        Ok(Vec::new())
+    }
+
+    async fn save(&self, _record: &MemoryRecord) -> Result<(), HarnessError> {
+        Ok(())
+    }
+
+    async fn update(&self, _id: &str, _record: &MemoryRecord) -> Result<(), HarnessError> {
+        Ok(())
+    }
+
+    async fn forget(&self, _id: &str) -> Result<(), HarnessError> {
+        Ok(())
+    }
+
+    async fn add_note_pointer(&self, _id: &str, _pointer: &str) -> Result<(), HarnessError> {
+        Ok(())
+    }
+
+    fn format_as_system_prompt(&self, _memories: &[MemoryRecord]) -> String {
+        String::new()
+    }
+}
+
+struct CountingNotes;
+
+#[async_trait]
+impl NotesEngine for CountingNotes {
+    async fn save_note(
+        &self,
+        _title: &str,
+        _content: &str,
+        _tags: &[String],
+    ) -> Result<Note, HarnessError> {
+        unreachable!("not used by these tests")
+    }
+
+    async fn search_notes(
+        &self,
+        _query: &str,
+        _limit: usize,
+    ) -> Result<Vec<Note>, HarnessError> {
+        Ok(Vec::new())
+    }
+
+    async fn list_notes(
+        &self,
+        _limit: usize,
+        _offset: usize,
+    ) -> Result<Vec<Note>, HarnessError> {
+        Ok(Vec::new())
+    }
+
+    async fn read_note(&self, _id: &str) -> Result<Note, HarnessError> {
+        unreachable!("not used by these tests")
+    }
+
+    async fn update_note(
+        &self,
+        _id: &str,
+        _title: Option<&str>,
+        _content: Option<&str>,
+        _tags: Option<&[String]>,
+    ) -> Result<Note, HarnessError> {
+        unreachable!("not used by these tests")
+    }
+
+    async fn delete_note(&self, _id: &str) -> Result<bool, HarnessError> {
+        unreachable!("not used by these tests")
+    }
+}
+
+/// A read-only tool that always succeeds, so a tool round completes and the
+/// loop asks the model again. Read-only means the gate runs it without a human.
+struct OkTool {
+    runs: AtomicUsize,
+}
+
+#[async_trait]
+impl Tool for OkTool {
+    fn name(&self) -> &str {
+        "read_file"
+    }
+
+    fn description(&self) -> &str {
+        "reads a file (test double)"
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({ "type": "object" })
+    }
+
+    async fn execute(
+        &self,
+        call_id: &str,
+        _arguments: &serde_json::Value,
+        _cancel_token: &CancellationToken,
+    ) -> Result<ToolResult, HarnessError> {
+        self.runs.fetch_add(1, AtomicOrdering::SeqCst);
+        Ok(ToolResult::success(call_id, "ok"))
+    }
+}
+
+/// The same succeeding tool under another name, for the hand-off round.
+struct NamedOkTool(&'static str);
+
+#[async_trait]
+impl Tool for NamedOkTool {
+    fn name(&self) -> &str {
+        self.0
+    }
+
+    fn description(&self) -> &str {
+        self.0
+    }
+
+    fn parameters(&self) -> serde_json::Value {
+        json!({ "type": "object" })
+    }
+
+    async fn execute(
+        &self,
+        call_id: &str,
+        _arguments: &serde_json::Value,
+        _cancel_token: &CancellationToken,
+    ) -> Result<ToolResult, HarnessError> {
+        Ok(ToolResult::success(call_id, "ok"))
+    }
+}
+
+fn counting_agent<P>(provider: Arc<P>, registry: Arc<DefaultToolRegistry>) -> Agent<P, CountingMemory, CountingNotes, DefaultToolRegistry>
+where
+    P: ModelProvider + 'static,
+{
+    Agent::new(
+        provider,
+        Arc::new(CountingMemory),
+        Arc::new(CountingNotes),
+        registry,
+        AgentConfig {
+            require_hitl_for_mutation: false,
+            ..AgentConfig::default()
+        },
+    )
+}
+
+/// A `TurnState` at the tally a turn starts from, for the `settle_model_call`
+/// unit test below.
+fn fresh_state() -> TurnState {
+    TurnState {
+        messages: vec![Message {
+            role: Role::User,
+            content: Some("hi".to_string()),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            tool_result: None,
+            usage: None,
+        }],
+        user_message: Message::user("hi"),
+        user_appended: true,
+        executed_tools: Vec::new(),
+        consecutive_failures: 0,
+        last_reasoning: None,
+        turn_usage: None,
+        model_calls: 0,
+        model_retries: 0,
+        loop_rounds: 0,
+        fold_watermark: None,
+        fold_policy: crate::agent::FoldPolicy {
+            threshold: usize::MAX,
+            ceiling: None,
+            target: crate::agent::FoldTarget::All,
+        },
+        handoff: None,
+    }
+}
+
+/// One tool round then a plain answer: two completed responses, so the turn
+/// reports two model calls — one per round that produced a response.
+#[tokio::test]
+async fn model_calls_counts_each_completed_round_once() {
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![
+            ScriptedReply::ToolCall("read_file"),
+            ScriptedReply::Answer("done"),
+        ],
+        attempts: AtomicUsize::new(0),
+    });
+    let registry = Arc::new(DefaultToolRegistry::new());
+    let tool = Arc::new(OkTool {
+        runs: AtomicUsize::new(0),
+    });
+    registry.register(tool.clone()).await.unwrap();
+
+    let agent = counting_agent(provider.clone(), registry);
+    let outcome = agent
+        .run_turn("hi", CancellationToken::new())
+        .await
+        .expect("turn completes");
+
+    assert_eq!(outcome.reply, "done");
+    assert_eq!(outcome.model_calls, 2, "one call per completed round");
+    assert_eq!(tool.runs.load(AtomicOrdering::SeqCst), 1);
+    assert_eq!(
+        provider.attempts.load(AtomicOrdering::SeqCst),
+        2,
+        "no retries were needed"
+    );
+}
+
+/// A turn whose first response is a plain answer is a single model call.
+#[tokio::test]
+async fn model_calls_is_one_for_a_plain_answer() {
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![ScriptedReply::Answer("hi")],
+        attempts: AtomicUsize::new(0),
+    });
+    let agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()));
+
+    let outcome = agent
+        .run_turn("hi", CancellationToken::new())
+        .await
+        .expect("turn completes");
+
+    assert_eq!(outcome.model_calls, 1);
+    assert_eq!(provider.attempts.load(AtomicOrdering::SeqCst), 1);
+}
+
+/// One call that fails once with a retryable error and then succeeds is still
+/// one completed model call: the failed attempt produced no response, so it
+/// is not counted — only the success settles. The retry waits out one real
+/// backoff (~5s, as the guardrail retry test already does); there is no
+/// paused-clock shortcut available in this workspace.
+#[tokio::test]
+async fn model_calls_counts_a_retried_call_once_not_per_attempt() {
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![
+            ScriptedReply::Fail("Model is overloaded (HTTP 503)".to_string()),
+            ScriptedReply::Answer("recovered"),
+        ],
+        attempts: AtomicUsize::new(0),
+    });
+    let agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()));
+
+    let outcome = agent
+        .run_turn("hi", CancellationToken::new())
+        .await
+        .expect("turn recovers");
+
+    assert_eq!(outcome.reply, "recovered");
+    assert_eq!(
+        provider.attempts.load(AtomicOrdering::SeqCst),
+        2,
+        "one failure and one success were attempted"
+    );
+    assert_eq!(
+        outcome.model_calls, 1,
+        "a succeeded retry counts once: the failure produced no response"
+    );
+}
+
+/// A call that fails on every attempt never produces a response, so the turn
+/// errors without any outcome to read a count from. Cancelling during the
+/// second backoff stops the loop promptly: the turn gives up on the cancel
+/// rather than spending the remaining retries, having completed no call.
+#[tokio::test]
+async fn model_calls_stays_zero_when_every_attempt_fails() {
+    let provider = Arc::new(ScriptedProvider {
+        replies: (0..=MODEL_RETRY_LIMIT)
+            .map(|_| ScriptedReply::Fail("Model is overloaded (HTTP 503)".to_string()))
+            .collect(),
+        attempts: AtomicUsize::new(0),
+    });
+    let agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()));
+    let agent = Arc::new(agent);
+    let cancel = CancellationToken::new();
+
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        let cancel = cancel.clone();
+        async move { agent.run_turn("hi", cancel).await }
+    });
+
+    // The first failure sends the next attempt after the 5s backoff; cancel
+    // during that wait. The turn unwinds with a cancel instead of burning the
+    // whole 5/10/15/20s schedule, and no attempt ever produced a response.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while provider.attempts.load(AtomicOrdering::SeqCst) < 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first attempt never ran"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    cancel.cancel();
+
+    let error = tokio::time::timeout(std::time::Duration::from_secs(10), run)
+        .await
+        .expect("the turn never unwound after the cancel")
+        .expect("the turn task panicked")
+        .expect_err("every attempt failed before the cancel");
+    assert!(
+        matches!(error, HarnessError::Cancelled),
+        "expected a cancel, got {error}"
+    );
+    assert!(
+        provider.attempts.load(AtomicOrdering::SeqCst) < MODEL_RETRY_LIMIT as usize + 1,
+        "the cancel stopped the loop before the retry budget was spent"
+    );
+    // No `TurnOutcome` exists to assert on: the count is only observable on a
+    // completed turn, and a turn that never completed has none. The unit test
+    // below pins the mechanism (increment only in `settle_model_call`).
+}
+
+/// A non-retryable failure on the first attempt ends the turn at once: one
+/// attempt, no response, no completed call.
+#[tokio::test]
+async fn model_calls_stays_zero_for_a_non_retryable_first_attempt() {
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![ScriptedReply::Fail(
+            "authentication failed: invalid api key".to_string(),
+        )],
+        attempts: AtomicUsize::new(0),
+    });
+    let agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()));
+
+    let error = agent
+        .run_turn("hi", CancellationToken::new())
+        .await
+        .expect_err("the turn fails");
+
+    assert!(!error.is_retryable(), "{error}");
+    assert_eq!(
+        provider.attempts.load(AtomicOrdering::SeqCst),
+        1,
+        "a non-retryable error is not retried"
+    );
+}
+
+/// A stream that ran to the end carrying only a usage frame is diagnosed as an
+/// empty answer and retried by the loop's backed-off retry. Cancelling during
+/// the first backoff unwinds the turn promptly, still with nothing completed
+/// to count — the usage frame alone never settles a call.
+#[tokio::test]
+async fn model_calls_stays_zero_for_a_usage_only_stream() {
+    let provider = Arc::new(UsageOnlyProvider {
+        attempts: AtomicUsize::new(0),
+    });
+    let agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()));
+    let agent = Arc::new(agent);
+    let cancel = CancellationToken::new();
+
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        let cancel = cancel.clone();
+        async move { agent.run_turn("hi", cancel).await }
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while provider.attempts.load(AtomicOrdering::SeqCst) < 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first stream never ran"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    cancel.cancel();
+
+    let error = tokio::time::timeout(std::time::Duration::from_secs(10), run)
+        .await
+        .expect("the turn never unwound after the cancel")
+        .expect("the turn task panicked")
+        .expect_err("a usage-only stream is not an answer");
+    assert!(
+        matches!(error, HarnessError::Cancelled),
+        "expected a cancel, got {error}"
+    );
+    assert_eq!(
+        provider.attempts.load(AtomicOrdering::SeqCst),
+        1,
+        "the cancel landed before the retry was sent"
+    );
+}
+
+/// A provider that runs its own inner tool loop inside one model call still
+/// counts as one completed call: the executed tools are reported on the
+/// outcome, but the tally is per settled `ModelCall`, not per inner step.
+#[tokio::test]
+async fn model_calls_counts_an_inner_loop_call_once() {
+    let provider = Arc::new(InnerLoopProvider {
+        attempts: AtomicUsize::new(0),
+    });
+    let agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()));
+
+    let outcome = agent
+        .run_turn("hi", CancellationToken::new())
+        .await
+        .expect("turn completes");
+
+    assert_eq!(outcome.reply, "Read: the workspace.");
+    assert_eq!(
+        provider.attempts.load(AtomicOrdering::SeqCst),
+        1,
+        "one streamed call, no buffered fallback"
+    );
+    assert_eq!(outcome.tool_calls.len(), 1, "the provider-executed tool ran");
+    assert_eq!(
+        outcome.model_calls, 1,
+        "the inner loop is one model call, however many steps it ran inside"
+    );
+}
+
+/// A turn that hands control to the other model ends on the tool round that
+/// asked for it, and reports the calls of the rounds completed so far.
+#[tokio::test]
+async fn model_calls_reports_calls_completed_before_a_handoff() {
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![
+            ScriptedReply::ToolCall("read_file"),
+            // The hand-off is read from the arguments: a blank plan names no
+            // hand-off, so this call carries one.
+            ScriptedReply::ToolCallArgs("implement", json!({ "plan": "Fix x" })),
+        ],
+        attempts: AtomicUsize::new(0),
+    });
+    let registry = Arc::new(DefaultToolRegistry::new());
+    registry
+        .register(Arc::new(NamedOkTool("read_file")))
+        .await
+        .unwrap();
+    registry
+        .register(Arc::new(NamedOkTool("implement")))
+        .await
+        .unwrap();
+
+    let agent = counting_agent(provider.clone(), registry);
+    let outcome = agent
+        .run_turn("hi", CancellationToken::new())
+        .await
+        .expect("turn hands off");
+
+    assert!(
+        outcome.handoff.is_some(),
+        "the implement round handed control over"
+    );
+    assert_eq!(
+        outcome.model_calls, 2,
+        "the read round and the hand-off round both completed"
+    );
+    assert_eq!(provider.attempts.load(AtomicOrdering::SeqCst), 2);
+}
+
+/// The persistent-yield return in `conclude_turn` copies the same tally as the
+/// normal return: a turn kept open by two plain answers and then yielded by
+/// the stall cap reports both completed calls.
+#[tokio::test]
+async fn model_calls_reports_calls_completed_before_a_persistent_yield() {
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![
+            ScriptedReply::Answer("halfway"),
+            ScriptedReply::Answer("still going"),
+        ],
+        attempts: AtomicUsize::new(0),
+    });
+    let mut agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()));
+    // Two stalled plain replies hit the stall cap and yield the turn.
+    agent.set_persistent(Some(crate::work::PersistentControls::new(
+        "ship it", None, 0, 2, 3,
+    )));
+
+    let outcome = agent
+        .run_turn("hi", CancellationToken::new())
+        .await
+        .expect("turn yields");
+
+    assert_eq!(
+        provider.attempts.load(AtomicOrdering::SeqCst),
+        2,
+        "two plain replies were asked for"
+    );
+    assert_eq!(outcome.reply, "still going");
+    assert_eq!(
+        outcome.model_calls, 2,
+        "both plain replies completed a model call before the yield"
+    );
+    assert!(outcome.handoff.is_none());
+}
+
+/// The increment itself: `settle_model_call` adds exactly one per settled
+/// call, however many times it runs, and a still-zero tally stays zero until
+/// the first settlement — which is why a turn that never completes a call
+/// reports nothing (there is no outcome) rather than a stale count.
+#[tokio::test]
+async fn settle_model_call_increments_model_calls_once_per_settled_call() {
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![ScriptedReply::Answer("ok")],
+        attempts: AtomicUsize::new(0),
+    });
+    let agent = counting_agent(provider, Arc::new(DefaultToolRegistry::new()));
+    let mut state = fresh_state();
+    assert_eq!(state.model_calls, 0, "a fresh turn has completed no calls");
+
+    let mut first = Message::assistant("one");
+    agent
+        .settle_model_call(&mut state, &mut first, None, 0, "")
+        .await
+        .expect("first call settles");
+    assert_eq!(state.model_calls, 1);
+
+    let mut second = Message::assistant("two");
+    agent
+        .settle_model_call(&mut state, &mut second, None, 0, "")
+        .await
+        .expect("second call settles");
+    assert_eq!(state.model_calls, 2, "one increment per settled call");
+}

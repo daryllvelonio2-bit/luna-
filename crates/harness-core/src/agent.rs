@@ -607,6 +607,10 @@ pub struct TurnOutcome {
     /// messages the turn stored, which is what "avg per round" divides by.
     /// `0` for hand-built outcomes that predate the counter.
     pub model_calls: u32,
+    /// Model-call resends after retryable failures in this turn. A retry that
+    /// eventually succeeds is counted once per resend; `0` is also the legacy
+    /// default for hand-built outcomes and older daemon events.
+    pub model_retries: u32,
     /// `Some` when the turn ended by handing control to the other model of an orchestrator
     /// preset. The caller continues the same session on that model; `None` means the turn ended
     /// on its own.

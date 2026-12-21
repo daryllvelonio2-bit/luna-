@@ -60,6 +60,7 @@ fn settled_turn_stats(
         completion_tokens,
         cached_tokens,
         model_calls,
+        model_retries,
         ..
     } = evt
     else {
@@ -83,6 +84,7 @@ fn settled_turn_stats(
         completion_tokens: Some(*completion_tokens),
         cached_tokens: (*cached_tokens > 0).then_some(*cached_tokens),
         rounds: (*model_calls > 0).then_some(*model_calls),
+        model_retries: *model_retries,
         tool_count: 0,
         tool_time: std::time::Duration::ZERO,
         cost_usd: prices.cost(provider, model, &usage),
@@ -881,6 +883,7 @@ mod settled_cached_tokens_tests {
             completion_tokens: 500,
             cached_tokens,
             model_calls: 2,
+            model_retries: 0,
             handoff: None,
         }
     }

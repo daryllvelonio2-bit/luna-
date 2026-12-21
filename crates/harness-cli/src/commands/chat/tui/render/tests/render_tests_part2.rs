@@ -537,6 +537,7 @@ fn test_turn_footer_renders_additions_and_deletions() {
             completion_tokens: Some(1_400),
             cached_tokens: None,
             rounds: Some(5),
+            model_retries: 0,
             tool_count: 1,
             tool_time: std::time::Duration::from_millis(1200),
             cost_usd: None,
@@ -607,6 +608,7 @@ fn command_output_turn_bypasses_stats_footer() {
             completion_tokens: Some(45),
             cached_tokens: None,
             rounds: Some(9),
+            model_retries: 0,
             tool_count: 7,
             tool_time: std::time::Duration::from_secs(1),
             cost_usd: Some(1.25),
@@ -648,6 +650,125 @@ fn command_output_turn_bypasses_stats_footer() {
         !text.contains("9 rounds"),
         "slash output must hide rounds: {text}"
     );
+}
+
+#[test]
+fn unreported_remote_tokens_read_as_interrupted_not_zero_tok() {
+    // The remote settle wraps the wire `u32`s in `Some(..)` unconditionally,
+    // where `0` is the unreported default. The TUI must treat `Some(0)` like
+    // `None` — mark the turn interrupted and show no fake `0 tok`/`↑0`/`↓0` —
+    // matching the classic footer's suppression.
+    let turn = TurnRecord {
+        user_query: "remote ask".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: Vec::new(),
+        duration: std::time::Duration::from_secs(2),
+        reply: "remote answer".to_string(),
+        command_output: false,
+        stats: Some(crate::commands::chat::render::TurnStats {
+            started_at: None,
+            finished_at: None,
+            duration: std::time::Duration::from_secs(2),
+            prompt_tokens: Some(0),
+            completion_tokens: Some(0),
+            cached_tokens: None,
+            rounds: None,
+            model_retries: 0,
+            tool_count: 0,
+            tool_time: std::time::Duration::ZERO,
+            cost_usd: None,
+        }),
+    };
+    let empty_set = std::collections::HashSet::new();
+    let empty_turns = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_single_settled_turn(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        None,
+        false,
+        true,
+        None,
+        &empty_set,
+        &empty_set,
+        &empty_turns,
+        &empty_turns,
+        "Build",
+        "model",
+        80,
+        76,
+    );
+    let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        text.contains("· interrupted"),
+        "unreported tokens mark interrupted: {text}"
+    );
+    assert!(
+        !text.contains("0 tok"),
+        "no fake zero-token total: {text}"
+    );
+    assert!(
+        !text.contains('↑') && !text.contains('↓'),
+        "no fake zero-token splits: {text}"
+    );
+}
+
+#[test]
+fn resumed_meta_footer_shows_no_fake_stats() {
+    // Resume/switch loads build `TurnMeta { output_tokens: None, stats: None }`
+    // per replayed turn (sessions.rs, mod.rs init). The settled footer keeps
+    // only the `Mode · Model` provenance line plus any real diff counts —
+    // no duration, tok/s, or interrupted marker is invented for history.
+    let turn = TurnRecord {
+        user_query: "resumed ask".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: Vec::new(),
+        duration: std::time::Duration::ZERO,
+        reply: "resumed answer".to_string(),
+        command_output: false,
+        stats: None,
+    };
+    let meta = TurnMeta {
+        mode: "Build".to_string(),
+        model: "model".to_string(),
+        output_tokens: None,
+        stats: None,
+    };
+    let empty_set = std::collections::HashSet::new();
+    let empty_turns = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_single_settled_turn(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        Some(&meta),
+        false,
+        true,
+        None,
+        &empty_set,
+        &empty_set,
+        &empty_turns,
+        &empty_turns,
+        "Build",
+        "model",
+        80,
+        76,
+    );
+    let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("resumed answer"), "reply renders: {text}");
+    for fake in ["0.0s", " tok", "tok/s", "interrupted", "+0", "-0"] {
+        assert!(
+            !text.contains(fake),
+            "no invented footer fragment {fake:?}: {text}"
+        );
+    }
 }
 
 #[test]

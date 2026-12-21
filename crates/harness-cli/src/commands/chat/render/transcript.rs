@@ -246,6 +246,10 @@ pub struct TurnStats {
     pub cached_tokens: Option<u32>,
     /// Completed model calls in the turn (`TurnOutcome::model_calls`).
     pub rounds: Option<u32>,
+    /// Model-call resends after retryable failures. `0` stays hidden; the
+    /// legacy default for replayed/hand-built stats is also zero.
+    #[serde(default)]
+    pub model_retries: u32,
     /// Tool calls that ran, counted from the turn's process items.
     pub tool_count: usize,
     /// Sum of measured per-item tool durations (live items only).
@@ -260,11 +264,20 @@ pub struct TurnStats {
 impl TurnStats {
     /// Total tokens when both halves are known; prompt-only turns still get
     /// a total so the footer never shows a split without a sum.
+    ///
+    /// A reported `0` counts as unknown, not a sum: the remote settle path
+    /// wraps the wire `u32`s in `Some(..)` unconditionally, where `0` is the
+    /// unreported default (the same convention `cached_tokens`/`rounds`
+    /// already apply there). Without this, an unreported turn renders a fake
+    /// `0 tok` instead of honouring "unknown is `None`, never `0`".
     pub fn total_tokens(&self) -> Option<u32> {
         match (self.prompt_tokens, self.completion_tokens) {
-            (Some(p), Some(c)) => Some(p.saturating_add(c)),
-            (Some(p), None) => Some(p),
-            (None, Some(c)) => Some(c),
+            (Some(p), Some(c)) => {
+                let total = p.saturating_add(c);
+                (total > 0).then_some(total)
+            }
+            (Some(p), None) => (p > 0).then_some(p),
+            (None, Some(c)) => (c > 0).then_some(c),
             (None, None) => None,
         }
     }
@@ -331,8 +344,10 @@ pub enum FooterPart {
     CompletionTokens(String),
     /// `38% cached` — only when cache reads were reported and > 0.
     CachedShare(String),
-    /// `5 rounds`.
+    /// `5 rounds` and, when retries occurred, `2 retries`.
     Rounds(u32),
+    /// `2 retries` — only for a positive count.
+    Retries(u32),
     /// `avg 10.2s/round`.
     AvgPerRound(String),
     /// `3 tools`.
@@ -362,6 +377,13 @@ impl FooterPart {
                     "1 round".to_string()
                 } else {
                     format!("{n} rounds")
+                }
+            }
+            FooterPart::Retries(n) => {
+                if *n == 1 {
+                    "1 retry".to_string()
+                } else {
+                    format!("{n} retries")
                 }
             }
             FooterPart::ToolCount(n) => {
@@ -470,13 +492,13 @@ pub fn turn_footer_parts(stats: &TurnStats) -> Vec<FooterPart> {
             humanize_footer_tokens(total)
         )));
     }
-    if let Some(prompt) = stats.prompt_tokens {
+    if let Some(prompt) = stats.prompt_tokens.filter(|n| *n > 0) {
         parts.push(FooterPart::PromptTokens(format!(
             "↑{}",
             humanize_footer_tokens(prompt)
         )));
     }
-    if let Some(completion) = stats.completion_tokens {
+    if let Some(completion) = stats.completion_tokens.filter(|n| *n > 0) {
         parts.push(FooterPart::CompletionTokens(format!(
             "↓{}",
             humanize_footer_tokens(completion)
@@ -490,6 +512,9 @@ pub fn turn_footer_parts(stats: &TurnStats) -> Vec<FooterPart> {
     }
     if let Some(rounds) = stats.rounds.filter(|n| *n > 0) {
         parts.push(FooterPart::Rounds(rounds));
+    }
+    if stats.model_retries > 0 {
+        parts.push(FooterPart::Retries(stats.model_retries));
     }
     if let Some(avg) = stats.avg_per_round() {
         parts.push(FooterPart::AvgPerRound(format!(

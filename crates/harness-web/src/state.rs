@@ -1298,6 +1298,7 @@ impl WebState {
                     completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
                     cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                     model_calls: turn_outcome.model_calls,
+                    model_retries: turn_outcome.model_retries,
                     handoff,
                 });
                 Ok(DeliveryReceipt {
@@ -1548,6 +1549,7 @@ fn spawn_wakeup_turn(
                                 .unwrap_or(0),
                             cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                             model_calls: turn_outcome.model_calls,
+                            model_retries: turn_outcome.model_retries,
                             handoff,
                         },
                     );
@@ -1649,6 +1651,7 @@ mod tests {
                 completion_tokens: 1,
                 cached_tokens: 0,
                 model_calls: 1,
+                model_retries: 0,
                 handoff: None,
             },
         );
@@ -1845,6 +1848,7 @@ mod tests {
             completion_tokens: 1,
             cached_tokens: 0,
             model_calls: 1,
+            model_retries: 0,
             handoff: None,
         });
         assert!(!state.active_turn_snapshot("s_prog").active);
@@ -1862,6 +1866,7 @@ mod tests {
             completion_tokens: usage.map(|u| u.completion_tokens).unwrap_or(0),
             cached_tokens: usage.map(|u| u.cached_tokens).unwrap_or(0),
             model_calls: 1,
+            model_retries: 0,
             handoff: None,
         }
     }

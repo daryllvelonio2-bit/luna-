@@ -297,8 +297,13 @@ pub(crate) fn render_single_settled_turn(
         }
         // Cancelled/interrupted turns know their clock but not their
         // tokens: mark them so they never read as completed (classic parity).
-        if stats.prompt_tokens.is_none()
-            && stats.completion_tokens.is_none()
+        // `Some(0)` is the remote wire's unreported default (see
+        // `TurnStats::total_tokens`), so it counts as unknown here too —
+        // otherwise an unreported remote settle reads as a completed
+        // zero-token turn in the TUI while the classic footer stays bare.
+        let tokens_unknown = |t: Option<u32>| t.is_none_or(|n| n == 0);
+        if tokens_unknown(stats.prompt_tokens)
+            && tokens_unknown(stats.completion_tokens)
             && stats.duration > std::time::Duration::ZERO
         {
             footer_spans.push(Span::styled(

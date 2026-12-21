@@ -978,6 +978,7 @@ fn spawn_session_turn(
                         completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
                         cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                         model_calls: turn_outcome.model_calls,
+                        model_retries: turn_outcome.model_retries,
                         handoff,
                     });
                 }
