@@ -258,6 +258,8 @@ pub enum SubagentControlOutcome {
     Paused,
     Resumed,
     Killed,
+    /// A finished child was woken with a new message and is running again.
+    ResumedWithMessage,
 }
 
 #[derive(Clone)]
@@ -267,6 +269,9 @@ pub struct SubagentControls {
     pub pause_gate: Arc<tokio::sync::Notify>,
     pub paused: Arc<std::sync::atomic::AtomicBool>,
     pub snapshot: Arc<Mutex<SubagentProgressSnapshot>>,
+    /// Set only when `kill` ends the task. A finished child keeps its controls so a later
+    /// talk can wake it, but a killed one must never be woken: `kill` is terminal.
+    pub killed: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SubagentControls {
@@ -277,6 +282,7 @@ impl SubagentControls {
             pause_gate: Arc::new(tokio::sync::Notify::new()),
             paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             snapshot: Arc::new(Mutex::new(SubagentProgressSnapshot::default())),
+            killed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -709,6 +715,22 @@ pub struct SubagentPoolEntry {
     pub model: String,
 }
 
+/// Everything needed to wake a finished child on its same session: the last slot(s) it
+/// ran on and the config snapshot it ran under. Children are persistent, so finishing
+/// only removes the cancel token; the launch context stays here for a later talk.
+#[derive(Clone)]
+pub struct SubagentWakeContext {
+    /// Ordered slots from the original spawn. A wake runs only the first (last-used
+    /// initial) slot — finished talks never rotate through fallbacks.
+    pub slots: Vec<SubagentPoolEntry>,
+    pub config: Config,
+    pub parent_session: Option<String>,
+    pub context: Option<String>,
+    /// The approver captured at spawn, if the host attached one. A wake reuses it so a
+    /// resumed child asks the same human gate instead of a fresh fail-closed one.
+    pub approver: Option<Arc<dyn Approver>>,
+}
+
 /// Shared task and cancel tables so a session reopened after idle eviction
 /// retains visibility into its delegated subagents (`list`, `poll`, `wait`, `kill`).
 #[derive(Clone, Default)]
@@ -716,6 +738,7 @@ pub struct SharedSubagentRegistry {
     pub tasks_state: Arc<RwLock<HashMap<String, SubagentTaskRecord>>>,
     pub cancels: Arc<RwLock<HashMap<String, CancellationToken>>>,
     pub controls: Arc<RwLock<HashMap<String, Arc<SubagentControls>>>>,
+    pub wake_contexts: Arc<RwLock<HashMap<String, SubagentWakeContext>>>,
 }
 
 pub struct DelegateTaskTool {
@@ -733,6 +756,8 @@ pub struct DelegateTaskTool {
     steer_handle: SteerQueueHandle,
     cancels: Arc<RwLock<HashMap<String, CancellationToken>>>,
     controls: Arc<RwLock<HashMap<String, Arc<SubagentControls>>>>,
+    /// Launch context for waking a finished child (see [`SharedSubagentRegistry`]).
+    wake_contexts: Arc<RwLock<HashMap<String, SubagentWakeContext>>>,
     /// The interactive chat's approval gate, shared by workers and regular delegated children.
     /// A child now asks the same human as the main turn and inherits live auto/plan-mode state,
     /// so it cannot be used to bypass the gate. Only when no gate is attached (headless, `-p`,
@@ -770,6 +795,7 @@ impl DelegateTaskTool {
             steer_handle: Arc::new(RwLock::new(None)),
             cancels: Arc::new(RwLock::new(HashMap::new())),
             controls: Arc::new(RwLock::new(HashMap::new())),
+            wake_contexts: Arc::new(RwLock::new(HashMap::new())),
             session_approver: Arc::new(RwLock::new(None)),
             subagent_pool: std::sync::RwLock::new(Vec::new()),
             subagent_cursor: std::sync::atomic::AtomicUsize::new(0),
@@ -1009,7 +1035,6 @@ impl DelegateTaskTool {
         let memory = self.memory.clone();
         let notes = self.notes.clone();
         let tasks_state = self.tasks_state.clone();
-        let controls_state = self.controls.clone();
         let cancels = self.cancels.clone();
         let notifier = self.notifier.clone();
         let steer_handle = session_steer_handle(&self.steer_handle);
@@ -1021,6 +1046,17 @@ impl DelegateTaskTool {
             provider_id: profile.provider.clone(),
             model: profile.model.clone(),
         };
+        // Persistent wake context: a later talk reuses this exact slot, config and session.
+        self.wake_contexts.write().await.insert(
+            child_id.clone(),
+            SubagentWakeContext {
+                slots: vec![slot.clone()],
+                config: config.clone(),
+                parent_session: parent_session.clone(),
+                context: Some(format!("worker profile: {label}")),
+                approver: approver.clone(),
+            },
+        );
         let cid = child_id.clone();
         let goal = task.to_string();
         let prompt = prompt.map(str::to_string);
@@ -1046,9 +1082,9 @@ impl DelegateTaskTool {
             )
             .await;
 
+            // Persistent: only the cancel token goes. Controls stay so a later talk can
+            // queue into the same channel and wake this child on its same session.
             cancels.write().await.remove(&cid);
-            controls_state.write().await.remove(&cid);
-            // (removed in finish path below by explicit map passed through tasks_state is not available here)
 
             let finished_at = Utc::now();
             let status = match res {
@@ -1084,6 +1120,7 @@ impl DelegateTaskTool {
         self.tasks_state = shared.tasks_state.clone();
         self.cancels = shared.cancels.clone();
         self.controls = shared.controls.clone();
+        self.wake_contexts = shared.wake_contexts.clone();
         self
     }
 
@@ -1106,6 +1143,9 @@ impl DelegateTaskTool {
                     cancel.cancel();
                 }
                 if let Some(c) = self.controls.read().await.get(id) {
+                    // Kill is terminal: flag it before unpausing so no later talk can
+                    // wake this child. The finished wake path checks `killed` first.
+                    c.killed.store(true, Ordering::SeqCst);
                     c.paused.store(false, Ordering::SeqCst);
                     c.pause_gate.notify_waiters();
                 }
@@ -1129,25 +1169,225 @@ impl DelegateTaskTool {
         )
     }
 
+    /// Whether this task is finished but wakeable: `Completed`/`Failed`, not killed.
+    /// `kill` is terminal, so a killed child can never be woken even though its record
+    /// is also `Failed`.
+    fn is_finished_wakeable(status: &SubagentStatus, controls: &SubagentControls) -> bool {
+        if controls.killed.load(Ordering::SeqCst) {
+            return false;
+        }
+        matches!(
+            status,
+            SubagentStatus::Completed { .. } | SubagentStatus::Failed { .. }
+        )
+    }
+
+    /// Wake a finished child with a new message; `None` if not wakeable right now.
+    ///
+    /// Guarded by a compare-and-set on the record: only one caller flips
+    /// `Completed`/`Failed` → `Running`, so racing talks cannot double-spawn.
+    /// The child runs on its retained slot/config/session — the talk is a new turn
+    /// on the same child session, so the transcript carries over.
+    async fn wake_finished_with_message(
+        &self,
+        id: &str,
+        text: &str,
+        goal: &str,
+    ) -> Option<SubagentControlOutcome> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let controls = self.controls.read().await.get(id)?.clone();
+        if controls.killed.load(Ordering::SeqCst) {
+            return None;
+        }
+        // Claim the transition. Holding the write lock through the status check and
+        // flip makes the wake atomic against a second talk.
+        {
+            let mut tasks = self.tasks_state.write().await;
+            let record = tasks.get_mut(id)?;
+            if !Self::is_finished_wakeable(&record.status, &controls) {
+                return None;
+            }
+            record.status = SubagentStatus::Running;
+        }
+        // The woken turn takes the message as its prompt (same child session, so the
+        // transcript carries over). Do not also queue it: the turn loop drains the
+        // steer queue mid-turn and would deliver it a second time. Queuing is only
+        // for a child that is already running.
+        self.spawn_wake(id, text, goal, controls).await?;
+        Some(SubagentControlOutcome::ResumedWithMessage)
+    }
+
+    /// Spawn the woken turn reusing the retained launch context. No fallbacks:
+    /// a finished talk runs on the single first slot only.
+    async fn spawn_wake(
+        &self,
+        id: &str,
+        text: &str,
+        goal: &str,
+        controls: Arc<SubagentControls>,
+    ) -> Option<()> {
+        let wake = self.wake_contexts.read().await.get(id)?.clone();
+        let slot = wake.slots.first()?.clone();
+        let config = wake.config.clone();
+        let parent_session = wake.parent_session.clone();
+        let context = wake.context.clone();
+        let approver = wake.approver.clone();
+        let memory = self.memory.clone();
+        let notes = self.notes.clone();
+        let store = self.store.clone();
+        let tasks_state = self.tasks_state.clone();
+        let cancels = self.cancels.clone();
+        let notifier = self.notifier.clone();
+        let steer_handle = session_steer_handle(&self.steer_handle);
+        let event_notifier_slot = self.event_notifier.clone();
+        let log_path_str = config
+            .paths
+            .jobs_dir
+            .join(format!("{id}.log"))
+            .to_string_lossy()
+            .to_string();
+        let started_at = {
+            let state = self.tasks_state.read().await;
+            state
+                .get(id)
+                .map(|r| r.started_at)
+                .unwrap_or_else(Utc::now)
+        };
+        let cancel = CancellationToken::new();
+        self.cancels.write().await.insert(id.to_string(), cancel.clone());
+        let cid = id.to_string();
+        let goal_str = goal.to_string();
+        let message = text.trim().to_string();
+        let event_notifier = current_event_notifier(&event_notifier_slot);
+        // Release a pause gate left over from before the finish so the woken turn
+        // does not stall at `wait_if_paused`.
+        controls.paused.store(false, Ordering::SeqCst);
+        controls.pause_gate.notify_waiters();
+        tokio::spawn(async move {
+            let panic_id = cid.clone();
+            let panic_goal = goal_str.clone();
+            let outcome = std::panic::AssertUnwindSafe(run_single_subagent(
+                slot,
+                memory,
+                notes,
+                store,
+                config,
+                cid.clone(),
+                SubagentTaskSpec {
+                    goal: goal_str,
+                    context,
+                    prompt: Some(message),
+                },
+                cancel,
+                event_notifier,
+                approver,
+                parent_session.clone(),
+                Some(controls),
+            ))
+            .catch_unwind()
+            .await;
+            let (finished_id, finished_goal, res) = match outcome {
+                Ok(finished) => finished,
+                Err(_) => (panic_id, panic_goal, Err(PANICKED_SUBAGENT.to_string())),
+            };
+            // Persistent again: only the cancel token goes; controls stay for the
+            // next talk. If this wake was killed, `kill` already set `killed`.
+            cancels.write().await.remove(&finished_id);
+            let finished_at = Utc::now();
+            let status = match res {
+                Ok(reply) => SubagentStatus::Completed { reply, finished_at },
+                Err(error) => SubagentStatus::Failed { error, finished_at },
+            };
+            let finished_record = SubagentTaskRecord {
+                id: finished_id,
+                goal: finished_goal,
+                context: context.clone(),
+                status,
+                started_at,
+                log_path: Some(log_path_str.clone()),
+                parent_session: parent_session.clone(),
+            };
+            let latest_event_notifier = current_event_notifier(&event_notifier_slot);
+            record_subagent_finish(
+                &tasks_state,
+                &notifier,
+                latest_event_notifier.as_ref(),
+                &steer_handle,
+                finished_record,
+                FinishNotice::Summary,
+            )
+            .await;
+        });
+        Some(())
+    }
+
+    /// `talk` — the explicit wake action for a finished child. On a running/paused
+    /// child it behaves like `steer` (guidance lands now); on a finished
+    /// `Completed`/`Failed` child it wakes it with the message. A killed child
+    /// never wakes.
+    pub async fn talk(&self, id: &str, text: &str) -> Option<SubagentControlOutcome> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let (status, goal) = {
+            let state = self.tasks_state.read().await;
+            let rec = state.get(id)?;
+            (rec.status.clone(), rec.goal.clone())
+        };
+        if Self::is_active_status(&status) {
+            return self.steer(id, trimmed).await;
+        }
+        self.wake_finished_with_message(id, trimmed, &goal)
+            .await
+    }
+
+    /// `resume_full` — resume a paused child, or wake a finished one with no new
+    /// message by re-running its goal on the same session. A killed child never wakes.
+    pub async fn resume_full(&self, id: &str, text: Option<&str>) -> Option<SubagentControlOutcome> {
+        let (status, goal) = {
+            let state = self.tasks_state.read().await;
+            let rec = state.get(id)?;
+            (rec.status.clone(), rec.goal.clone())
+        };
+        if matches!(status, SubagentStatus::Paused { .. }) {
+            return self.resume(id).await;
+        }
+        if Self::is_active_status(&status) {
+            return Some(SubagentControlOutcome::Resumed);
+        }
+        let message = text.map(str::trim).filter(|t| !t.is_empty());
+        match message {
+            Some(msg) => self.wake_finished_with_message(id, msg, &goal).await,
+            None => self.wake_finished_with_message(id, &goal, &goal).await,
+        }
+    }
+
     pub async fn queue_message(&self, id: &str, text: &str) -> Option<SubagentControlOutcome> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return None;
         }
-        {
+        let (status, goal) = {
             let state = self.tasks_state.read().await;
             let rec = state.get(id)?;
-            if !Self::is_active_status(&rec.status) {
-                return None;
-            }
+            (rec.status.clone(), rec.goal.clone())
+        };
+        if Self::is_active_status(&status) {
+            let c = self.controls.read().await.get(id)?.clone();
+            c.steer_queue
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(trimmed.to_string());
+            c.note_pending();
+            return Some(SubagentControlOutcome::Queued);
         }
-        let c = self.controls.read().await.get(id)?.clone();
-        c.steer_queue
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(trimmed.to_string());
-        c.note_pending();
-        Some(SubagentControlOutcome::Queued)
+        // Finished and wakeable: queueing is a talk — wake it with the message.
+        // A killed child stays terminal (`wake_finished_with_message` refuses).
+        self.wake_finished_with_message(id, trimmed, &goal).await
     }
 
     pub async fn steer(&self, id: &str, text: &str) -> Option<SubagentControlOutcome> {
@@ -1155,12 +1395,14 @@ impl DelegateTaskTool {
         if trimmed.is_empty() {
             return None;
         }
-        {
+        let (status, goal) = {
             let state = self.tasks_state.read().await;
             let rec = state.get(id)?;
-            if !Self::is_active_status(&rec.status) {
-                return None;
-            }
+            (rec.status.clone(), rec.goal.clone())
+        };
+        if !Self::is_active_status(&status) {
+            // Finished: steering a persistent child wakes it with the guidance.
+            return self.wake_finished_with_message(id, trimmed, &goal).await;
         }
         let c = self.controls.read().await.get(id)?.clone();
         // Queue first (turn loop drains after tools), then soft-interrupt the streaming call
@@ -1182,12 +1424,14 @@ impl DelegateTaskTool {
         if trimmed.is_empty() {
             return None;
         }
-        {
+        let (status, goal) = {
             let state = self.tasks_state.read().await;
             let rec = state.get(id)?;
-            if !Self::is_active_status(&rec.status) {
-                return None;
-            }
+            (rec.status.clone(), rec.goal.clone())
+        };
+        if !Self::is_active_status(&status) {
+            // Finished: interrupting a persistent child wakes it with the message.
+            return self.wake_finished_with_message(id, trimmed, &goal).await;
         }
         let c = self.controls.read().await.get(id)?.clone();
         let outcome = c.interrupt.interrupt(trimmed);
@@ -1220,19 +1464,31 @@ impl DelegateTaskTool {
     }
 
     pub async fn resume(&self, id: &str) -> Option<SubagentControlOutcome> {
-        let mut tasks = self.tasks_state.write().await;
-        let record = tasks.get_mut(id)?;
-        if !matches!(record.status, SubagentStatus::Paused { .. }) {
-            return None;
+        let (status, goal) = {
+            let state = self.tasks_state.read().await;
+            let rec = state.get(id)?;
+            (rec.status.clone(), rec.goal.clone())
+        };
+        if matches!(status, SubagentStatus::Paused { .. }) {
+            let mut tasks = self.tasks_state.write().await;
+            let record = tasks.get_mut(id)?;
+            if !matches!(record.status, SubagentStatus::Paused { .. }) {
+                return None;
+            }
+            record.status = SubagentStatus::Running;
+            drop(tasks);
+            if let Some(c) = self.controls.read().await.get(id) {
+                c.paused.store(false, Ordering::SeqCst);
+                c.note_pending();
+                c.pause_gate.notify_waiters();
+            }
+            return Some(SubagentControlOutcome::Resumed);
         }
-        record.status = SubagentStatus::Running;
-        drop(tasks);
-        if let Some(c) = self.controls.read().await.get(id) {
-            c.paused.store(false, Ordering::SeqCst);
-            c.note_pending();
-            c.pause_gate.notify_waiters();
+        if matches!(status, SubagentStatus::Running) {
+            return Some(SubagentControlOutcome::Resumed);
         }
-        Some(SubagentControlOutcome::Resumed)
+        // Finished: resume wakes it, re-running the goal on the same session.
+        self.wake_finished_with_message(id, &goal, &goal).await
     }
 
     async fn control_action(
@@ -1252,8 +1508,17 @@ impl DelegateTaskTool {
             "queue" => self.queue_message(task_id, text).await,
             "steer" => self.steer(task_id, text).await,
             "interrupt" => self.interrupt(task_id, text).await,
+            "talk" => self.talk(task_id, text).await,
             "pause" => self.pause(task_id).await,
             "resume" => self.resume(task_id).await,
+            "resume_full" => {
+                let message = if text.trim().is_empty() {
+                    None
+                } else {
+                    Some(text)
+                };
+                self.resume_full(task_id, message).await
+            }
             "kill" => {
                 if self.kill(task_id).await {
                     Some(SubagentControlOutcome::Killed)
@@ -1277,7 +1542,7 @@ impl DelegateTaskTool {
         };
         match outcome {
             Some(o) => ToolResult::success(call_id, format!("Subagent [{task_id}] {action}: {o:?}. Use poll/list to observe progress.")),
-            None => ToolResult::error(call_id, format!("could not {action} subagent '{task_id}': not found, not active, or no live control channel (missing message?)")),
+            None => ToolResult::error(call_id, format!("could not {action} subagent '{task_id}': not found, killed, or no live control channel (missing message?)")),
         }
     }
 }
@@ -2019,6 +2284,17 @@ impl DelegateTaskTool {
             let child_event_notifier = event_notifier.clone();
             let parent_session = crate::session_context::current();
             let child_approver = approver.clone();
+            // Persistent wake context: retain the slot(s) and config this child ran under.
+            self.wake_contexts.write().await.insert(
+                child_session_id.clone(),
+                SubagentWakeContext {
+                    slots: slots.clone(),
+                    config: config.clone(),
+                    parent_session: parent_session.clone(),
+                    context: context.clone(),
+                    approver: child_approver.clone(),
+                },
+            );
 
             notify_subagent_event(
                 child_event_notifier.as_ref(),
@@ -2103,7 +2379,8 @@ impl DelegateTaskTool {
                         tasks.insert(id.clone(), record.clone());
                         prune_finished_tasks(&mut tasks);
                     }
-                    self.controls.write().await.remove(&id);
+                    // Persistent: keep controls (only cancels are removed on finish).
+                    // A blocking child can be talked to after it returns.
                     notify_subagent_event(
                         event_notifier.as_ref(),
                         SubagentTaskEvent::Finished { record },
@@ -2271,10 +2548,20 @@ impl DelegateTaskTool {
             .await
             .insert(child_session_id.clone(), sub_cancel.clone());
         let tasks_state = self.tasks_state.clone();
-        let controls_state = self.controls.clone();
         let cancels = self.cancels.clone();
         let notifier = self.notifier.clone();
         let steer_handle = session_steer_handle(&self.steer_handle);
+        // Persistent wake context: a later talk reuses this slot, config and session.
+        self.wake_contexts.write().await.insert(
+            child_session_id.clone(),
+            SubagentWakeContext {
+                slots: slots.clone(),
+                config: config.clone(),
+                parent_session: parent_session.clone(),
+                context: task.context.clone(),
+                approver: approver.clone(),
+            },
+        );
         let cid = child_session_id.clone();
         let log_path_task = log_path_str;
         let goal_str = task.goal.clone();
@@ -2312,8 +2599,9 @@ impl DelegateTaskTool {
                 Err(_) => (panic_id, panic_goal, Err(PANICKED_SUBAGENT.to_string())),
             };
 
+            // Persistent: only the cancel token goes. Controls stay so a later talk can
+            // queue into the same channel and wake this child on its same session.
             cancels.write().await.remove(&cid);
-            controls_state.write().await.remove(&cid);
 
             let finished_at = Utc::now();
             let status = match res {
@@ -2353,7 +2641,7 @@ impl Tool for DelegateTaskTool {
     }
 
     fn description(&self) -> &str {
-        "Spawn isolated child subagents to execute tasks in parallel without polluting the main conversation. Subagents run asynchronously in the background so you can continue replying and working immediately. A child is stopped only after it makes no model or tool progress for the inactivity timeout; every response or tool event resets that timer."
+        "Spawn isolated child subagents to execute tasks in parallel without polluting the main conversation. Subagents run asynchronously in the background so you can continue replying and working immediately. A child is stopped only after it makes no model or tool progress for the inactivity timeout; every response or tool event resets that timer. Children are persistent: a completed or failed child keeps its controls and can be woken later with talk/queue/steer/interrupt/resume on the same session; kill is terminal."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -2362,8 +2650,8 @@ impl Tool for DelegateTaskTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "description": "Action to perform: 'spawn' (default), 'list', 'poll', 'wait', 'snapshot', 'queue', 'steer', 'interrupt', 'pause', 'resume', or 'kill'.",
-                    "enum": ["spawn", "list", "poll", "wait", "snapshot", "queue", "steer", "interrupt", "pause", "resume", "kill"]
+                    "description": "Action to perform: 'spawn' (default), 'list', 'poll', 'wait', 'snapshot', 'queue', 'steer', 'interrupt', 'talk', 'pause', 'resume', 'resume_full', or 'kill'. Finished subagents are persistent: queue/steer/interrupt/talk/resume on a completed or failed child wake it on the same session. 'kill' is terminal.",
+                    "enum": ["spawn", "list", "poll", "wait", "snapshot", "queue", "steer", "interrupt", "talk", "pause", "resume", "resume_full", "kill"]
                 },
                 "tasks": {
                     "type": "array",
@@ -2401,7 +2689,7 @@ impl Tool for DelegateTaskTool {
                 },
                 "message": {
                     "type": "string",
-                    "description": "Guidance text for queue/steer/interrupt actions."
+                    "description": "Guidance text for queue/steer/interrupt/talk/resume_full actions. On a finished subagent this message wakes it on its same session."
                 },
                 "timeout_secs": {
                     "type": "integer",
@@ -2431,7 +2719,7 @@ impl Tool for DelegateTaskTool {
             });
         matches!(
             action,
-            "spawn" | "queue" | "steer" | "interrupt" | "pause" | "resume" | "kill"
+            "spawn" | "queue" | "steer" | "interrupt" | "talk" | "pause" | "resume" | "resume_full" | "kill"
         )
     }
 
@@ -2457,12 +2745,12 @@ impl Tool for DelegateTaskTool {
             "poll" => Ok(self.poll_action(call_id, arguments).await),
             "wait" => self.wait_action(call_id, arguments, cancel_token).await,
             "spawn" => self.spawn_action(call_id, arguments, cancel_token).await,
-            "queue" | "steer" | "interrupt" | "pause" | "resume" | "kill" | "snapshot" => {
+            "queue" | "steer" | "interrupt" | "talk" | "pause" | "resume" | "resume_full" | "kill" | "snapshot" => {
                 Ok(self.control_action(call_id, action, arguments).await)
             }
             other => Ok(ToolResult::error(
                 call_id,
-                format!("unknown action '{}': use spawn, list, poll, wait, snapshot, queue, steer, interrupt, pause, resume, or kill", other),
+                format!("unknown action '{}': use spawn, list, poll, wait, snapshot, queue, steer, interrupt, talk, pause, resume, resume_full, or kill", other),
             )),
         }
     }
