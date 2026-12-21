@@ -99,6 +99,19 @@ pub(super) async fn run(runtime: &mut ChatRuntime) -> Result<(), HarnessError> {
                     std::future::pending::<()>().await
                 }
             } => {
+                // Trailing-edge debounce: a drag fires a burst of SIGWINCH; wait for
+                // 120 ms of quiet, then reflow once at the final size.
+                #[cfg(unix)]
+                {
+                    if let Some(sig) = sigwinch.as_mut() {
+                        loop {
+                            tokio::select! {
+                                _ = tokio::time::sleep(std::time::Duration::from_millis(120)) => break,
+                                _ = sig.recv() => {}
+                            }
+                        }
+                    }
+                }
                 // A resize changes how every soft-wrapped line lays out. The live region and
                 // input box are redrawn by handle_resize, but the transcript above them was
                 // printed at the old width and stays frozen there. Clear and re-render the
