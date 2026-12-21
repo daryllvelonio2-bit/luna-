@@ -743,9 +743,8 @@ pub async fn apply_session_load(
                 .set_transient_error(Some(format!("Working mode: {}", st.mode.label())));
         }
         SessionLoad::Failed { error, .. } => {
-            env.ui.set_transient_error(Some(format!(
-                "Session switch failed: {error}"
-            )));
+            env.ui
+                .set_transient_error(Some(format!("Session switch failed: {error}")));
         }
     }
 }
