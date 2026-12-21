@@ -317,15 +317,14 @@ pub(crate) fn render_single_settled_turn(
             Style::default().fg(red_err()).bg(bg_canvas()),
         ));
     }
-    // Width-aware footer: drop spans from the tail (lowest value first:
-    // diff counts, then averages) until the line fits, and ellipsis the
-    // remainder — never clip silently mid-token like a raw Paragraph.
-    // `width` here is the card width the renderer was given.
-    let max_w = width.saturating_sub(2);
-    let mut total: usize = footer_spans.iter().map(|s| s.content.width()).sum();
-    while total > max_w && footer_spans.len() > 3 {
-        let dropped = footer_spans.pop().expect("len > 3");
-        total -= dropped.content.width();
+    // Width-aware footer with explicit drop priority, lowest value first:
+    // 1) the whole diff segment (` · +a -d`) as ONE unit — popping raw tail
+    //    spans could leave a lone `+2` with deletions silently gone;
+    // 2) tai
+
+[tool argument clipped when replayed: middle omitted]
+
+  total -= dropped.content.width();
         // A dropped span may orphan its " · " separator at the tail.
         if matches!(footer_spans.last().map(|s| s.content.as_ref()), Some(" · ")) {
             total -= footer_spans
