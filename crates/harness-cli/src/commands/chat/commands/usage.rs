@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use colored::Colorize;
 use harness_core::session::ContextParts;
-use harness_core::usage::{UsageFilter, UsageLedger, UsageTotals};
+use harness_core::usage::{IpSegmentUsage, UsageFilter, UsageLedger, UsageTotals};
 use harness_core::{Config, HarnessError};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -119,6 +119,156 @@ pub(crate) async fn handle_usage_command(
     ui.emit_above(&report.join("\n"));
 
     Ok(())
+}
+
+/// `/opencode-free usage`: per-IP free-tier accounting — one list entry per public IP
+/// segment, newest first. Turns and tokens come from the turn ledger (`opencode-free`
+/// rows); requests (attempts), including quota hits, come from the `ip_segments` counters
+/// recorded at the provider client.
+///
+/// Segments are keyed by a sha256 of the IP, so the raw address is never stored. The
+/// *current* segment is labelled with its live detected address when one is known; older
+/// segments show their hash prefix. A segment opens on first sight of an IP and never
+/// merges into another: returning to an old IP reuses its segment, a new IP starts a new
+/// entry — exactly the boundary the quota resets at.
+pub(crate) async fn handle_opencode_free_usage_command(
+    ui: &ChatUi,
+    config: &Config,
+    arg: Option<&str>,
+) -> Result<(), HarnessError> {
+    if !matches!(arg.map(str::trim), None | Some("usage") | Some("")) {
+        ui.emit_above(&format!(
+            "{} {} usage — per-IP free-tier turns, requests and tokens.",
+            "•".cyan(),
+            "/opencode-free".bold()
+        ));
+        return Ok(());
+    }
+    if !config.usage.enabled {
+        ui.emit_above(&format!(
+            "{} Usage recording is off — set {} to turn it on",
+            "•".cyan(),
+            "usage.enabled = true".bold()
+        ));
+        return Ok(());
+    }
+
+    let ledger = match UsageLedger::open(Some(config.paths.usage_db.clone())) {
+        Ok(ledger) => ledger,
+        Err(error) => {
+            ui.emit_above(&format!(
+                "{} Could not open the usage ledger: {}",
+                "✖".red().bold(),
+                error
+            ));
+            return Ok(());
+        }
+    };
+
+    let segments = ledger.ip_segments().await?;
+    let free_filter = UsageFilter {
+        provider: Some("opencode-free".to_string()),
+        ..UsageFilter::default()
+    };
+    let free_totals = ledger.totals(&free_filter).await?;
+    let by_model = ledger
+        .summarize(harness_core::usage::GroupBy::Model, &free_filter)
+        .await?;
+
+    let current_ip = harness_providers::ip_segment::cached_public_ip();
+    let current_key = current_ip
+        .as_deref()
+        .map(harness_providers::ip_segment::segment_key);
+
+    let report = opencode_free_usage_report(
+        &segments,
+        &free_totals,
+        &by_model,
+        current_ip.as_deref(),
+        current_key.as_deref(),
+    );
+    ui.emit_above(&report.join("\n"));
+    Ok(())
+}
+
+/// The `/opencode-free usage` list as lines. Pure, so the report is checked without a
+/// terminal or a live IP lookup: `current_ip`/`current_key` label the live segment.
+pub(crate) fn opencode_free_usage_report(
+    segments: &[IpSegmentUsage],
+    free_totals: &UsageTotals,
+    by_model: &[harness_core::usage::UsageBucket],
+    current_ip: Option<&str>,
+    current_key: Option<&str>,
+) -> Vec<String> {
+    let mut lines = vec![heading("OpenCode Free — usage per IP")];
+
+    if segments.is_empty() && free_totals.turns == 0 {
+        lines.push(format!(
+            "  {}",
+            "no opencode-free usage recorded yet — send a message on a free model and it is counted here"
+                .dimmed()
+        ));
+        return lines;
+    }
+
+    lines.push(format!(
+        "  {} turns · {} requests · {} tokens (in {}, out {})",
+        free_totals.turns,
+        segments.iter().map(IpSegmentUsage::requests).sum::<u64>(),
+        format_tokens(free_totals.total_tokens),
+        format_tokens(free_totals.prompt_tokens),
+        format_tokens(free_totals.completion_tokens),
+    ));
+
+    for segment in segments {
+        let label = match (current_ip, current_key) {
+            (Some(ip), Some(key)) if key == segment.segment_key => {
+                format!("{ip} (current)")
+            }
+            _ => format!("ip {}", short_key(&segment.segment_key)),
+        };
+        let mut line = format!(
+            "  {label}: {} requests ({} sent, {} quota-hit, {} failed) · {}",
+            segment.requests(),
+            segment.sent,
+            segment.quota_hits,
+            segment.failed,
+            segment.last_seen.format("%Y-%m-%d %H:%M UTC"),
+        );
+        if segment.quota_hits > 0 {
+            line.push_str(" · limit hit here");
+        }
+        lines.push(line);
+        lines.push(format!(
+            "    since {}",
+            segment.first_seen.format("%Y-%m-%d %H:%M UTC")
+        ));
+    }
+
+    if !by_model.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("  {}", "By model".bold()));
+        for bucket in by_model {
+            lines.push(format!(
+                "  {}: {} turns · {} tokens",
+                bucket.key,
+                bucket.totals.turns,
+                format_tokens(bucket.totals.total_tokens)
+            ));
+        }
+    }
+
+    lines.push(String::new());
+    lines.push(format!(
+        "  {}",
+        "Requests are provider attempts (one turn can fire many); turns/tokens are finished Luna turns. A quota hit on an IP freezes that entry — a new IP starts a new one."
+            .dimmed()
+    ));
+    lines
+}
+
+fn short_key(segment_key: &str) -> String {
+    segment_key.chars().take(12).collect()
 }
 
 /// How the fold is configured, in the words the report uses. The pane and `luna usage` both say
@@ -476,6 +626,57 @@ mod tests {
         let empty = report.matches('□').count();
         assert_eq!(filled, 11, "filled cells: {report}");
         assert_eq!(empty, 90, "empty cells + free bullet: {report}");
+    }
+
+    #[test]
+    fn opencode_free_report_lists_each_ip_segment_with_its_counts() {
+        let ts = |s: &str| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .unwrap()
+                .with_timezone(&chrono::Utc)
+        };
+        let segments = vec![
+            IpSegmentUsage {
+                segment_key: "aabbccddeeff00112233".to_string(),
+                first_seen: ts("2026-12-21T03:00:00Z"),
+                last_seen: ts("2026-12-21T03:40:00Z"),
+                sent: 42,
+                quota_hits: 3,
+                failed: 1,
+            },
+            IpSegmentUsage {
+                segment_key: "11223344556677889900".to_string(),
+                first_seen: ts("2026-12-20T10:00:00Z"),
+                last_seen: ts("2026-12-20T11:00:00Z"),
+                sent: 100,
+                quota_hits: 0,
+                failed: 0,
+            },
+        ];
+        let mut totals = totals();
+        totals.turns = 7;
+        let key = segments[0].segment_key.clone();
+        let report = opencode_free_usage_report(
+            &segments,
+            &totals,
+            &[],
+            Some("203.0.113.7"),
+            Some(key.as_str()),
+        )
+        .join("\n");
+
+        assert!(report.contains("203.0.113.7 (current)"), "{report}");
+        assert!(
+            report.contains("46 requests (42 sent, 3 quota-hit, 1 failed)"),
+            "{report}"
+        );
+        assert!(report.contains("limit hit here"), "{report}");
+        assert!(report.contains("ip 112233445566"), "{report}");
+        assert!(report.contains("100 requests"), "{report}");
+        assert!(
+            !report.contains("11223344556677889900"),
+            "raw segment keys stay abbreviated: {report}"
+        );
     }
 
     /// Long model names are truncated so no line in the wide report exceeds the width budget.

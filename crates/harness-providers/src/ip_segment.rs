@@ -1,0 +1,136 @@
+//! Per-IP accounting for the Zen free route: how many requests were sent, tokens spent,
+//! and whether the free limit was hit, for each public IP (segment) Luna has used.
+//!
+//! Zen meters the anonymous free tier per network, so "how much did I use before the
+//! limit" only makes sense per IP: toggling mobile data mints a fresh IP and a fresh
+//! bucket, and the old IP's count must stay frozen as its own history line. This module
+//! detects the current public IP (cached, refreshed on failure), keys segments by a
+//! sha256 of the address (the raw address is never persisted by the ledger — a hash is
+//! enough to group rows, and keeps a home IP out of a usage file that gets shared), and
+//! exposes the small store trait the client records through.
+//!
+//! Counting happens at the provider client, once per *attempt*: a Luna turn with a tool
+//! loop fires many requests, and Zen meters requests, not turns. Turn/token totals come
+//! from the turn ledger at report time; this store owns the attempt outcomes (sent,
+//! succeeded, quota-hit, other failure) that the ledger never sees. The store trait and
+//! outcome type live in `harness_core::usage` (the ledger owns the table); this module
+//! re-exports them so client code reads `crate::ip_segment::…` uniformly.
+
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use sha2::{Digest, Sha256};
+
+pub use harness_core::usage::{IpAttemptOutcome, IpSegmentStore};
+
+/// The segment key for a public IP: sha256 hex. Grouping only — never reversed.
+pub fn segment_key(ip: &str) -> String {
+    format!("{:x}", Sha256::digest(ip.trim().as_bytes()))
+}
+
+/// Whether an error is Zen's free-limit rejection — the same body shape the client
+/// already special-cases. Duplicated here as text matching because the client's helper
+/// is private; both matchers key on the stable `FreeUsageLimitError` type name.
+pub fn is_quota_hit_message(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("freeusagelimiterror") || lower.contains("free usage limit")
+}
+
+const IP_ECHO_URLS: [&str; 3] = [
+    "https://api.ipify.org",
+    "https://icanhazip.com",
+    "https://checkip.amazonaws.com",
+];
+
+const IP_CACHE_TTL: Duration = Duration::from_secs(300);
+const IP_DETECT_TIMEOUT_SECS: u64 = 3;
+
+struct CachedIp {
+    ip: String,
+    detected_at: Instant,
+}
+
+static CACHED_IP: OnceLock<Mutex<Option<CachedIp>>> = OnceLock::new();
+
+fn cache() -> &'static Mutex<Option<CachedIp>> {
+    CACHED_IP.get_or_init(|| Mutex::new(None))
+}
+
+/// The current detected public IP, from the cache when fresh. `None` only before the
+/// first successful detection.
+pub fn cached_public_ip() -> Option<String> {
+    let guard = cache().lock().ok()?;
+    let entry = guard.as_ref()?;
+    (entry.detected_at.elapsed() < IP_CACHE_TTL).then(|| entry.ip.clone())
+}
+
+/// Detect the current public IP: cached value when fresh, otherwise one short lookup
+/// (tried endpoints in order, each time-boxed so a dead network cannot stall a turn).
+/// On lookup failure the last known address is kept if there is one — grouping by a
+/// slightly stale IP beats losing the segment boundary entirely — and `None` is returned
+/// only when nothing was ever detected. Force a fresh lookup after a suspected network
+/// change with [`refresh_public_ip`].
+pub async fn detect_public_ip(http: &reqwest::Client) -> Option<String> {
+    if let Some(ip) = cached_public_ip() {
+        return Some(ip);
+    }
+    lookup_public_ip(http).await.or_else(cached_public_ip_stale)
+}
+
+fn cached_public_ip_stale() -> Option<String> {
+    cache()
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|e| e.ip.clone()))
+}
+
+/// Drop the cached address and detect again now (the post-data-toggle path: the client
+/// calls this after a failure, so the very next attempt lands in the new segment).
+pub async fn refresh_public_ip(http: &reqwest::Client) -> Option<String> {
+    if let Ok(mut guard) = cache().lock() {
+        *guard = None;
+    }
+    lookup_public_ip(http).await.or_else(cached_public_ip_stale)
+}
+
+async fn lookup_public_ip(http: &reqwest::Client) -> Option<String> {
+    for url in IP_ECHO_URLS {
+        let attempt = tokio::time::timeout(
+            Duration::from_secs(IP_DETECT_TIMEOUT_SECS),
+            http.get(url).send(),
+        )
+        .await;
+        let Ok(Ok(resp)) = attempt else { continue };
+        if !resp.status().is_success() {
+            continue;
+        }
+        let Ok(body) = resp.text().await else {
+            continue;
+        };
+        let ip = body.trim().to_string();
+        if is_plausible_ip(&ip) {
+            if let Ok(mut guard) = cache().lock() {
+                *guard = Some(CachedIp {
+                    ip: ip.clone(),
+                    detected_at: Instant::now(),
+                });
+            }
+            tracing::debug!(ip = %ip, "public IP segment detected");
+            return Some(ip);
+        }
+    }
+    None
+}
+
+/// A bare IPv4/IPv6 literal, nothing else (echo services sometimes return prose on error).
+fn is_plausible_ip(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 45
+        && !text.contains(char::is_whitespace)
+        && text.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// The segment key for the current public IP, detecting it first when needed.
+pub async fn current_segment_key(http: &reqwest::Client) -> Option<String> {
+    detect_public_ip(http).await.map(|ip| segment_key(&ip))
+}

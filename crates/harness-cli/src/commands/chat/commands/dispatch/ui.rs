@@ -68,6 +68,24 @@ impl<'a> SlashContext<'a> {
         Ok(SlashOutcome::Continue)
     }
 
+    pub(super) async fn cmd_opencode_free(
+        &mut self,
+        arg: Option<&str>,
+    ) -> Result<SlashOutcome, HarnessError> {
+        if crate::commands::chat::commands::handle_opencode_free_usage_command(
+            self.ui,
+            self.config,
+            arg,
+        )
+        .await
+        .is_err()
+        {
+            self.ui
+                .emit_above(&format!("{} Failed to read IP usage.", "✖".red().bold()));
+        }
+        Ok(SlashOutcome::Continue)
+    }
+
     pub(super) async fn cmd_usage(&mut self) -> Result<SlashOutcome, HarnessError> {
         if let Err(e) = handle_usage_command(
             self.ui,

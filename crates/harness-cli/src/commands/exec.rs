@@ -533,13 +533,17 @@ pub(crate) async fn build_headless_agent(
     model_id: &str,
     yes: bool,
 ) -> Result<(ChatAgent, Arc<harness_core::tools::DelegateTaskTool>), HarnessError> {
-    let provider = Arc::new(GenericProviderClient::new(
-        provider_id.to_string(),
-        model_id.to_string(),
-        cred_manager.clone(),
-        discovery.clone(),
-        config.providers.get(provider_id),
-    )?);
+    let ip_store = super::usage::UsageRecorder::from_config(config).ip_segment_store();
+    let provider = Arc::new(
+        GenericProviderClient::new(
+            provider_id.to_string(),
+            model_id.to_string(),
+            cred_manager.clone(),
+            discovery.clone(),
+            config.providers.get(provider_id),
+        )?
+        .with_ip_segment_store(ip_store),
+    );
 
     let ExecTools {
         memory,

@@ -333,6 +333,11 @@ fn retry_after_secs(resp: &reqwest::Response) -> Option<u64> {
 /// re-sent from a fresh IP succeeds — which is why this shape retries (below) instead of
 /// failing the turn at once: the user resetting their connection during the retry window
 /// is the common way out, and Shiina's mobile app already recovers exactly that way.
+/// Whether this client rides the Zen free route whose attempts the IP ledger counts.
+fn is_zen_free_route(provider_id: &str) -> bool {
+    provider_id.eq_ignore_ascii_case("opencode-free")
+}
+
 fn is_free_usage_limit_body(text: &str) -> bool {
     let lower = text.to_lowercase();
     lower.contains("freeusagelimiterror") || lower.contains("free usage limit")
@@ -450,6 +455,8 @@ pub struct GenericProviderClient {
     http_client: reqwest::Client,
     default_model: String,
     session_id: Option<String>,
+    /// Per-IP attempt accounting for the Zen free route; `None` records nothing.
+    ip_store: Option<Arc<dyn harness_core::usage::IpSegmentStore>>,
     /// `provider`/`model` asked to describe an image when this client's model turns out not to
     /// accept one. Empty means no fallback: an image rejection surfaces as an error.
     image_fallback: Option<(String, String)>,
@@ -485,6 +492,7 @@ impl GenericProviderClient {
                 http_client: build_http_client(crate::catalog::DEFAULT_TIMEOUT_SECS)?,
                 default_model: default_model.into(),
                 session_id: None,
+                ip_store: None,
                 image_fallback: None,
                 images_must_be_described: std::sync::atomic::AtomicBool::new(false),
                 image_descriptions: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -503,6 +511,7 @@ impl GenericProviderClient {
             http_client: build_http_client(descriptor.timeout_secs)?,
             default_model: default_model.into(),
             session_id: None,
+            ip_store: None,
             image_fallback: None,
             images_must_be_described: std::sync::atomic::AtomicBool::new(false),
             image_descriptions: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -518,6 +527,32 @@ impl GenericProviderClient {
     pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
         self.session_id = Some(session_id.into());
         self
+    }
+
+    /// Record Zen free-route attempts per public IP through `store` (the usage ledger).
+    pub fn with_ip_segment_store(
+        mut self,
+        store: Option<Arc<dyn harness_core::usage::IpSegmentStore>>,
+    ) -> Self {
+        self.ip_store = store;
+        self
+    }
+
+    /// Record one free-route attempt on the current IP segment. Best-effort: accounting
+    /// never fails a turn, and with no detected IP the attempt is simply not segmented.
+    async fn record_ip_attempt(&self, outcome: harness_core::usage::IpAttemptOutcome) {
+        let Some(store) = self.ip_store.as_ref() else {
+            return;
+        };
+        let Some(key) = crate::ip_segment::current_segment_key(&self.http_client).await else {
+            return;
+        };
+        if let Err(error) = store
+            .record_ip_attempt(&key, outcome, &chrono::Utc::now().to_rfc3339())
+            .await
+        {
+            tracing::warn!("could not record IP segment usage ({error})");
+        }
     }
 
     pub fn set_session_id(&mut self, session_id: Option<String>) {
@@ -1038,7 +1073,14 @@ impl GenericProviderClient {
                 .await
             {
                 Ok(r) => r,
-                Err(e) => return Err(transport_error(&self.provider_id, &e)),
+                Err(e) => {
+                    if is_zen_free_route(&self.provider_id) {
+                        self.record_ip_attempt(harness_core::usage::IpAttemptOutcome::Failed)
+                            .await;
+                        crate::ip_segment::refresh_public_ip(&self.http_client).await;
+                    }
+                    return Err(transport_error(&self.provider_id, &e));
+                }
             };
 
             retry_without_reasoning_effort(&self.http_client, &url, &headers, &mut body, &mut resp)
@@ -1056,6 +1098,10 @@ impl GenericProviderClient {
                 )
                 .into_owned();
                 if is_free_usage_limit_body(&body_text) {
+                    if is_zen_free_route(&self.provider_id) {
+                        self.record_ip_attempt(harness_core::usage::IpAttemptOutcome::QuotaHit)
+                            .await;
+                    }
                     // Same rotation as the streaming path: a spent Zen session bucket
                     // strands this session while fresh ones work. This path's headers
                     // come from the process-global cache, so rotate that one.
@@ -1122,6 +1168,10 @@ impl GenericProviderClient {
             self.cred_manager
                 .note_credential_success(&self.provider_id, secret.expose_secret())
                 .await;
+            if is_zen_free_route(&self.provider_id) {
+                self.record_ip_attempt(harness_core::usage::IpAttemptOutcome::Sent)
+                    .await;
+            }
             break resp;
         };
         Ok(resp)
@@ -1152,14 +1202,24 @@ impl GenericProviderClient {
                 url = crate::opencode::loopback_chat_url(port);
             }
 
-            let mut resp = self
+            let mut resp = match self
                 .http_client
                 .post(&url)
                 .headers(headers.clone())
                 .json(&body)
                 .send()
                 .await
-                .map_err(|e| transport_error(&self.provider_id, &e))?;
+            {
+                Ok(r) => r,
+                Err(e) => {
+                    if is_zen_free {
+                        self.record_ip_attempt(harness_core::usage::IpAttemptOutcome::Failed)
+                            .await;
+                        crate::ip_segment::refresh_public_ip(&self.http_client).await;
+                    }
+                    return Err(transport_error(&self.provider_id, &e));
+                }
+            };
 
             retry_without_reasoning_effort(&self.http_client, &url, &headers, &mut body, &mut resp)
                 .await;
@@ -1176,6 +1236,10 @@ impl GenericProviderClient {
                 )
                 .into_owned();
                 if is_free_usage_limit_body(&body_text) {
+                    if is_zen_free {
+                        self.record_ip_attempt(harness_core::usage::IpAttemptOutcome::QuotaHit)
+                            .await;
+                    }
                     // A spent Zen session bucket strands this Luna session while fresh
                     // sessions work (probed: identical bodies pass with a fresh session
                     // id). Rotate this session's id and re-send at once, bounded; once
@@ -1271,6 +1335,10 @@ impl GenericProviderClient {
             self.cred_manager
                 .note_credential_success(&self.provider_id, secret.expose_secret())
                 .await;
+            if is_zen_free_route(&self.provider_id) {
+                self.record_ip_attempt(harness_core::usage::IpAttemptOutcome::Sent)
+                    .await;
+            }
             break resp;
         };
         Ok(resp)

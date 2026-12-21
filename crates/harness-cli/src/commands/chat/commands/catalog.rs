@@ -269,6 +269,11 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         details: "Show tokens, cache, cost and context for this session",
     },
     SlashCommand {
+        name: "/opencode-free",
+        details:
+            "Free-tier usage per IP: /opencode-free usage lists turns, requests and tokens per public IP",
+    },
+    SlashCommand {
         name: "/todo",
         details: "Fold or unfold the todo list (Ctrl+T)",
     },

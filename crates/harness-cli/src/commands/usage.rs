@@ -75,6 +75,13 @@ impl UsageRecorder {
         self.record(provider, model, session_id, outcome, SOURCE_CHAT)
             .await;
     }
+
+    /// The ledger as the providers crate's per-IP store trait, when recording is on.
+    pub fn ip_segment_store(&self) -> Option<Arc<dyn harness_core::usage::IpSegmentStore>> {
+        self.ledger
+            .as_ref()
+            .map(|ledger| ledger.clone() as Arc<dyn harness_core::usage::IpSegmentStore>)
+    }
 }
 
 /// `luna usage` options.

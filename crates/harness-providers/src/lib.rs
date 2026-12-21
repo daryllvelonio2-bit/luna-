@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod client;
 pub mod codex;
 pub mod discovery;
+pub mod ip_segment;
 pub mod kiro;
 pub mod opencode;
 pub mod supercode;

@@ -62,4 +62,11 @@ impl UsageRecorder {
     pub fn ledger(&self) -> Option<&Arc<UsageLedger>> {
         self.ledger.as_ref()
     }
+
+    /// The ledger as the providers crate's per-IP store trait, when recording is on.
+    pub fn ip_segment_store(&self) -> Option<Arc<dyn harness_core::usage::IpSegmentStore>> {
+        self.ledger
+            .as_ref()
+            .map(|ledger| ledger.clone() as Arc<dyn harness_core::usage::IpSegmentStore>)
+    }
 }

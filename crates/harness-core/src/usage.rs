@@ -335,6 +335,58 @@ pub struct UsageBucket {
     pub totals: UsageTotals,
 }
 
+/// One free-route attempt's outcome, as reported by the provider client. Zen meters
+/// requests (attempts), not turns, so the per-IP quota accounting counts these; the turn
+/// ledger's rows stay per-turn and are joined at report time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpAttemptOutcome {
+    /// Zen accepted the request (2xx).
+    Sent,
+    /// Zen answered the free-limit shape (`FreeUsageLimitError`).
+    QuotaHit,
+    /// Anything else (transport failure, 5xx, other 4xx).
+    Failed,
+}
+
+/// The per-IP attempt store the provider client records through. Implemented by
+/// [`UsageLedger`]; defined here so `harness-providers` depends on the trait, not the
+/// concrete ledger type.
+#[async_trait::async_trait]
+pub trait IpSegmentStore: Send + Sync {
+    /// Record one attempt on the segment `segment_key` (a sha256 hex of the public IP —
+    /// never the raw address), opening the segment at `now_rfc3339` on first sight.
+    async fn record_ip_attempt(
+        &self,
+        segment_key: &str,
+        outcome: IpAttemptOutcome,
+        now_rfc3339: &str,
+    ) -> Result<(), String>;
+}
+
+/// One IP segment's free-route attempt counters, newest segment first at report time.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IpSegmentUsage {
+    /// sha256 hex of the segment's public IP (grouping key; not reversible to the IP).
+    pub segment_key: String,
+    /// First attempt recorded on this segment.
+    pub first_seen: DateTime<Utc>,
+    /// Most recent attempt recorded on this segment.
+    pub last_seen: DateTime<Utc>,
+    /// Attempts Zen accepted (2xx).
+    pub sent: u64,
+    /// Attempts Zen rejected with the free-limit shape.
+    pub quota_hits: u64,
+    /// Attempts that failed any other way.
+    pub failed: u64,
+}
+
+impl IpSegmentUsage {
+    /// Every attempt recorded on this segment, accepted or not.
+    pub fn requests(&self) -> u64 {
+        self.sent + self.quota_hits + self.failed
+    }
+}
+
 const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA busy_timeout = 5000;
@@ -361,6 +413,17 @@ CREATE TABLE IF NOT EXISTS usage (
 CREATE INDEX IF NOT EXISTS usage_ts ON usage (ts);
 CREATE INDEX IF NOT EXISTS usage_session ON usage (session_id);
 CREATE INDEX IF NOT EXISTS usage_model ON usage (provider, model);
+
+-- Per-IP free-route attempt counters (see IpSegmentUsage). One row per public IP:
+-- created on first sight, frozen when the IP changes (the next attempt opens a new row).
+CREATE TABLE IF NOT EXISTS ip_segments (
+    segment_key TEXT PRIMARY KEY,
+    first_seen  TEXT NOT NULL,
+    last_seen   TEXT NOT NULL,
+    sent        INTEGER NOT NULL DEFAULT 0,
+    quota_hits  INTEGER NOT NULL DEFAULT 0,
+    failed      INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 /// Add `cached_tokens` to a ledger written before the column existed.
@@ -636,5 +699,66 @@ impl UsageLedger {
             .map_err(|e| HarnessError::Io(format!("usage recent: {e}")))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| HarnessError::Io(format!("usage recent: {e}")))
+    }
+
+    /// Every IP segment's counters, newest last-seen first. Read by
+    /// `/opencode-free usage` alongside the turn totals per provider/model.
+    pub async fn ip_segments(&self) -> Result<Vec<IpSegmentUsage>, HarnessError> {
+        let conn = self.conn.lock().await;
+        let mut statement = conn
+            .prepare(
+                "SELECT segment_key, first_seen, last_seen, sent, quota_hits, failed
+                 FROM ip_segments ORDER BY last_seen DESC",
+            )
+            .map_err(|e| HarnessError::Io(format!("usage ip segments: {e}")))?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(IpSegmentUsage {
+                    segment_key: row.get(0)?,
+                    first_seen: parse_ts(row.get::<_, String>(1)?),
+                    last_seen: parse_ts(row.get::<_, String>(2)?),
+                    sent: row.get::<_, i64>(3)? as u64,
+                    quota_hits: row.get::<_, i64>(4)? as u64,
+                    failed: row.get::<_, i64>(5)? as u64,
+                })
+            })
+            .map_err(|e| HarnessError::Io(format!("usage ip segments: {e}")))?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|e| HarnessError::Io(format!("usage ip segments: {e}")))
+    }
+}
+
+fn parse_ts(text: String) -> DateTime<Utc> {
+    DateTime::parse_from_rfc3339(&text)
+        .map(|t| t.with_timezone(&Utc))
+        .unwrap_or_else(|_| Utc::now())
+}
+
+#[async_trait::async_trait]
+impl IpSegmentStore for UsageLedger {
+    async fn record_ip_attempt(
+        &self,
+        segment_key: &str,
+        outcome: IpAttemptOutcome,
+        now_rfc3339: &str,
+    ) -> Result<(), String> {
+        let (sent, quota_hits, failed) = match outcome {
+            IpAttemptOutcome::Sent => (1, 0, 0),
+            IpAttemptOutcome::QuotaHit => (0, 1, 0),
+            IpAttemptOutcome::Failed => (0, 0, 1),
+        };
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "INSERT INTO ip_segments (segment_key, first_seen, last_seen, sent, quota_hits, failed)
+             VALUES (?1, ?2, ?2, ?3, ?4, ?5)
+             ON CONFLICT(segment_key) DO UPDATE SET
+                 last_seen = excluded.last_seen,
+                 sent = sent + excluded.sent,
+                 quota_hits = quota_hits + excluded.quota_hits,
+                 failed = failed + excluded.failed",
+            params![segment_key, now_rfc3339, sent, quota_hits, failed],
+        )
+        .map_err(|e| format!("ip segment record: {e}"))?;
+        Ok(())
     }
 }

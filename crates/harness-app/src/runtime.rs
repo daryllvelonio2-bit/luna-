@@ -251,6 +251,7 @@ impl AppRuntime {
                 config.providers.get(&current_provider),
             )?
             .with_session_id(&session_id)
+            .with_ip_segment_store(usage.ip_segment_store())
             .with_image_fallback(
                 config.model.image_fallback_provider.clone(),
                 config.model.image_fallback_model.clone(),

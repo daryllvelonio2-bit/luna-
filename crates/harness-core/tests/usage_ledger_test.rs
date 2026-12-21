@@ -10,8 +10,8 @@ use chrono::{Duration, Utc};
 use tokio_util::sync::CancellationToken;
 
 use harness_core::usage::{
-    GroupBy, ModelPrice, PriceTable, UsageFilter, UsageLedger, UsageRecord, SOURCE_CHAT,
-    SOURCE_EXEC,
+    GroupBy, IpAttemptOutcome, IpSegmentStore, ModelPrice, PriceTable, UsageFilter, UsageLedger,
+    UsageRecord, SOURCE_CHAT, SOURCE_EXEC,
 };
 use harness_core::*;
 
@@ -292,6 +292,57 @@ async fn a_ledger_reopens_with_its_rows() {
     let ledger = UsageLedger::open(Some(path)).unwrap();
     let totals = ledger.totals(&UsageFilter::default()).await.unwrap();
     assert_eq!(totals.turns, 1, "the file is the ledger, not the handle");
+}
+
+/// IP segments: one row per public IP, opened on first sight, frozen when the IP changes,
+/// and surviving a reopen — the boundary `/opencode-free usage` lists.
+#[tokio::test]
+async fn ip_segments_count_each_ip_separately_and_persist() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("usage.db");
+    {
+        let ledger = UsageLedger::open(Some(path.clone())).unwrap();
+        for _ in 0..3 {
+            ledger
+                .record_ip_attempt("seg-a", IpAttemptOutcome::Sent, "2026-12-21T03:00:00+00:00")
+                .await
+                .unwrap();
+        }
+        ledger
+            .record_ip_attempt(
+                "seg-a",
+                IpAttemptOutcome::QuotaHit,
+                "2026-12-21T03:05:00+00:00",
+            )
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            ledger
+                .record_ip_attempt("seg-b", IpAttemptOutcome::Sent, "2026-12-21T04:00:00+00:00")
+                .await
+                .unwrap();
+        }
+    }
+
+    let ledger = UsageLedger::open(Some(path)).unwrap();
+    let segments = ledger.ip_segments().await.unwrap();
+    assert_eq!(segments.len(), 2, "one entry per IP: {segments:?}");
+
+    let newest = &segments[0];
+    assert_eq!(newest.segment_key, "seg-b", "newest last-seen first");
+    assert_eq!(newest.sent, 2);
+    assert_eq!(newest.requests(), 2);
+
+    let older = &segments[1];
+    assert_eq!(older.segment_key, "seg-a");
+    assert_eq!(older.sent, 3);
+    assert_eq!(older.quota_hits, 1);
+    assert_eq!(older.requests(), 4);
+    assert_eq!(
+        older.last_seen.to_rfc3339(),
+        "2026-12-21T03:05:00+00:00",
+        "the old segment froze when the IP changed"
+    );
 }
 
 #[test]

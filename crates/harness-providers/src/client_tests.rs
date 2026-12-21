@@ -20,6 +20,7 @@ fn client_for(provider_id: &str, base_url: &str) -> GenericProviderClient {
         http_client: build_http_client(600).expect("http client"),
         default_model: "test-model".to_string(),
         session_id: None,
+        ip_store: None,
         image_fallback: None,
         images_must_be_described: std::sync::atomic::AtomicBool::new(false),
         image_descriptions: std::sync::Mutex::new(std::collections::HashMap::new()),

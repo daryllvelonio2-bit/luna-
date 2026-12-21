@@ -79,8 +79,8 @@ pub use traits::{
 };
 pub use types::*;
 pub use usage::{
-    GroupBy, ModelPrice, PriceTable, UsageBucket, UsageFilter, UsageLedger, UsageRecord,
-    UsageTotals,
+    GroupBy, IpAttemptOutcome, IpSegmentStore, IpSegmentUsage, ModelPrice, PriceTable, UsageBucket,
+    UsageFilter, UsageLedger, UsageRecord, UsageTotals,
 };
 pub use work::{
     backoff_delay, PersistentControls, PersistentHint, PersistentYield, WorkPhase, WorkRunState,
