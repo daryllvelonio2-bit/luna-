@@ -887,10 +887,10 @@ fn tool_call_item(call: &ToolCall) -> TurnProcessItem {
         call_formatted: format_tool_call(&call.name, &call.arguments),
         result_formatted: String::new(),
         diff_lines,
-        output: Strin
-
-[tool argument clipped when replayed: middle omitted]
-
+        output: String::new(),
+        output_dropped: 0,
+        arguments: Some(call.arguments.clone()),
+        duration_secs: None,
         is_error: false,
         diff_counts,
     }

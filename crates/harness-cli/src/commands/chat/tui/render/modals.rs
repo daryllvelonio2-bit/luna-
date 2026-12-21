@@ -363,7 +363,6 @@ pub(crate) fn render_modal(
                         (inner.width as usize).saturating_sub(1),
                     ),
 
-[tool argument clipped when replayed: middle omitted]
 
                     Style::default().fg(text_muted()).bg(bg_elevated()),
                 ))]

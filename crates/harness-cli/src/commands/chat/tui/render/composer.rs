@@ -412,7 +412,9 @@ pub(crate) fn render_composer_card(
     if st.composer.text.is_empty() && rect.height >= 2 {
         let (placeholder, placeholder_color) = if st.is_turn_active() {
             (
-                "Type to queue or steer next message...".to_string(),
+                // Enter interrupts/redirects the running reply; /queue waits.
+                // (Matches classic REPL wording so users never guess.)
+                "Enter redirects · /steer guides · /queue waits...".to_string(),
                 text_muted(),
             )
         } else if st.voice_speaking_detected {
@@ -434,7 +436,9 @@ pub(crate) fn render_composer_card(
                 text_muted(),
             )
         } else {
-            (String::new(), text_muted())
+            // Idle conversation: keep a quiet hint so the composer never
+            // looks dead (landing has its own richer placeholder above).
+            ("Type a message, press Enter to send...".to_string(), text_muted())
         };
         let text_area_w = inner_w.saturating_sub(2);
         let clipped = truncate_str(&placeholder, text_area_w);
