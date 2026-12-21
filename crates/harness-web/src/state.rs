@@ -1849,4 +1849,200 @@ mod tests {
         });
         assert!(!state.active_turn_snapshot("s_prog").active);
     }
+
+    /// Production sites in this module build the event field with
+    /// `usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0)`; pin that exact
+    /// idiom so a dropped or default-zero replacement fails here.
+    fn turn_finished_event(
+        session_id: &str,
+        usage: Option<&harness_core::TokenUsage>,
+    ) -> AppEvent {
+        AppEvent::TurnFinished {
+            session_id: session_id.to_string(),
+            reply: "done".to_string(),
+            duration_ms: 10,
+            prompt_tokens: usage.map(|u| u.prompt_tokens).unwrap_or(0),
+            completion_tokens: usage.map(|u| u.completion_tokens).unwrap_or(0),
+            cached_tokens: usage.map(|u| u.cached_tokens).unwrap_or(0),
+            model_calls: 1,
+            handoff: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn turn_finished_event_preserves_distinct_cached_tokens_through_broadcast_and_serde() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("luna");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.paths.workspace_root = ws_dir;
+        cfg.paths.sessions_db = data_dir.join("sessions.db");
+        cfg.paths.credentials = data_dir.join("credentials.json");
+        cfg.paths.models_cache = data_dir.join("models_cache.json");
+        cfg.paths.skills_dir = data_dir.join("skills");
+        cfg.paths.todos_dir = data_dir.join("todos");
+
+        let state = WebState::new(
+            cfg,
+            "127.0.0.1".to_string(),
+            Vec::new(),
+            Some("tok".into()),
+            false,
+        )
+        .await
+        .unwrap();
+
+        let mut rx = state.event_tx.subscribe();
+        // Distinct non-zero values: prompt 1000, completion 200, cached 640.
+        // If any site swapped or zeroed cached_tokens this fails.
+        let usage = harness_core::TokenUsage {
+            prompt_tokens: 1000,
+            completion_tokens: 200,
+            total_tokens: 1200,
+            cached_tokens: 640,
+        };
+        state.emit_event(turn_finished_event("s_cache", Some(&usage)));
+
+        let received = rx.recv().await.unwrap();
+        // The wire path the TUI consumes (WebSocket JSON) must carry the same
+        // value, not a re-derived or defaulted one.
+        let wire = serde_json::to_string(&received).unwrap();
+        assert!(
+            wire.contains("\"cached_tokens\":640"),
+            "serialized TurnFinished must carry cached_tokens on the wire: {wire}"
+        );
+        let AppEvent::TurnFinished {
+            session_id,
+            prompt_tokens,
+            completion_tokens,
+            cached_tokens,
+            ..
+        } = received
+        else {
+            panic!("expected TurnFinished");
+        };
+        assert_eq!(session_id, "s_cache");
+        assert_eq!(prompt_tokens, 1000);
+        assert_eq!(completion_tokens, 200);
+        assert_eq!(cached_tokens, 640);
+
+        let roundtripped: AppEvent = serde_json::from_str(&wire).unwrap();
+        let AppEvent::TurnFinished {
+            cached_tokens: wire_cached,
+            ..
+        } = roundtripped
+        else {
+            panic!("roundtripped event is not TurnFinished");
+        };
+        assert_eq!(wire_cached, 640);
+    }
+
+    #[tokio::test]
+    async fn turn_finished_event_cached_tokens_defaults_and_absent_usage() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("luna");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.paths.workspace_root = ws_dir;
+        cfg.paths.sessions_db = data_dir.join("sessions.db");
+        cfg.paths.credentials = data_dir.join("credentials.json");
+        cfg.paths.models_cache = data_dir.join("models_cache.json");
+        cfg.paths.skills_dir = data_dir.join("skills");
+        cfg.paths.todos_dir = data_dir.join("todos");
+
+        let state = WebState::new(
+            cfg,
+            "127.0.0.1".to_string(),
+            Vec::new(),
+            Some("tok".into()),
+            false,
+        )
+        .await
+        .unwrap();
+
+        // No usage reported: the production idiom must yield 0, not a claim.
+        let mut rx = state.event_tx.subscribe();
+        state.emit_event(turn_finished_event("s_none", None));
+        let AppEvent::TurnFinished {
+            prompt_tokens,
+            completion_tokens,
+            cached_tokens,
+            ..
+        } = rx.recv().await.unwrap()
+        else {
+            panic!("expected TurnFinished");
+        };
+        assert_eq!((prompt_tokens, completion_tokens, cached_tokens), (0, 0, 0));
+
+        // Back-compat wire shape: an older daemon that predates cached_tokens
+        // omits the key entirely; `#[serde(default)]` must parse it as 0 while
+        // keeping the other fields intact (events.rs contract).
+        let legacy = r#"{"kind":"turn_finished","session_id":"s_old","reply":"done","duration_ms":10,"prompt_tokens":100,"completion_tokens":20,"model_calls":1,"handoff":null}"#;
+        let parsed: AppEvent = serde_json::from_str(legacy).unwrap();
+        let AppEvent::TurnFinished {
+            prompt_tokens,
+            completion_tokens,
+            cached_tokens,
+            ..
+        } = parsed
+        else {
+            panic!("expected TurnFinished");
+        };
+        assert_eq!(prompt_tokens, 100);
+        assert_eq!(completion_tokens, 20);
+        assert_eq!(cached_tokens, 0);
+    }
+
+    #[tokio::test]
+    async fn emit_wakeup_event_forwards_nonzero_cached_tokens() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().join("luna");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&ws_dir).unwrap();
+
+        let mut cfg = Config::default();
+        cfg.paths.workspace_root = ws_dir;
+        cfg.paths.sessions_db = data_dir.join("sessions.db");
+        cfg.paths.credentials = data_dir.join("credentials.json");
+        cfg.paths.models_cache = data_dir.join("models_cache.json");
+        cfg.paths.skills_dir = data_dir.join("skills");
+        cfg.paths.todos_dir = data_dir.join("todos");
+
+        let state = WebState::new(
+            cfg,
+            "127.0.0.1".to_string(),
+            Vec::new(),
+            Some("tok".into()),
+            false,
+        )
+        .await
+        .unwrap();
+        let weak = Arc::downgrade(&state);
+        let mut rx = state.event_tx.subscribe();
+        let usage = harness_core::TokenUsage {
+            prompt_tokens: 500,
+            completion_tokens: 50,
+            total_tokens: 550,
+            cached_tokens: 321,
+        };
+        emit_wakeup_event(
+            Some(&weak),
+            &state.event_tx,
+            turn_finished_event("s_wake_cache", Some(&usage)),
+        );
+        let AppEvent::TurnFinished {
+            cached_tokens, ..
+        } = rx.recv().await.unwrap()
+        else {
+            panic!("expected TurnFinished via wakeup forwarder");
+        };
+        assert_eq!(cached_tokens, 321);
+    }
 }
