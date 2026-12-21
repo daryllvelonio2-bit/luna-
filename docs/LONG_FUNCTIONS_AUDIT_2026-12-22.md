@@ -45,3 +45,14 @@ Retained tool output is bounded at settle/attach time
 `render/transcript.rs`), and expanded rendering flows through the settled
 cache. Ctrl+O cost is therefore linear in retained bytes per expanded turn,
 never in raw tool output.
+
+## TTFT probe feasibility (2026-12-22)
+
+Time-to-first-token is not currently a measurable field on `TurnOutcome`:
+the provider streaming boundary yields content/tool deltas to observers, but
+no first-delta timestamp is carried into the completed outcome. A truthful
+TTFT probe therefore needs a v2 instrumentation slice: stamp the first
+content/tool delta in the agent loop, add an optional `first_token_ms` to
+`TurnOutcome`, default it through the daemon `TurnFinished` event, and only
+then format it in footers. Until that slice lands, TTFT stays a documented
+v2 candidate rather than a fabricated `0ms` footer value.
