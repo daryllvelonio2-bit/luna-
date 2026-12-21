@@ -251,8 +251,8 @@ fn preserve_selection(old_ids: &[String], old_selected: usize, new_ids: &[String
 
 pub async fn open_subagent_message_input(env: &Env<'_>, st: &mut TuiState, id: String, mode: &str) {
     let (title, prompt) = match mode {
-        "queue" => ("Queue to subagent", "Message queued for the next round (Enter to queue, Esc to cancel):"),
-        "steer" => ("Steer subagent", "Guidance injected mid-turn (Enter to steer now, Esc to cancel):"),
+        "queue" => ("Queue to subagent", "Message for the next round, or wakes a finished agent (Enter to queue, Esc to cancel):"),
+        "steer" => ("Steer subagent", "Guidance now, or wakes a finished agent (Enter to steer, Esc to cancel):"),
         _ => ("Interrupt subagent", "Message that stops the current call and continues the same turn (Enter to interrupt, Esc to cancel):"),
     };
     let _ = env;
