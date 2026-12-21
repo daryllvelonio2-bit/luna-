@@ -142,6 +142,7 @@ export const App: React.FC = () => {
   // Active session live state
   const [sessionMode, setSessionMode] = useState<AgentMode>('default');
   const prevSessionModeRef = useRef<AgentMode | null>(null);
+  const sessionStateSeqRef = useRef(0);
   const [approvalsEnabled, setApprovalsEnabled] = useState(true);
   const [reasoningEffort, setReasoningEffort] = useState<string | null>(null);
   const [contextTokens, setContextTokens] = useState(0);
@@ -273,9 +274,10 @@ export const App: React.FC = () => {
   }, [flushBufferedDeltas]);
 
   const refreshSessionState = useCallback(async (sid: string) => {
+    const seq = ++sessionStateSeqRef.current;
     try {
       const st = await api.getSessionState(sid);
-      if (activeSessionIdRef.current !== sid) return;
+      if (activeSessionIdRef.current !== sid || seq !== sessionStateSeqRef.current) return;
       const incomingMode = st.working_mode ?? st.mode;
       // Announce remote mode changes (another client / daemon-side switch):
       // only when it actually differs from what we already showed, and
