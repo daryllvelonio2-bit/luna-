@@ -90,11 +90,16 @@ impl Drop for ActiveReader {
     }
 }
 
-/// A key press, as the chat understands it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A key press, as the chat understands it. `Paste` carries owned text, so this
+/// is no longer `Copy` — every consumer matches with a wildcard arm.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppKey {
     /// A printable character, already decoded from UTF-8.
     Char(char),
+    /// One bracketed paste (`ESC[200~ … ESC[201~`), verbatim — newlines and
+    /// all. Collapsing it into the composer is the caller's job; an
+    /// unterminated paste at EOF flushes as this too.
+    Paste(String),
     Enter,
     Backspace,
     Tab,
@@ -193,6 +198,10 @@ pub fn read_key() -> io::Result<AppKey> {
             continue;
         }
         match event::read()? {
+            // Bracketed paste arrives as one crossterm event on the console
+            // input reader; the Unix decoder is byte-oriented and mirrors this
+            // with `AppKey::Paste` between the `ESC[200~`/`ESC[201~` markers.
+            Event::Paste(text) => return Ok(AppKey::Paste(text)),
             Event::Key(key) if key.kind != KeyEventKind::Release => {
                 return Ok(from_crossterm(key));
             }
@@ -254,9 +263,22 @@ fn read_key_fd(fd: RawFd) -> io::Result<AppKey> {
     loop {
         let byte = match read_byte(fd, Some(READ_SLICE))? {
             ByteRead::Byte(byte) => byte,
-            ByteRead::Eof => return Ok(AppKey::Unknown),
+            ByteRead::Eof => {
+                // An unterminated bracketed paste at EOF flushes its body as
+                // Paste instead of dropping it on the floor — plus the bytes
+                // already accumulated here, e.g. a lone opener. Anything not
+                // starting a paste is the old Unknown.
+                if let Some(rest) = buf.strip_prefix(b"\x1b[200~") {
+                    return Ok(AppKey::Paste(String::from_utf8_lossy(rest).into_owned()));
+                }
+                return Ok(AppKey::Unknown);
+            }
             ByteRead::Timeout => {
                 if input_paused() {
+                    // A pause owns stdin mid-read; drop the half-read key rather
+                    // than letting its tail decode as a fresh one on resume.
+                    // (Same stance as the EOF-Escape below is *not* taken: that
+                    // one is a real lone Escape.)
                     return Err(io::Error::from(io::ErrorKind::Interrupted));
                 }
                 continue;
@@ -286,6 +308,16 @@ fn read_key_fd(fd: RawFd) -> io::Result<AppKey> {
 /// Returns the key and how many bytes it used, or `None` when the buffer holds only part
 /// of a key event and more bytes are needed.
 pub fn decode(buf: &[u8]) -> Option<(AppKey, usize)> {
+    // Bracketed paste first: one `ESC[200~ … ESC[201~` is a single Paste key,
+    // whatever newlines ride inside it. `decode_bracketed_paste` waits for the
+    // terminator, so a partial paste reads as "more bytes needed" here and the
+    // reader keeps accumulating — never an Enter per newline.
+    if buf.starts_with(b"\x1b[200~") {
+        return match super::ui::decode_bracketed_paste(buf) {
+            Some((text, consumed)) => Some((AppKey::Paste(text), consumed)),
+            None => None,
+        };
+    }
     let first = *buf.first()?;
     match first {
         0x1b => decode_escape(buf),
@@ -752,5 +784,17 @@ mod tests {
         let (key, consumed) = decode(b"\x1b[>1;2c").unwrap();
         assert_eq!(key, AppKey::Unknown);
         assert_eq!(consumed, 7);
+    }
+
+    /// One bracketed paste is one Paste key — interior newlines never become
+    /// Enters, and the terminator is consumed with the body.
+    #[test]
+    fn a_bracketed_paste_decodes_as_one_paste_key() {
+        let (key, consumed) = decode(b"\x1b[200~one\ntwo\r\nthree\x1b[201~").unwrap();
+        assert_eq!(key, AppKey::Paste("one\ntwo\r\nthree".to_string()));
+        assert_eq!(consumed, "\x1b[200~one\ntwo\r\nthree\x1b[201~".len());
+        // A partial paste (no terminator yet) asks for more bytes, not Enter.
+        assert!(decode(b"\x1b[200~one\ntwo").is_none());
+        assert!(decode(b"\x1b[200~").is_none());
     }
 }

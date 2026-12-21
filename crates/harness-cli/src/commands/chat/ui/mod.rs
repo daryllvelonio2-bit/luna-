@@ -33,7 +33,8 @@ pub use consts::{ANIMATION_INTERVAL, LANDING_FRAME_INTERVAL, MIN_LIVE_REASONING_
 pub(crate) use metrics::finished_reasoning_text;
 #[allow(unused_imports)]
 pub use metrics::{physical_line_count, visible_width};
-pub use terminal::{get_terminal_height, get_terminal_width, RawTerminal};
+pub use terminal::{decode_bracketed_paste, get_terminal_height, get_terminal_width, RawTerminal};
+pub use input::collapsed_paste_text;
 pub use view::{ChatUi, TuiLiveSnapshot, TuiPtyPane, MAX_CHROME_ROWS};
 
 // Names the test module reaches through `use super::*`. They were private items of this module
