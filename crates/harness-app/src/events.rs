@@ -198,6 +198,8 @@ impl AppEvent {
             | Self::TurnFinished { session_id, .. }
             | Self::TurnFailed { session_id, .. }
             | Self::ReasoningDelta { session_id, .. }
+            | Self::ThinkingEncrypted { session_id, .. }
+            | Self::QuotaLimitHit { session_id, .. }
             | Self::ContentDelta { session_id, .. }
             | Self::ToolExecuting { session_id, .. }
             | Self::ToolOutput { session_id, .. }

@@ -614,7 +614,7 @@ impl AppRuntime {
                 .map(|recovery| recovery.progress_watch.clone());
             let tapped: AgentObserver = match watch {
                 Some(watch) => Arc::new(move |event| {
-                    if harness_core::quota_recovery::is_progress_event(event) {
+                    if harness_core::quota_recovery::is_progress_event(&event) {
                         watch.note();
                     }
                     obs(event);
