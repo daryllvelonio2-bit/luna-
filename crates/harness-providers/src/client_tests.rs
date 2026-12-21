@@ -486,7 +486,6 @@ async fn ip_ledger_and_quota_callback_are_scoped_to_opencode_free_only() {
     assert!(!is_zen_free_route(""));
 
     let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let fired2 = fired.clone();
     for (provider, should_fire) in [
         ("openai", false),
         ("nvidia", false),
@@ -494,9 +493,10 @@ async fn ip_ledger_and_quota_callback_are_scoped_to_opencode_free_only() {
         ("opencode-free", true),
     ] {
         fired.store(false, std::sync::atomic::Ordering::SeqCst);
+        let fired_inner = fired.clone();
         let client = client_for(provider, "http://127.0.0.1:1/v1").with_quota_hit_callback(Some(
             std::sync::Arc::new(move |_, _| {
-                fired2.store(true, std::sync::atomic::Ordering::SeqCst);
+                fired_inner.store(true, std::sync::atomic::Ordering::SeqCst);
             }) as _,
         ));
         client.note_quota_hit().await;

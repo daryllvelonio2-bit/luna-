@@ -65,6 +65,21 @@ impl ObserverState {
             harness_core::AgentEvent::ThinkingEncrypted => {
                 self.ui.push_thinking_encrypted();
             }
+            harness_core::AgentEvent::QuotaLimitHit { segment_key, ip } => {
+                let label = ip
+                    .as_deref()
+                    .map(|ip| format!(" ({ip})"))
+                    .unwrap_or_default();
+                self.ui.emit_above(&format!(
+                    "{} Zen free limit hit{} — recovery starting.",
+                    "•".cyan(),
+                    label,
+                ));
+                tracing::warn!(
+                    segment = %segment_key,
+                    "Zen free limit hit reported to the chat observer"
+                );
+            }
             harness_core::AgentEvent::ContentDelta(text) => {
                 self.ui.push_content(&text);
             }
