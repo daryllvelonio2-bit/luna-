@@ -264,7 +264,7 @@ pub fn sync_turn_meta_len(env: &Env<'_>, st: &mut TuiState) {
             model: env.current_model.clone(),
             output_tokens: None,
             stats: None,
-});
+        });
     }
     if st.turn_meta.len() > st.turns.len() {
         st.turn_meta.truncate(st.turns.len());

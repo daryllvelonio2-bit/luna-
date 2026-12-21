@@ -68,8 +68,8 @@ pub(super) fn turn_stats(
             acc + std::time::Duration::from_secs_f32(secs.max(0.0))
         });
     let finished_at = chrono::Local::now();
-    let started_at = finished_at
-        .checked_sub_signed(chrono::Duration::from_std(duration).unwrap_or_default());
+    let started_at =
+        finished_at.checked_sub_signed(chrono::Duration::from_std(duration).unwrap_or_default());
     TurnStats {
         started_at,
         finished_at: Some(finished_at),
@@ -160,8 +160,7 @@ pub(super) fn turn_records(
         duration: turn_duration.saturating_sub(segment_start.saturating_duration_since(turn_start)),
         reply: final_reply,
         command_output: false,
-        stats: None,
-stats,
+        stats,
     });
     records
 }

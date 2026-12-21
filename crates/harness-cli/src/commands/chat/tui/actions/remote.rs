@@ -529,13 +529,13 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 .clear();
 
             let pending_stats = settled_turn_stats(&evt);
-            if let Ok(replayed) =
-                env.store
-                    .replay_transcript(
-                        env.session_id.as_str(),
-                        env.config.session.resume_max_messages,
-                    )
-                    .await
+            if let Ok(replayed) = env
+                .store
+                .replay_transcript(
+                    env.session_id.as_str(),
+                    env.config.session.resume_max_messages,
+                )
+                .await
             {
                 st.turns = parse_turns_from_history(&replayed.history);
                 st.settled_cache.clear();
@@ -544,8 +544,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 // to the rebuilt last turn so its footer can show tokens,
                 // rounds and tok/s instead of the dead `output_tokens: None`.
                 if let Some(stats) = pending_stats {
-                    if let (Some(turn), Some(meta)) =
-                        (st.turns.last_mut(), st.turn_meta.last_mut())
+                    if let (Some(turn), Some(meta)) = (st.turns.last_mut(), st.turn_meta.last_mut())
                     {
                         let tool_count = turn
                             .tool_items

@@ -737,7 +737,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
             model: env.current_model.clone(),
             output_tokens: None,
             stats: None,
-})
+        })
         .collect();
 
     let ctx_max = context_window(

@@ -429,7 +429,10 @@ pub fn turn_footer_parts(stats: &TurnStats) -> Vec<FooterPart> {
         let range = if start.date_naive() != finish.date_naive() {
             format!(
                 "{} → {}",
-                start.format("%b %-d %-I:%M:%S%p").to_string().to_lowercase(),
+                start
+                    .format("%b %-d %-I:%M:%S%p")
+                    .to_string()
+                    .to_lowercase(),
                 format_clock(finish)
             )
         } else {
@@ -441,9 +444,7 @@ pub fn turn_footer_parts(stats: &TurnStats) -> Vec<FooterPart> {
     }
 
     if !stats.duration.is_zero() {
-        parts.push(FooterPart::Duration(format_footer_duration(
-            stats.duration,
-        )));
+        parts.push(FooterPart::Duration(format_footer_duration(stats.duration)));
     }
 
     if let Some(total) = stats.total_tokens() {
@@ -769,8 +770,7 @@ fn build_turn(
         duration: Duration::ZERO,
         reply,
         command_output: false,
-        stats: None,
-// Replayed history carries no measured facts: no footer, never zeros.
+        // Replayed history carries no measured facts: no footer, never zeros.
         stats: None,
     }
 }

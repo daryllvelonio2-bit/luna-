@@ -250,7 +250,10 @@ pub(crate) fn render_single_settled_turn(
     };
     let model_raw = meta.map(|m| m.model.as_str()).unwrap_or(fallback_model);
     let model_disp = friendly_model_name(model_raw);
-    let dur_secs = stats.map(|s| s.duration).unwrap_or(turn.duration).as_secs_f64();
+    let dur_secs = stats
+        .map(|s| s.duration)
+        .unwrap_or(turn.duration)
+        .as_secs_f64();
     // Replayed turns carry no measured duration (`Duration::ZERO` rebuilt from history):
     // show nothing rather than a fake `0.0s` a resumed session would contradict.
     let dur_part = if dur_secs <= 0.0 {
@@ -260,9 +263,7 @@ pub(crate) fn render_single_settled_turn(
     } else {
         format!(
             " · {}",
-            format_elapsed_secs(
-                stats.map(|s| s.duration).unwrap_or(turn.duration).as_secs()
-            )
+            format_elapsed_secs(stats.map(|s| s.duration).unwrap_or(turn.duration).as_secs())
         )
     };
 
