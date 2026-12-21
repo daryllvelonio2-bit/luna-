@@ -109,19 +109,19 @@ pub fn truncate_to_cells(text: &str, max: usize) -> String {
 /// *every* row keeps the whole message, wrap included, on the user's side.
 pub fn right_aligned_user_message(query: &str, width: usize) -> String {
     let prompt = PROMPT.trim_end();
+    // Cell widths, not char counts: a wide char (CJK/emoji) is 2 cells, and
+    // char-count padding would let the row overflow the terminal and soft-
+    // wrap, desyncing the live-region cursor arithmetic.
+    let prompt_w = dialoguer::console::measure_text_width(prompt);
     if query.trim().is_empty() {
-        let pad = width
-            .saturating_sub(1)
-            .saturating_sub(prompt.chars().count());
+        let pad = width.saturating_sub(1).saturating_sub(prompt_w);
         return format!("{}{}", " ".repeat(pad), prompt.blue().bold());
     }
 
     let cleaned = clean_user_query_for_transcript(query);
 
     // Two columns of the block are held back so " ☾" always fits on the final row.
-    let block = user_block_width(width)
-        .saturating_sub(prompt.chars().count() + 1)
-        .max(8);
+    let block = user_block_width(width).saturating_sub(prompt_w + 1).max(8);
     let mut rows = wrap_rows(&cleaned, block);
 
     if let Some(last) = rows.last_mut() {
@@ -133,7 +133,9 @@ pub fn right_aligned_user_message(query: &str, width: usize) -> String {
     // transcript is otherwise achromatic, so the whole message reads at a glance as the user's.
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
-        let pad = width.saturating_sub(1).saturating_sub(row.chars().count());
+        let pad = width
+            .saturating_sub(1)
+            .saturating_sub(dialoguer::console::measure_text_width(row));
         out.push(format!("{}{}", " ".repeat(pad), row.blue().bold()));
     }
     out.join("\n")
