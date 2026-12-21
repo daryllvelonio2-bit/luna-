@@ -420,6 +420,41 @@ fn the_direct_free_route_sends_bare_model_ids_to_zen() {
     assert_eq!(body["model"], "opencode/deepseek-v4.1-flash-free");
 }
 
+/// The IP ledger + bypass are scoped to the literal free route: every other provider
+/// sharing this client records nothing and never fires the callback.
+#[tokio::test]
+async fn ip_ledger_and_quota_callback_are_scoped_to_opencode_free_only() {
+    assert!(is_zen_free_route("opencode-free"));
+    assert!(is_zen_free_route("OPENCODE-FREE"));
+    assert!(!is_zen_free_route("opencode"));
+    assert!(!is_zen_free_route("opencode-cli"));
+    assert!(!is_zen_free_route("nvidia"));
+    assert!(!is_zen_free_route("deepseek"));
+    assert!(!is_zen_free_route(""));
+
+    let fired = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fired2 = fired.clone();
+    for (provider, should_fire) in [
+        ("openai", false),
+        ("nvidia", false),
+        ("opencode", false),
+        ("opencode-free", true),
+    ] {
+        fired.store(false, std::sync::atomic::Ordering::SeqCst);
+        let client = client_for(provider, "http://127.0.0.1:1/v1").with_quota_hit_callback(Some(
+            std::sync::Arc::new(move |_, _| {
+                fired2.store(true, std::sync::atomic::Ordering::SeqCst);
+            }) as _,
+        ));
+        client.note_quota_hit().await;
+        assert_eq!(
+            fired.load(std::sync::atomic::Ordering::SeqCst),
+            should_fire,
+            "{provider} quota callback"
+        );
+    }
+}
+
 #[test]
 fn zen_free_limit_shape_is_detected_and_retries_with_capped_wait() {
     // The exact body Zen returns on a free-limit rejection (captured live).

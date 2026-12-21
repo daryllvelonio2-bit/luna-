@@ -555,11 +555,15 @@ impl GenericProviderClient {
 
     /// Record one free-route attempt on the current IP segment. Best-effort: accounting
     /// never fails a turn, and with no detected IP the attempt is simply not segmented.
-    /// Returns the segment key used, when one was recorded.
+    /// Returns the segment key used, when one was recorded. Hard gate: only the
+    /// `opencode-free` route records — every other provider returns immediately.
     async fn record_ip_attempt(
         &self,
         outcome: harness_core::usage::IpAttemptOutcome,
     ) -> Option<String> {
+        if !is_zen_free_route(&self.provider_id) {
+            return None;
+        }
         let Some(store) = self.ip_store.as_ref() else {
             return None;
         };
@@ -578,8 +582,13 @@ impl GenericProviderClient {
 
     /// Record a free-limit hit and notify the recovery callback (segment key + IP at hit
     /// time). The callback is synchronous and must not block; the runtime spawns the
-    /// cycle from it.
+    /// cycle from it. Hard gate: a client that is not literally `opencode-free` never
+    /// records IP attempts and never fires the callback — the whole bypass/IP-ledger
+    /// feature is scoped to that one route, every other provider is untouched.
     async fn note_quota_hit(&self) {
+        if !is_zen_free_route(&self.provider_id) {
+            return;
+        }
         let key = self
             .record_ip_attempt(harness_core::usage::IpAttemptOutcome::QuotaHit)
             .await;

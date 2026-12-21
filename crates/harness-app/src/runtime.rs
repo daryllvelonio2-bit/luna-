@@ -580,30 +580,34 @@ impl AppRuntime {
             .with_checkpoints(checkpoints.clone());
         // Zen free-limit recovery: build the coordinator (needs the agent's interrupt
         // handle), spawn the hit forwarder, and tap the observer so real progress
-        // events feed the recovery loop's progress watch.
-        let quota_recovery = if config.usage.ip_reset.device_serial.trim().is_empty() {
-            None
-        } else {
-            let toggle: Arc<dyn harness_core::quota_recovery::DataToggle> =
-                Arc::new(harness_providers::ip_segment::AdbDataToggle {
-                    adb_path: config.usage.ip_reset.adb_path.clone(),
-                    device_serial: config.usage.ip_reset.device_serial.clone(),
-                    http: harness_providers::build_http_client(10)
-                        .unwrap_or_else(|_| reqwest::Client::new()),
+        // events feed the recovery loop's progress watch. Scoped to sessions whose
+        // provider is literally opencode-free: other providers never build a
+        // coordinator, so the bypass flag and toggle cannot affect them at all.
+        let is_zen_free_session = current_provider.eq_ignore_ascii_case("opencode-free");
+        let quota_recovery =
+            if !is_zen_free_session || config.usage.ip_reset.device_serial.trim().is_empty() {
+                None
+            } else {
+                let toggle: Arc<dyn harness_core::quota_recovery::DataToggle> =
+                    Arc::new(harness_providers::ip_segment::AdbDataToggle {
+                        adb_path: config.usage.ip_reset.adb_path.clone(),
+                        device_serial: config.usage.ip_reset.device_serial.clone(),
+                        http: harness_providers::build_http_client(10)
+                            .unwrap_or_else(|_| reqwest::Client::new()),
+                    });
+                let coordinator = harness_core::quota_recovery::QuotaRecovery::new(
+                    agent.interrupt_handle(),
+                    toggle,
+                    harness_core::quota_recovery::global_bypass(),
+                );
+                let forward = coordinator.clone();
+                tokio::spawn(async move {
+                    while let Some((segment, ip)) = quota_hits_rx.recv().await {
+                        forward.on_quota_hit(&segment, ip, |_| {}).await;
+                    }
                 });
-            let coordinator = harness_core::quota_recovery::QuotaRecovery::new(
-                agent.interrupt_handle(),
-                toggle,
-                harness_core::quota_recovery::global_bypass(),
-            );
-            let forward = coordinator.clone();
-            tokio::spawn(async move {
-                while let Some((segment, ip)) = quota_hits_rx.recv().await {
-                    forward.on_quota_hit(&segment, ip, |_| {}).await;
-                }
-            });
-            Some(coordinator)
-        };
+                Some(coordinator)
+            };
 
         if let Some(obs) = observer {
             let watch = quota_recovery
