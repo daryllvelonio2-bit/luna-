@@ -20,3 +20,28 @@ Notes:
   or a new event source in `run`).
 - The interactive classic REPL loop (`interactive/mod.rs::run`) mirrors the
   TUI loop shape but stays under the bar after the resize-debounce arm.
+
+## Allocation audit (2026-12-22)
+
+Per-frame allocations on the TUI render path, by cost:
+
+- `in_flight_tools.clone()` every frame — **fixed**: length-fingerprint gate
+  in `tui/mod.rs` reuses the cached vec unless call/result/output lengths,
+  duration bits, error flag, or diff-line count changed.
+- Live markdown reparse per token — **fixed**: 50ms append-only debounce for
+  both live content and live reasoning, gated to scrolled-up viewports.
+- `serde_json::to_string(args)` per item per frame — **fixed**:
+  allocation-free structural FNV hash (`fnv_json_value`).
+- `format!("{:?}", active_theme())` per frame — **fixed**: discriminant mix.
+- Viewport line clones + plain-text rebuild per frame — bounded by viewport
+  height, not transcript size; left as-is (borrow rework risks selection
+  semantics). Revisit only with profiling evidence.
+- Footer/badge `format!` strings — per settled turn, not per frame; negligible.
+
+## Ctrl+O expanded render cost (verified 2026-12-22)
+
+Retained tool output is bounded at settle/attach time
+(`MAX_RETAINED_OUTPUT_LINES=40`, `MAX_RETAINED_OUTPUT_CHARS=8KiB` in
+`render/transcript.rs`), and expanded rendering flows through the settled
+cache. Ctrl+O cost is therefore linear in retained bytes per expanded turn,
+never in raw tool output.
