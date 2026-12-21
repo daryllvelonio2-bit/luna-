@@ -4,7 +4,7 @@ use colored::Colorize;
 use harness_core::{Message, Role, StoredMessage, ToolCall, TurnToolCall};
 
 use super::blocks::{reasoning_rows, right_aligned_user_message, truncate_to_cells, LUNA_LABEL};
-use super::diff::{extract_tool_diff, is_diff_or_write_tool};
+use super::diff::{extract_tool_diff_no_disk, is_diff_or_write_tool};
 use super::notices::{BACKGROUND_JOB_RESUME_PREFIX, BACKGROUND_SUBAGENT_RESUME_PREFIX};
 use super::results::{format_process_header, format_tool_result_for};
 use super::tools::format_tool_call;
@@ -39,8 +39,8 @@ pub struct TurnProcessItem {
     /// Cached `(added, deleted)` counts for `diff_lines`, computed once
     /// when the diff was extracted. `None` means "not computed yet" —
     /// `item_diff_counts` falls back to counting/extraction. Caching avoids
-    /// re-running `extract_tool_diff` (disk read + `similar` diff) on every
-    /// replay, footer render, and compaction pre/post sum.
+    /// re-running diff extraction on every replay, footer render, and
+    /// compaction pre/post sum.
     pub diff_counts: Option<(usize, usize)>,
 }
 
@@ -873,9 +873,13 @@ fn apply_assistant_message(
 }
 
 /// The formatted call for one stored tool call, with its diff when it is a patch or write tool.
+///
+/// Replay-only: this builds items from stored history, so write diffs use the no-disk variant
+/// (the file on disk already holds the written content at replay time). The live observer
+/// keeps the disk-reading `extract_tool_diff` in `observers.rs`.
 fn tool_call_item(call: &ToolCall) -> TurnProcessItem {
     let diff_lines = if is_diff_or_write_tool(&call.name) {
-        extract_tool_diff(&call.name, &call.arguments)
+        extract_tool_diff_no_disk(&call.name, &call.arguments)
     } else {
         Vec::new()
     };
@@ -1110,9 +1114,13 @@ fn push_turn_reply(lines: &mut Vec<String>, turn: &TurnRecord, width: usize) {
     if !turn.reply.is_empty() {
         lines.push(String::new());
 
-[tool argument clipped when replayed: middle omitted]
-
-  format!("  {}", footer.dimmed()));
+        push_rows(lines, &LUNA_LABEL.bold().green().to_string());
+        push_rows(lines, reply_for_display(&turn.reply));
+    }
+    if !turn.command_output {
+        if let Some(stats) = &turn.stats {
+            if let Some(footer) = format_turn_footer(stats, width.saturating_sub(2)) {
+                lines.push(format!("  {}", footer.dimmed()));
             }
             // Cancelled/interrupted turns know their clock but not their
             // tokens: mark them so they never read as completed turns.

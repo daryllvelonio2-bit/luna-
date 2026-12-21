@@ -1381,8 +1381,7 @@ async fn a_completed_child_wakes_on_talk_queue_and_steer_and_runs_again() {
     );
     let finished = capture_finished_records(&delegate);
     let id =
-        spawn_one_background_child(&delegate, "call_wake_completed", "finish, then wake me")
-            .await;
+        spawn_one_background_child(&delegate, "call_wake_completed", "finish, then wake me").await;
 
     let first = wait_for_finish(&delegate, &id).await;
     assert!(
@@ -1432,8 +1431,7 @@ async fn a_failed_child_wakes_on_resume_and_runs_a_new_turn() {
         delegate_test_config(&tmp),
     );
     let finished = capture_finished_records(&delegate);
-    let id =
-        spawn_one_background_child(&delegate, "call_wake_failed", "fail, then wake me").await;
+    let id = spawn_one_background_child(&delegate, "call_wake_failed", "fail, then wake me").await;
 
     let first = wait_for_finish(&delegate, &id).await;
     assert!(

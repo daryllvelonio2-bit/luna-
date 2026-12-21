@@ -102,6 +102,19 @@ pub fn format_unified_diff(diff_str: &str) -> Vec<String> {
 /// formats a unified diff against the previous on-disk content.
 /// Otherwise, formats the written lines as green addition lines.
 pub fn extract_write_diff(arguments: &serde_json::Value) -> Vec<String> {
+    extract_write_diff_impl(arguments, true)
+}
+
+/// Extracts formatted diff lines from a write tool call without reading the target file from disk.
+///
+/// Replay of stored history must use this variant: the file on disk now holds the post-write
+/// content, so diffing against it would be wrong and slow. Without explicit old content in the
+/// arguments, the written lines are shown as green additions.
+pub fn extract_write_diff_no_disk(arguments: &serde_json::Value) -> Vec<String> {
+    extract_write_diff_impl(arguments, false)
+}
+
+fn extract_write_diff_impl(arguments: &serde_json::Value, read_from_disk: bool) -> Vec<String> {
     let text_any = |keys: &[&str]| -> Option<&str> {
         for k in keys {
             if let Some(s) = arguments
@@ -141,39 +154,41 @@ pub fn extract_write_diff(arguments: &serde_json::Value) -> Vec<String> {
         return format_patch_diff(old, new);
     }
 
-    if let Some(p) = path {
-        let path_obj = std::path::Path::new(p);
-        let expanded = if let Some(stripped) = p.strip_prefix("~/") {
-            if let Some(home) = std::env::var_os("HOME") {
-                std::path::PathBuf::from(home).join(stripped)
+    if read_from_disk {
+        if let Some(p) = path {
+            let path_obj = std::path::Path::new(p);
+            let expanded = if let Some(stripped) = p.strip_prefix("~/") {
+                if let Some(home) = std::env::var_os("HOME") {
+                    std::path::PathBuf::from(home).join(stripped)
+                } else {
+                    path_obj.to_path_buf()
+                }
             } else {
                 path_obj.to_path_buf()
-            }
-        } else {
-            path_obj.to_path_buf()
-        };
-        let on_disk = if expanded.is_file() {
-            std::fs::read_to_string(&expanded).ok()
-        } else if let Ok(cwd) = std::env::current_dir() {
-            let joined = cwd.join(&expanded);
-            if joined.is_file() {
-                std::fs::read_to_string(joined).ok()
+            };
+            let on_disk = if expanded.is_file() {
+                std::fs::read_to_string(&expanded).ok()
+            } else if let Ok(cwd) = std::env::current_dir() {
+                let joined = cwd.join(&expanded);
+                if joined.is_file() {
+                    std::fs::read_to_string(joined).ok()
+                } else {
+                    None
+                }
             } else {
                 None
-            }
-        } else {
-            None
-        };
+            };
 
-        if let Some(old) = on_disk {
-            if old != new {
-                let diff_str = similar::TextDiff::from_lines(old.as_str(), new)
-                    .unified_diff()
-                    .context_radius(3)
-                    .to_string();
-                let lines = format_unified_diff(&diff_str);
-                if !lines.is_empty() {
-                    return lines;
+            if let Some(old) = on_disk {
+                if old != new {
+                    let diff_str = similar::TextDiff::from_lines(old.as_str(), new)
+                        .unified_diff()
+                        .context_radius(3)
+                        .to_string();
+                    let lines = format_unified_diff(&diff_str);
+                    if !lines.is_empty() {
+                        return lines;
+                    }
                 }
             }
         }
@@ -204,6 +219,20 @@ pub fn extract_tool_diff(name: &str, arguments: &serde_json::Value) -> Vec<Strin
     match name {
         "patch" | "edit" | "apply_patch" => extract_patch_diff(arguments),
         "write_file" | "write" | "create_file" => extract_write_diff(arguments),
+        _ => Vec::new(),
+    }
+}
+
+/// Like [`extract_tool_diff`], but write-tool diffs never read the target file from disk.
+///
+/// Stored-history replay calls this: by replay time the file already contains the written
+/// content, so a disk diff would misrepresent the change. Patch tools are unaffected (they
+/// diff old/new strings already present in the arguments). The live observer keeps
+/// [`extract_tool_diff`].
+pub fn extract_tool_diff_no_disk(name: &str, arguments: &serde_json::Value) -> Vec<String> {
+    match name {
+        "patch" | "edit" | "apply_patch" => extract_patch_diff(arguments),
+        "write_file" | "write" | "create_file" => extract_write_diff_no_disk(arguments),
         _ => Vec::new(),
     }
 }

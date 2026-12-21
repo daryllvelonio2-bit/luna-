@@ -1251,13 +1251,13 @@ impl DelegateTaskTool {
             .to_string();
         let started_at = {
             let state = self.tasks_state.read().await;
-            state
-                .get(id)
-                .map(|r| r.started_at)
-                .unwrap_or_else(Utc::now)
+            state.get(id).map(|r| r.started_at).unwrap_or_else(Utc::now)
         };
         let cancel = CancellationToken::new();
-        self.cancels.write().await.insert(id.to_string(), cancel.clone());
+        self.cancels
+            .write()
+            .await
+            .insert(id.to_string(), cancel.clone());
         let cid = id.to_string();
         let goal_str = goal.to_string();
         let message = text.trim().to_string();
@@ -1341,13 +1341,16 @@ impl DelegateTaskTool {
         if Self::is_active_status(&status) {
             return self.steer(id, trimmed).await;
         }
-        self.wake_finished_with_message(id, trimmed, &goal)
-            .await
+        self.wake_finished_with_message(id, trimmed, &goal).await
     }
 
     /// `resume_full` — resume a paused child, or wake a finished one with no new
     /// message by re-running its goal on the same session. A killed child never wakes.
-    pub async fn resume_full(&self, id: &str, text: Option<&str>) -> Option<SubagentControlOutcome> {
+    pub async fn resume_full(
+        &self,
+        id: &str,
+        text: Option<&str>,
+    ) -> Option<SubagentControlOutcome> {
         let (status, goal) = {
             let state = self.tasks_state.read().await;
             let rec = state.get(id)?;
@@ -2719,7 +2722,15 @@ impl Tool for DelegateTaskTool {
             });
         matches!(
             action,
-            "spawn" | "queue" | "steer" | "interrupt" | "talk" | "pause" | "resume" | "resume_full" | "kill"
+            "spawn"
+                | "queue"
+                | "steer"
+                | "interrupt"
+                | "talk"
+                | "pause"
+                | "resume"
+                | "resume_full"
+                | "kill"
         )
     }
 
