@@ -1954,8 +1954,18 @@ async fn control_task(
                 .interrupt(&task_id, payload.text.as_deref().unwrap_or(""))
                 .await
         }
+        "talk" => {
+            rt.delegate_tool
+                .talk(&task_id, payload.text.as_deref().unwrap_or(""))
+                .await
+        }
         "pause" => rt.delegate_tool.pause(&task_id).await,
         "resume" => rt.delegate_tool.resume(&task_id).await,
+        "resume_full" => {
+            rt.delegate_tool
+                .resume_full(&task_id, payload.text.as_deref())
+                .await
+        }
         "progress" => {
             let snap = rt.delegate_tool.progress_snapshot(&task_id).await;
             return Ok(Json(serde_json::json!({ "progress": snap })));

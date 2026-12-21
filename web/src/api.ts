@@ -50,6 +50,38 @@ type EventListener = (event: AppEvent) => void;
 
 type ConnectionListener = (connected: boolean) => void;
 
+/** Control actions accepted by `POST /api/sessions/{id}/tasks/{taskId}/control`. */
+export type SubagentControlAction =
+  | 'steer'
+  | 'queue'
+  | 'interrupt'
+  | 'talk'
+  | 'pause'
+  | 'resume'
+  | 'resume_full'
+  | 'progress';
+
+/** Snapshot returned by a `progress` control call, matching `SubagentProgressSnapshot` in harness-core. */
+export interface SubagentProgressSnapshot {
+  activity_label: string | null;
+  active_tool: string | null;
+  tools_started: number;
+  tools_finished: number;
+  last_activity_at: string | null;
+  pending_messages: number;
+  paused: boolean;
+}
+
+/** Outcome variants returned by `SubagentControlOutcome` in harness-core. */
+export type SubagentControlOutcome =
+  | 'Queued'
+  | 'SteeredNow'
+  | 'Interrupted'
+  | 'Paused'
+  | 'Resumed'
+  | 'ResumedWithMessage'
+  | 'Killed';
+
 class ApiClient {
   private ws: WebSocket | null = null;
   private listeners: Set<EventListener> = new Set();
@@ -429,6 +461,21 @@ class ApiClient {
       {
         method: 'POST',
         body: JSON.stringify({ kind }),
+      }
+    );
+  }
+
+  public async controlTask(
+    sessionId: string,
+    taskId: string,
+    action: SubagentControlAction,
+    text?: string
+  ): Promise<{ outcome: SubagentControlOutcome | null } | { progress: SubagentProgressSnapshot | null }> {
+    return this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/tasks/${encodeURIComponent(taskId)}/control`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action, text }),
       }
     );
   }
