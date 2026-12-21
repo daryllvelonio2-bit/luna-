@@ -162,11 +162,8 @@ fn approval_generic(other: &str, request: &ApprovalRequest) -> String {
 /// the TUI card header: unique-name dedup, the `1 tool: x` / `N tools: a, b,
 /// +k` label, and the `thought for X.Xs` / `thinking` part. Returns an
 /// empty string when there is nothing to show.
-pub f
-
-[tool argument clipped when replayed: middle omitted]
-
-s_count: usize,
+pub fn process_header_parts(
+    tools_count: usize,
     tool_names: &[String],
     duration: Option<Duration>,
     has_reasoning: bool,
@@ -185,10 +182,30 @@ s_count: usize,
         let tools_label = if tools_count == 1 {
             format!(
                 "1 tool: {}",
-
-[tool argument clipped when replayed: middle omitted]
-
-("thinking".to_string());
+                unique_names.first().map(|s| s.as_str()).unwrap_or("tool")
+            )
+        } else if unique_names.len() <= 2 {
+            format!("{} tools: {}", tools_count, unique_names.join(", "))
+        } else {
+            format!(
+                "{} tools: {}, {}, +{}",
+                tools_count,
+                unique_names[0],
+                unique_names[1],
+                unique_names.len() - 2
+            )
+        };
+        parts.push(tools_label);
+    }
+    if let Some(d) = duration {
+        if d.as_millis() >= 100 {
+            parts.push(format!("thought for {:.1}s", d.as_secs_f32()));
+        } else if has_reasoning {
+            parts.push("thinking".to_string());
+        }
+    } else if has_reasoning {
+        parts.push("thinking".to_string());
+    }
         }
     } else if has_reasoning {
         parts.push("thinking".to_string());
