@@ -74,6 +74,17 @@ fn session_loading_screen_collapses_art_at_tiny_sizes() {
 }
 
 #[test]
+fn session_loading_elapsed_survives_narrow_width_with_long_title() {
+    use
+
+[tool argument clipped when replayed: middle omitted]
+
+    let text = buffer_text(&terminal, 34, 12);
+    assert!(text.contains("Loading"), "loading line: {text}");
+    assert!(text.contains("2.5s"), "elapsed proof-of-life must not clip: {text}");
+}
+
+#[test]
 fn approval_modal_renders_four_choices_input_and_reply() {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
