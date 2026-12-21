@@ -103,8 +103,14 @@ impl Drop for TuiTerminalGuard {
     }
 }
 
+/// `LUNA_REDUCED_MOTION=1`: freeze spinner glyphs at frame 0. Cached once;
+/// elapsed readouts still advance because they read wall-clock time.
+fn reduced_motion() -> bool {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REDUCED.get_or_init(|| std::env::var("LUNA_REDUCED_MOTION").is_ok_and(|v| v == "1"))
+}
+
 /// Append a timestamped line to `$LUNA_TUI_TRACE` when tracing is enabled.
-///
 /// Diagnostics only: it lets a pty probe separate time spent inside a key handler from time spent
 /// drawing, which a screenshot alone cannot show.
 pub(crate) fn trace_event(label: &str) {
@@ -601,7 +607,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
             _ = animation.tick(), if main_activity => {
                 needs_redraw = true;
-                st.spinner_tick = st.spinner_tick.wrapping_add(1);
+                // Reduced motion: freeze spinner glyphs (elapsed readouts
+                // still advance—they read wall-clock, not the tick).
+                if !reduced_motion() {
+                    st.spinner_tick = st.spinner_tick.wrapping_add(1);
+                }
                 if matches!(
                     st.modal,
                     ActiveModal::Approval {
