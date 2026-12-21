@@ -502,6 +502,90 @@ fn test_turn_footer_renders_additions_and_deletions() {
         .join("\n");
     assert!(!empty_text.contains("+0"), "expected no +0 in {empty_text}");
     assert!(!empty_text.contains("-0"), "expected no -0 in {empty_text}");
+
+    // Narrow-width regression: a full-stats turn at width 40 must fit, must
+    // never show a lone `+a` without its `-d` (partial diff), and must never
+    // end with an orphan ` · ` separator.
+    let full_stats_turn = TurnRecord {
+        user_query: "apply patch".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: vec![TurnProcessItem {
+            tool_name: "patch".to_string(),
+            call_formatted: "patch(path: \"src/main.rs\")".to_string(),
+            result_formatted: "✔ applied".to_string(),
+            diff_lines: vec![
+                "\x1b[48;2;200;0;0m\x1b[38;2;255;255;255;1m  - old_code();\x1b[0m".to_string(),
+                "\x1b[48;2;0;160;0m\x1b[38;2;255;255;255;1m  + new_code_1();\x1b[0m".to_string(),
+                "\x1b[48;2;0;160;0m\x1b[38;2;255;255;255;1m  + new_code_2();\x1b[0m".to_string(),
+            ],
+            output: String::new(),
+            output_dropped: 0,
+            arguments: None,
+            duration_secs: Some(1.2),
+            is_error: false,
+            diff_counts: None,
+        }],
+        duration: std::time::Duration::from_millis(2200),
+        reply: "Patch applied successfully.".to_string(),
+        command_output: false,
+        stats: Some(crate::commands::chat::render::TurnStats {
+            started_at: None,
+            finished_at: None,
+            duration: std::time::Duration::from_millis(2200),
+            prompt_tokens: Some(12_100),
+            completion_tokens: Some(1_400),
+            cached_tokens: None,
+            rounds: Some(5),
+            tool_count: 1,
+            tool_time: std::time::Duration::from_millis(1200),
+        }),
+    };
+    let mut out_narrow = Vec::new();
+    let mut hits_narrow = Vec::new();
+    render_single_settled_turn(
+        &mut out_narrow,
+        &mut hits_narrow,
+        0,
+        &full_stats_turn,
+        None,
+        false,
+        true,
+        None,
+        &empty_set,
+        &empty_set,
+        &empty_turns,
+        &empty_turns,
+        "Build",
+        "gemini-3.8-flash",
+        40,
+        36,
+    );
+    let narrow_lines: Vec<String> = out_narrow.iter().map(line_text).collect();
+    for line in &narrow_lines {
+        assert!(
+            line.width() <= 40,
+            "narrow footer line exceeds width 40 ({} cells): {line:?}",
+            line.width()
+        );
+    }
+    // The footer is the line carrying the mode/model prefix; find it rather
+    // than assuming a fixed index in the rendered turn.
+    let footer = narrow_lines
+        .iter()
+        .find(|line| line.trim_start().starts_with("Build"))
+        .expect("narrow footer line");
+    let has_add = footer.contains('+');
+    let has_del = footer.contains('-');
+    assert!(
+        has_add == has_del,
+        "partial diff in narrow footer (lone +a without -d or vice versa): {footer:?}"
+    );
+    let trimmed = footer.trim_end();
+    assert!(
+        !trimmed.ends_with('·'),
+        "narrow footer ends with orphan separator: {footer:?}"
+    );
 }
 
 #[test]
