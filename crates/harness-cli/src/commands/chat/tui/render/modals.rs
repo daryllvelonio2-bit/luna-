@@ -1544,7 +1544,7 @@ pub(crate) fn render_modal(
             let (w, h) = responsive_modal_size(screen, 4, 2, 54, 88, 12, 24);
             let rect = centered_rect(screen, w, h);
             st.modal_rect = Some(rect);
-            let inner = draw_modal_frame(frame, rect, "Skills list", "esc close · space toggle");
+            let inner = draw_modal_frame(frame, rect, "Skills list", "↑/↓ move · space toggle · esc");
             let inner_w = inner.width as usize;
             let name_w = entries
                 .iter()
@@ -1553,7 +1553,16 @@ pub(crate) fn render_modal(
                 .unwrap_or(0)
                 .clamp(8, 28);
             let mut lines: Vec<Line<'static>> = Vec::new();
-            for (idx, entry) in entries.iter().enumerate() {
+            if entries.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    truncate_str("  No skills found", inner_w),
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                )));
+            }
+            // Window to the inner height
+
+[tool argument clipped when replayed: middle omitted]
+
                 let is_sel = idx == *selected;
                 let prefix = if is_sel { " ▸ " } else { "   " };
                 let row = format!(
@@ -1590,11 +1599,18 @@ pub(crate) fn render_modal(
             let mut lines: Vec<Line<'static>> = Vec::new();
             if entries.is_empty() {
                 lines.push(Line::from(Span::styled(
-                    "  no MCP servers configured — add an `mcp.servers` block to the config",
-                    Style::default().fg(text_muted()),
+                    truncate_str(
+                        "  no MCP servers configured — add an `mcp.servers` block to the config",
+                        inner_w,
+                    ),
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
                 )));
             }
-            for (idx, entry) in entries.iter().enumerate() {
+            // Window like every other list: without this the selection
+            // scrolls off-screen past ~22 rows and toggles act invisibly.
+            let list_h = (inner.height as usize).max(1);
+            let start = (*selected).saturating_sub(list_h.saturating_sub(1));
+            for (idx, entry) in entries.iter().enumerate().skip(start).take(list_h) {
                 let is_sel = idx == *selected;
                 let prefix = if is_sel { " ▸ " } else { "   " };
                 let fg = if entry.session {

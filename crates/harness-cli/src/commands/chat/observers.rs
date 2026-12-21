@@ -271,6 +271,12 @@ impl ObserverState {
         } else {
             " (success)".green().to_string()
         };
+        // Precompute outside the lock: both depend only on (name, is_error,
+        // output), never on locked state. Holding `in_flight_tools` across
+        // formatting (incl. possible JSON parses) stalls every frame that
+        // clones the vec to render.
+        let pre_result = format_tool_result_for(Some(&name), is_error, &output);
+        let (pre_bounded, pre_dropped) = bounded_tool_output_for(Some(&name), &output);
         let (line, diff_to_show) = {
             let mut tools = self
                 .in_flight_tools
@@ -298,13 +304,16 @@ impl ObserverState {
             let target = target_idx.and_then(|idx| tools.get_mut(idx));
             if let Some(item) = target {
                 item.call_formatted.push_str(&status);
-                item.result_formatted = format_tool_result_for(Some(&name), is_error, &output);
-                let (bounded, dropped) = bounded_tool_output_for(Some(&name), &output);
-                item.output = bounded;
-                item.output_dropped = dropped;
+                item.result_formatted = pre_result;
+                item.output = pre_bounded;
+                item.output_dropped = pre_dropped;
                 item.is_error = is_error;
                 item.duration_secs = elapsed_secs;
-                let diff = if !is_error && is_diff_or_write_tool(&name) {
+                // The classic emit path below is the only consumer of the
+                // cloned diff; in TUI mode the items render from the vec
+                // itself, so cloning up to 2000 lines per completion was
+                // pure waste.
+                let diff = if !is_error && !self.ui.is_tui_mode() && is_diff_or_write_tool(&name) {
                     item.diff_lines.clone()
                 } else {
                     Vec::new()

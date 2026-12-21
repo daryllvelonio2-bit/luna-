@@ -742,7 +742,7 @@ fn active_item_fingerprint(
         fnv_str(&mut h, diff);
     }
     if let Some(args) = &item.arguments {
-        fnv_str(&mut h, &serde_json::to_string(args).unwrap_or_default());
+        fnv_json_value(&mut h, args);
     }
     fnv_mix(&mut h, open_thinking as u64);
     fnv_mix(&mut h, open_tool as u64);
@@ -752,6 +752,41 @@ fn active_item_fingerprint(
     fnv_mix(&mut h, card_inner_w as u64);
     fnv_mix(&mut h, theme_hash);
     h
+}
+
+/// Allocation-free structural hash of a JSON value, replacing a
+/// `serde_json::to_string` + hash per item per frame. Same collision
+/// profile for cache-key purposes; object key order is iteration order,
+/// matching what items actually store.
+fn fnv_json_value(h: &mut u64, v: &serde_json::Value) {
+    use serde_json::Value;
+    match v {
+        Value::Null => fnv_mix(h, 0x4e55_4c4c),
+        Value::Bool(b) => fnv_mix(h, *b as u64),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                fnv_mix(h, i as u64);
+            } else if let Some(u) = n.as_u64() {
+                fnv_mix(h, u);
+            } else if let Some(f) = n.as_f64() {
+                fnv_mix(h, f.to_bits());
+            }
+        }
+        Value::String(s) => fnv_str(h, s),
+        Value::Array(items) => {
+            fnv_mix(h, items.len() as u64);
+            for item in items {
+                fnv_json_value(h, item);
+            }
+        }
+        Value::Object(map) => {
+            fnv_mix(h, map.len() as u64);
+            for (k, val) in map {
+                fnv_str(h, k);
+                fnv_json_value(h, val);
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1944,7 +1979,10 @@ pub(crate) fn push_compaction_running_card(
     spinner_tick: usize,
     width: usize,
 ) {
-    let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
+    // Same pacing as the classic compaction line: hold each glyph 2 ticks
+    // so a long fold reads as a pulse, not a flicker (classic: 160ms/frame).
+    let spinner = SPINNER_FRAMES
+        [(spinner_tick / crate::commands::chat::render::COMPACTION_SPIN_HOLD) % SPINNER_FRAMES.len()];
     let why = if forced { "requested" } else { "automatic" };
     out.push(Line::default());
     push_compaction_divider(out, width);
