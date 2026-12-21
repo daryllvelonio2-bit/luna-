@@ -215,6 +215,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     let mut last_draw_at: Option<std::time::Instant> = None;
     let mut pending_stream_redraw = false;
     let mut last_snapshot_version: u64 = u64::MAX;
+    // In-flight tools deep-clone gate: the vec clone (args JSON, diff lines,
+    // outputs) ran every frame. A cheap length fingerprint decides reuse;
+    // verdict stamps change call/result lengths, so they never stale.
+    let mut cached_tools: Vec<crate::commands::chat::render::TurnProcessItem> = Vec::new();
+    let mut cached_tools_fp: Vec<(usize, usize, usize, u64, bool, usize)> = Vec::new();
     // Cached landing features: recomputing them cloned the pinned-skills list
     // and re-matched names on every single frame.
     let mut cached_pinned_skills: Vec<String> = Vec::new();
@@ -267,11 +272,32 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 last_snapshot_version = cur_version;
             }
             let reasoning_effort = st.reasoning_effort;
-            let tools_snapshot = env
-                .in_flight_tools
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let tools_snapshot: &Vec<crate::commands::chat::render::TurnProcessItem> = {
+                let guard = env
+                    .in_flight_tools
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let fp: Vec<(usize, usize, usize, u64, bool, usize)> = guard
+                    .iter()
+                    .map(|it| {
+                        (
+                            it.call_formatted.len(),
+                            it.result_formatted.len(),
+                            it.output.len(),
+                            it.duration_secs.map(|s| s.to_bits() as u64).unwrap_or(u64::MAX),
+                            it.is_error,
+                            it.diff_lines.len(),
+                        )
+                    })
+                    .collect();
+                let fresh = fp.len() == cached_tools_fp.len()
+                    && fp.iter().zip(cached_tools_fp.iter()).all(|(a, b)| a == b);
+                if !fresh {
+                    cached_tools = guard.clone();
+                    cached_tools_fp = fp;
+                }
+                &cached_tools
+            };
             let now_secs = harness_core::Config::current_unix_secs();
             let days_left = |until: Option<u64>| -> Option<u64> {
                 until
