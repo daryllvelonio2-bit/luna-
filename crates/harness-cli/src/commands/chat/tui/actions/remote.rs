@@ -11,7 +11,7 @@ use super::super::super::interactive::state::Env;
 use super::super::super::observers::agent_observer;
 use super::super::super::render::TurnProcessItem;
 use super::super::state::{ActiveModal, AgentMode, PendingModal, TuiState};
-use super::{refresh_tabs, sync_turn_meta_len};
+use super::{apply_session_tabs, refresh_tabs, sync_turn_meta_len};
 use crate::commands::context_window::context_window;
 
 pub(crate) fn remote_working_mode(mode: AgentMode) -> &'static str {
@@ -497,19 +497,62 @@ pub(crate) fn drain_active_queue(env: &Env<'_>, st: &mut TuiState) -> bool {
     true
 }
 
-/// Refresh the session-tab strip after a remote turn settles.
+/// Refresh the session-tab strip after a remote turn settles, deferred off-loop.
 ///
 /// The tab listing aggregates every session, so it must not delay the frame
 /// that shows the settled transcript; at the settle site this runs only
-/// after `jump_to_latest` has queued the transcript swap. The proper
-/// deferral is a dedicated refresh channel (PickerLoad-style): a spawned
-/// task lists sessions and the event loop applies the result. That channel
-/// needs new `TuiState` sender/receiver fields plus a loop arm, both
-/// outside this file, so until it lands this remains an awaited call —
-/// isolated here so the settle path needs no further change when the
-/// channel arrives.
-async fn refresh_tabs_after_settle(env: &Env<'_>, st: &mut TuiState) {
-    refresh_tabs(env, st).await;
+/// after `jump_to_latest` has queued the transcript swap. A spawned task
+/// lists sessions from a cloned store handle and sends the records over
+/// `st.tabs_refresh_tx`; the event loop applies them via
+/// `apply_session_tabs`. The store's `list()` runs on the SQLite connection
+/// pool (async, no blocking lock held across the await), so spawning it
+/// cannot stall the settle.
+fn refresh_tabs_after_settle(env: &Env<'_>, st: &TuiState) {
+    // Preserve the 500ms throttle `refresh_tabs` applies sender-side: its
+    // counter is a function-local static in `sessions.rs` (not shared), so
+    // coalesce here with a dedicated static before spawning. Duplicated
+    // state is acceptable: this only gates the settle-path spawn, while
+    // `refresh_tabs` keeps its own gate for the other call sites.
+    static LAST_SETTLE_TAB_REFRESH: std::sync::OnceLock<
+        std::sync::Mutex<Option<std::time::Instant>>,
+    > = std::sync::OnceLock::new();
+    {
+        let mut last = LAST_SETTLE_TAB_REFRESH
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        if last.is_some_and(|prev| {
+            now.duration_since(prev) < std::time::Duration::from_millis(500)
+        }) {
+            return;
+        }
+        *last = Some(now);
+    }
+    let store = env.store.clone();
+    let tx = st.tabs_refresh_tx.clone();
+    tokio::spawn(async move {
+        match store.list().await {
+            Ok(sessions) => {
+                let _ = tx.send(sessions);
+            }
+            Err(_) => {}
+        }
+    });
+}
+
+/// Apply a deferred tab-refresh payload landed via `tabs_refresh_rx`.
+///
+/// Shown-name changes land by re-deriving from the records in
+/// `apply_session_tabs`; when the currently displayed session's own record
+/// differs from the payload entry, the fresh record wins (its title/name
+/// is the authority), exactly as the awaited `refresh_tabs` path did.
+pub(crate) async fn apply_deferred_tabs_refresh(
+    env: &Env<'_>,
+    st: &mut TuiState,
+    sessions: Vec<harness_core::SessionRecord>,
+) {
+    apply_session_tabs(env, st, sessions).await;
 }
 
 /// Apply one `AppEvent` received from `luna web`'s `/api/ws` stream.
@@ -623,10 +666,10 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 }
                 st.jump_to_latest();
             }
-            // Tabs refresh stays after `jump_to_latest` (see
+            // Tabs refresh is deferred off-loop (see
             // `refresh_tabs_after_settle`): the settled transcript must not
             // wait on the all-sessions listing.
-            refresh_tabs_after_settle(env, st).await;
+            refresh_tabs_after_settle(env, st);
             // Orchestrator hand-off: the daemon turn ended by handing control
             // to the preset's other model. Switch phase on the daemon and
             // continue the same session there (web-only equivalent of the old

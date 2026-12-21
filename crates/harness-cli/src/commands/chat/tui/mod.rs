@@ -559,6 +559,13 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
             }
 
+            maybe_tabs_refresh = st.tabs_refresh_rx.recv() => {
+                if let Some(sessions) = maybe_tabs_refresh {
+                    actions::apply_deferred_tabs_refresh(&env, &mut st, sessions).await;
+                    needs_redraw = true;
+                }
+            }
+
             maybe_session_load = st.session_load_rx.recv() => {
                 if let Some(load) = maybe_session_load {
                     actions::apply_session_load(&mut env, &mut st, load).await;
@@ -870,6 +877,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
 
     let initial_turns_len = turns.len();
     let (picker_tx, picker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tabs_refresh_tx, tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
     let (session_load_tx, session_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1007,6 +1015,8 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         session_lock: None,
         web_bridge: None,
         remote_turn_active: false,
+        tabs_refresh_tx,
+        tabs_refresh_rx,
         remote_event_rx: None,
     };
     if let Some(saved_orch) =

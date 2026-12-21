@@ -825,6 +825,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
     let (session_load_tx, session_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tabs_refresh_tx, tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut st = TuiState {
         deferred_commands: std::collections::VecDeque::new(),
         turns: vec![TurnRecord {
@@ -908,6 +909,8 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         picker_loading: None,
         picker_tx,
         picker_rx,
+        tabs_refresh_tx,
+        tabs_refresh_rx,
         session_switching: None,
         session_load_tx,
         session_load_rx,

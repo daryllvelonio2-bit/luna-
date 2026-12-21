@@ -1266,6 +1266,15 @@ pub struct TuiState {
     pub(crate) web_bridge: Option<crate::commands::chat::tui::web_bridge::WebBridge>,
     /// Whether a turn is currently executing on `luna web` for the displayed session.
     pub(crate) remote_turn_active: bool,
+    /// Sender handed to the deferred settle-path tab refresh task. The task
+    /// lists sessions off-loop and sends the records here; the event loop
+    /// applies them via `apply_session_tabs`, so the settled-transcript frame
+    /// never waits on the all-sessions listing.
+    pub(crate) tabs_refresh_tx:
+        tokio::sync::mpsc::UnboundedSender<Vec<harness_core::SessionRecord>>,
+    /// Receiver polled by the event loop for deferred tab refreshes.
+    pub(crate) tabs_refresh_rx:
+        tokio::sync::mpsc::UnboundedReceiver<Vec<harness_core::SessionRecord>>,
     /// Incoming `AppEvent`s from `luna web`'s `/api/ws` for the displayed session.
     pub(crate) remote_event_rx:
         Option<tokio::sync::mpsc::UnboundedReceiver<harness_app::events::AppEvent>>,
