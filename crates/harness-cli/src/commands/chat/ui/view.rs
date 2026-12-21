@@ -69,6 +69,13 @@ pub struct ChatUi {
     pub(super) command_capture: Arc<Mutex<Option<Vec<String>>>>,
     pub(super) tui_mode: Arc<AtomicBool>,
     pub(super) tui_notify: Arc<tokio::sync::Notify>,
+    /// Monotonic counter bumped on every state change that a redraw could show.
+    ///
+    /// The TUI loop compares this against the value it last painted: if nothing
+    /// changed, the expensive snapshot clone (whole reasoning/content strings,
+    /// tool tails, status) is skipped entirely. Bumped in [`Self::notify_tui`]
+    /// so every existing notifier automatically marks the frame dirty.
+    pub(super) snapshot_version: Arc<std::sync::atomic::AtomicU64>,
     pub(super) compaction_completed: Arc<AtomicBool>,
     pub(super) compaction_result:
         Arc<Mutex<Option<(harness_core::CompactionNotice, std::time::Duration)>>>,
@@ -171,6 +178,7 @@ impl ChatUi {
             command_capture: Arc::new(Mutex::new(None)),
             tui_mode: Arc::new(AtomicBool::new(false)),
             tui_notify,
+            snapshot_version: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             compaction_completed: Arc::new(AtomicBool::new(false)),
             compaction_result: Arc::new(Mutex::new(None)),
             is_attended,
@@ -186,9 +194,16 @@ impl ChatUi {
         self.tui_notify.clone()
     }
     pub fn notify_tui(&self) {
+        self.snapshot_version
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.is_tui_mode() {
             self.tui_notify.notify_one();
         }
+    }
+    /// Current snapshot version: cheap dirty-check for the TUI loop.
+    pub fn snapshot_version(&self) -> u64 {
+        self.snapshot_version
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
     pub fn active_delegate_tasks(&self) -> Vec<(String, String, String)> {
         let tasks = self

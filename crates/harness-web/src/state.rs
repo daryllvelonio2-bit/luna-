@@ -397,6 +397,11 @@ impl WebState {
 
     fn record_active_turn_event(&self, event: &AppEvent) {
         const MAX_TOOL_OUTPUT_BYTES: usize = 16 * 1024;
+        // Cap the live hydration buffers: a long turn's reasoning/content can
+        // reach megabytes, and this snapshot exists only so a late-joining
+        // client can reattach mid-turn. Keep the tail (the visible part);
+        // the full text lives in the store transcript.
+        const MAX_LIVE_TEXT_BYTES: usize = 256 * 1024;
         let mut map = self.active_turns.lock().unwrap_or_else(|e| e.into_inner());
         match event {
             AppEvent::TurnStarted { session_id, query } => {
@@ -419,11 +424,23 @@ impl WebState {
             AppEvent::ReasoningDelta { session_id, delta } => {
                 if let Some(snap) = map.get_mut(session_id) {
                     snap.reasoning.push_str(delta);
+                    if snap.reasoning.len() > MAX_LIVE_TEXT_BYTES {
+                        let drain_to = snap
+                            .reasoning
+                            .floor_char_boundary(snap.reasoning.len() - MAX_LIVE_TEXT_BYTES);
+                        snap.reasoning.drain(..drain_to);
+                    }
                 }
             }
             AppEvent::ContentDelta { session_id, delta } => {
                 if let Some(snap) = map.get_mut(session_id) {
                     snap.content.push_str(delta);
+                    if snap.content.len() > MAX_LIVE_TEXT_BYTES {
+                        let drain_to = snap
+                            .content
+                            .floor_char_boundary(snap.content.len() - MAX_LIVE_TEXT_BYTES);
+                        snap.content.drain(..drain_to);
+                    }
                 }
             }
             AppEvent::ToolExecuting {

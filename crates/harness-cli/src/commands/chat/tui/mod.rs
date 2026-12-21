@@ -194,6 +194,17 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
     let mut needs_redraw = true;
     let mut first_frame = true;
+    // Redraw coalescing while streaming: token deltas notify far faster than a
+    // human can read, and every notify used to force a full snapshot clone +
+    // frame. Cap streaming redraws at ~30 fps; real input (keys, resize,
+    // turn end) still redraws immediately via `needs_redraw`.
+    let mut last_draw_at: Option<std::time::Instant> = None;
+    let mut pending_stream_redraw = false;
+    let mut last_snapshot_version: u64 = u64::MAX;
+    // Cached landing features: recomputing them cloned the pinned-skills list
+    // and re-matched names on every single frame.
+    let mut cached_pinned_skills: Vec<String> = Vec::new();
+    let mut cached_pinned_source: Vec<String> = Vec::new();
     // The subagent inspector refresh replays a full transcript and re-reads the wing log;
     // at the 80ms animation tick that starved key input. 500ms is plenty for a live tail.
     let mut last_subagent_refresh: Option<std::time::Instant> = None;
@@ -206,6 +217,24 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     };
 
     loop {
+        // Streaming coalesce: if a token notify is pending but we drew very
+        // recently, sleep briefly instead of repainting. The select below
+        // still wakes instantly on keys/resize/turn-end, which set
+        // `needs_redraw` and bypass this gate.
+        if pending_stream_redraw && !needs_redraw {
+            let due = last_draw_at.map(|t| t + Duration::from_millis(33));
+            match due {
+                Some(deadline) if deadline > std::time::Instant::now() => {
+                    tokio::time::sleep_until(deadline.into()).await;
+                    pending_stream_redraw = false;
+                    needs_redraw = true;
+                }
+                _ => {
+                    pending_stream_redraw = false;
+                    needs_redraw = true;
+                }
+            }
+        }
         if needs_redraw {
             let t_draw = std::time::Instant::now();
             // Render current frame (never await env.agent.lock() here — the running turn holds it!).
@@ -215,7 +244,14 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             st.voice_auto_send = env.config.voice.auto_send;
             theme::set_active_theme(env.config.display.theme);
             let w = terminal.size().map(|s| s.width as usize).unwrap_or(100);
-            snap = env.ui.tui_snapshot(w);
+            // Skip the snapshot clone when nothing the snapshot contains has
+            // changed since the last frame (e.g. a redraw forced by the 1 Hz
+            // clock tick or a no-op notify).
+            let cur_version = env.ui.snapshot_version();
+            if cur_version != last_snapshot_version || first_frame {
+                snap = env.ui.tui_snapshot(w);
+                last_snapshot_version = cur_version;
+            }
             let reasoning_effort = st.reasoning_effort;
             let tools_snapshot = env
                 .in_flight_tools
@@ -228,15 +264,26 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     .filter(|&u| u > now_secs)
                     .map(|u| (u - now_secs).div_ceil(86_400))
             };
-            let mut pinned_skills = env.config.agent.pinned_skills.clone();
-            for s in &st.session_pinned_skills {
-                if !pinned_skills
-                    .iter()
-                    .any(|p| harness_plugins::names_match(p, s))
-                {
-                    pinned_skills.push(s.clone());
+            let pinned_skills = if cached_pinned_source == env.config.agent.pinned_skills
+                && cached_pinned_skills.len() >= cached_pinned_source.len()
+                && !st.session_pinned_skills.is_empty()
+                && st.session_pinned_skills.iter().all(|s| {
+                    cached_pinned_skills
+                        .iter()
+                        .any(|p| harness_plugins::names_match(p, s))
+                }) {
+                cached_pinned_skills.clone()
+            } else {
+                let mut v = env.config.agent.pinned_skills.clone();
+                for s in &st.session_pinned_skills {
+                    if !v.iter().any(|p| harness_plugins::names_match(p, s)) {
+                        v.push(s.clone());
+                    }
                 }
-            }
+                cached_pinned_source = env.config.agent.pinned_skills.clone();
+                cached_pinned_skills = v.clone();
+                v
+            };
             let features = LandingFeaturesStatus {
                 mcp: FeatureLandingItem {
                     enabled: env.feature_toggles.enabled(Feature::Mcp),
@@ -273,6 +320,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             }
             trace_event(&format!("draw {:?}", t_draw.elapsed()));
             needs_redraw = false;
+            last_draw_at = Some(t_draw);
         }
 
         let has_bg_active = st
@@ -409,7 +457,16 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             }
 
             _ = tui_notifier.notified() => {
-                needs_redraw = true;
+                // Coalesce streaming notifies: tokens arrive much faster than
+                // 30 fps needs. Mark pending and let the loop top decide when
+                // the next frame is due; real input arms bypass this.
+                if last_draw_at.is_none_or(|t| {
+                    t.elapsed() >= Duration::from_millis(33)
+                }) {
+                    needs_redraw = true;
+                } else {
+                    pending_stream_redraw = true;
+                }
                 actions::pump_voice_streaming_tts(&env, &mut st);
                 if last_worker_sync
                     .is_none_or(|t| t.elapsed() >= Duration::from_millis(WORKER_SYNC_INTERVAL_MS))
