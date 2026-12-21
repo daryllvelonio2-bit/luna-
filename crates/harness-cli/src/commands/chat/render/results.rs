@@ -156,6 +156,50 @@ fn approval_generic(other: &str, request: &ApprovalRequest) -> String {
     format!("{} ({})", other.bold(), clean_target.cyan())
 }
 
+/// The ` (…)` meta segment of a process header, without glyph/hint styling.
+///
+/// One implementation for the classic REPL (`format_process_header`) and
+/// the TUI card header: unique-name dedup, the `1 tool: x` / `N tools: a, b,
+/// +k` label, and the `thought for X.Xs` / `thinking` part. Returns an
+/// empty string when there is nothing to show.
+pub f
+
+[tool argument clipped when replayed: middle omitted]
+
+s_count: usize,
+    tool_names: &[String],
+    duration: Option<Duration>,
+    has_reasoning: bool,
+) -> String {
+    let mut parts = Vec::new();
+    if tools_count > 0 {
+        let unique_names: Vec<String> = {
+            let mut set = Vec::new();
+            for name in tool_names {
+                if !set.contains(name) {
+                    set.push(name.clone());
+                }
+            }
+            set
+        };
+        let tools_label = if tools_count == 1 {
+            format!(
+                "1 tool: {}",
+
+[tool argument clipped when replayed: middle omitted]
+
+("thinking".to_string());
+        }
+    } else if has_reasoning {
+        parts.push("thinking".to_string());
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", parts.join(" · "))
+    }
+}
+
 /// Formats the single summary header for intermediate processes (reasoning + tools).
 /// Collapsed by default: "▶ Process (N tools: ..., thought for X.Xs) · Ctrl+O to expand"
 /// Expanded when toggled: "▼ Process (N tools: ..., thought for X.Xs) · Ctrl+O to collapse"
@@ -171,61 +215,12 @@ pub fn format_process_header(
     } else {
         "▶".cyan().bold()
     };
-
-    let mut parts = Vec::new();
-
-    if tools_count > 0 {
-        let unique_names: Vec<String> = {
-            let mut set = Vec::new();
-            for name in tool_names {
-                if !set.contains(name) {
-                    set.push(name.clone());
-                }
-            }
-            set
-        };
-
-        let tools_label = if tools_count == 1 {
-            format!(
-                "1 tool: {}",
-                unique_names.first().map(|s| s.as_str()).unwrap_or("tool")
-            )
-        } else if unique_names.len() <= 2 {
-            format!("{} tools: {}", tools_count, unique_names.join(", "))
-        } else {
-            format!(
-                "{} tools: {}, {}, +{}",
-                tools_count,
-                unique_names[0],
-                unique_names[1],
-                unique_names.len() - 2
-            )
-        };
-        parts.push(tools_label);
-    }
-
-    if let Some(d) = duration {
-        if d.as_millis() >= 100 {
-            parts.push(format!("thought for {:.1}s", d.as_secs_f32()));
-        } else if has_reasoning {
-            parts.push("thinking".to_string());
-        }
-    } else if has_reasoning {
-        parts.push("thinking".to_string());
-    }
-
-    let meta = if parts.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", parts.join(" · "))
-    };
-
+    let meta = process_header_parts(tools_count, tool_names, duration, has_reasoning);
     let hint = if expanded {
         " · Ctrl+O to collapse".dimmed()
     } else {
         " · Ctrl+O to expand".dimmed()
     };
-
     format!("{} {}{}{}", glyph, "Process".bold(), meta, hint)
 }
 

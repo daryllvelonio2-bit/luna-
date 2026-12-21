@@ -52,7 +52,7 @@ pub use paths::{shorten_path, shorten_paths_in_text};
 #[allow(unused_imports)]
 pub use results::{
     format_approval_verdict, format_live_tool_output, format_process_header, format_tool_result,
-    format_tool_result_for,
+    format_tool_result_for, process_header_parts,
 };
 pub use tools::{format_tool_call, is_pty_tool, tool_activity_detail};
 #[allow(unused_imports)]

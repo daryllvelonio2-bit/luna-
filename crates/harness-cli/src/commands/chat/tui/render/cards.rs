@@ -533,46 +533,14 @@ pub(crate) fn render_completed_turn_process(
         tool_items.len()
     };
 
-    let mut parts = Vec::new();
-    if tools_count > 0 {
-        let unique_names: Vec<String> = {
-            let mut set = Vec::new();
-            for name in &tool_names {
-                if !set.contains(name) {
-                    set.push(name.clone());
-                }
-            }
-            set
-        };
-        let tools_label = if tools_count == 1 {
-            format!(
-                "1 tool: {}",
-                unique_names.first().map(|s| s.as_str()).unwrap_or("tool")
-            )
-        } else if unique_names.len() <= 2 {
-            format!("{} tools: {}", tools_count, unique_names.join(", "))
-        } else {
-            format!(
-                "{} tools: {}, {}, +{}",
-                tools_count,
-                unique_names[0],
-                unique_names[1],
-                unique_names.len() - 2
-            )
-        };
-        parts.push(tools_label);
-    }
-    if turn.duration.as_millis() >= 100 {
-        parts.push(format!("thought for {:.1}s", turn.duration.as_secs_f32()));
-    } else if has_reasoning {
-        parts.push("thinking".to_string());
-    }
-
-    let meta = if parts.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", parts.join(" · "))
-    };
+    // Shared with the classic REPL header (`render::process_header_parts`):
+    // identical dedup/label/duration logic, styled here as spans.
+    let meta = crate::commands::chat::render::process_header_parts(
+        tools_count,
+        &tool_names,
+        Some(turn.duration),
+        has_reasoning,
+    );
 
     let glyph = if is_turn_expanded { "▼" } else { "▶" };
     let hint = if is_turn_expanded {
