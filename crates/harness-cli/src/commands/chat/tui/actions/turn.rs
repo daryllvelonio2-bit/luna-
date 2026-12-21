@@ -173,8 +173,16 @@ pub async fn handle_turn_end(
         )
         .await
     {
+        let previous_turns_len = st.turns.len();
         st.turns = parse_turns_from_history(&replayed.history);
-        st.settled_cache.clear();
+        // Same settle fast path as `handle_remote_app_event`: keep earlier
+        // rendered turns when only the tail changed.
+        if st.turns.len() == previous_turns_len && !st.turns.is_empty() {
+            let last = st.turns.len() - 1;
+            st.settled_cache.invalidate_from_turn(last);
+        } else if st.turns.len() < previous_turns_len {
+            st.settled_cache.clear();
+        }
         sync_turn_meta_len(env, st);
         st.jump_to_latest();
     }

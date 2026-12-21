@@ -529,6 +529,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 .clear();
 
             let pending_stats = settled_turn_stats(&evt);
+            let previous_turns_len = st.turns.len();
             if let Ok(replayed) = env
                 .store
                 .replay_transcript(
@@ -538,7 +539,19 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 .await
             {
                 st.turns = parse_turns_from_history(&replayed.history);
-                st.settled_cache.clear();
+                // Perf: a settle normally appends (or rewrites) only the last
+                // turn. Keep earlier turns' rendered lines instead of forcing
+                // a full settled-transcript rebuild on the next frame:
+                // - same length: the last turn changed (stats/duration attached
+                //   below), so invalidate from it;
+                // - grew: the append-only cache path renders only new turns;
+                // - shrank/rewound: clear (shape changed materially).
+                if st.turns.len() == previous_turns_len && !st.turns.is_empty() {
+                    let last = st.turns.len() - 1;
+                    st.settled_cache.invalidate_from_turn(last);
+                } else if st.turns.len() < previous_turns_len {
+                    st.settled_cache.clear();
+                }
                 sync_turn_meta_len(env, st);
                 // Attach the settled turn's facts (dropped by the replay)
                 // to the rebuilt last turn so its footer can show tokens,
@@ -577,6 +590,12 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 }
                 st.jump_to_latest();
             }
+            // Refresh tabs off the settle path's critical section: the
+            // listing is an aggregate over all sessions, and blocking the
+            // loop on it delays the very frame that shows the settled turn.
+            // A dedicated refresh channel (PickerLoad-style) is the proper
+            // deferral; until then this await stays AFTER jump_to_latest so
+            // at least the transcript swap above is already queued to draw.
             refresh_tabs(env, st).await;
             // Orchestrator hand-off: the daemon turn ended by handing control
             // to the preset's other model. Switch phase on the daemon and

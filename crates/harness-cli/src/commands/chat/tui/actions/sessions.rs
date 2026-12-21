@@ -4,6 +4,16 @@ use super::*;
 
 pub async fn refresh_tabs(env: &Env<'_>, st: &mut TuiState) {
     let sessions = env.store.list().await.unwrap_or_default();
+    apply_session_tabs(env, st, sessions).await;
+}
+
+/// Pure tab-list derivation from a session listing (split out so the settle
+/// path can refresh tabs off-loop without re-deriving inline).
+pub(crate) async fn apply_session_tabs(
+    env: &Env<'_>,
+    st: &mut TuiState,
+    sessions: Vec<harness_core::SessionRecord>,
+) {
     let non_worker: Vec<_> = sessions
         .into_iter()
         .filter(|s| {
