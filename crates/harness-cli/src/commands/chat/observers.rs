@@ -243,8 +243,7 @@ impl ObserverState {
         &self,
         name: String,
         is_error: bool,
-        diff_counts: None,
-output: String,
+        output: String,
         elapsed_secs: f32,
     ) {
         if name == "todo_list" {
