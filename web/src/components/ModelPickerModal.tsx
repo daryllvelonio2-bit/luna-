@@ -17,6 +17,7 @@ import {
   Trash2,
   RotateCcw,
 } from 'lucide-react';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface ModelPickerModalProps {
   isOpen: boolean;
@@ -150,6 +151,8 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
 
+  const cardRef = useModalA11y(isOpen, onClose);
+
   useEffect(() => {
     if (!isOpen) return;
     const initialProvId = activeProvider || providers[0]?.id || '';
@@ -181,15 +184,6 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     setErrorMsg(null);
     setTimeout(() => searchRef.current?.focus(), 20);
   }, [isOpen, activeProvider, initialTarget, initialScope, sessionId]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
 
   const sortedProviders = useMemo(() => {
     return [...providers].sort((a, b) => {
@@ -430,10 +424,12 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
 
   const content = (
     <div
+      ref={cardRef}
       className={`model-popover ${anchorRect ? '' : 'model-popover-centered'}`}
       style={popoverStyle}
       role="dialog"
       aria-modal="true"
+      tabIndex={-1}
       aria-label="Select provider, account, and model"
       onClick={(e) => e.stopPropagation()}
     >
