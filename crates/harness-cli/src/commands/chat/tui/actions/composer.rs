@@ -366,6 +366,83 @@ pub(crate) fn route_profile_command(env: &mut Env<'_>, st: &mut TuiState, arg: O
     }
 }
 
+/// Whether a slash command may run while a turn is active instead of waiting in
+/// `deferred_commands` until the turn finishes.
+///
+/// The deferral in [`run_slash_command`] exists because a running local turn holds the
+/// agent lock for its whole run (awaiting it would freeze the UI) and because mutating
+/// session state under a remote `luna web` turn would race its history. Two classes of
+/// command need neither:
+///
+/// - **Always safe**: the dispatcher arm never awaits the agent lock and never mutates
+///   turn/session state — daemon-state queries/toggles over the bridge
+///   (`/opencode-free-bypass`), ledger reads (`/usage` takes `try_lock` by design,
+///   `/opencode-free`), a `try_lock` status read (`/heartbeat`), pure UI/config writes
+///   (`/todo`, `/expand`, `/collapse`, `/help`, `/settings`, `/worker` list/delete), or a
+///   session-name column write (`/name`, `/pair` only talks to the mobile connector).
+/// - **Safe only while the turn runs remotely** (`remote_turn_with_bridge`): the arm does
+///   take the agent lock, but in web-only mode a remote turn runs in the daemon, so the
+///   local agent lock is the stub's and is never held for the turn's duration — awaiting
+///   it cannot freeze the UI, and the effect is the same one idle execution would have.
+///   Under a *local* turn the same await would block until the turn ends, so these stay
+///   deferred then. `/memory`/`/notes` additionally go through the bridge's remote
+///   handlers in web mode and never touch the local agent at all.
+///
+/// Everything else stays deferred: session switches/deletes/forks/summaries, `/compact`
+/// (its native route already refuses mid-turn), `/remember`, turn launchers
+/// (`/continue`, `/goal <objective>`, `/automation <req>`, `/plugin <req>`, skill and
+/// worker invocations via the fallback), and `/rewind <n>` restores, which rewrite
+/// workspace files a running turn may be writing. `/steer`, `/queue` and `/interrupt`
+/// never reach this check — `handle_composer_command` answers them earlier.
+fn slash_command_safe_mid_turn(
+    name: &str,
+    arg: Option<&str>,
+    remote_turn_with_bridge: bool,
+) -> bool {
+    // No agent lock, no turn/session mutation: safe whether the turn is local or remote.
+    if matches!(
+        name,
+        "/opencode-free-bypass"
+            | "/opencode-free"
+            | "/usage"
+            | "/todo"
+            | "/expand"
+            | "/collapse"
+            | "/help"
+            | "/commands"
+            | "/?"
+            | "/name"
+            | "/pair"
+            | "/heartbeat"
+            | "/hb"
+            | "/settings"
+            | "/worker"
+    ) {
+        return true;
+    }
+    if !remote_turn_with_bridge {
+        return false;
+    }
+    // The turn is in the daemon: the local agent lock is a free stub, so arms that
+    // lock it briefly (feature toggles, reasoning effort, checkpoint reads, the
+    // compaction/bgsaver reset) cannot freeze the UI or race the running turn.
+    match name {
+        "/memory" | "/notes" | "/skills" | "/mcp" | "/thinking" | "/think" | "/reasoning"
+        | "/diff" | "/auto-compact" => true,
+        // Listing checkpoints is a read; restoring (`/rewind <n>`) rewrites files.
+        "/rewind" => arg.is_none(),
+        // Only the reset forms reach the dispatcher (the native route opens the
+        // picker for every other argument); mirror its reset vocabulary.
+        "/bg-model" | "/compact-model" | "/bgsaver-model" => arg.is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "reset" | "default" | "off"
+            )
+        }),
+        _ => false,
+    }
+}
+
 pub async fn run_slash_command(
     env: &mut Env<'_>,
     st: &mut TuiState,
@@ -1141,8 +1218,14 @@ pub async fn run_slash_command(
     // A running turn holds the agent lock (or is running remotely in `luna web`).
     // Awaiting the lock here would freeze the whole UI (no redraw, no keys, no approval prompt),
     // and mutating session state while `luna web` runs a turn would race on history, so the
-    // command waits in the queue and the event loop runs it as soon as the turn is free.
-    if !agent_is_free(&env.agent) || st.is_turn_active() {
+    // command waits in the queue and the event loop runs it as soon as the turn is free —
+    // unless it is one of the commands that need neither the agent lock nor turn state
+    // (`slash_command_safe_mid_turn`), which run right away instead of being invisible
+    // until the turn ends.
+    let remote_turn_with_bridge = st.remote_turn_active && env.web_bridge.is_some();
+    if (!agent_is_free(&env.agent) || st.is_turn_active())
+        && !slash_command_safe_mid_turn(name, arg, remote_turn_with_bridge)
+    {
         st.deferred_commands.push_back(cmd.to_string());
         return Ok(Flow::Continue);
     }
@@ -1299,6 +1382,10 @@ pub async fn run_slash_command(
             Ok(Flow::Continue)
         }
         SlashOutcome::OpenBypassSetup => {
+            // The modal owns the conversation now; close the capture so the command's
+            // `emit_above` lines are not left recording over whatever runs next
+            // (in TUI mode uncaptured lines are dropped, as before).
+            let _ = env.ui.end_command_capture();
             let configured = env.config.usage.ip_reset.device_serial.clone();
             st.modal = ActiveModal::SelectModal {
                 title: "OpenCode Free Bypass".to_string(),
@@ -1310,6 +1397,7 @@ pub async fn run_slash_command(
             Ok(Flow::Continue)
         }
         SlashOutcome::BypassNeedsData => {
+            let _ = env.ui.end_command_capture();
             st.modal = ActiveModal::TextModal {
                 title: "OpenCode Free Bypass".to_string(),
                 lines: vec![
@@ -1323,5 +1411,103 @@ pub async fn run_slash_command(
             Ok(Flow::Continue)
         }
         SlashOutcome::Exit => Ok(Flow::Break),
+    }
+}
+
+#[cfg(test)]
+mod mid_turn_safety_tests {
+    use super::slash_command_safe_mid_turn;
+
+    #[test]
+    fn always_safe_commands_run_under_any_turn() {
+        for name in [
+            "/opencode-free-bypass",
+            "/opencode-free",
+            "/usage",
+            "/todo",
+            "/expand",
+            "/collapse",
+            "/help",
+            "/commands",
+            "/name",
+            "/pair",
+            "/heartbeat",
+            "/hb",
+            "/settings",
+            "/worker",
+        ] {
+            assert!(
+                slash_command_safe_mid_turn(name, None, false),
+                "{name} should be safe mid-turn without a remote turn"
+            );
+            assert!(
+                slash_command_safe_mid_turn(name, Some("arg"), true),
+                "{name} should be safe mid-turn with a remote turn"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_only_commands_need_the_remote_turn() {
+        for name in [
+            "/memory",
+            "/notes",
+            "/skills",
+            "/mcp",
+            "/thinking",
+            "/think",
+            "/reasoning",
+            "/diff",
+            "/auto-compact",
+        ] {
+            assert!(
+                !slash_command_safe_mid_turn(name, Some("on"), false),
+                "{name} locks the local agent: unsafe under a local turn"
+            );
+            assert!(
+                slash_command_safe_mid_turn(name, Some("on"), true),
+                "{name} should be safe while the turn runs in the daemon"
+            );
+        }
+        // `/rewind` bare lists checkpoints (read); a turn number restores files.
+        assert!(slash_command_safe_mid_turn("/rewind", None, true));
+        assert!(!slash_command_safe_mid_turn("/rewind", Some("3"), true));
+        assert!(!slash_command_safe_mid_turn("/rewind", None, false));
+        // Only the reset forms of the compaction/bgsaver model commands reach the gate.
+        for name in ["/bg-model", "/compact-model", "/bgsaver-model"] {
+            assert!(
+                slash_command_safe_mid_turn(name, Some("reset"), true),
+                "{name}"
+            );
+            assert!(
+                !slash_command_safe_mid_turn(name, Some("reset"), false),
+                "{name}"
+            );
+            assert!(!slash_command_safe_mid_turn(name, None, true), "{name}");
+        }
+    }
+
+    #[test]
+    fn turn_mutating_commands_stay_deferred() {
+        for (name, arg) in [
+            ("/new", None),
+            ("/delete", None),
+            ("/fork", None),
+            ("/summarize", None),
+            ("/sessions", Some("other")),
+            ("/continue", None),
+            ("/goal", Some("ship it")),
+            ("/automation", Some("nightly")),
+            ("/plugin", Some("a plugin")),
+            ("/remember", None),
+            ("/compact", None),
+            ("/some-skill", None),
+            ("/definitely-unknown", None),
+        ] {
+            assert!(
+                !slash_command_safe_mid_turn(name, arg, true),
+                "{name} must stay deferred while a turn is active"
+            );
+        }
     }
 }

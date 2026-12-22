@@ -65,6 +65,12 @@ pub fn all_palette_items() -> Vec<PaletteItem> {
             action: PaletteAction::ShowUsage,
         },
         PaletteItem {
+            title: "OpenCode free bypass".into(),
+            shortcut: "/opencode-free-bypass".into(),
+            category: "Tools".into(),
+            action: PaletteAction::SlashCommand("/opencode-free-bypass".into()),
+        },
+        PaletteItem {
             title: "Background jobs & subagents".into(),
             shortcut: "/jobs".into(),
             category: "Tools".into(),
