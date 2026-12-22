@@ -764,7 +764,7 @@ impl Tool for TerminalTool {
                 match wait_done {
                     WaitDone::Detached => {
                         signal.take();
-                        let job = queue.poll(&job_id, 40);
+                        let job = queue.poll_peek(&job_id, 40);
                         let (log_path, tail) = match job {
                             Ok(j) => (j.log_path, j.output_tail),
                             Err(_) => (String::new(), String::new()),
@@ -1099,7 +1099,7 @@ impl TerminalTool {
             loop {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 if let Some(p) = log_progress.as_ref() {
-                    let job = queue.poll(&log_job, 400);
+                    let job = queue.poll_peek(&log_job, 400);
                     if let Ok(job) = job {
                         let tail = job.output_tail;
                         if tail.len() > last_len {
@@ -1146,7 +1146,7 @@ impl TerminalTool {
             Done::Detached => {
                 signal.take();
                 let job = queue
-                    .poll(&job_id, 40)
+                    .poll_peek(&job_id, 40)
                     .unwrap_or(crate::tasks::JobPollResult {
                         id: job_id.clone(),
                         command: effective_command.to_string(),
@@ -1154,6 +1154,7 @@ impl TerminalTool {
                         elapsed_secs: 0,
                         log_path: String::new(),
                         output_tail: String::new(),
+                        already_delivered: false,
                     });
                 Ok(ToolResult::success(
                     call_id,
@@ -1175,7 +1176,7 @@ impl TerminalTool {
             Done::Finished(Ok(_)) => {
                 // Timed out still running: same agent-facing shape as a
                 // detach — the job keeps going in the background.
-                let job = queue.poll(&job_id, 40);
+                let job = queue.poll_peek(&job_id, 40);
                 let (log_path, tail) = match job {
                     Ok(j) => (j.log_path, j.output_tail),
                     Err(_) => (String::new(), String::new()),

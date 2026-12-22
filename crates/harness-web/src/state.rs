@@ -930,56 +930,74 @@ impl WebState {
                 let job_store = self.store.clone();
                 let job_handle = Arc::downgrade(&handle);
                 tokio::spawn(async move {
-                    while let Some(comp) = job_rx.recv().await {
-                        let owner = comp.session_id.clone().unwrap_or_else(|| job_sid.clone());
-                        // Upgrade before the append await below: the finished job no longer
-                        // reads as busy, so an idle sweep can evict the session handle while
-                        // the append is in flight — upgrading afterwards would silently
-                        // skip the wake. Holding the Arc keeps the session resident.
+                    // Exactly-once, coalesced completion delivery:
+                    // - A job's output is claimed exactly once, by whichever path
+                    //   delivers first: the model's wait/poll retrieval or this
+                    //   notifier. If wait/poll won, this forwarder stays silent
+                    //   (no persisted notice, no steer, no wake) — the model
+                    //   already has the output in its tool result.
+                    // - If this notifier wins, history gets ONE short pointer
+                    //   notice per burst (never the output tail); the full output
+                    //   stays in the job log for deliberate retrieval. The old
+                    //   behavior persisted the tail AND steered the same tail
+                    //   into the turn, so every backgrounded command's output
+                    //   entered the context twice and stayed there.
+                    // - Completions arriving in a burst are drained for 150ms
+                    //   and delivered as a single notice/wake, not N steers.
+                    let mut spill: VecDeque<harness_core::tasks::JobCompletion> = VecDeque::new();
+                    loop {
+                        let first = match spill.pop_front() {
+                            Some(c) => c,
+                            None => match job_rx.recv().await {
+                                Some(c) => c,
+                                None => break,
+                            },
+                        };
+                        let owner = first.session_id.clone().unwrap_or_else(|| job_sid.clone());
+                        let mut batch = vec![first];
+                        while batch.len() < 32 {
+                            let next = match spill.pop_front() {
+                                Some(c) => Some(c),
+                                None => {
+                                    match tokio::time::timeout(
+                                        std::time::Duration::from_millis(150),
+                                        job_rx.recv(),
+                                    )
+                                    .await
+                                    {
+                                        Ok(v) => v,
+                                        Err(_) => None,
+                                    }
+                                }
+                            };
+                            match next {
+                                Some(c) => {
+                                    let c_owner =
+                                        c.session_id.clone().unwrap_or_else(|| job_sid.clone());
+                                    if c_owner == owner {
+                                        batch.push(c);
+                                    } else {
+                                        spill.push_back(c);
+                                        break;
+                                    }
+                                }
+                                None => break,
+                            }
+                        }
+
+                        // Upgrade before any await below: the finished jobs no
+                        // longer read as busy, so an idle sweep can evict the
+                        // session handle while delivery is in flight — upgrading
+                        // afterwards would silently skip the wake. Holding the
+                        // Arc keeps the session resident.
                         let job_target = if owner == job_sid {
                             job_handle.upgrade()
                         } else {
                             None
                         };
-
-                        let tail = comp.output_tail.trim_end();
-                        let tail_display = if tail.is_empty() {
-                            "(no output)".to_string()
-                        } else {
-                            tail.to_string()
-                        };
-                        let sys_text = format!(
-                            "[background job finished]\n\
-                         Background job {} stopped: {}\n\
-                         Command: {}\n\
-                         Duration: {}s\n\
-                         Log: {}\n\
-                         \n\
-                         Output tail:\n{}",
-                            comp.id,
-                            comp.status,
-                            comp.command,
-                            comp.elapsed_secs,
-                            comp.log_path,
-                            tail_display,
-                        );
-                        if let Err(err) = job_store
-                            .append(&owner, &harness_core::Message::system(sys_text), false)
-                            .await
-                        {
-                            tracing::warn!("failed to record background job completion: {err}");
-                        }
-
-                        let _ = job_tx.send(AppEvent::JobCompleted {
-                            session_id: owner.clone(),
-                            job_id: comp.id.clone(),
-                            command: comp.command.clone(),
-                            status: comp.status.clone(),
-                            elapsed_secs: comp.elapsed_secs,
-                        });
-
-                        // Reopen if an idle sweep evicted the handle before `job_rx.recv()` ran
-                        // or if the job belonged to another session.
+                        // Reopen if an idle sweep evicted the handle before
+                        // `job_rx.recv()` ran or if the job belonged to another
+                        // session.
                         let resolved_target = if let Some(h) = job_target {
                             Some(h)
                         } else if let Some(ws) = job_state.upgrade() {
@@ -987,29 +1005,80 @@ impl WebState {
                         } else {
                             None
                         };
-                        if let Some(target_handle) = resolved_target {
-                            let is_daemon = {
-                                let rt = target_handle.runtime.lock().await;
-                                rt.bg_queue
+
+                        // Claim delivery per job and collect ONE pointer notice
+                        // for the claimed ones. UI job events always fire.
+                        let (queue, daemon_ids) = match &resolved_target {
+                            Some(h) => {
+                                let rt = h.runtime.lock().await;
+                                let daemon_ids: std::collections::HashSet<String> = rt
+                                    .bg_queue
                                     .list()
                                     .into_iter()
-                                    .find(|j| j.id == comp.id)
-                                    .is_some_and(|j| j.is_daemon)
+                                    .filter(|j| j.is_daemon)
+                                    .map(|j| j.id)
+                                    .collect();
+                                (Some(rt.bg_queue.clone()), daemon_ids)
+                            }
+                            None => (None, std::collections::HashSet::new()),
+                        };
+                        let mut notice_lines: Vec<String> = Vec::new();
+                        let mut wake_ids: Vec<String> = Vec::new();
+                        for comp in &batch {
+                            let _ = job_tx.send(AppEvent::JobCompleted {
+                                session_id: owner.clone(),
+                                job_id: comp.id.clone(),
+                                command: comp.command.clone(),
+                                status: comp.status.clone(),
+                                elapsed_secs: comp.elapsed_secs,
+                            });
+                            let claimed = match &queue {
+                                Some(q) => q.claim_completion_delivery(&comp.id),
+                                None => true,
                             };
-                            if !is_daemon && comp.status != "killed" {
+                            if !claimed {
+                                continue;
+                            }
+                            notice_lines.push(format!(
+                                "- {} ({}, {}s, log: {}): {}",
+                                comp.id,
+                                comp.status,
+                                comp.elapsed_secs,
+                                comp.log_path,
+                                comp.command
+                            ));
+                            if !daemon_ids.contains(&comp.id) && comp.status != "killed" {
+                                wake_ids.push(comp.id.clone());
+                            }
+                        }
+
+                        if !notice_lines.is_empty() {
+                            let sys_text = format!(
+                                "[background job finished]\n\
+                                 Background job(s) finished:\n\
+                                 {}\n\
+                                 Full output is in the job log(s); read a log only if its output is needed. Jobs already retrieved via wait/poll are not repeated.",
+                                notice_lines.join("\n")
+                            );
+                            if let Err(err) = job_store
+                                .append(&owner, &harness_core::Message::system(sys_text), false)
+                                .await
+                            {
+                                tracing::warn!("failed to record background job completion: {err}");
+                            }
+                        }
+
+                        if !wake_ids.is_empty() {
+                            if let Some(target_handle) = resolved_target {
+                                let ids = wake_ids.join(", ");
                                 let resume_prompt = format!(
-                                "[background job finished]\n\
-                                 Background shell job {} ({}) stopped with status: {}.\n\
-                                 Read its output above, then continue the task: report what happened, \
-                                 or take the next step the result calls for. Do not repeat work that already finished.",
-                                comp.id, comp.command, comp.status
-                            );
+                                    "[background job finished]\n\
+                                     Background shell job(s) finished: {ids}.\n\
+                                     Their status and log paths are in the completion notice above; read a log only if you need its output, then continue the task: report what happened, or take the next step the result calls for. Do not repeat work that already finished."
+                                );
                                 let steer_prompt = format!(
-                                "[background job finished]\n\
-                                 Background shell job {} ({}) stopped with status: {} (duration: {}s, log: {}).\n\
-                                 Output tail:\n{}",
-                                comp.id, comp.command, comp.status, comp.elapsed_secs, comp.log_path, tail_display
-                            );
+                                    "[background job finished] Background shell job(s) finished: {ids}. Status/log paths are in the completion notice in this conversation; read a job log only if its output is needed."
+                                );
                                 wake_session_from_background(
                                     Some(job_state.clone()),
                                     job_tx.clone(),
