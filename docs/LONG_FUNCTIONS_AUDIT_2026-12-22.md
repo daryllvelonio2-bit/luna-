@@ -57,7 +57,16 @@ content/tool delta in the agent loop, add an optional `first_token_ms` to
 then format it in footers. Until that slice lands, TTFT stays a documented
 v2 candidate rather than a fabricated `0ms` footer value.
 
-## Large-history parsing (2026-12-22)
+## Release checklist (final sweep)
+
+1. Let the newest `main` CI run finish green (fmt + clippy + workspace tests + web typecheck/build).
+2. Run `scripts/auto_build_install.py` (reuses the CI `luna-binary-linux` artifact) and smoke-launch `~/.local/bin/luna --version`.
+3. Manual verify: large-session switch, tool-heavy turn, cancel, narrow terminal, mode cycle on TUI/classic/web.
+
+## Persistent-agent summary
+
+Finished (Completed/Failed, not killed) subagents stay addressable for the registry lifetime. `talk`, `queue`, `steer`, `interrupt`, and `resume_full` wake them on the same session; `kill` on a finished agent is terminal. Only killed finished records prune past 32, with ancillary-map cleanup. Surfaces: `delegate_task` tool actions, TUI drawer (`q`/`s`/`x`/`p`), web drawer (Talk/Queue/Interrupt/Resume), classic `/subagents` viewer (`r`/`t`). Provider fallback routing is intentionally unchanged.
+
 
 `parse_turns_from_history` is linear, but every production caller first bounds
 the replay through `session.resume_max_messages` (default 1,000 messages).
