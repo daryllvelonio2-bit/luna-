@@ -64,6 +64,9 @@ pub struct LandingFeaturesStatus {
 pub struct BypassIndicator {
     pub armed: bool,
     pub resets: u64,
+    /// Last recovery stage reached (harness_core::quota_recovery STAGE_*):
+    /// 1=toggled down, 2=back up/IP changed, 3=session stopped, 4=resumed.
+    pub stage: u8,
 }
 
 pub struct FooterInfo<'a> {

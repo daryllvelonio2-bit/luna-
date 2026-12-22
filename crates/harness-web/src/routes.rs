@@ -1067,6 +1067,9 @@ fn spawn_session_turn(
                                     )
                                     .is_ok()
                             {
+                                harness_core::quota_recovery::set_recovery_stage(
+                                    harness_core::quota_recovery::STAGE_RESUMED,
+                                );
                                 next_msg = Some(SessionTurnInput::Continue);
                                 continue;
                             }

@@ -2112,14 +2112,28 @@ where
                     });
                 }
                 if claim_soft_cancel_escalation() {
+                    crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_STOPPED);
                     self.request_resume_after_stop();
                     cancel_token.cancel();
                     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                     return Err(HarnessError::Cancelled);
                 }
-                return self
-                    .buffered_completion(messages, tools, options, cancel_token, &call_token)
-                    .await;
+                // No fallback on this route: rely on its own logic only.
+                // The retry loop re-attempts (toggle+send again); the
+                // buffered path is what hung silently for minutes.
+                return Err(HarnessError::RateLimited {
+                    provider: self.provider.provider_id().to_string(),
+                    retry_after_secs: None,
+                });
+            }
+            StreamEnd::Fallback | StreamEnd::FirstEventTimeout if is_free_route => {
+                // Free route never falls back to buffered: its own
+                // stop → /continue logic above is the recovery. Surface a
+                // retryable error so the loop re-attempts through it.
+                return Err(HarnessError::RateLimited {
+                    provider: self.provider.provider_id().to_string(),
+                    retry_after_secs: None,
+                });
             }
             StreamEnd::Fallback | StreamEnd::FirstEventTimeout => {
                 return self
