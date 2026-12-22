@@ -771,7 +771,7 @@ impl Tool for TerminalTool {
                         };
                         return Ok(ToolResult::success(
                             call_id,
-                            self.detach_result_text(&job_id, effective_command, &log_path, &tail),
+                            self.detach_result_text(&job_id, &effective_command, &log_path, &tail),
                         ));
                     }
                     WaitDone::Waited(wait_res) => match wait_res {
