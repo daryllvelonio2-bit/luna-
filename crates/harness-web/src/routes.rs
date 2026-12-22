@@ -881,13 +881,17 @@ struct SendMessageReq {
 #[derive(Clone)]
 enum SessionTurnInput {
     Prompt(String),
+    /// Headless `luna exec`/`goal` turn: usage records under the `exec`
+    /// source (not `chat`) so `luna usage` attribution matches the old
+    /// local driver exactly.
+    ExecPrompt(String),
     Continue,
 }
 
 impl SessionTurnInput {
     fn query(&self) -> &str {
         match self {
-            SessionTurnInput::Prompt(text) => text,
+            SessionTurnInput::Prompt(text) | SessionTurnInput::ExecPrompt(text) => text,
             SessionTurnInput::Continue => "/continue",
         }
     }
@@ -977,9 +981,21 @@ fn spawn_session_turn(
                 Ok(turn_outcome) => {
                     {
                         let rt = handle.runtime.lock().await;
-                        rt.usage
-                            .record_chat(&provider, &model, Some(&session_id), &turn_outcome)
-                            .await;
+                        if matches!(msg_input, SessionTurnInput::ExecPrompt(_)) {
+                            rt.usage
+                                .record(
+                                    &provider,
+                                    &model,
+                                    Some(&session_id),
+                                    &turn_outcome,
+                                    harness_core::usage::SOURCE_EXEC,
+                                )
+                                .await;
+                        } else {
+                            rt.usage
+                                .record_chat(&provider, &model, Some(&session_id), &turn_outcome)
+                                .await;
+                        }
                     }
                     let usage = turn_outcome.usage;
                     let handoff = turn_outcome.handoff.clone();
@@ -999,8 +1015,10 @@ fn spawn_session_turn(
                             .await;
                         });
                     }
+                    let replayed_count = turn_outcome.replayed.as_ref().map(|r| r.replayed as u64);
                     state.emit_event(AppEvent::TurnFinished {
                         session_id: session_id.clone(),
+                        replayed: replayed_count,
                         reply: turn_outcome.reply,
                         duration_ms: elapsed,
                         prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
@@ -1254,12 +1272,12 @@ async fn send_message(
         return Ok(StatusCode::OK);
     }
 
-    spawn_session_turn(
-        state,
-        session_id,
-        handle,
-        SessionTurnInput::Prompt(composed),
-    );
+    let initial = if payload.mode.as_deref() == Some("exec") {
+        SessionTurnInput::ExecPrompt(composed)
+    } else {
+        SessionTurnInput::Prompt(composed)
+    };
+    spawn_session_turn(state, session_id, handle, initial);
     Ok(StatusCode::OK)
 }
 

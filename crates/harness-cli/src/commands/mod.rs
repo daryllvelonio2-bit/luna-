@@ -10,6 +10,7 @@ pub mod diff;
 pub mod exec;
 pub mod gateway;
 pub mod goal;
+pub(crate) mod headless_bridge;
 pub mod heartbeat;
 pub mod hooks;
 pub mod mcp;

@@ -147,7 +147,9 @@ async fn probe_running_web(base_url: &str, token: &str) -> bool {
     else {
         return false;
     };
-    let url = format!("{}/api/auth/status", base_url.trim_end_matches('/'));
+    // Authenticated endpoint: /api/auth/status is public and would accept any
+    // daemon regardless of token, seeding a later 401 against a stale daemon.
+    let url = format!("{}/api/heartbeat", base_url.trim_end_matches('/'));
     client
         .get(url)
         .header("X-Luna-Local-Token", token)
@@ -240,6 +242,11 @@ async fn ensure_web_running(config: &Config) -> Option<(String, String, Option<S
     ));
     let _ = std::fs::remove_file(&ready_path);
 
+    let spawn_port = std::env::var("LUNA_WEB_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .unwrap_or(3080)
+        .to_string();
     let mut cmd = std::process::Command::new(exe);
     cmd.args([
         "web",
@@ -248,9 +255,9 @@ async fn ensure_web_running(config: &Config) -> Option<(String, String, Option<S
         "--host",
         "127.0.0.1",
         "--port",
-        "3080",
-        "--ready-file",
     ])
+    .arg(&spawn_port)
+    .args(["--ready-file"])
     .arg(&ready_path)
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::null())
@@ -888,6 +895,84 @@ impl WebBridge {
             return Err(format!("compact failed ({status}): {text}"));
         }
         Ok(())
+    }
+
+    /// Per-call outcomes of the most recent assistant turn, for headless
+    /// drivers that must report `denied`/`is_error` like the local path did.
+    /// Pairs transcript tool results (`is_error`) with their call names via
+    /// the preceding assistant message's `tool_calls`. Best-effort: empty on
+    /// any decode failure.
+    pub async fn fetch_last_turn_tool_outcomes(
+        &self,
+        session_id: &str,
+    ) -> Vec<(String, bool, String)> {
+        let Ok(transcript) = self.fetch_transcript(session_id).await else {
+            return Vec::new();
+        };
+        let Some(messages) = transcript.as_array() else {
+            return Vec::new();
+        };
+        // Find the last assistant message carrying tool_calls.
+        let mut call_names: Vec<(String, String)> = Vec::new();
+        for msg in messages.iter().rev() {
+            if msg.get("role").and_then(|v| v.as_str()) == Some("assistant") {
+                if let Some(calls) = msg.get("tool_calls").and_then(|v| v.as_array()) {
+                    if !calls.is_empty() {
+                        call_names = calls
+                            .iter()
+                            .map(|c| {
+                                (
+                                    c.get("id")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    c.get("name")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                )
+                            })
+                            .collect();
+                        break;
+                    }
+                }
+            }
+        }
+        if call_names.is_empty() {
+            return Vec::new();
+        }
+        let mut outcomes: Vec<(String, bool, String)> = Vec::new();
+        for msg in messages.iter().rev() {
+            let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            if role != "tool" {
+                if role == "assistant" {
+                    break;
+                }
+                continue;
+            }
+            let cid = msg
+                .get("tool_call_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let name = call_names
+                .iter()
+                .find(|(id, _)| *id == cid)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_default();
+            let is_error = msg
+                .get("is_error")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let content = msg
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            outcomes.push((name, is_error, content));
+        }
+        outcomes.reverse();
+        outcomes
     }
 
     pub async fn interrupt_turn(&self, session_id: &str) -> Result<(), String> {
@@ -1671,6 +1756,7 @@ mod tests {
                 model_calls: 1,
                 model_retries: 0,
                 handoff: None,
+                replayed: None,
             },
             "s_active",
         ));
