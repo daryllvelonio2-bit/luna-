@@ -913,6 +913,8 @@ pub(super) async fn run_remote_turn_owned(
 
 #[cfg(test)]
 mod cancel_running_turn_tests {
+    #![allow(clippy::type_complexity)]
+
     use super::*;
 
     fn harness() -> (

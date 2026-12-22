@@ -917,7 +917,7 @@ pub async fn apply_session_load(
             ) {
                 // A load for a session the user already left (switch
                 // restarted) — drop it and leave the pending flag alone.
-                PreparedAction::Stale => return,
+                PreparedAction::Stale => (),
                 // Deferred resync of a parked restore: the slot is already
                 // installed; just refresh provider/model/transcript in place
                 // and drop the flag. No re-park, no lock churn.
