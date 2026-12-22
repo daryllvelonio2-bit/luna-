@@ -794,7 +794,7 @@ impl Tool for TerminalTool {
                                 "log_path": wait_res.job.log_path,
                                 "output_tail": wait_res.job.output_tail,
                                 "message": format!(
-                                    "Command still running after {}ms and moved to background. Use process(action='wait'|'poll'|'send_input'|'kill', job_id='{}') or finish your turn to be notified on completion.",
+                                    "Command still running after {}ms and moved to the background. You may reply to the user and end your turn now — you will be notified automatically when it finishes. To check on it meanwhile use process(action='wait'|'poll'|'send_input'|'kill', job_id='{}').",
                                     clamped_ms, wait_res.job.id
                                 ),
                             });
@@ -1215,7 +1215,7 @@ impl TerminalTool {
             "log_path": log_path,
             "output_tail": output_tail,
             "message": format!(
-                "The user moved this command to the background (Ctrl+D); it was NOT cancelled and is still running as job {job_id}. \
+                "This command was moved to the background by the user (Ctrl+D); it was NOT cancelled and is still running as job {job_id}. \
                  You may reply to the user and end your turn now — do not wait on it, poll it in a loop, or re-run it. \
                  You will be notified automatically when it finishes. To check on it meanwhile use process(action='poll'|'wait'|'kill', job_id='{job_id}')."
             ),
