@@ -79,26 +79,47 @@ fn drawer_status_word(status: &str) -> String {
     // (`finish_stale_running`), so compare the trimmed word — otherwise a
     // padded `  cancelled` renders verbatim instead of title-cased.
     let word = status.trim();
-    if word.eq_ignore_ascii_case("running") {
+    // Shell/terminal jobs finish with parenthetical/detail forms the
+    // subagent enum never produces (`completed (exit 0)`,
+    // `failed (exit 1)`, `failed to spawn: …`): title-case just the head
+    // word and keep the detail verbatim, so a finished job reads
+    // `Completed (exit 0)` / `Failed (exit 1)` / `Failed: to spawn: …`
+    // instead of the producers' lowercase. A bare head word without
+    // detail drops the detail (`completed` → `Completed`). The head
+    // splits on the first space, `(`, or `:` so `failed: boom` still
+    // matches its head.
+    let (head, rest) = match word.find([' ', '(', ':']) {
+        Some(pos) => (&word[..pos], word[pos..].trim()),
+        None => (word, ""),
+    };
+    if head.eq_ignore_ascii_case("running") && rest.is_empty() {
         "Running".to_string()
-    } else if word.eq_ignore_ascii_case("completed") {
-        "Completed".to_string()
-    } else if word.eq_ignore_ascii_case("paused") {
-        "Paused".to_string()
-    } else if word.eq_ignore_ascii_case("cancelled") {
-        "Cancelled".to_string()
-    } else if word.eq_ignore_ascii_case("stopped") {
-        "Stopped".to_string()
-    } else if word
-        .get(..6)
-        .is_some_and(|p| p.eq_ignore_ascii_case("failed"))
-    {
-        let rest = word[6..].trim_start_matches([':', ' ']);
-        if rest.is_empty() {
-            "Failed".to_string()
+    } else if head.eq_ignore_ascii_case("completed") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Completed".to_string()
+        } else if detail.starts_with('(') {
+            format!("Completed {detail}")
         } else {
-            format!("Failed: {rest}")
+            format!("Completed: {detail}")
         }
+    } else if head.eq_ignore_ascii_case("paused") && rest.is_empty() {
+        "Paused".to_string()
+    } else if head.eq_ignore_ascii_case("cancelled") && rest.is_empty() {
+        "Cancelled".to_string()
+    } else if head.eq_ignore_ascii_case("stopped") && rest.is_empty() {
+        "Stopped".to_string()
+    } else if head.eq_ignore_ascii_case("failed") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Failed".to_string()
+        } else if detail.starts_with('(') {
+            format!("Failed {detail}")
+        } else {
+            format!("Failed: {detail}")
+        }
+    } else if word.eq_ignore_ascii_case("killed") {
+        "Killed".to_string()
     } else if word.is_empty() {
         "—".to_string()
     } else {
@@ -1389,6 +1410,89 @@ mod tests {
             assert!(!finished.contains("Running"), "{finished}");
             for frame in SPINNER_FRAMES {
                 assert!(!finished.contains(frame), "{finished}");
+            }
+        }
+    }
+
+    fn job_summary(status: &str, is_daemon: bool) -> harness_core::tasks::JobSummary {
+        harness_core::tasks::JobSummary {
+            id: format!("job_{status}"),
+            command: "cargo test".to_string(),
+            workdir: String::new(),
+            status: status.to_string(),
+            elapsed_secs: 3,
+            log_path: String::new(),
+            is_daemon,
+        }
+    }
+
+    fn render_job_drawer_snapshot(
+        jobs: &[harness_core::tasks::JobSummary],
+        tab: DrawerTab,
+        active_only: bool,
+    ) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_drawer(
+                    frame,
+                    Rect::new(0, 0, 80, 9),
+                    &[],
+                    jobs,
+                    tab,
+                    0,
+                    active_only,
+                    0,
+                );
+            })
+            .unwrap();
+        drawer_buffer_text(&terminal, 80, 12)
+    }
+
+    #[test]
+    fn drawer_snapshot_after_finished_shell_job_stays_visible_without_spinner() {
+        // `BackgroundTaskQueue::finish` records shell/terminal jobs with
+        // parenthetical/detail statuses the subagent enum never produces:
+        // `completed (exit 0)`, `failed (exit 1)`, `killed`, and
+        // `failed to spawn: …`. After finish the Shell-tab row must stay
+        // visible when inactive rows are shown, title-case its head word
+        // (`Completed (exit 0)`, `Failed (exit 1)`, `Killed`,
+        // `Failed: to spawn: …`), and never spin: only `running` gets
+        // the spinner prefix in `drawer_row`. Tick is fixed at 0, so
+        // the snapshot checks are deterministic with no timing.
+        for (status, is_daemon, word) in [
+            ("completed (exit 0)", false, "Completed (exit 0)"),
+            ("failed (exit 1)", false, "Failed (exit 1)"),
+            ("failed to spawn: oom", false, "Failed: to spawn: oom"),
+            ("killed", false, "Killed"),
+            ("completed (exit 0)", true, "Completed (exit 0)"),
+        ] {
+            let tab = if is_daemon {
+                DrawerTab::Terminals
+            } else {
+                DrawerTab::Shell
+            };
+            let job = job_summary(status, is_daemon);
+            let visible = drawer_visible_jobs(std::slice::from_ref(&job), tab, false);
+            assert_eq!(visible.len(), 1, "{status}");
+            assert_eq!(visible[0].1, word, "{status}");
+            assert_eq!(visible[0].2, 0, "{status}");
+            assert_eq!(
+                drawer_visible_jobs(std::slice::from_ref(&job), tab, true).len(),
+                0,
+                "{status}"
+            );
+
+            let finished = render_job_drawer_snapshot(&[job], tab, false);
+            assert!(finished.contains(word), "{status} {finished}");
+            assert!(finished.contains("cargo test"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+            // The verbatim lowercase producer word must not survive.
+            if word != status {
+                assert!(!finished.contains(status), "{status} {finished}");
             }
         }
     }
