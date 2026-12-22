@@ -92,13 +92,19 @@ impl<'a> SlashContext<'a> {
         // already armed, the command disarms directly in the daemon. When arming, run
         // the guided setup: mobile-data question → ADB connect popup → verified result.
         if let Some(bridge) = self.web_bridge {
-            // Already armed in the daemon? Then this invocation disarms.
-            if let Ok(state) = bridge.toggle_opencode_free_bypass().await {
+            // Read (never toggle) the daemon state: armed → this invocation
+            // disarms explicitly; not armed → guided setup, and arming happens
+            // only after the user confirms the inspected device. Toggling at
+            // command start (the old probe) armed before verification and the
+            // setup's later toggle flipped it back off — Done appeared to do
+            // nothing.
+            if let Ok(state) = bridge.get_opencode_free_bypass().await {
                 let armed = state
                     .get("armed")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                if !armed {
+                if armed {
+                    let _ = bridge.set_opencode_free_bypass(false).await;
                     self.ui.emit_above(&format!(
                         "{} {} disarmed in luna web daemon — free-limit hits fail the turn as before.",
                         "•".cyan(),
@@ -106,10 +112,6 @@ impl<'a> SlashContext<'a> {
                     ));
                     return Ok(SlashOutcome::Continue);
                 }
-                // It just armed via the toggle probe above — but arming lightly
-                // verified nothing; fall through to the guided verification below
-                // WITHOUT toggling a second time. (The probe toggle armed it; the
-                // setup flow verifies the device and leaves it armed on success.)
                 self.ui.emit_above(&format!(
                     "{} {} — verifying bypass setup in the luna web daemon…",
                     "•".cyan(),
@@ -134,11 +136,12 @@ impl<'a> SlashContext<'a> {
             ));
         }
 
-        // No bridge (direct/CLI mode): local flag + the same guided questions, verified
-        // via the local adb path when a serial is configured.
+        // No bridge (direct/CLI mode): same contract locally — armed disarms
+        // explicitly; otherwise open the guided setup WITHOUT arming yet. The
+        // confirm step verifies via local adb and arms only on success.
         let bypass = harness_core::quota_recovery::global_bypass();
         if bypass.is_armed() {
-            bypass.toggle();
+            bypass.set_armed(false);
             self.ui.emit_above(&format!(
                 "{} {} disarmed in this process — free-limit hits fail the turn as before.",
                 "•".cyan(),
@@ -146,26 +149,10 @@ impl<'a> SlashContext<'a> {
             ));
             return Ok(SlashOutcome::Continue);
         }
-        bypass.toggle();
-        if self.config.usage.ip_reset.device_serial.trim().is_empty() {
-            self.ui.emit_above(&format!(
-                "{} {} armed in this process, but no device is configured — set {} in config.yaml (e.g. {}).",
-                "•".cyan(),
-                "/opencode-free-bypass".bold(),
-                "usage.ip_reset.device_serial".bold(),
-                "192.168.43.1:5555".bold(),
-            ));
-            return Ok(SlashOutcome::Continue);
-        }
-        // Local (non-bridge) arming continues into the same guided popups; the TUI
-        // loop opens them from the outcome. The connect step then verifies+arms via
-        // the daemon when a bridge exists, or reports locally otherwise.
-        let serial = self.config.usage.ip_reset.device_serial.clone();
         self.ui.emit_above(&format!(
-            "{} Bypass (local process): on limit hit, toggle mobile data for {}s on {} to mint a fresh IP, then continue automatically.",
+            "{} {} — guided setup: the bypass arms only after you confirm the detected device.",
             "•".cyan(),
-            harness_core::quota_recovery::DATA_OFF_MS as f64 / 1000.0,
-            serial.bold(),
+            "/opencode-free-bypass".bold(),
         ));
         Ok(SlashOutcome::OpenBypassSetup)
     }

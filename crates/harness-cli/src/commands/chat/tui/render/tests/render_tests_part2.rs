@@ -146,6 +146,7 @@ fn a_running_fold_is_a_divider_in_the_conversation() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -1235,6 +1236,7 @@ fn orchestrator_editor_renders_main_subagents_and_effort_slider() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -1304,6 +1306,7 @@ fn orchestrator_editor_shows_how_often_each_row_has_run() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -1490,6 +1493,7 @@ fn composer_card_footer_renders_orchestrator_badge_when_active() {
         reasoning_effort: Some(harness_core::ReasoningEffort::Xhigh),
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         in_flight_tools: &in_flight,
         features: Default::default(),
     };
@@ -1545,6 +1549,7 @@ fn composer_card_footer_renders_the_approval_level_token() {
             model: "gpt-4o",
             reasoning_effort: Some(harness_core::ReasoningEffort::High),
             approval_level: level,
+            bypass_armed: None,
             in_flight_tools: &in_flight,
             features: Default::default(),
         };
@@ -1565,6 +1570,62 @@ fn composer_card_footer_renders_the_approval_level_token() {
             footer.contains(&format!("· {}", level.label())),
             "footer should show approval level {level}, got:\n{footer}"
         );
+    }
+}
+
+#[test]
+fn composer_card_footer_shows_bypass_badge_only_for_opencode_free_state() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    for (bypass_armed, expected) in [
+        (Some(true), Some("bypass ON")),
+        (Some(false), Some("bypass OFF")),
+        (None, None),
+    ] {
+        let mut st = test_dummy_tui_state();
+        let backend = TestBackend::new(100, 6);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 6,
+        };
+        let in_flight = Vec::new();
+        let info = FooterInfo {
+            session_id: "s123",
+            provider: "opencode-free",
+            model: "big-pickle",
+            reasoning_effort: None,
+            approval_level: harness_core::ApprovalLevel::Ask,
+            bypass_armed,
+            in_flight_tools: &in_flight,
+            features: Default::default(),
+        };
+        let snap = TuiLiveSnapshot::default();
+        let input = crate::commands::chat::tui::render::composer::wrap_composer_lines("", 0, 90);
+        terminal
+            .draw(|frame| {
+                crate::commands::chat::tui::render::composer::render_composer_card(
+                    frame, area, &mut st, &info, &snap, &input, false,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let footer: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, area.height - 1)].symbol())
+            .collect();
+        match expected {
+            Some(label) => assert!(
+                footer.contains(&format!("· {label}")),
+                "footer should show {label}, got:\n{footer}"
+            ),
+            None => assert!(
+                !footer.contains("bypass"),
+                "footer must hide bypass badge when state is None, got:\n{footer}"
+            ),
+        }
     }
 }
 
@@ -1908,6 +1969,7 @@ fn remote_active_turn_renders_user_message_before_completion() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),

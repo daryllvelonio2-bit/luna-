@@ -135,6 +135,11 @@ pub fn extra_router() -> Router<Arc<WebState>> {
             "/api/opencode-free/bypass",
             get(get_bypass_state).post(toggle_bypass),
         )
+        .route("/api/opencode-free/bypass/set", post(set_bypass))
+        .route(
+            "/api/opencode-free/bypass/inspect",
+            post(inspect_bypass_device),
+        )
         .route(
             "/api/opencode-free/bypass/connect",
             post(connect_bypass_device),
@@ -2231,8 +2236,54 @@ async fn toggle_bypass(
 }
 
 #[derive(Deserialize)]
+struct BypassSetReq {
+    armed: bool,
+}
+
+/// Set the bypass arm flag explicitly in the daemon (setup arms only after a
+/// verified+confirmed device; the slash command disarms with `armed: false`).
+/// Explicit set — never toggle — so setup can never accidentally flip it off.
+async fn set_bypass(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<BypassSetReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let armed = harness_core::quota_recovery::global_bypass().set_armed(req.armed);
+    tracing::info!(armed, "opencode-free bypass set via web API");
+    Ok(Json(serde_json::json!({
+        "armed": armed,
+        "device_serial": cfg.usage.ip_reset.device_serial,
+        "off_seconds": cfg.usage.ip_reset.off_seconds,
+    })))
+}
+
+#[derive(Deserialize)]
 struct BypassConnectReq {
     serial: Option<String>,
+}
+
+/// Read-only device details (name/model, serial, TCP endpoint, adb state,
+/// mobile-data) for the setup confirmation popup.
+async fn inspect_bypass_device(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<BypassConnectReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let serial = req
+        .serial
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.usage.ip_reset.device_serial.clone());
+    let info =
+        harness_providers::ip_segment::adb_inspect_device(&cfg.usage.ip_reset.adb_path, &serial)
+            .await;
+    Ok(Json(serde_json::json!({
+        "serial": info.serial,
+        "state": info.state,
+        "tcp": info.tcp,
+        "manufacturer": info.manufacturer,
+        "model": info.model,
+        "mobile_data_on": info.mobile_data_on,
+    })))
 }
 
 /// Connect the bypass device over ADB/TCP and verify the shell path. The serial comes
@@ -2256,6 +2307,9 @@ async fn connect_bypass_device(
         "connected": outcome.connected,
         "detail": outcome.detail,
         "device_serial": serial,
+        "manufacturer": outcome.manufacturer,
+        "model": outcome.model,
+        "mobile_data_on": outcome.mobile_data_on,
     })))
 }
 
@@ -2275,6 +2329,9 @@ async fn enable_bypass_tcpip(
         "connected": outcome.connected,
         "detail": outcome.detail,
         "device_serial": outcome.tcp_serial.clone().unwrap_or_default(),
+        "manufacturer": outcome.manufacturer,
+        "model": outcome.model,
+        "mobile_data_on": outcome.mobile_data_on,
     })))
 }
 

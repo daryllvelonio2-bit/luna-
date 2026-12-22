@@ -65,6 +65,9 @@ pub struct FooterInfo<'a> {
     /// every frame (never cached in `TuiState`, so Tab/`/approvals` changes
     /// show on the next frame).
     pub approval_level: harness_core::ApprovalLevel,
+    /// `opencode-free` bypass arm state, shown beside the approval token ONLY
+    /// when the active provider is `opencode-free` (`None` hides it entirely).
+    pub bypass_armed: Option<bool>,
     pub session_id: &'a str,
     pub in_flight_tools: &'a [crate::commands::chat::render::TurnProcessItem],
     pub features: LandingFeaturesStatus,

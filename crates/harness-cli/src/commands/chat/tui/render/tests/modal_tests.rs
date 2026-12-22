@@ -30,6 +30,7 @@ fn session_loading_screen_shows_chilling_luna_title_and_spinner() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -60,6 +61,7 @@ fn session_loading_screen_collapses_art_at_tiny_sizes() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -89,6 +91,7 @@ fn session_loading_elapsed_survives_narrow_width_with_long_title() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -138,6 +141,7 @@ fn approval_modal_renders_four_choices_input_and_reply() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -218,6 +222,7 @@ fn approval_modal_falls_back_to_content_preview_when_diff_is_none() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -287,6 +292,7 @@ fn voice_detection_animates_composer_and_verify_badge() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -349,6 +355,7 @@ fn clarify_modal_wraps_long_choices_without_truncation() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -404,6 +411,7 @@ fn clarify_modal_scrolls_to_follow_selection_on_short_screen() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -434,6 +442,7 @@ fn modals_adapt_responsively_to_small_terminal_sizes() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -554,6 +563,7 @@ async fn scrolled_up_viewport_stays_pinned_while_agent_streams_at_bottom() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -654,6 +664,7 @@ async fn full_rebuild_remaps_scroll_anchor_without_resize() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),

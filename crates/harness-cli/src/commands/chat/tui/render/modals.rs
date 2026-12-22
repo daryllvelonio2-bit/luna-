@@ -505,6 +505,42 @@ pub(crate) fn render_modal(
             )));
             frame.render_widget(Paragraph::new(rows), inner);
         }
+        ActiveModal::ConfirmModal {
+            title,
+            lines,
+            selected,
+            ..
+        } => {
+            let (w, h) = responsive_modal_size(screen, 6, 4, 50, 82, 12, 24);
+            let rect = centered_rect(screen, w, h);
+            st.modal_rect = Some(rect);
+            let inner = draw_modal_frame(frame, rect, title, "↑/↓ · enter · esc");
+            let visible = (inner.height as usize).max(1);
+            let mut rows: Vec<Line<'static>> = lines
+                .iter()
+                .take(visible.saturating_sub(2))
+                .map(|line| {
+                    Line::from(Span::styled(
+                        truncate_str(line, (inner.width as usize).saturating_sub(1)),
+                        Style::default().fg(text_primary()).bg(bg_elevated()),
+                    ))
+                })
+                .collect();
+            for (idx, label) in ["Confirm — use this device", "Cancel — don't arm"]
+                .iter()
+                .enumerate()
+            {
+                let is_sel = idx == *selected;
+                let prefix = if is_sel { " ▸ " } else { "   " };
+                rows.push(Line::from(Span::styled(
+                    format!("{prefix}[ {label} ]"),
+                    Style::default()
+                        .fg(if is_sel { accent_coral() } else { text_muted() })
+                        .bg(bg_elevated()),
+                )));
+            }
+            frame.render_widget(Paragraph::new(rows), inner);
+        }
         ActiveModal::TextModal {
             title,
             lines,

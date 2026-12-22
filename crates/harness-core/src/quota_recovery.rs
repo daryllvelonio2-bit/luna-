@@ -58,6 +58,14 @@ impl QuotaBypass {
         self.armed.store(next, Ordering::SeqCst);
         next
     }
+
+    /// Set the flag explicitly; returns the new state. Setup flows arm with this
+    /// (not `toggle`) so a verified device always ends armed, never accidentally
+    /// flipped back off by an earlier probe toggle.
+    pub fn set_armed(&self, armed: bool) -> bool {
+        self.armed.store(armed, Ordering::SeqCst);
+        armed
+    }
 }
 
 /// The process-wide bypass flag every session shares. `/opencode-free-bypass` in any
@@ -218,6 +226,16 @@ mod tests {
         assert!(bypass.toggle());
         assert!(bypass.is_armed());
         assert!(!bypass.toggle());
+    }
+
+    #[test]
+    fn bypass_set_armed_is_idempotent() {
+        let bypass = QuotaBypass::new();
+        assert!(bypass.set_armed(true));
+        assert!(bypass.set_armed(true), "setting armed twice stays armed");
+        assert!(bypass.is_armed());
+        assert!(!bypass.set_armed(false));
+        assert!(!bypass.set_armed(false));
     }
 
     /// Models the carrier lease: `detect_ip` returns `before` for the first

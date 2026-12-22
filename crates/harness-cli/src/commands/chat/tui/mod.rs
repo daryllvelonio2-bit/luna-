@@ -281,6 +281,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     // The subagent inspector refresh replays a full transcript and re-reads the wing log;
     // at the 80ms animation tick that starved key input. 500ms is plenty for a live tail.
     let mut last_subagent_refresh: Option<std::time::Instant> = None;
+    // `opencode-free` bypass footer indicator: daemon arm state is cached and
+    // refreshed (throttled) only while that provider is active — recovery runs
+    // in the daemon, so the TUI-local flag would be invisible in web-only mode.
+    let mut cached_bypass_armed: Option<bool> = None;
+    let mut last_bypass_refresh: Option<std::time::Instant> = None;
     // `sync_worker_turns` clones every subagent record; at the 80ms animation tick that
     // is pure waste while a delegate runs (its elapsed text changes once a second).
     let mut last_worker_sync: Option<std::time::Instant> = None;
@@ -400,11 +405,29 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 memory_mode: env.config.memory.mode,
                 pinned_skills,
             };
+            // Bypass indicator state — only for `opencode-free`; every other
+            // provider gets None and the footer renders exactly as before.
+            let bypass_armed = if env.current_provider.eq_ignore_ascii_case("opencode-free") {
+                if let Some(bridge) = &env.web_bridge {
+                    if last_bypass_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                        last_bypass_refresh = Some(std::time::Instant::now());
+                        if let Ok(state) = bridge.get_opencode_free_bypass().await {
+                            cached_bypass_armed = state.get("armed").and_then(|v| v.as_bool());
+                        }
+                    }
+                    Some(cached_bypass_armed.unwrap_or(false))
+                } else {
+                    Some(harness_core::quota_recovery::global_bypass().is_armed())
+                }
+            } else {
+                None
+            };
             let info = FooterInfo {
                 provider: env.current_provider,
                 model: env.current_model,
                 reasoning_effort,
                 approval_level: env.approval_level(),
+                bypass_armed,
                 session_id: env.session_id,
                 in_flight_tools: tools_snapshot,
                 features,

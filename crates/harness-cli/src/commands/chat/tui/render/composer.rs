@@ -573,6 +573,24 @@ pub(crate) fn render_composer_card(
             Span::styled(" · ", Style::default().fg(text_muted()).bg(bg_surface())),
             Span::styled(info.approval_level.label(), level_style),
         ];
+        // `opencode-free` bypass indicator, beside the approval token — only
+        // present when that provider is active (FooterInfo::bypass_armed).
+        if let Some(armed) = info.bypass_armed {
+            footer_spans.push(Span::styled(
+                " · ",
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            ));
+            let mut bypass_style = Style::default()
+                .fg(if armed { green_ok() } else { text_muted() })
+                .bg(bg_surface());
+            if armed {
+                bypass_style = bypass_style.add_modifier(Modifier::BOLD);
+            }
+            footer_spans.push(Span::styled(
+                if armed { "bypass ON" } else { "bypass OFF" },
+                bypass_style,
+            ));
+        }
         if st.voice_active {
             footer_spans.push(Span::styled(
                 " · ",
@@ -606,7 +624,7 @@ pub(crate) fn render_composer_card(
         // Width tiers: at narrow widths drop lowest-value spans in order
         // (voice tail, provider parenthetical, thinking-if-off) so mode,
         // model and approval always survive. Span indices are fixed by
-        // construction above: [bar, pad, mode, sep, model, provider, think, sep, approval, (sep, voice)?]
+        // construction above: [bar, pad, mode, sep, model, provider, think, sep, approval, (sep, bypass)?, (sep, voice)?]
         {
             let avail = rect.width as usize;
             let span_w =
@@ -614,6 +632,14 @@ pub(crate) fn render_composer_card(
             if span_w(&footer_spans) > avail {
                 // 1) voice badge + its separator (last two spans when present)
                 if st.voice_active && footer_spans.len() >= 2 {
+                    footer_spans.truncate(footer_spans.len() - 2);
+                }
+            }
+            if span_w(&footer_spans) > avail && info.bypass_armed.is_some() {
+                // 1b) bypass badge + its separator (now the last two spans) —
+                // approval/mode/model still survive; the badge returns at
+                // normal widths.
+                if footer_spans.len() >= 2 {
                     footer_spans.truncate(footer_spans.len() - 2);
                 }
             }

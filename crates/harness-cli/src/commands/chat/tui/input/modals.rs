@@ -594,6 +594,34 @@ pub async fn handle_modal_key(
                 };
             }
         },
+        ActiveModal::ConfirmModal {
+            title,
+            lines,
+            action,
+            mut selected,
+        } => match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Up | KeyCode::Down => {
+                selected = 1 - selected.min(1);
+                st.modal = ActiveModal::ConfirmModal {
+                    title,
+                    lines,
+                    action,
+                    selected,
+                };
+            }
+            KeyCode::Enter => {
+                actions::run_select_action(env, st, action, selected.min(1)).await;
+            }
+            _ => {
+                st.modal = ActiveModal::ConfirmModal {
+                    title,
+                    lines,
+                    action,
+                    selected,
+                };
+            }
+        },
         ActiveModal::TextModal {
             title,
             lines,

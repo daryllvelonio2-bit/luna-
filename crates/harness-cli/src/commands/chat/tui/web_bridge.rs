@@ -690,6 +690,69 @@ impl WebBridge {
         resp.json().await.map_err(|e| e.to_string())
     }
 
+    /// GET the bypass state from the daemon (footer indicator + slash disarm check).
+    pub async fn get_opencode_free_bypass(&self) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// POST an explicit bypass arm/disarm to the daemon. Setup arms with
+    /// `set(true)` only after verify+confirm — never via toggle.
+    pub async fn set_opencode_free_bypass(&self, armed: bool) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/set");
+        let body = serde_json::json!({ "armed": armed });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// POST read-only device details (name/model, serial, state, mobile-data)
+    /// for the setup confirmation popup.
+    pub async fn inspect_bypass_device(&self, serial: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/inspect");
+        let body = serde_json::json!({ "serial": serial });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
     /// POST the bypass device connect+verify to the daemon (setup flow step 3).
     pub async fn connect_bypass_device(&self, serial: &str) -> Result<serde_json::Value, String> {
         let (base, tok) = self.auth_headers();

@@ -151,6 +151,12 @@ pub enum SelectAction {
     /// Setup guide "Done": preceded by the USB-cable instructions; runs the
     /// USB→TCP/IP switch on the first connected device, then connect+verify.
     BypassGuideDone,
+    /// Setup confirmation: shows the detected device's details; choice 0
+    /// (Confirm) persists + connects + arms, anything else (Cancel) aborts
+    /// without persisting or arming.
+    BypassConfirmDevice {
+        serial: String,
+    },
 }
 
 /// Text a generic TUI input modal hands back to the action layer.

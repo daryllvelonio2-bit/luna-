@@ -196,6 +196,70 @@ pub async fn list_adb_devices(adb_path: &str) -> Vec<AdbDevice> {
     }
 }
 
+/// Read-only details of one device, for the setup confirmation popup: enough for
+/// the user to verify Luna found the phone they mean before arming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdbDeviceInfo {
+    pub serial: String,
+    /// adb state column (`device`, `unauthorized`, …), or `unknown` when adb
+    /// does not currently list the serial.
+    pub state: String,
+    /// Whether the serial is an `IP:port` TCP endpoint.
+    pub tcp: bool,
+    pub manufacturer: Option<String>,
+    pub model: Option<String>,
+    pub mobile_data_on: Option<bool>,
+}
+
+async fn adb_shell_text(adb: &str, serial: &str, command: &str) -> Option<String> {
+    let out = tokio::process::Command::new(adb)
+        .args(["-s", serial, "shell", command])
+        .output()
+        .await
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if text.is_empty() || text == "null" {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// Inspect one device over adb (getprop manufacturer/model + mobile-data state).
+/// Purely read-only; every field is `None`/`unknown` when adb cannot reach it.
+pub async fn adb_inspect_device(adb_path: &str, serial: &str) -> AdbDeviceInfo {
+    let adb = if adb_path.trim().is_empty() {
+        "adb".to_string()
+    } else {
+        adb_path.to_string()
+    };
+    let serial = serial.trim().to_string();
+    let listed = list_adb_devices(adb_path)
+        .await
+        .into_iter()
+        .find(|d| d.serial == serial);
+    let (state, tcp) = match &listed {
+        Some(d) => (d.state.clone(), d.tcp),
+        None => ("unknown".to_string(), serial.contains(':')),
+    };
+    let manufacturer = adb_shell_text(&adb, &serial, "getprop ro.product.manufacturer").await;
+    let model = adb_shell_text(&adb, &serial, "getprop ro.product.model").await;
+    let mobile_data_on = adb_shell_text(&adb, &serial, "settings get global mobile_data")
+        .await
+        .map(|v| v.trim() == "1");
+    AdbDeviceInfo {
+        serial,
+        state,
+        tcp,
+        manufacturer,
+        model,
+        mobile_data_on,
+    }
+}
+
 /// Outcome of one `adb connect` attempt for the bypass setup flow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AdbConnectOutcome {
@@ -203,6 +267,13 @@ pub struct AdbConnectOutcome {
     pub detail: String,
     /// The `IP:port` serial that connected, when it did (setup persists this).
     pub tcp_serial: Option<String>,
+    /// Device manufacturer (`ro.product.manufacturer`) when readable — shown in
+    /// the setup confirmation popup so the user verifies the detected phone.
+    pub manufacturer: Option<String>,
+    /// Device model (`ro.product.model`) when readable.
+    pub model: Option<String>,
+    /// Mobile-data state at verify time, when readable.
+    pub mobile_data_on: Option<bool>,
 }
 
 /// Connect to a device over TCP (`adb connect <serial>`), then verify it answers
@@ -220,6 +291,9 @@ pub async fn adb_connect_and_verify(adb_path: &str, serial: &str) -> AdbConnectO
             connected: false,
             detail: "no device address given".to_string(),
             tcp_serial: None,
+            manufacturer: None,
+            model: None,
+            mobile_data_on: None,
         };
     }
     let connect = tokio::process::Command::new(&adb)
@@ -233,6 +307,9 @@ pub async fn adb_connect_and_verify(adb_path: &str, serial: &str) -> AdbConnectO
                 connected: false,
                 detail: format!("could not run adb: {e}"),
                 tcp_serial: None,
+                manufacturer: None,
+                model: None,
+                mobile_data_on: None,
             }
         }
     };
@@ -247,6 +324,9 @@ pub async fn adb_connect_and_verify(adb_path: &str, serial: &str) -> AdbConnectO
             connected: false,
             detail: format!("{serial} did not appear in `adb devices` ({connect_out})"),
             tcp_serial: None,
+            manufacturer: None,
+            model: None,
+            mobile_data_on: None,
         };
     }
     // One read-only probe proves the shell path the toggle will use.
@@ -255,17 +335,26 @@ pub async fn adb_connect_and_verify(adb_path: &str, serial: &str) -> AdbConnectO
         .output()
         .await;
     match probe {
-        Ok(out) if out.status.success() => AdbConnectOutcome {
-            connected: true,
-            tcp_serial: Some(serial.to_string()),
-            detail: format!(
-                "connected to {serial}; mobile_data={}",
-                String::from_utf8_lossy(&out.stdout).trim()
-            ),
-        },
+        Ok(out) if out.status.success() => {
+            let info = adb_inspect_device(adb_path, serial).await;
+            AdbConnectOutcome {
+                connected: true,
+                tcp_serial: Some(serial.to_string()),
+                manufacturer: info.manufacturer,
+                model: info.model,
+                mobile_data_on: info.mobile_data_on,
+                detail: format!(
+                    "connected to {serial}; mobile_data={}",
+                    String::from_utf8_lossy(&out.stdout).trim()
+                ),
+            }
+        }
         Ok(out) => AdbConnectOutcome {
             connected: false,
             tcp_serial: None,
+            manufacturer: None,
+            model: None,
+            mobile_data_on: None,
             detail: format!(
                 "{serial} listed but shell probe failed: {}",
                 String::from_utf8_lossy(&out.stderr).trim()
@@ -274,6 +363,9 @@ pub async fn adb_connect_and_verify(adb_path: &str, serial: &str) -> AdbConnectO
         Err(e) => AdbConnectOutcome {
             connected: false,
             tcp_serial: None,
+            manufacturer: None,
+            model: None,
+            mobile_data_on: None,
             detail: format!("shell probe failed: {e}"),
         },
     }
@@ -290,6 +382,26 @@ pub async fn adb_enable_tcpip_and_connect(adb_path: &str, port: u16) -> AdbConne
         adb_path.to_string()
     };
     let devices = list_adb_devices(adb_path).await;
+    // Already connected over wireless debugging (IP:port, state `device`): verify
+    // that endpoint directly instead of demanding a USB cable — Done must work
+    // when the phone is already on Wi-Fi ADB.
+    if let Some(existing) = devices.iter().find(|d| d.tcp && d.state == "device") {
+        let serial = existing.serial.clone();
+        let outcome = adb_connect_and_verify(adb_path, &serial).await;
+        if outcome.connected {
+            return AdbConnectOutcome {
+                connected: true,
+                tcp_serial: Some(serial.clone()),
+                manufacturer: outcome.manufacturer.clone(),
+                model: outcome.model.clone(),
+                mobile_data_on: outcome.mobile_data_on,
+                detail: format!(
+                    "already connected over wireless debugging on {serial} ({})",
+                    outcome.detail
+                ),
+            };
+        }
+    }
     let Some(usb) = devices
         .iter()
         .find(|d| !d.tcp && d.state == "device")
@@ -299,6 +411,9 @@ pub async fn adb_enable_tcpip_and_connect(adb_path: &str, port: u16) -> AdbConne
             connected: false,
             detail: "no device found by `adb devices` — connect the phone by USB data cable, allow USB debugging, then press Done again".to_string(),
             tcp_serial: None,
+            manufacturer: None,
+            model: None,
+            mobile_data_on: None,
         };
     };
     let usb_serial = usb.serial.clone();
@@ -313,6 +428,9 @@ pub async fn adb_enable_tcpip_and_connect(adb_path: &str, port: u16) -> AdbConne
             return AdbConnectOutcome {
                 connected: false,
                 tcp_serial: None,
+                manufacturer: None,
+                model: None,
+                mobile_data_on: None,
                 detail: format!(
                     "`adb tcpip {port}` on {usb_serial} failed: {}",
                     String::from_utf8_lossy(&out.stderr).trim()
@@ -323,6 +441,9 @@ pub async fn adb_enable_tcpip_and_connect(adb_path: &str, port: u16) -> AdbConne
             return AdbConnectOutcome {
                 connected: false,
                 tcp_serial: None,
+                manufacturer: None,
+                model: None,
+                mobile_data_on: None,
                 detail: format!("could not run adb tcpip: {e}"),
             }
         }
@@ -354,6 +475,9 @@ pub async fn adb_enable_tcpip_and_connect(adb_path: &str, port: u16) -> AdbConne
         return AdbConnectOutcome {
             connected: false,
             tcp_serial: None,
+            manufacturer: None,
+            model: None,
+            mobile_data_on: None,
             detail: format!(
                 "enabled TCP/IP on {usb_serial} but could not read its Wi-Fi address — make sure the phone is on Wi-Fi, then try again"
             ),
@@ -366,6 +490,9 @@ pub async fn adb_enable_tcpip_and_connect(adb_path: &str, port: u16) -> AdbConne
         AdbConnectOutcome {
             connected: true,
             tcp_serial: Some(tcp_serial.clone()),
+            manufacturer: outcome.manufacturer.clone(),
+            model: outcome.model.clone(),
+            mobile_data_on: outcome.mobile_data_on,
             detail: format!(
                 "wireless debugging on {usb_serial} → {tcp_serial} ({})",
                 outcome.detail
@@ -375,6 +502,9 @@ pub async fn adb_enable_tcpip_and_connect(adb_path: &str, port: u16) -> AdbConne
         AdbConnectOutcome {
             connected: false,
             tcp_serial: None,
+            manufacturer: None,
+            model: None,
+            mobile_data_on: None,
             detail: format!(
                 "enabled TCP/IP on {usb_serial} but connecting to {tcp_serial} failed: {}",
                 outcome.detail

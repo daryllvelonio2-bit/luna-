@@ -383,6 +383,14 @@ pub enum ActiveModal {
         lines: Vec<String>,
         action: SelectAction,
     },
+    /// Detail lines plus Confirm/Cancel rows (selected 0=Confirm, 1=Cancel):
+    /// Enter runs `action` with that choice; Esc dismisses with no action.
+    ConfirmModal {
+        title: String,
+        lines: Vec<String>,
+        action: SelectAction,
+        selected: usize,
+    },
     ThinkingPicker {
         current: Option<ReasoningEffort>,
         selected: usize,
