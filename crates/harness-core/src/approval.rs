@@ -445,13 +445,26 @@ fn is_read_only_git(args: &[&str]) -> bool {
         return false;
     }
     let rest = &args[index + 1..];
-    // `git remote update`/`add` mutate the repo but share the bare `remote`
-    // subcommand; `git config` writes with `--unset`/value args, so gate it
-    // to reads only. `git stash` bare lists, `stash push` mutates.
+    // These subcommands share their name with mutating forms but only the
+    // bare/verbose listing forms read: `git remote update|add|remove`,
+    // `git branch <new>`, `git tag <new>`, `git worktree add|remove`,
+    // `git config user.email x` writes, `git stash push`. Allowlisted
+    // mutating verbs anywhere in the rest disqualify the segment.
+    const MUTATING_GIT_VERBS: [&str; 14] = [
+        "add", "remove", "update", "push", "pull", "fetch", "set-url", "rename", "prune", "create",
+        "delete", "set-head", "edit", "unset",
+    ];
+    if rest.iter().any(|t| MUTATING_GIT_VERBS.contains(t)) {
+        return false;
+    }
     match subcommand {
         "remote" => rest
             .iter()
             .all(|t| !t.starts_with('-') || *t == "-v" || *t == "--verbose"),
+        // `git branch` / `git tag` write with a positional name argument;
+        // listings carry only flags (`-a`, `-v`, `--list`).
+        "branch" | "tag" => rest.iter().all(|t| t.starts_with('-')),
+        "worktree" => rest.is_empty(),
         "config" => rest.iter().all(|t| t.starts_with('-')),
         "stash" => rest.is_empty(),
         _ => true,
@@ -1278,6 +1291,9 @@ mod tests {
             "git checkout -- src/lib.rs",
             "git remote update",
             "git remote add evil https://example.com",
+            "git branch new-feature",
+            "git tag v1.0",
+            "git worktree add ../wt main",
             "git config user.email x@y.z",
             "git stash push -m wip",
             "rm -rf build",
