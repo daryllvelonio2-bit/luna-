@@ -6,6 +6,8 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
     let (session_load_tx, session_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tabs_refresh_tx, tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (history_load_tx, history_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let tmp = tempfile::tempdir().unwrap();
     let memory = std::sync::Arc::new(harness_memory::MemoryEngineKind::Sqlite(
         harness_memory::SqliteMemoryEngine::in_memory().unwrap(),
@@ -100,6 +102,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         spinner_tick: 0,
         cwd_label: "/workspace".to_string(),
         session_pinned_skills: Vec::new(),
+        startup_session_name: None,
         version: "0.1.8".to_string(),
         update_status: None,
         last_rendered_rect: (100, 30),
@@ -107,6 +110,11 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         picker_loading: None,
         picker_tx,
         picker_rx,
+        tabs_refresh_tx,
+        tabs_refresh_rx,
+        history_load_tx,
+        history_load_rx,
+        startup_history_seed_len: 0,
         session_switching: None,
         session_load_tx,
         session_load_rx,

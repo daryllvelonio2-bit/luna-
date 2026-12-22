@@ -19,6 +19,13 @@ struct TaskBody {
     lines: Vec<String>,
     /// The compact figures shown beside the task's status and goal.
     progress: String,
+    /// Live control snapshot (`progress_snapshot`): `None` for shell jobs and
+    /// for delegates with no `DelegateTaskTool`; for retained delegates it
+    /// carries the child's activity, tool counts, pending steer count and
+    /// pause flag. Present even after a blocking child finishes, because
+    /// `spawn_blocking` retains the controls — unlike `list_tasks`, which
+    /// only mirrors status/goal/elapsed.
+    snapshot: Option<harness_core::tools::delegate::SubagentProgressSnapshot>,
 }
 
 pub async fn show_background_task_viewer(
@@ -88,7 +95,14 @@ impl ViewerState {
         }
 
         let width = super::ui::get_terminal_width().max(40);
-        let body = task_body(&tasks[selected_idx], ctx.store, ctx.process_expanded, width).await;
+        let body = task_body(
+            &tasks[selected_idx],
+            ctx.delegate_tool,
+            ctx.store,
+            ctx.process_expanded,
+            width,
+        )
+        .await;
 
         let mut state = Self {
             selected_idx,
@@ -178,6 +192,7 @@ async fn refresh_viewer(
     state.width = super::ui::get_terminal_width().max(40);
     state.body = task_body(
         &tasks[state.selected_idx],
+        ctx.delegate_tool,
         ctx.store,
         ctx.process_expanded,
         state.width,
@@ -239,6 +254,7 @@ async fn select_task(
     state.width = super::ui::get_terminal_width().max(40);
     state.body = task_body(
         &tasks[state.selected_idx],
+        ctx.delegate_tool,
         ctx.store,
         ctx.process_expanded,
         state.width,
@@ -320,6 +336,46 @@ async fn handle_viewer_key(
                 select_task(tasks, ctx, state, idx).await;
             }
         }
+        AppKey::Char('r') | AppKey::Char('R') => {
+            // Persistent agents: resume a paused child, or wake a finished one
+            // on its same session. Running children and shell jobs are no-ops.
+            if let (Some(dt), Some(task)) = (ctx.delegate_tool, tasks.get(state.selected_idx)) {
+                if task_is_subagent(task) {
+                    let _ = dt.resume_full(&task.id, None).await;
+                }
+            }
+            if refresh_viewer(ctx, tasks, state).await {
+                // refreshed
+            } else {
+                return false;
+            }
+        }
+        AppKey::Char('t') | AppKey::Char('T') => {
+            // Talk to the selected persistent agent: prompt for one line, then
+            // steer it if running or wake it if finished. Shell jobs no-op.
+            let target = tasks
+                .get(state.selected_idx)
+                .filter(|task| task_is_subagent(task));
+            if let (Some(dt), Some(task)) = (ctx.delegate_tool, target) {
+                let id = task.id.clone();
+                let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
+                let text = dialoguer::Input::<String>::new()
+                    .with_prompt(format!("Message subagent [{id}]"))
+                    .interact_text()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string();
+                let _ = execute!(io::stdout(), EnterAlternateScreen, Hide);
+                if !text.is_empty() {
+                    let _ = dt.talk(&id, &text).await;
+                }
+            }
+            if refresh_viewer(ctx, tasks, state).await {
+                // refreshed
+            } else {
+                return false;
+            }
+        }
         AppKey::Char('x') | AppKey::Char('X') => {
             // Kill / cancel active job or subagent
             let task = tasks.get(state.selected_idx);
@@ -331,29 +387,11 @@ async fn handle_viewer_key(
                     let _ = dt.kill(&task.id).await;
                 }
             }
-            *tasks = collect_tasks(ctx.bg_queue, ctx.delegate_tool).await;
-            if tasks.is_empty() {
+            if refresh_viewer(ctx, tasks, state).await {
+                // refreshed
+            } else {
                 return false;
             }
-            clamp_selection(tasks, state);
-            state.width = super::ui::get_terminal_width().max(40);
-            state.body = task_body(
-                &tasks[state.selected_idx],
-                ctx.store,
-                ctx.process_expanded,
-                state.width,
-            )
-            .await;
-            let (eff, max) = render_viewer_frame(
-                &tasks[state.selected_idx],
-                tasks,
-                state.selected_idx,
-                state.scroll_offset,
-                &state.body,
-                state.width,
-            );
-            state.scroll_offset = eff;
-            state.max_offset = max;
         }
         AppKey::Escape
         | AppKey::Char('q')
@@ -378,15 +416,22 @@ async fn handle_viewer_key(
 /// raw log they stream.
 async fn task_body(
     task: &JobSummary,
+    delegate_tool: Option<&harness_core::tools::DelegateTaskTool>,
     store: &dyn SessionStore,
     expanded: bool,
     width: usize,
 ) -> TaskBody {
     if task_is_subagent(task) {
-        return transcript_body(task, store, expanded, width).await;
+        return transcript_body(task, delegate_tool, store, expanded, width).await;
     }
     log_body(task)
 }
+
+/// Rows loaded for a viewer transcript. Matches the `session.resume_max_messages` default
+/// (1000). The store's replay window is turn-anchored: a bound that would land inside a turn
+/// is pulled back to that turn's user message, so the last turn always arrives whole — even
+/// when it alone exceeds the limit — and the viewer keeps only that last turn below.
+const VIEWER_REPLAY_LIMIT: usize = 1000;
 
 /// Render the child session behind a delegate/worker with the parent CLI's own renderer.
 ///
@@ -395,13 +440,23 @@ async fn task_body(
 /// not conversation turns.
 async fn transcript_body(
     task: &JobSummary,
+    delegate_tool: Option<&harness_core::tools::DelegateTaskTool>,
     store: &dyn SessionStore,
     expanded: bool,
     width: usize,
 ) -> TaskBody {
-    match store.replay_transcript(&task.id, usize::MAX).await {
+    // Snapshot compatibility: `progress_snapshot` answers for any retained
+    // delegate — running, paused, or finished (blocking spawns retain their
+    // controls). Prefer it over the `list_tasks` mirror so activity, tool
+    // counts, pending steer messages and the pause flag stay accurate;
+    // `None` (shell job, no delegate tool, killed/pruned) falls back cleanly.
+    let snapshot = match delegate_tool {
+        Some(dt) => dt.progress_snapshot(&task.id).await,
+        None => None,
+    };
+    match store.replay_transcript(&task.id, VIEWER_REPLAY_LIMIT).await {
         Ok(outcome) => {
-            let messages = outcome.history.len();
+            let messages = outcome.total;
             // A worker is a fork: its session holds the parent conversation as context before the
             // task prompt. The viewer is about what the worker did, so show the latest turn — the
             // task and its work — rather than pasting the parent transcript underneath a header
@@ -420,13 +475,18 @@ async fn transcript_body(
                 turns.len(),
                 if turns.len() == 1 { "" } else { "s" }
             );
-            TaskBody { lines, progress }
+            TaskBody {
+                lines,
+                progress,
+                snapshot,
+            }
         }
         Err(error) => TaskBody {
             lines: vec![format!("  (unable to load the child transcript: {error})")
                 .dimmed()
                 .to_string()],
             progress: "transcript unavailable".to_string(),
+            snapshot,
         },
     }
 }
@@ -486,7 +546,11 @@ fn log_body(task: &JobSummary) -> TaskBody {
         ));
     }
 
-    TaskBody { lines, progress }
+    TaskBody {
+        lines,
+        progress,
+        snapshot: None,
+    }
 }
 
 /// Paint one frame: viewer chrome, the selected task's body, and the scroll position.
@@ -512,7 +576,9 @@ fn render_viewer_frame(
         "BACKGROUND TASKS".bold(),
         format!("[{} active • {} total]", running_count, all_tasks.len()).dimmed()
     );
-    let header_right = "[Tab: next • x: kill • q: close]".dimmed().to_string();
+    let header_right = "[Tab: next • r: resume • t: talk • x: kill • q: close]"
+        .dimmed()
+        .to_string();
     let left_len = dialoguer::console::strip_ansi_codes(&header_left)
         .chars()
         .count();
@@ -558,6 +624,11 @@ fn render_viewer_frame(
 
     // 3. One compact summary line: status, progress, kind and subject.
     header_lines.push(format_task_summary(task, width, &body.progress));
+    if let Some(snap) = &body.snapshot {
+        if let Some(row) = format_snapshot_row(snap) {
+            header_lines.push(row);
+        }
+    }
     header_lines.push(divider.clone());
 
     let footer_lines_count = 2;
@@ -585,7 +656,7 @@ fn render_viewer_frame(
 
     println!("{divider}");
     let pos_str = format!(
-        "Lines {}-{} of {} • [↑/↓ j/k: scroll • Tab: switch task • x: kill • q: exit]",
+        "Lines {}-{} of {} • [↑/↓ j/k: scroll • Tab: switch task • r: resume • t: talk • x: kill • q: exit]",
         if total_lines == 0 { 0 } else { eff_offset + 1 },
         (eff_offset + visible.len()).min(total_lines),
         total_lines
@@ -725,6 +796,36 @@ fn format_task_summary(task: &JobSummary, width: usize, progress: &str) -> Strin
     )
 }
 
+/// One dimmed live-control row from the delegate snapshot: activity, tool
+/// traffic, queued steer messages and pause state. Returns `None` when the
+/// snapshot is empty (a never-activity child) so finished shells stay clean.
+fn format_snapshot_row(
+    snap: &harness_core::tools::delegate::SubagentProgressSnapshot,
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(label) = &snap.activity_label {
+        if !label.trim().is_empty() {
+            parts.push(label.trim().to_string());
+        }
+    }
+    if snap.tools_started > 0 || snap.tools_finished > 0 {
+        parts.push(format!(
+            "tools {}/{}",
+            snap.tools_finished, snap.tools_started
+        ));
+    }
+    if snap.pending_messages > 0 {
+        parts.push(format!("+{} queued", snap.pending_messages));
+    }
+    if snap.paused {
+        parts.push("paused".to_string());
+    }
+    if parts.is_empty() {
+        return None;
+    }
+    Some(format!("  {}", parts.join(" · ").dimmed()))
+}
+
 /// Compact log sizes for the progress line; a task's progress is easier to read as "1.2 KiB"
 /// than as a raw byte count.
 fn format_bytes(bytes: usize) -> String {
@@ -845,7 +946,7 @@ mod tests {
         worker.id = "se42f23".to_string();
         worker.log_path = dir.path().join("missing.log").display().to_string();
 
-        let body = task_body(&worker, &store, true, 100).await;
+        let body = task_body(&worker, None, &store, true, 100).await;
         let text = body
             .lines
             .iter()
@@ -885,6 +986,73 @@ mod tests {
         assert_eq!(
             task_elapsed_secs(&SubagentStatus::Running, started_at, now),
             500
+        );
+    }
+
+    /// Regression: every viewer key that mutates task state (`r`/`t`/`x`) must
+    /// reload through the shared `refresh_viewer` path. The kill handler used to
+    /// hand-roll its own reload; re-centering it on `refresh_viewer` keeps the
+    /// blocking-delegate snapshot/list body fresh after a finish or kill.
+    #[test]
+    fn every_mutating_viewer_key_refreshes_through_refresh_viewer() {
+        let src = include_str!("viewer.rs");
+        for key in [
+            "AppKey::Char('r')",
+            "AppKey::Char('t')",
+            "AppKey::Char('x')",
+        ] {
+            let start = src.find(key).expect("viewer key arm exists");
+            let rest = &src[start..];
+            let end = rest[1..]
+                .find("\n        AppKey::")
+                .map(|i| i + 1)
+                .unwrap_or(rest.len());
+            let arm = &rest[..end];
+            assert!(
+                arm.contains("refresh_viewer(ctx, tasks, state).await"),
+                "{key} must refresh via refresh_viewer: {arm}"
+            );
+        }
+    }
+
+    /// Blocking-delegate snapshot compatibility: a finished blocking child
+    /// retains its controls, so `progress_snapshot` still answers. The viewer
+    /// must consume it (not just the `list_tasks` mirror) on every body
+    /// build, and the snapshot row must surface activity/tools/pending/paused.
+    #[test]
+    fn snapshot_row_surfaces_live_control_state_and_skips_empty() {
+        use harness_core::tools::delegate::SubagentProgressSnapshot;
+
+        let empty = SubagentProgressSnapshot::default();
+        assert!(format_snapshot_row(&empty).is_none());
+
+        let snap = SubagentProgressSnapshot {
+            activity_label: Some("read_file · viewer.rs".to_string()),
+            active_tool: Some("read_file".to_string()),
+            tools_started: 4,
+            tools_finished: 3,
+            last_activity_at: None,
+            pending_messages: 2,
+            paused: true,
+        };
+        let row =
+            dialoguer::console::strip_ansi_codes(&format_snapshot_row(&snap).unwrap()).to_string();
+        assert!(row.contains("read_file · viewer.rs"), "{row}");
+        assert!(row.contains("tools 3/4"), "{row}");
+        assert!(row.contains("+2 queued"), "{row}");
+        assert!(row.contains("paused"), "{row}");
+    }
+
+    #[test]
+    fn transcript_body_reads_progress_snapshot() {
+        let src = include_str!("viewer.rs");
+        assert!(
+            src.contains("dt.progress_snapshot(&task.id).await"),
+            "transcript_body must read the retained delegate snapshot"
+        );
+        assert!(
+            src.contains("task_body(&worker, None, &store, true, 100)"),
+            "test fixture passes an explicit None delegate"
         );
     }
 }

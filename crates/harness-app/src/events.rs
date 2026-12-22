@@ -29,6 +29,10 @@ pub enum AppEvent {
         /// same reason as `cached_tokens`; older daemons omit it.
         #[serde(default)]
         model_calls: u32,
+        /// Model-call resends after retryable failures. Defaulted so older
+        /// daemons that predate retry accounting still parse as zero.
+        #[serde(default)]
+        model_retries: u32,
         /// Orchestrator hand-off payload, when the turn ended by handing
         /// control to the preset's other model. Defaulted so older peers
         /// that predate the field still parse.

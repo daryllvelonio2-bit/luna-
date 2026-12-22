@@ -74,6 +74,56 @@ async fn dispatch_key(
             cycle_approval_level(env);
             Ok(Flow::Continue)
         }
+        AppKey::Left => {
+            env.ui.move_caret_by(-1);
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
+        AppKey::Right => {
+            env.ui.move_caret_by(1);
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
+        AppKey::Home => {
+            env.ui.move_caret_home();
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
+        AppKey::End => {
+            env.ui.move_caret_end();
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
+        AppKey::Delete => {
+            env.ui.delete_char();
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
+        AppKey::Ctrl('a') => {
+            env.ui.move_caret_home();
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
+        AppKey::Ctrl('e') => {
+            env.ui.move_caret_end();
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
+        AppKey::Ctrl('k') => {
+            env.ui.kill_to_end();
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
+        AppKey::Ctrl('u') => {
+            env.ui.kill_line();
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
+        AppKey::Ctrl('w') => {
+            env.ui.delete_word_before();
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
         AppKey::BackTab if env.approval_level() != harness_core::ApprovalLevel::Yolo => {
             // Shift+Tab: jump straight to yolo — mutating tools run without
             // asking for the rest of the chat. Pressing it again while yolo
@@ -92,20 +142,20 @@ async fn dispatch_key(
             Ok(Flow::Continue)
         }
         AppKey::Char(c) => {
-            env.ui
-                .input_buf
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(c);
+            env.ui.insert_char(c);
+            env.ui.redraw_input_line();
+            Ok(Flow::Continue)
+        }
+        // One bracketed paste, one insertion, one repaint — never a submit
+        // per pasted newline. The clipboard-image Ctrl+V above is the other
+        // paste path: no text arrives there, so nothing to reconcile.
+        AppKey::Paste(text) => {
+            env.ui.paste_text(&text);
             env.ui.redraw_input_line();
             Ok(Flow::Continue)
         }
         AppKey::Backspace => {
-            env.ui
-                .input_buf
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pop();
+            env.ui.backspace();
             env.ui.redraw_input_line();
             Ok(Flow::Continue)
         }
@@ -172,14 +222,25 @@ fn paste_clipboard(env: &mut Env<'_>, st: &mut ReplState) {
         Ok(Some(img)) => {
             let data_url = img.data_url();
             let marker = format!("[image: {}x{}]", img.width, img.height);
+            // Insert via the caret-aware primitive in input.rs: it cannot
+            // deadlock on the held buffer lock the way a second
+            // `set_caret_index` under it would (that one locks input_buf).
+            let mut snippet = String::new();
             {
-                let mut b = env.ui.input_buf.lock().unwrap_or_else(|e| e.into_inner());
-                if !b.is_empty() && !b.ends_with(' ') {
-                    b.push(' ');
+                let b = env.ui.input_buf.lock().unwrap_or_else(|e| e.into_inner());
+                let caret = env.ui.caret_index(b.chars().count());
+                let byte = b
+                    .char_indices()
+                    .nth(caret)
+                    .map(|(bb, _)| bb)
+                    .unwrap_or_else(|| b.len());
+                if caret > 0 && !b[..byte].ends_with(' ') {
+                    snippet.push(' ');
                 }
-                b.push_str(&marker);
-                b.push(' ');
             }
+            snippet.push_str(&marker);
+            snippet.push(' ');
+            env.ui.insert_text(&snippet);
             let mut attachments = st.pending_images.lock().unwrap_or_else(|e| e.into_inner());
             attachments.push(data_url);
             env.ui.redraw_input_line();
@@ -234,11 +295,7 @@ async fn handle_slash(
 ) -> Result<Flow, HarnessError> {
     let skills: &[harness_plugins::Skill] =
         env.skills_arc.as_deref().map(Vec::as_slice).unwrap_or(&[]);
-    env.ui
-        .input_buf
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push('/');
+    env.ui.insert_char('/');
     env.ui.redraw_input_line();
     if let Some(cmd) = select_slash_command(
         env.config,
@@ -258,6 +315,7 @@ async fn handle_slash(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        env.ui.reset_caret();
         env.ui.redraw_input_line();
         // The menu can name a composer command too — picking `/interrupt`
         // while Luna is thinking has to interrupt — so it goes through the
@@ -284,6 +342,7 @@ fn history_up(env: &mut Env<'_>, st: &mut ReplState) {
         st.history_cursor = Some(next_idx);
         if let Some(prompt) = st.prompt_history.get(next_idx) {
             *env.ui.input_buf.lock().unwrap_or_else(|e| e.into_inner()) = prompt.clone();
+            env.ui.reset_caret();
             env.ui.redraw_input_line();
         }
     }
@@ -296,11 +355,13 @@ fn history_down(env: &mut Env<'_>, st: &mut ReplState) {
             st.history_cursor = Some(next_idx);
             if let Some(prompt) = st.prompt_history.get(next_idx) {
                 *env.ui.input_buf.lock().unwrap_or_else(|e| e.into_inner()) = prompt.clone();
+                env.ui.reset_caret();
                 env.ui.redraw_input_line();
             }
         } else {
             st.history_cursor = None;
             *env.ui.input_buf.lock().unwrap_or_else(|e| e.into_inner()) = st.draft_input.clone();
+            env.ui.reset_caret();
             env.ui.redraw_input_line();
         }
     }
@@ -332,6 +393,7 @@ async fn handle_escape(env: &mut Env<'_>, st: &mut ReplState) {
             let cleaned = crate::commands::prompt_images::remove_image_markers(&b);
             *b = cleaned;
             drop(b);
+            env.ui.reset_caret();
             env.ui.redraw_input_line();
         }
     }

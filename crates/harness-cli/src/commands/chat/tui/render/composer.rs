@@ -160,19 +160,10 @@ pub(crate) fn has_antigravity_footer(snap: &TuiLiveSnapshot) -> bool {
         || !snap.quota.is_empty()
 }
 
+/// Delegates to the one shared thresholds implementation in
+/// `chat::status` (identical answers, one definition).
 pub(crate) fn quota_circle_glyph(remaining_fraction: f64) -> &'static str {
-    let f = remaining_fraction.clamp(0.0, 1.0);
-    if f >= 0.875 {
-        "●"
-    } else if f >= 0.625 {
-        "◕"
-    } else if f >= 0.375 {
-        "◑"
-    } else if f >= 0.125 {
-        "◔"
-    } else {
-        "○"
-    }
+    crate::commands::chat::status::tokenharbor_circle_glyph(remaining_fraction)
 }
 
 pub(crate) fn quota_circle_color(remaining_fraction: f64) -> Color {
@@ -421,7 +412,9 @@ pub(crate) fn render_composer_card(
     if st.composer.text.is_empty() && rect.height >= 2 {
         let (placeholder, placeholder_color) = if st.is_turn_active() {
             (
-                "Type to queue or steer next message...".to_string(),
+                // Enter interrupts/redirects the running reply; /queue waits.
+                // (Matches classic REPL wording so users never guess.)
+                "Enter redirects · /steer guides · /queue waits...".to_string(),
                 text_muted(),
             )
         } else if st.voice_speaking_detected {
@@ -443,7 +436,12 @@ pub(crate) fn render_composer_card(
                 text_muted(),
             )
         } else {
-            (String::new(), text_muted())
+            // Idle conversation: keep a quiet hint so the composer never
+            // looks dead (landing has its own richer placeholder above).
+            (
+                "Type a message, press Enter to send...".to_string(),
+                text_muted(),
+            )
         };
         let text_area_w = inner_w.saturating_sub(2);
         let clipped = truncate_str(&placeholder, text_area_w);
@@ -605,6 +603,42 @@ pub(crate) fn render_composer_card(
                     .add_modifier(Modifier::BOLD),
             ));
         }
+        // Width tiers: at narrow widths drop lowest-value spans in order
+        // (voice tail, provider parenthetical, thinking-if-off) so mode,
+        // model and approval always survive. Span indices are fixed by
+        // construction above: [bar, pad, mode, sep, model, provider, think, sep, approval, (sep, voice)?]
+        {
+            let avail = rect.width as usize;
+            let span_w =
+                |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
+            if span_w(&footer_spans) > avail {
+                // 1) voice badge + its separator (last two spans when present)
+                if st.voice_active && footer_spans.len() >= 2 {
+                    footer_spans.truncate(footer_spans.len() - 2);
+                }
+            }
+            if span_w(&footer_spans) > avail {
+                // 2) thinking label + preceding separator (indices ..6)
+                if footer_spans.len() > 7 {
+                    footer_spans.drain(6..8);
+                }
+            }
+            if span_w(&footer_spans) > avail {
+                // 3) provider span (index 5)
+                if footer_spans.len() > 5 {
+                    footer_spans.remove(5);
+                }
+            }
+            if span_w(&footer_spans) > avail {
+                // 4) ellipsis-truncate the model segment (last resort)
+                let joined: String = footer_spans.iter().map(|s| s.content.as_ref()).collect();
+                let cut = truncate_str(&joined, avail.max(1));
+                footer_spans = vec![Span::styled(
+                    cut,
+                    Style::default().fg(text_muted()).bg(bg_surface()),
+                )];
+            }
+        }
         let footer = Line::from(footer_spans);
         frame.render_widget(
             Paragraph::new(footer),
@@ -750,10 +784,24 @@ pub(crate) fn render_composer_hint_row(
     }
 
     if let Some(ctx) = context_label {
-        right_spans.push(Span::styled(
-            format!("{ctx}   "),
-            Style::default().fg(text_muted()).bg(bg_canvas()),
-        ));
+        // Context-pressure tiers (parity with classic status_right and
+        // web Composer): <75 muted, 75-89 warn yellow, >=90 error red bold.
+        let pct: u32 = ctx
+            .rsplit('(')
+            .next()
+            .and_then(|s| s.trim_end_matches("%)").parse().ok())
+            .unwrap_or(0);
+        let style = if pct >= 90 {
+            Style::default()
+                .fg(red_err())
+                .bg(bg_canvas())
+                .add_modifier(Modifier::BOLD)
+        } else if pct >= 75 {
+            Style::default().fg(yellow_warn()).bg(bg_canvas())
+        } else {
+            Style::default().fg(text_muted()).bg(bg_canvas())
+        };
+        right_spans.push(Span::styled(format!("{ctx}   "), style));
     }
     if is_landing && !st.is_turn_active() {
         right_spans.push(Span::styled(
@@ -827,7 +875,33 @@ pub(crate) fn render_composer_hint_row(
         ));
     }
 
+    // Right-side protection: essentials (ctx / TH / ctrl+p at the tail) must
+    // never clip. Drop right spans from the FRONT (lowest value first:
+    // memory filter, distilling, subagents, diff, activity) until the row
+    // fits; cwd (already truncated above) yields next.
+    {
+        let avail = rect.width as usize;
+        let mut right_w_now: usize = right_spans.iter().map(|s| s.content.width()).sum();
+        let mut left_w_now: usize = left_spans.iter().map(|s| s.content.width()).sum();
+        while left_w_now + right_w_now > avail && !right_spans.is_empty() {
+            let dropped = right_spans.remove(0);
+            right_w_now -= dropped.content.width();
+        }
+        if left_w_now + right_w_now > avail && !st.is_turn_active() {
+            // Truncate cwd span (last left span) to whatever remains.
+            let keep = avail.saturating_sub(right_w_now);
+            if let Some(last) = left_spans.last_mut() {
+                let cut = truncate_str(last.content.as_ref(), keep);
+                left_w_now -= last.content.width();
+                *last = Span::styled(cut, last.style);
+                left_w_now += left_spans.last().map(|s| s.content.width()).unwrap_or(0);
+            }
+            let _ = left_w_now;
+        }
+    }
+
     let left_w: usize = left_spans.iter().map(|s| s.content.width()).sum();
+    let right_w: usize = right_spans.iter().map(|s| s.content.width()).sum();
     let spacer = (rect.width as usize).saturating_sub(left_w + right_w);
 
     let mut spans = left_spans;
@@ -845,7 +919,49 @@ pub(crate) struct WrappedComposer {
     pub(crate) cursor_col: usize,
 }
 
-pub(crate) fn styled_composer_line_spans(line: &str) -> Vec<Span<'static>> {
+/// Semantic role of one composer span.
+///
+/// The composer highlights two embedded token forms inside otherwise plain
+/// text: image placeholders (`[Image …]`) and collapsed pastes
+/// (`[Pasted ~…]`). Tagging each span with its role lets callers branch on
+/// meaning instead of re-matching literal prefixes or foreground colours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ComposerSpanKind {
+    /// Ordinary composer text.
+    Text,
+    /// An `[Image …]` placeholder token.
+    ImageToken,
+    /// A `[Pasted ~…]` collapsed-paste token.
+    PastedToken,
+}
+
+/// A styled composer span paired with its [`ComposerSpanKind`].
+#[derive(Debug, Clone)]
+pub(crate) struct TaggedComposerSpan {
+    pub(crate) kind: ComposerSpanKind,
+    pub(crate) span: Span<'static>,
+}
+
+impl TaggedComposerSpan {
+    #[allow(dead_code)]
+    pub(crate) fn is_image_token(&self) -> bool {
+        self.kind == ComposerSpanKind::ImageToken
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_pasted_token(&self) -> bool {
+        self.kind == ComposerSpanKind::PastedToken
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn is_text(&self) -> bool {
+        self.kind == ComposerSpanKind::Text
+    }
+}
+
+/// Split one composer line into tagged spans, preserving [`styled_composer_line_spans`]
+/// segmentation and styling exactly: same spans, same order, same styles.
+pub(crate) fn tagged_composer_line_spans(line: &str) -> Vec<TaggedComposerSpan> {
     let mut spans = Vec::new();
     let mut rest = line;
     while !rest.is_empty() {
@@ -858,43 +974,62 @@ pub(crate) fn styled_composer_line_spans(line: &str) -> Vec<Span<'static>> {
             (None, None) => None,
         };
         let Some((pos, is_image)) = next else {
-            spans.push(Span::styled(
-                rest.to_string(),
-                Style::default().fg(text_primary()).bg(bg_surface()),
-            ));
+            spans.push(TaggedComposerSpan {
+                kind: ComposerSpanKind::Text,
+                span: Span::styled(
+                    rest.to_string(),
+                    Style::default().fg(text_primary()).bg(bg_surface()),
+                ),
+            });
             break;
         };
         if pos > 0 {
-            spans.push(Span::styled(
-                rest[..pos].to_string(),
-                Style::default().fg(text_primary()).bg(bg_surface()),
-            ));
+            spans.push(TaggedComposerSpan {
+                kind: ComposerSpanKind::Text,
+                span: Span::styled(
+                    rest[..pos].to_string(),
+                    Style::default().fg(text_primary()).bg(bg_surface()),
+                ),
+            });
         }
         let after = &rest[pos..];
         if let Some(end) = after.find(']') {
             let token = &after[..=end];
-            let fg = if is_image {
-                accent_coral()
+            let (kind, fg) = if is_image {
+                (ComposerSpanKind::ImageToken, accent_coral())
             } else {
-                yellow_warn()
+                (ComposerSpanKind::PastedToken, yellow_warn())
             };
-            spans.push(Span::styled(
-                token.to_string(),
-                Style::default()
-                    .fg(fg)
-                    .bg(bg_elevated())
-                    .add_modifier(Modifier::BOLD),
-            ));
+            spans.push(TaggedComposerSpan {
+                kind,
+                span: Span::styled(
+                    token.to_string(),
+                    Style::default()
+                        .fg(fg)
+                        .bg(bg_elevated())
+                        .add_modifier(Modifier::BOLD),
+                ),
+            });
             rest = &after[end + 1..];
         } else {
-            spans.push(Span::styled(
-                after.to_string(),
-                Style::default().fg(text_primary()).bg(bg_surface()),
-            ));
+            spans.push(TaggedComposerSpan {
+                kind: ComposerSpanKind::Text,
+                span: Span::styled(
+                    after.to_string(),
+                    Style::default().fg(text_primary()).bg(bg_surface()),
+                ),
+            });
             break;
         }
     }
     spans
+}
+
+pub(crate) fn styled_composer_line_spans(line: &str) -> Vec<Span<'static>> {
+    tagged_composer_line_spans(line)
+        .into_iter()
+        .map(|tagged| tagged.span)
+        .collect()
 }
 
 pub(crate) fn wrap_composer_lines(

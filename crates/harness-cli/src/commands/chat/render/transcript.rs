@@ -4,9 +4,9 @@ use colored::Colorize;
 use harness_core::{Message, Role, StoredMessage, ToolCall, TurnToolCall};
 
 use super::blocks::{reasoning_rows, right_aligned_user_message, truncate_to_cells, LUNA_LABEL};
-use super::diff::{extract_tool_diff, is_diff_or_write_tool};
+use super::diff::{extract_tool_diff_no_disk, is_diff_or_write_tool};
 use super::notices::{BACKGROUND_JOB_RESUME_PREFIX, BACKGROUND_SUBAGENT_RESUME_PREFIX};
-use super::results::{format_process_header, format_tool_result_for};
+use super::results::{format_process_header_for_width, format_tool_result_for};
 use super::tools::format_tool_call;
 
 /// Synthetic `tool_name` for settled reasoning segments stored chronologically in `tool_items`.
@@ -36,6 +36,12 @@ pub struct TurnProcessItem {
     pub duration_secs: Option<f32>,
     /// Whether the tool execution returned an error.
     pub is_error: bool,
+    /// Cached `(added, deleted)` counts for `diff_lines`, computed once
+    /// when the diff was extracted. `None` means "not computed yet" —
+    /// `item_diff_counts` falls back to counting/extraction. Caching avoids
+    /// re-running diff extraction on every replay, footer render, and
+    /// compaction pre/post sum.
+    pub diff_counts: Option<(usize, usize)>,
 }
 
 impl TurnProcessItem {
@@ -56,6 +62,7 @@ impl TurnProcessItem {
             arguments: None,
             duration_secs,
             is_error: false,
+            diff_counts: None,
         }
     }
 
@@ -71,6 +78,7 @@ impl TurnProcessItem {
             arguments: None,
             duration_secs: None,
             is_error: false,
+            diff_counts: None,
         }
     }
 
@@ -87,6 +95,7 @@ impl TurnProcessItem {
             arguments: None,
             duration_secs: None,
             is_error: false,
+            diff_counts: None,
         }
     }
 
@@ -237,20 +246,36 @@ pub struct TurnStats {
     pub cached_tokens: Option<u32>,
     /// Completed model calls in the turn (`TurnOutcome::model_calls`).
     pub rounds: Option<u32>,
+    /// Model-call resends after retryable failures. `0` stays hidden; the
+    /// legacy default for replayed/hand-built stats is also zero.
+    pub model_retries: u32,
     /// Tool calls that ran, counted from the turn's process items.
     pub tool_count: usize,
     /// Sum of measured per-item tool durations (live items only).
     pub tool_time: Duration,
+    /// Priced cost for this turn in USD, captured at settle from the
+    /// configured price table. `None` means pricing is unknown (or usage
+    /// was not reported): the footer hides it rather than claiming $0.
+    pub cost_usd: Option<f64>,
 }
 
 impl TurnStats {
     /// Total tokens when both halves are known; prompt-only turns still get
     /// a total so the footer never shows a split without a sum.
+    ///
+    /// A reported `0` counts as unknown, not a sum: the remote settle path
+    /// wraps the wire `u32`s in `Some(..)` unconditionally, where `0` is the
+    /// unreported default (the same convention `cached_tokens`/`rounds`
+    /// already apply there). Without this, an unreported turn renders a fake
+    /// `0 tok` instead of honouring "unknown is `None`, never `0`".
     pub fn total_tokens(&self) -> Option<u32> {
         match (self.prompt_tokens, self.completion_tokens) {
-            (Some(p), Some(c)) => Some(p.saturating_add(c)),
-            (Some(p), None) => Some(p),
-            (None, Some(c)) => Some(c),
+            (Some(p), Some(c)) => {
+                let total = p.saturating_add(c);
+                (total > 0).then_some(total)
+            }
+            (Some(p), None) => (p > 0).then_some(p),
+            (None, Some(c)) => (c > 0).then_some(c),
             (None, None) => None,
         }
     }
@@ -317,8 +342,10 @@ pub enum FooterPart {
     CompletionTokens(String),
     /// `38% cached` — only when cache reads were reported and > 0.
     CachedShare(String),
-    /// `5 rounds`.
+    /// `5 rounds` and, when retries occurred, `2 retries`.
     Rounds(u32),
+    /// `2 retries` — only for a positive count.
+    Retries(u32),
     /// `avg 10.2s/round`.
     AvgPerRound(String),
     /// `3 tools`.
@@ -327,6 +354,8 @@ pub enum FooterPart {
     AvgPerTool(String),
     /// `27.4 tok/s` — completion-only generation rate.
     TokensPerSecond(f64),
+    /// `$0.0123` — only when the model's price is known.
+    Cost(f64),
 }
 
 impl FooterPart {
@@ -348,6 +377,13 @@ impl FooterPart {
                     format!("{n} rounds")
                 }
             }
+            FooterPart::Retries(n) => {
+                if *n == 1 {
+                    "1 retry".to_string()
+                } else {
+                    format!("{n} retries")
+                }
+            }
             FooterPart::ToolCount(n) => {
                 if *n == 1 {
                     "1 tool".to_string()
@@ -356,6 +392,7 @@ impl FooterPart {
                 }
             }
             FooterPart::TokensPerSecond(tps) => format!("{tps:.1} tok/s"),
+            FooterPart::Cost(cost) => format!("${cost:.4}"),
         }
     }
 }
@@ -453,13 +490,13 @@ pub fn turn_footer_parts(stats: &TurnStats) -> Vec<FooterPart> {
             humanize_footer_tokens(total)
         )));
     }
-    if let Some(prompt) = stats.prompt_tokens {
+    if let Some(prompt) = stats.prompt_tokens.filter(|n| *n > 0) {
         parts.push(FooterPart::PromptTokens(format!(
             "↑{}",
             humanize_footer_tokens(prompt)
         )));
     }
-    if let Some(completion) = stats.completion_tokens {
+    if let Some(completion) = stats.completion_tokens.filter(|n| *n > 0) {
         parts.push(FooterPart::CompletionTokens(format!(
             "↓{}",
             humanize_footer_tokens(completion)
@@ -473,6 +510,9 @@ pub fn turn_footer_parts(stats: &TurnStats) -> Vec<FooterPart> {
     }
     if let Some(rounds) = stats.rounds.filter(|n| *n > 0) {
         parts.push(FooterPart::Rounds(rounds));
+    }
+    if stats.model_retries > 0 {
+        parts.push(FooterPart::Retries(stats.model_retries));
     }
     if let Some(avg) = stats.avg_per_round() {
         parts.push(FooterPart::AvgPerRound(format!(
@@ -491,6 +531,9 @@ pub fn turn_footer_parts(stats: &TurnStats) -> Vec<FooterPart> {
     }
     if let Some(tps) = stats.tokens_per_second() {
         parts.push(FooterPart::TokensPerSecond(tps));
+    }
+    if let Some(cost) = stats.cost_usd.filter(|c| c.is_finite() && *c >= 0.0) {
+        parts.push(FooterPart::Cost(cost));
     }
     parts
 }
@@ -819,6 +862,7 @@ fn steer_item(content: &str) -> Option<TurnProcessItem> {
         arguments: None,
         duration_secs: None,
         is_error: false,
+        diff_counts: None,
     })
 }
 
@@ -863,12 +907,19 @@ fn apply_assistant_message(
 }
 
 /// The formatted call for one stored tool call, with its diff when it is a patch or write tool.
+///
+/// Replay-only: this builds items from stored history, so write diffs use the no-disk variant
+/// (the file on disk already holds the written content at replay time). The live observer
+/// keeps the disk-reading `extract_tool_diff` in `observers.rs`.
 fn tool_call_item(call: &ToolCall) -> TurnProcessItem {
     let diff_lines = if is_diff_or_write_tool(&call.name) {
-        extract_tool_diff(&call.name, &call.arguments)
+        extract_tool_diff_no_disk(&call.name, &call.arguments)
     } else {
         Vec::new()
     };
+    // Cache the counts now: replay used to re-extract (disk read + similar
+    // diff) on every footer render and compaction pre/post sum.
+    let diff_counts = Some(super::diff::count_diff_lines(&diff_lines));
     TurnProcessItem {
         tool_name: call.name.clone(),
         call_formatted: format_tool_call(&call.name, &call.arguments),
@@ -879,6 +930,7 @@ fn tool_call_item(call: &ToolCall) -> TurnProcessItem {
         arguments: Some(call.arguments.clone()),
         duration_secs: None,
         is_error: false,
+        diff_counts,
     }
 }
 
@@ -966,12 +1018,13 @@ fn push_process_turn(lines: &mut Vec<String>, turn: &TurnRecord, expanded: bool,
 
     push_rows(
         lines,
-        &format_process_header(
+        &format_process_header_for_width(
             expanded,
             tools_count,
             &tool_names,
             Some(turn.duration),
             has_reasoning,
+            width,
         ),
     );
 
@@ -1095,6 +1148,7 @@ fn push_retained_output(lines: &mut Vec<String>, item: &TurnProcessItem, width: 
 fn push_turn_reply(lines: &mut Vec<String>, turn: &TurnRecord, width: usize) {
     if !turn.reply.is_empty() {
         lines.push(String::new());
+
         push_rows(lines, &LUNA_LABEL.bold().green().to_string());
         push_rows(lines, reply_for_display(&turn.reply));
     }
@@ -1102,6 +1156,14 @@ fn push_turn_reply(lines: &mut Vec<String>, turn: &TurnRecord, width: usize) {
         if let Some(stats) = &turn.stats {
             if let Some(footer) = format_turn_footer(stats, width.saturating_sub(2)) {
                 lines.push(format!("  {}", footer.dimmed()));
+            }
+            // Cancelled/interrupted turns know their clock but not their
+            // tokens: mark them so they never read as completed turns.
+            let interrupted = stats.prompt_tokens.is_none()
+                && stats.completion_tokens.is_none()
+                && stats.duration > std::time::Duration::ZERO;
+            if interrupted {
+                lines.push("  (interrupted)".dimmed().to_string());
             }
         }
     }

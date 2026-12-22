@@ -4,11 +4,11 @@
 //! `luna web` the single execution host for active sessions, so a session
 //! started in the TUI streams live in the web/mobile app and vice versa.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use harness_app::events::AppEvent;
@@ -79,6 +79,7 @@ impl RemoteSessionStatuses {
 }
 
 #[derive(Clone)]
+#[allow(clippy::type_complexity)]
 pub(crate) struct WebBridge {
     client: reqwest::Client,
     runtime_dir: std::path::PathBuf,
@@ -91,6 +92,10 @@ pub(crate) struct WebBridge {
     event_tx: mpsc::UnboundedSender<AppEvent>,
     notifier: Arc<Notify>,
     statuses: Arc<RwLock<RemoteSessionStatuses>>,
+    session_tasks_memo: Arc<Mutex<HashMap<String, (Instant, Vec<SubagentTaskRecord>)>>>,
+    /// Short-TTL memo for `fetch_session_state`: turn-end paths fetch
+    /// context counters back-to-back; 250ms staleness is invisible there.
+    session_state_memo: Arc<Mutex<HashMap<String, (Instant, serde_json::Value)>>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -335,6 +340,8 @@ impl WebBridge {
             event_tx: event_tx.clone(),
             notifier: notifier.clone(),
             statuses: Arc::new(RwLock::new(RemoteSessionStatuses::default())),
+            session_tasks_memo: Arc::new(Mutex::new(HashMap::new())),
+            session_state_memo: Arc::new(Mutex::new(HashMap::new())),
         };
 
         bridge.refresh_busy_sessions().await;
@@ -563,6 +570,14 @@ impl WebBridge {
     }
 
     pub async fn fetch_session_tasks(&self, session_id: &str) -> Option<Vec<SubagentTaskRecord>> {
+        let now = Instant::now();
+        if let Ok(guard) = self.session_tasks_memo.lock() {
+            if let Some((cached_at, cached)) = guard.get(session_id) {
+                if now.duration_since(*cached_at) < Duration::from_millis(400) {
+                    return Some(cached.clone());
+                }
+            }
+        }
         #[derive(Deserialize)]
         struct TasksPayload {
             #[serde(default)]
@@ -580,7 +595,19 @@ impl WebBridge {
         if !resp.status().is_success() {
             return None;
         }
-        resp.json::<TasksPayload>().await.ok().map(|p| p.subagents)
+        let tasks = resp.json::<TasksPayload>().await.ok().map(|p| p.subagents);
+        if let Some(tasks_ref) = &tasks {
+            if let Ok(mut guard) = self.session_tasks_memo.lock() {
+                let _ = guard.insert(session_id.to_string(), (Instant::now(), tasks_ref.clone()));
+            }
+        }
+        tasks
+    }
+
+    fn invalidate_session_tasks_memo(&self, session_id: &str) {
+        if let Ok(mut guard) = self.session_tasks_memo.lock() {
+            guard.remove(session_id);
+        }
     }
 
     pub async fn refresh_busy_sessions(&self) {
@@ -641,6 +668,26 @@ impl WebBridge {
             return Err(format!("luna web returned {status}: {text}"));
         }
         Ok(())
+    }
+
+    /// POST the bypass toggle to the daemon (where recovery actually runs in web-only
+    /// mode — the TUI process's own flag would be invisible to it).
+    pub async fn toggle_opencode_free_bypass(&self) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
     }
 
     pub async fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
@@ -869,6 +916,13 @@ impl WebBridge {
     }
 
     pub async fn fetch_session_state(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        if let Ok(guard) = self.session_state_memo.lock() {
+            if let Some((at, value)) = guard.get(session_id) {
+                if at.elapsed() < std::time::Duration::from_millis(250) {
+                    return Ok(value.clone());
+                }
+            }
+        }
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/state");
         let resp = self
@@ -881,9 +935,14 @@ impl WebBridge {
         if !resp.status().is_success() {
             return Err(format!("fetch session state failed: {}", resp.status()));
         }
-        resp.json::<serde_json::Value>()
+        let value = resp
+            .json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("decode session state: {e}"))
+            .map_err(|e| format!("decode session state: {e}"))?;
+        if let Ok(mut guard) = self.session_state_memo.lock() {
+            guard.insert(session_id.to_string(), (Instant::now(), value.clone()));
+        }
+        Ok(value)
     }
 
     pub async fn fetch_transcript(&self, session_id: &str) -> Result<serde_json::Value, String> {
@@ -930,9 +989,12 @@ impl WebBridge {
             let text = resp.text().await.unwrap_or_default();
             return Err(format!("subagent control failed ({status}): {text}"));
         }
-        resp.json::<serde_json::Value>()
+        let value = resp
+            .json::<serde_json::Value>()
             .await
-            .map_err(|e| format!("decode subagent control response: {e}"))
+            .map_err(|e| format!("decode subagent control response: {e}"))?;
+        self.invalidate_session_tasks_memo(session_id);
+        Ok(value)
     }
 
     pub async fn kill_subagent_or_job(
@@ -955,11 +1017,14 @@ impl WebBridge {
         if !resp.status().is_success() {
             return Err(format!("kill task failed: {}", resp.status()));
         }
-        resp.json::<serde_json::Value>()
+        let killed = resp
+            .json::<serde_json::Value>()
             .await
             .ok()
             .and_then(|v| v.get("killed").and_then(|k| k.as_bool()))
-            .ok_or_else(|| "kill task response missing killed".to_string())
+            .ok_or_else(|| "kill task response missing killed".to_string())?;
+        self.invalidate_session_tasks_memo(session_id);
+        Ok(killed)
     }
 
     pub async fn fetch_jobs(&self, session_id: &str) -> Result<serde_json::Value, String> {
@@ -1442,6 +1507,7 @@ mod tests {
                 completion_tokens: 1,
                 cached_tokens: 0,
                 model_calls: 1,
+                model_retries: 0,
                 handoff: None,
             },
             "s_active",

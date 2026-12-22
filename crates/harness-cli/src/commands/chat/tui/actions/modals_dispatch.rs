@@ -1266,6 +1266,7 @@ pub async fn run_input_action(
             let text = value.trim().to_string();
             if !text.is_empty() {
                 let outcome = match mode.as_str() {
+                    "queue" => env.delegate_tool.queue_message(&id, &text).await,
                     "interrupt" => env.delegate_tool.interrupt(&id, &text).await,
                     _ => env.delegate_tool.steer(&id, &text).await,
                 };
@@ -1276,9 +1277,17 @@ pub async fn run_input_action(
                     Some(harness_core::tools::delegate::SubagentControlOutcome::Interrupted) => {
                         env.ui.emit_above(&format!("Subagent [{id}]: interrupted"))
                     }
-                    Some(_) => env.ui.emit_above(&format!("Subagent [{id}]: queued")),
+                    Some(
+                        harness_core::tools::delegate::SubagentControlOutcome::ResumedWithMessage,
+                    ) => env
+                        .ui
+                        .emit_above(&format!("Subagent [{id}]: woke with your message")),
+                    Some(harness_core::tools::delegate::SubagentControlOutcome::Queued) => {
+                        env.ui.emit_above(&format!("Subagent [{id}]: queued"))
+                    }
+                    Some(_) => env.ui.emit_above(&format!("Subagent [{id}]: updated")),
                     None => env.ui.set_transient_error(Some(format!(
-                        "Subagent [{id}] is not running (or has no live control channel)"
+                        "Subagent [{id}] could not be reached (killed or missing channel)"
                     ))),
                 }
             }

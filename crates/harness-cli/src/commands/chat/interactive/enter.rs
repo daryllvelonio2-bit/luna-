@@ -89,11 +89,14 @@ pub(super) async fn handle(
     Ok(Flow::Continue)
 }
 
-/// Take the typed line out of the composer, trimmed, leaving it empty.
+/// Take the typed line out of the composer, trimmed, leaving it empty and the
+/// caret at the (empty) end — a wholesale replace resets like history recall.
 fn take_query(ui: &ChatUi) -> String {
     let mut b = ui.input_buf.lock().unwrap_or_else(|e| e.into_inner());
     let s = b.trim().to_string();
     b.clear();
+    drop(b);
+    ui.reset_caret();
     s
 }
 
@@ -131,6 +134,7 @@ async fn open_help_menu(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        env.ui.reset_caret();
         env.ui.redraw_input_line();
         command::run_tail(env, st, key_rx, &cmd, &cmd).await?;
     }

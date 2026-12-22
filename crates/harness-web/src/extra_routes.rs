@@ -132,6 +132,10 @@ pub fn extra_router() -> Router<Arc<WebState>> {
         // Usage, settings, profiles, heartbeat
         .route("/api/usage", get(get_usage))
         .route(
+            "/api/opencode-free/bypass",
+            get(get_bypass_state).post(toggle_bypass),
+        )
+        .route(
             "/api/providers/tokenharbor/usage",
             get(get_tokenharbor_usage),
         )
@@ -1822,6 +1826,7 @@ async fn manage_goal(
                         completion_tokens: usage.as_ref().map(|u| u.completion_tokens).unwrap_or(0),
                         cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                         model_calls: outcome.model_calls,
+                        model_retries: outcome.model_retries,
                         handoff: outcome.handoff.clone(),
                     });
 
@@ -1953,8 +1958,18 @@ async fn control_task(
                 .interrupt(&task_id, payload.text.as_deref().unwrap_or(""))
                 .await
         }
+        "talk" => {
+            rt.delegate_tool
+                .talk(&task_id, payload.text.as_deref().unwrap_or(""))
+                .await
+        }
         "pause" => rt.delegate_tool.pause(&task_id).await,
         "resume" => rt.delegate_tool.resume(&task_id).await,
+        "resume_full" => {
+            rt.delegate_tool
+                .resume_full(&task_id, payload.text.as_deref())
+                .await
+        }
         "progress" => {
             let snap = rt.delegate_tool.progress_snapshot(&task_id).await;
             return Ok(Json(serde_json::json!({ "progress": snap })));
@@ -2168,6 +2183,34 @@ async fn get_usage(
         "session": session_totals,
         "global": global_totals,
         "by_model": by_model,
+    })))
+}
+
+/// Zen free-limit bypass state in *this* (daemon) process — the process that actually
+/// runs turns in web-only mode, so the arm flag must live here, not in the TUI.
+async fn get_bypass_state(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    Ok(Json(serde_json::json!({
+        "armed": harness_core::quota_recovery::global_bypass().is_armed(),
+        "device_serial": cfg.usage.ip_reset.device_serial,
+        "off_seconds": cfg.usage.ip_reset.off_seconds,
+    })))
+}
+
+/// Toggle the bypass in the daemon process (where recovery runs). The TUI's
+/// `/opencode-free-bypass` forwards here in web-only mode.
+async fn toggle_bypass(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let armed = harness_core::quota_recovery::global_bypass().toggle();
+    tracing::info!(armed, "opencode-free bypass toggled via web API");
+    Ok(Json(serde_json::json!({
+        "armed": armed,
+        "device_serial": cfg.usage.ip_reset.device_serial,
+        "off_seconds": cfg.usage.ip_reset.off_seconds,
     })))
 }
 

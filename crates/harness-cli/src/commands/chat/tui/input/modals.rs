@@ -1582,7 +1582,7 @@ pub async fn handle_modal_key(
             let sub_visible: Vec<usize> = items
                 .iter()
                 .enumerate()
-                .filter(|(_, i)| !active_only || (i.status == "running" || i.status == "paused"))
+                .filter(|(_, i)| !active_only || i.status == "running")
                 .map(|(idx, _)| idx)
                 .collect();
             let job_visible: Vec<usize> = jobs

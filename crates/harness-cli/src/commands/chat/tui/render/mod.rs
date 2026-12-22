@@ -19,9 +19,9 @@ use super::markdown::{
     render_verbatim, strip_ansi, wrap_plain_text, wrap_spans,
 };
 use crate::commands::chat::tui::state::{
-    ActiveModal, ComposerHitBox, ImagePreview, LiveThinkingView, ModelPickerItem, PaletteAction,
-    PaletteItem, ProviderPickerItem, SubagentUiEntry, TabHitBox, TabHitTarget,
-    TranscriptClickTarget, TranscriptHitBox, TuiState, TurnMeta,
+    fnv_mix, fnv_str, ActiveModal, ComposerHitBox, ImagePreview, LiveThinkingView, ModelPickerItem,
+    PaletteAction, PaletteItem, ProviderPickerItem, SubagentUiEntry, TabHitBox, TabHitTarget,
+    TranscriptClickTarget, TranscriptHitBox, TuiState, TurnMeta, FNV_SEED,
 };
 use crate::commands::chat::tui::theme::{
     accent_auto, accent_coral, bg_approval, bg_approval_selected, bg_canvas, bg_code, bg_elevated,
@@ -128,11 +128,21 @@ fn render_session_loading(
     ];
     let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
     let elapsed = switching.started.elapsed();
-    let elapsed_text = format_elapsed_secs_fix(elapsed);
-    let title = truncate_to_cells(
-        &switching.title,
-        area.width.saturating_sub(4).max(8) as usize,
-    );
+    let elapsed_text = {
+        let secs = elapsed.as_secs_f64();
+        if elapsed.as_secs() >= 60 {
+            format_elapsed_secs(elapsed.as_secs())
+        } else if secs < 10.0 {
+            format!("{secs:.1}s")
+        } else {
+            format!("{}s", elapsed.as_secs())
+        }
+    };
+    // Title budget accounts for the fixed prefix and the elapsed readout,
+    // so the proof-of-life `(2.5s)` never clips off at narrow widths.
+    let fixed = 2usize /* spinner + space */ + "Loading … ()".chars().count() + elapsed_text.chars().count();
+    let title_budget = (area.width as usize).saturating_sub(fixed).max(4);
+    let title = truncate_to_cells(&switching.title, title_budget);
 
     let mut lines: Vec<Line<'static>> = Vec::new();
     let show_art = area.height >= 14 && area.width >= 40;
@@ -180,18 +190,6 @@ fn render_session_loading(
     frame.render_widget(Paragraph::new(lines), rect);
 }
 
-/// Elapsed seconds for the loading screen: `0.4s`, `3s`, `1m 12s`.
-fn format_elapsed_secs_fix(dur: std::time::Duration) -> String {
-    let secs = dur.as_secs_f64();
-    if dur.as_secs() >= 60 {
-        format_elapsed_secs(dur.as_secs())
-    } else if secs < 10.0 {
-        format!("{secs:.1}s")
-    } else {
-        format!("{}s", dur.as_secs())
-    }
-}
-
 /// Draw one complete TUI frame.
 pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: &FooterInfo<'_>) {
     st.update_diff_counter(Some(info.in_flight_tools));
@@ -209,6 +207,23 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
     );
 
     if area.width < 20 || area.height < 8 {
+        // Tiny terminal: say so instead of painting a blank screen the
+        // user cannot distinguish from a hang.
+        let msg = "luna needs a bigger terminal — try widening the window";
+        let x = area.x + area.width.saturating_sub(msg.chars().count() as u16) / 2;
+        let y = area.y + area.height / 2;
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_to_cells(msg, area.width.saturating_sub(2) as usize),
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            ))),
+            Rect {
+                x,
+                y,
+                width: area.width,
+                height: 1,
+            },
+        );
         return;
     }
 
@@ -570,6 +585,25 @@ pub(crate) fn render_tab_bar(
     }
 
     let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
+    // Hidden-tab affordance: when earliest tabs were dropped to fit, say
+    // how many and make the indicator itself open the picker (same target
+    // as the `<N` count label). Without this, overflow is invisible.
+    if start_idx > 0 {
+        let hidden_label = format!(" ‹ +{} ", start_idx);
+        let hw = hidden_label.width() as u16;
+        if cursor_x + hw + 3 <= max_tabs_x {
+            st.hit_boxes.push(TabHitBox {
+                x_start: cursor_x,
+                x_end: cursor_x + hw,
+                target: TabHitTarget::OverflowButton,
+            });
+            spans.push(Span::styled(
+                hidden_label,
+                Style::default().fg(text_dim()).bg(bg_canvas()),
+            ));
+            cursor_x += hw;
+        }
+    }
     let slice = &visible_tabs[start_idx..];
     let slice_len = slice.len();
     for (rel_idx, (_, tab)) in slice.iter().enumerate() {
@@ -670,45 +704,72 @@ pub(crate) fn render_landing(
     let chrome_lines = build_chrome_lines(st, snap, box_width as usize);
     let chrome_h = chrome_lines.len().min(MAX_CHROME_ROWS) as u16;
 
-    // Total vertical lockup: logo (3) + gap (2) + chrome + card + hint (1) + gap (1) + status (2)
+    // Total vertical lockup: logo + gap (2) + chrome + card + hint (1) + gap (1) + status (2).
+    // Short/narrow terminals collapse the 3-row block logo to a 1-row wordmark
+    // (or nothing at all) so the composer card never gets pushed off-frame.
     let status_rows: u16 = if area.width < 58 { 3 } else { 2 };
-    let total_h = 3 + 2 + chrome_h + card_h + 1 + 1 + status_rows;
+    let logo_h: u16 = if area.height < 10 {
+        0
+    } else if area.height < 16 || area.width < 34 {
+        1
+    } else {
+        3
+    };
+    let total_h = logo_h + 2 + chrome_h + card_h + 1 + 1 + status_rows;
     let top_y = area.y + area.height.saturating_sub(total_h + 1) / 2;
 
-    // 1. Centered `luna` block logo
-    let logo_w = (LUNA_LOGO_LEFT[0].width() + LUNA_LOGO_RIGHT[0].width()) as u16;
-    let logo_x = area.x + area.width.saturating_sub(logo_w) / 2;
-    for (row_idx, (left, right)) in LUNA_LOGO_LEFT
-        .iter()
-        .zip(LUNA_LOGO_RIGHT.iter())
-        .enumerate()
-    {
-        let y = top_y + row_idx as u16;
-        if y >= area.y + area.height {
-            break;
-        }
-        let line = Line::from(vec![
-            Span::styled(*left, Style::default().fg(logo_gray()).bg(bg_canvas())),
-            Span::styled(
-                *right,
-                Style::default()
-                    .fg(text_primary())
-                    .bg(bg_canvas())
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]);
+    // 1. Centered `luna` block logo (or compact wordmark on short frames)
+    if logo_h == 1 {
+        let label = "☾ L U N A";
+        let lw = label.width() as u16;
+        let lx = area.x + area.width.saturating_sub(lw) / 2;
         frame.render_widget(
-            Paragraph::new(line),
+            Paragraph::new(Line::from(Span::styled(
+                label,
+                Style::default().fg(text_primary()).bg(bg_canvas()),
+            ))),
             Rect {
-                x: logo_x,
-                y,
-                width: logo_w.min(area.width.saturating_sub(logo_x - area.x)),
+                x: lx,
+                y: top_y,
+                width: lw.min(area.width),
                 height: 1,
             },
         );
+    } else if logo_h == 3 {
+        let logo_w = (LUNA_LOGO_LEFT[0].width() + LUNA_LOGO_RIGHT[0].width()) as u16;
+        let logo_x = area.x + area.width.saturating_sub(logo_w) / 2;
+        for (row_idx, (left, right)) in LUNA_LOGO_LEFT
+            .iter()
+            .zip(LUNA_LOGO_RIGHT.iter())
+            .enumerate()
+        {
+            let y = top_y + row_idx as u16;
+            if y >= area.y + area.height {
+                break;
+            }
+            let line = Line::from(vec![
+                Span::styled(*left, Style::default().fg(logo_gray()).bg(bg_canvas())),
+                Span::styled(
+                    *right,
+                    Style::default()
+                        .fg(text_primary())
+                        .bg(bg_canvas())
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]);
+            frame.render_widget(
+                Paragraph::new(line),
+                Rect {
+                    x: logo_x,
+                    y,
+                    width: logo_w.min(area.width.saturating_sub(logo_x - area.x)),
+                    height: 1,
+                },
+            );
+        }
     }
 
-    let mut cur_y = top_y + 4;
+    let mut cur_y = top_y + logo_h;
     cur_y += 1;
 
     if chrome_h > 0 {
@@ -951,7 +1012,42 @@ pub(crate) fn render_conversation(
         card_inner_w,
         pty_pane_open,
     );
+    // Full-rebuild remap: the anchor is an absolute line index into the settled
+    // cache, but a rebuild rewraps every turn. Any cache-validity dimension in
+    // `ensure_settled_transcript` (width, card width, process/thinking/tool
+    // expansion, auto-hide, block limit, theme) forces that rebuild, so capture
+    // (turn, offset) from the OLD cache whenever any of them changed, then
+    // re-derive the absolute anchor from the NEW cache so the same text stays
+    // on top. (Append-only and `invalidate_from_turn` paths keep earlier turns'
+    // line indices intact, so no remap is needed there.)
+    let anchor_turn_pos: Option<(usize, usize)> = match st.scroll_anchor_top {
+        Some(top)
+            if st.settled_cache.session_id != info.session_id
+                || st.settled_cache.width != content_w as usize
+                || st.settled_cache.card_inner_w != card_inner_w
+                || st.settled_cache.process_expanded != st.process_expanded
+                || st.settled_cache.auto_hide_thinking != st.auto_hide_thinking
+                || st.settled_cache.block_limit != st.block_limit
+                || st.settled_cache.theme != crate::commands::chat::tui::theme::active_theme()
+                || st.settled_cache.expanded_thinking != st.expanded_thinking
+                || st.settled_cache.expanded_tools != st.expanded_tools
+                || st.settled_cache.expanded_turns != st.expanded_turns
+                || st.settled_cache.collapsed_turns != st.collapsed_turns =>
+        {
+            let starts = &st.settled_cache.turn_starts;
+            match starts.partition_point(|&s| s <= top) {
+                0 => None,
+                n => Some((n - 1, top - starts[n - 1])),
+            }
+        }
+        _ => None,
+    };
     ensure_settled_transcript(st, info, content_w as usize, card_inner_w);
+    if let Some((turn_idx, offset_in_turn)) = anchor_turn_pos {
+        if let Some(&new_start) = st.settled_cache.turn_starts.get(turn_idx) {
+            st.scroll_anchor_top = Some(new_start + offset_in_turn);
+        }
+    }
 
     let settled_len = st.settled_cache.lines.len();
     let notice_len = notice_lines.len();

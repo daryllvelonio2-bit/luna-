@@ -132,6 +132,18 @@ pub async fn handle_key(
         return Ok(Flow::Continue);
     }
 
+    // Ctrl+Shift+O toggles the todo panel (classic parity). Must come
+    // before plain Ctrl+O: on terminals without kitty enhancement both
+    // collapse to Char('o')+CONTROL and this arm simply never fires.
+    if is_ctrl_shift_o(&key) {
+        // No panel, nothing to fold — a silent no-op keeps the press cheap
+        // instead of flipping a flag the next `set_todo_panel` would surprise.
+        if env.ui.has_todo_panel() {
+            env.ui.toggle_todo_collapsed();
+        }
+        return Ok(Flow::Continue);
+    }
+
     // Ctrl+O toggles thinking/tool expansion (or live tool output tail while running).
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
         // One key, both views: the process expansion is what decides whether the card that is
@@ -356,7 +368,19 @@ pub async fn handle_key(
                     }
                     _ => {}
                 }
-            } else if !key.modifiers.contains(KeyModifiers::ALT) {
+            } else if key.modifiers.contains(KeyModifiers::ALT) {
+                match c {
+                    'b' | 'B' => {
+                        let target = word_left_cursor(&st.composer.text, st.composer.cursor);
+                        st.composer.cursor = target;
+                    }
+                    'f' | 'F' => {
+                        let target = word_right_cursor(&st.composer.text, st.composer.cursor);
+                        st.composer.cursor = target;
+                    }
+                    _ => {}
+                }
+            } else {
                 st.composer.insert_char(c);
                 sync_slash_popup(env, st);
             }
@@ -365,6 +389,29 @@ pub async fn handle_key(
     }
 
     Ok(Flow::Continue)
+}
+
+/// Byte index one word to the left of `cursor`, using the same boundary as
+/// `ComposerState::delete_word_back`: skip trailing whitespace, then stop
+/// just past the previous whitespace (or at start).
+fn word_left_cursor(text: &str, cursor: usize) -> usize {
+    let before = &text[..cursor];
+    let trimmed_len = before.trim_end().len();
+    before[..trimmed_len]
+        .rfind(char::is_whitespace)
+        .map(|i| i + 1)
+        .unwrap_or(0)
+}
+
+/// Byte index one word to the right of `cursor`: skip leading whitespace, then move
+/// to just past the next whitespace (or to end). Mirrors the left boundary in reverse.
+fn word_right_cursor(text: &str, cursor: usize) -> usize {
+    let after = &text[cursor..];
+    let trimmed_start = after.len() - after.trim_start().len();
+    match after[trimmed_start..].find(char::is_whitespace) {
+        Some(off) => cursor + trimmed_start + off,
+        None => text.len(),
+    }
 }
 
 fn handle_ctrl_v(env: &Env<'_>, st: &mut TuiState) {
@@ -379,5 +426,50 @@ fn handle_ctrl_v(env: &Env<'_>, st: &mut TuiState) {
     if let Some(text) = crate::commands::clipboard_image::read_clipboard_text() {
         st.composer.paste_text(&text);
         sync_slash_popup(env, st);
+    }
+}
+
+/// Whether `key` is Ctrl+Shift+O (either case for the letter, as terminals report it).
+fn is_ctrl_shift_o(key: &KeyEvent) -> bool {
+    key.modifiers.contains(KeyModifiers::CONTROL)
+        && key.modifiers.contains(KeyModifiers::SHIFT)
+        && matches!(key.code, KeyCode::Char('o') | KeyCode::Char('O'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, modifiers)
+    }
+
+    #[test]
+    fn ctrl_shift_o_is_distinct_from_plain_ctrl_o() {
+        let shift_ctrl = KeyModifiers::CONTROL | KeyModifiers::SHIFT;
+        assert!(is_ctrl_shift_o(&key(KeyCode::Char('o'), shift_ctrl)));
+        assert!(is_ctrl_shift_o(&key(KeyCode::Char('O'), shift_ctrl)));
+        // Plain Ctrl+O (thinking/tool expansion) must never match: the
+        // SHIFT bit is what separates the todo toggle from it.
+        assert!(!is_ctrl_shift_o(&key(
+            KeyCode::Char('o'),
+            KeyModifiers::CONTROL
+        )));
+        assert!(!is_ctrl_shift_o(&key(
+            KeyCode::Char('O'),
+            KeyModifiers::CONTROL
+        )));
+        // Shift alone types a capital O; Ctrl alone is the other binding.
+        assert!(!is_ctrl_shift_o(&key(
+            KeyCode::Char('O'),
+            KeyModifiers::SHIFT
+        )));
+        assert!(!is_ctrl_shift_o(&key(
+            KeyCode::Char('o'),
+            KeyModifiers::NONE
+        )));
+        // Nearby letters with the same modifiers are not this key.
+        assert!(!is_ctrl_shift_o(&key(KeyCode::Char('p'), shift_ctrl)));
+        assert!(!is_ctrl_shift_o(&key(KeyCode::Char('t'), shift_ctrl)));
     }
 }

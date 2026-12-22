@@ -271,7 +271,14 @@ pub async fn open_provider_picker_with_target(
         );
     }
     let selected = items.iter().position(|i| i.is_current).unwrap_or(0);
-    st.picker_loading = None;
+    // Keep a still-pending startup `picker_loading` (set in `run` before the
+    // first provider load lands) so an early `/model` shows "Loading
+    // providers…" instead of an empty match; cleared in `apply_picker_load`
+    // when the Providers load lands. With rows already cached the picker is
+    // not loading, so the flag clears as before.
+    if !st.provider_items.is_empty() {
+        st.picker_loading = None;
+    }
     st.modal = ActiveModal::ProviderPicker {
         target,
         query,
@@ -437,6 +444,12 @@ pub fn apply_picker_load(st: &mut TuiState, load: crate::commands::chat::tui::st
 
     match load {
         PickerLoad::Providers(items) => {
+            // The startup warm-up (or an open-picker refresh) landed: clear
+            // `picker_loading` unless a ModelPicker for a specific provider
+            // is currently loading (that flag belongs to the Models load).
+            if !matches!(st.modal, ActiveModal::ModelPicker { .. }) {
+                st.picker_loading = None;
+            }
             st.provider_items = items.clone();
             if let ActiveModal::ProviderPicker {
                 items: current,
@@ -470,6 +483,13 @@ pub fn apply_picker_load(st: &mut TuiState, load: crate::commands::chat::tui::st
                     };
                 }
             }
+        }
+        PickerLoad::StartupChrome {
+            session_name,
+            session_pinned_skills,
+        } => {
+            st.session_pinned_skills = session_pinned_skills;
+            st.startup_session_name = Some(session_name);
         }
     }
 }

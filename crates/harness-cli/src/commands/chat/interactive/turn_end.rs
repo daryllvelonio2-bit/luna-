@@ -40,6 +40,7 @@ pub(super) async fn remote_event(
             completion_tokens,
             cached_tokens,
             model_calls,
+            model_retries,
             handoff,
             ..
         } => Ok(super::super::turn::outcome_from_turn_finished(
@@ -48,6 +49,7 @@ pub(super) async fn remote_event(
             *completion_tokens,
             *cached_tokens,
             *model_calls,
+            *model_retries,
             *duration_ms,
             handoff.clone(),
         )),
@@ -357,7 +359,14 @@ async fn handle_success(
             turn_dur,
             outcome.usage.as_ref(),
             (outcome.model_calls > 0).then_some(outcome.model_calls),
+            outcome.model_retries,
             &current_tools,
+            outcome.usage.as_ref().and_then(|usage| {
+                env.config
+                    .usage
+                    .price_table()
+                    .cost(env.current_provider, env.current_model, usage)
+            }),
         )),
     ));
 
@@ -411,7 +420,9 @@ async fn handle_cancelled(
             turn_dur,
             None,
             None,
+            0,
             &current_tools,
+            None,
         )),
     ));
 
@@ -461,7 +472,9 @@ async fn handle_failure(
                 turn_dur,
                 None,
                 None,
+                0,
                 &current_tools,
+                None,
             )),
         ));
         *env.ui.input_buf.lock().unwrap_or_else(|e| e.into_inner()) = "continue".to_string();

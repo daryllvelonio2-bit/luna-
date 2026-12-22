@@ -54,7 +54,9 @@ pub(super) fn turn_stats(
     duration: std::time::Duration,
     usage: Option<&harness_core::TokenUsage>,
     rounds: Option<u32>,
+    model_retries: u32,
     tool_items: &[TurnProcessItem],
+    cost_usd: Option<f64>,
 ) -> TurnStats {
     let tool_count = tool_items
         .iter()
@@ -78,8 +80,10 @@ pub(super) fn turn_stats(
         completion_tokens: usage.map(|u| u.completion_tokens),
         cached_tokens: usage.map(|u| u.cached_tokens),
         rounds,
+        model_retries,
         tool_count,
         tool_time,
+        cost_usd,
     }
 }
 
@@ -445,7 +449,7 @@ pub(super) async fn cancel_running_turn(
         Vec::new(),
         current_tools.clone(),
         "✖ Cancelled".to_string(),
-        Some(turn_stats(turn_dur, None, None, &current_tools)),
+        Some(turn_stats(turn_dur, None, None, 0, &current_tools, None)),
     ));
 
     // Delivered-but-unacted message + empty queue: queue one internal resume
@@ -783,12 +787,14 @@ pub(super) fn drain_leftover_steers(
 
 /// Build a `TurnOutcome` from a `TurnFinished` event. Tool rows are rebuilt
 /// by the observer from live events; usage comes straight from the daemon.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn outcome_from_turn_finished(
     reply: String,
     prompt_tokens: u32,
     completion_tokens: u32,
     cached_tokens: u32,
     model_calls: u32,
+    model_retries: u32,
     duration_ms: u64,
     handoff: Option<harness_core::TurnHandoff>,
 ) -> TurnOutcome {
@@ -805,6 +811,7 @@ pub(super) fn outcome_from_turn_finished(
         }),
         duration_ms,
         model_calls,
+        model_retries,
         handoff,
     }
 }
@@ -850,6 +857,7 @@ pub(super) async fn run_remote_turn_owned(
                 completion_tokens,
                 cached_tokens,
                 model_calls,
+                model_retries,
                 handoff,
                 ..
             } => {
@@ -859,6 +867,7 @@ pub(super) async fn run_remote_turn_owned(
                     completion_tokens,
                     cached_tokens,
                     model_calls,
+                    model_retries,
                     duration_ms,
                     handoff,
                 ));

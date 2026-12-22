@@ -221,6 +221,10 @@ impl TokenUsage {
 /// One increment of a streaming completion. Reasoning is a separate channel because providers
 /// interleave it with (or emit it entirely before) the visible answer, and the UI renders the
 /// two differently — reasoning dimmed, the answer normally.
+///
+/// TTFT boundary: the first `ContentDelta`/`ToolExecuting` on this stream is
+/// the first-token moment a TTFT probe would stamp in the agent loop; these
+/// variants carry no timestamp, and core must not invent one downstream.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum StreamEvent {
     ContentDelta(String),

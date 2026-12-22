@@ -43,7 +43,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::commands::Feature;
 use super::helpers::IdleMemoryPass;
-use super::history::load_prompt_history;
+use super::history::{
+    adjust_history_cursor, merge_prompt_history_file, prompt_history_file_entries,
+    prompt_history_from_turns,
+};
 use super::interactive::state::{Env, Flow};
 use super::render::parse_turns_from_history;
 use super::setup::ChatRuntime;
@@ -53,9 +56,7 @@ use super::status::{
 use super::todo;
 use super::ui::ANIMATION_INTERVAL;
 use crate::commands::context_window::context_window;
-use actions::{
-    handle_background_turn_end, handle_turn_end, maybe_wake_work, refresh_tabs, run_slash_command,
-};
+use actions::{handle_background_turn_end, handle_turn_end, maybe_wake_work, run_slash_command};
 use render::{draw, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
 use state::{
     ActiveModal, AgentMode, BackgroundSession, ComposerState, LiveThinkingView, SlashPopupState,
@@ -73,7 +74,14 @@ impl TuiTerminalGuard {
             io::stdout(),
             EnterAlternateScreen,
             EnableMouseCapture,
-            EnableBracketedPaste
+            EnableBracketedPaste,
+            // Kitty keyboard enhancement: makes Shift+Enter, Ctrl+Shift+O
+            // and friends distinguishable instead of collapsing into their
+            // plain counterparts. Falls back harmlessly on terminals that
+            // ignore CSI > flags.
+            crossterm::event::PushKeyboardEnhancementFlags(
+                crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
+            )
         ) {
             let _ = crossterm::terminal::disable_raw_mode();
             return Err(e.into());
@@ -86,6 +94,7 @@ impl Drop for TuiTerminalGuard {
     fn drop(&mut self) {
         let _ = crossterm::execute!(
             io::stdout(),
+            crossterm::event::PopKeyboardEnhancementFlags,
             DisableMouseCapture,
             DisableBracketedPaste,
             LeaveAlternateScreen,
@@ -95,8 +104,14 @@ impl Drop for TuiTerminalGuard {
     }
 }
 
+/// `LUNA_REDUCED_MOTION=1`: freeze spinner glyphs at frame 0. Cached once;
+/// elapsed readouts still advance because they read wall-clock time.
+fn reduced_motion() -> bool {
+    static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REDUCED.get_or_init(|| std::env::var("LUNA_REDUCED_MOTION").is_ok_and(|v| v == "1"))
+}
+
 /// Append a timestamped line to `$LUNA_TUI_TRACE` when tracing is enabled.
-///
 /// Diagnostics only: it lets a pty probe separate time spent inside a key handler from time spent
 /// drawing, which a screenshot alone cannot show.
 pub(crate) fn trace_event(label: &str) {
@@ -143,6 +158,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
     // Provider picker rows in the background (see the `provider_items` field): the modal
     // opens from cached rows and `apply_picker_load` folds these in when they land.
+    // `picker_loading` stays set until the first load lands so an early `/model`
+    // shows "Loading providers…" instead of an empty match.
+    st.picker_loading = Some(env.current_provider.clone());
     {
         let tx = st.picker_tx.clone();
         let cred_manager = env.cred_manager.clone();
@@ -158,6 +176,56 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             )
             .await;
             let _ = tx.send(state::PickerLoad::Providers(items));
+        });
+    }
+
+    // Startup chrome deferred off the critical path: the session tab strip,
+    // the stored session name, and the session-pinned skills were all awaited
+    // in `init_tui_state` before the first frame. They land on channels the
+    // loop already polls — tabs via `tabs_refresh_rx`, name/pinned via a
+    // `PickerLoad::StartupChrome` — and pop in without a redraw storm.
+    {
+        let store = env.store.clone();
+        let tx = st.tabs_refresh_tx.clone();
+        tokio::spawn(async move {
+            if let Ok(sessions) = store.list().await {
+                let _ = tx.send(sessions);
+            }
+        });
+    }
+    {
+        let store = env.store.clone();
+        let session_id = env.session_id.clone();
+        let tx = st.picker_tx.clone();
+        tokio::spawn(async move {
+            let session_name = store
+                .get(session_id.as_str())
+                .await
+                .map(|s| s.name)
+                .unwrap_or_default();
+            let session_pinned_skills = store
+                .get_pinned_skills(session_id.as_str())
+                .await
+                .unwrap_or_default();
+            let _ = tx.send(state::PickerLoad::StartupChrome {
+                session_name,
+                session_pinned_skills,
+            });
+        });
+    }
+    // Prompt history file half: `history.txt` is read on a blocking thread so
+    // the first frame only carries the turn-derived seed. The loop merges the
+    // file entries ahead of that seed when the read lands on `history_load_rx`.
+    {
+        let history_path = st.history_path.clone();
+        let tx = st.history_load_tx.clone();
+        tokio::spawn(async move {
+            let entries = tokio::task::spawn_blocking(move || {
+                prompt_history_file_entries(history_path.as_deref())
+            })
+            .await
+            .unwrap_or_default();
+            let _ = tx.send(entries);
         });
     }
 
@@ -201,6 +269,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     let mut last_draw_at: Option<std::time::Instant> = None;
     let mut pending_stream_redraw = false;
     let mut last_snapshot_version: u64 = u64::MAX;
+    // In-flight tools deep-clone gate: the vec clone (args JSON, diff lines,
+    // outputs) ran every frame. A cheap length fingerprint decides reuse;
+    // verdict stamps change call/result lengths, so they never stale.
+    let mut cached_tools: Vec<crate::commands::chat::render::TurnProcessItem> = Vec::new();
+    let mut cached_tools_fp: Vec<(usize, usize, usize, u64, bool, usize)> = Vec::new();
     // Cached landing features: recomputing them cloned the pinned-skills list
     // and re-matched names on every single frame.
     let mut cached_pinned_skills: Vec<String> = Vec::new();
@@ -253,11 +326,34 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 last_snapshot_version = cur_version;
             }
             let reasoning_effort = st.reasoning_effort;
-            let tools_snapshot = env
-                .in_flight_tools
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone();
+            let tools_snapshot: &Vec<crate::commands::chat::render::TurnProcessItem> = {
+                let guard = env
+                    .in_flight_tools
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let fp: Vec<(usize, usize, usize, u64, bool, usize)> = guard
+                    .iter()
+                    .map(|it| {
+                        (
+                            it.call_formatted.len(),
+                            it.result_formatted.len(),
+                            it.output.len(),
+                            it.duration_secs
+                                .map(|s| s.to_bits() as u64)
+                                .unwrap_or(u64::MAX),
+                            it.is_error,
+                            it.diff_lines.len(),
+                        )
+                    })
+                    .collect();
+                let fresh = fp.len() == cached_tools_fp.len()
+                    && fp.iter().zip(cached_tools_fp.iter()).all(|(a, b)| a == b);
+                if !fresh {
+                    cached_tools = guard.clone();
+                    cached_tools_fp = fp;
+                }
+                &cached_tools
+            };
             let now_secs = harness_core::Config::current_unix_secs();
             let days_left = |until: Option<u64>| -> Option<u64> {
                 until
@@ -310,7 +406,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 reasoning_effort,
                 approval_level: env.approval_level(),
                 session_id: env.session_id,
-                in_flight_tools: &tools_snapshot,
+                in_flight_tools: tools_snapshot,
                 features,
             };
             terminal.draw(|frame| draw(frame, &mut st, &snap, &info))?;
@@ -338,6 +434,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
         // tab glyph) while the viewed session sat completely idle.
         let main_activity = st.is_turn_active()
             || st.session_switching.is_some()
+            || st.picker_loading.is_some()
             || env.compacting.load(Ordering::SeqCst)
             || env.ui.is_compacting()
             || env.ui.is_memory_distilling()
@@ -513,7 +610,70 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
             maybe_picker = st.picker_rx.recv() => {
                 if let Some(load) = maybe_picker {
+                    let is_startup_chrome =
+                        matches!(load, state::PickerLoad::StartupChrome { .. });
                     actions::apply_picker_load(&mut st, load);
+                    // StartupChrome: `apply_picker_load` has no `Env`/`ui`, so
+                    // the loop applies the deferred session name to the status
+                    // line here, once per StartupChrome load.
+                    if is_startup_chrome {
+                        if let Some(name) = st.startup_session_name.clone() {
+                            env.ui.set_session_name(&name);
+                        }
+                    }
+                    needs_redraw = true;
+                }
+            }
+
+            maybe_history = st.history_load_rx.recv() => {
+                if let Some(file_entries) = maybe_history {
+                    // The prompt-history seed prefix (first
+                    // `startup_history_seed_len` entries of the composer's
+                    // history) is the turn-derived seed; entries appended
+                    // after startup stay at the tail inside the merge.
+                    let seed_turns: Vec<String> = st
+                        .composer
+                        .prompt_history
+                        .iter()
+                        .take(st.startup_history_seed_len.min(
+                            st.composer.prompt_history.len(),
+                        ))
+                        .cloned()
+                        .collect();
+                    let mut inserted_before_turns: usize = 0;
+                    merge_prompt_history_file(
+                        &mut st.composer.prompt_history,
+                        &file_entries,
+                        &seed_turns,
+                        st.startup_history_seed_len,
+                        |n| inserted_before_turns = n,
+                    );
+                    let old_cursor = st.composer.history_cursor;
+                    st.composer.history_cursor = adjust_history_cursor(
+                        old_cursor,
+                        inserted_before_turns,
+                        st.startup_history_seed_len,
+                        st.composer.prompt_history.len(),
+                    );
+                    // If the cursor moved onto a different entry (the file
+                    // half shifted the seed), refresh the composer text to
+                    // the entry now under the cursor so Up/Down keeps showing
+                    // the entry the user was on.
+                    if st.composer.history_cursor != old_cursor {
+                        if let Some(idx) = st.composer.history_cursor {
+                            if let Some(entry) = st.composer.prompt_history.get(idx).cloned() {
+                                st.composer.text = entry;
+                                st.composer.cursor = st.composer.text.chars().count();
+                            }
+                        }
+                    }
+                    needs_redraw = true;
+                }
+            }
+
+            maybe_tabs_refresh = st.tabs_refresh_rx.recv() => {
+                if let Some(sessions) = maybe_tabs_refresh {
+                    actions::apply_deferred_tabs_refresh(&env, &mut st, sessions).await;
                     needs_redraw = true;
                 }
             }
@@ -592,7 +752,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
             _ = animation.tick(), if main_activity => {
                 needs_redraw = true;
-                st.spinner_tick = st.spinner_tick.wrapping_add(1);
+                // Reduced motion: freeze spinner glyphs (elapsed readouts
+                // still advance—they read wall-clock, not the tick).
+                if !reduced_motion() {
+                    st.spinner_tick = st.spinner_tick.wrapping_add(1);
+                }
                 if matches!(
                     st.modal,
                     ActiveModal::Approval {
@@ -775,22 +939,29 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     };
     env.ui
         .set_status(env.current_model.as_str(), ctx_used, ctx_max);
-    refresh_antigravity_status_if_needed(
-        &env.ui,
-        env.current_provider.as_str(),
-        env.current_model.as_str(),
-        &env.cred_manager,
-        Some(env.session_id.as_str()),
-    )
-    .await;
+    // Quota/status is a network fetch: spawn it like the picker/catalog
+    // warm-ups instead of blocking the first frame on it. The readout pops
+    // in via `notify_tui`; a missed first beat is invisible.
+    {
+        let ui = env.ui.clone();
+        let provider = env.current_provider.clone();
+        let model = env.current_model.clone();
+        let creds = env.cred_manager.clone();
+        let session_id = env.session_id.clone();
+        tokio::spawn(async move {
+            refresh_antigravity_status_if_needed(
+                &ui,
+                provider.as_str(),
+                model.as_str(),
+                &creds,
+                Some(session_id.as_str()),
+            )
+            .await;
+        });
+    }
 
-    let stored_name = env
-        .store
-        .get(env.session_id.as_str())
-        .await
-        .map(|s| s.name)
-        .unwrap_or_default();
-    env.ui.set_session_name(&stored_name);
+    // Deferred: the stored name/pinned land via `PickerLoad::StartupChrome`
+    // (see `run`); the status line shows the session unnamed until then.
     todo::refresh_panel(&env.ui, &env.todo_scope);
 
     // Working mode and approvals are independent axes: derive each from its
@@ -807,12 +978,17 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         .sessions_db
         .parent()
         .map(|p| p.join("history.txt"));
-    let prompt_history = load_prompt_history(history_path.as_deref(), &turns);
+    // Seed history from the replayed turns alone; the `history.txt` file half
+    // is read on a blocking thread in `run` and merged in when it lands.
+    let prompt_history = prompt_history_from_turns(&turns);
+    let startup_history_seed_len = prompt_history.len();
 
     let cwd_label = shorten_cwd(&env.config.paths.workspace_root);
 
     let initial_turns_len = turns.len();
     let (picker_tx, picker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tabs_refresh_tx, tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (history_load_tx, history_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (session_load_tx, session_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -884,11 +1060,11 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         esc_armed: None,
         spinner_tick: 0,
         cwd_label,
-        session_pinned_skills: env
-            .store
-            .get_pinned_skills(env.session_id)
-            .await
-            .unwrap_or_default(),
+        // Deferred off-loop at startup (see `run`): `PickerLoad::StartupChrome`
+        // fills these in when the store reads land, so neither sits between
+        // the terminal opening and its first frame.
+        session_pinned_skills: Vec::new(),
+        startup_session_name: None,
         version: env!("CARGO_PKG_VERSION").to_string(),
         update_status: None,
         last_rendered_rect: (120, 34),
@@ -950,6 +1126,11 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         session_lock: None,
         web_bridge: None,
         remote_turn_active: false,
+        tabs_refresh_tx,
+        tabs_refresh_rx,
+        history_load_tx,
+        history_load_rx,
+        startup_history_seed_len,
         remote_event_rx: None,
     };
     if let Some(saved_orch) =
@@ -984,8 +1165,9 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     if voice_active {
         actions::activate_voice(env, &mut st).await;
     }
-    crate::startup_trace::mark("tui_state_before_tabs");
-    refresh_tabs(env, &mut st).await;
+    // Tabs are deferred off-loop at startup (see `run`): the first frame
+    // draws with an empty strip and `apply_deferred_tabs_refresh` pops the
+    // real tabs in when the listing lands.
     crate::startup_trace::mark("tui_state_ready");
     Ok(st)
 }

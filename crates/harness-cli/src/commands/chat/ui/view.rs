@@ -125,7 +125,6 @@ pub struct TuiLiveSnapshot {
     /// Elapsed seconds per in-flight call, keyed by its formatted call line, so a
     /// parallel batch's non-last running cards count from their own starts.
     pub tool_elapsed_secs: Vec<(String, f32)>,
-    pub tool_output_tail: Vec<String>,
     pub activity_tool_output_hidden: usize,
     pub activity_tool_output_raw: Vec<String>,
     /// Whether Ctrl+O expanded the live tool tail for the running call.
@@ -353,7 +352,7 @@ impl ChatUi {
         drop(live);
         self.notify_tui();
     }
-    pub fn tui_snapshot(&self, width: usize) -> TuiLiveSnapshot {
+    pub fn tui_snapshot(&self, _width: usize) -> TuiLiveSnapshot {
         let mut snap = TuiLiveSnapshot::default();
         {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -375,10 +374,6 @@ impl ChatUi {
                     .map(|a| (a.call.clone(), a.started.elapsed().as_secs_f32()))
                     .collect();
                 let limit = if live.tool_output_expanded { 40 } else { 7 };
-                snap.tool_output_tail = live.tool_output.rows(
-                    width.max(20),
-                    if live.tool_output_expanded { 40 } else { 8 },
-                );
                 let (hidden, raw_lines) = live.tool_output.raw_tail(limit);
                 snap.activity_tool_output_hidden = hidden;
                 snap.activity_tool_output_raw = raw_lines;

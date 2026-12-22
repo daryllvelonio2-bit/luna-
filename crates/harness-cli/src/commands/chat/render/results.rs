@@ -156,24 +156,19 @@ fn approval_generic(other: &str, request: &ApprovalRequest) -> String {
     format!("{} ({})", other.bold(), clean_target.cyan())
 }
 
-/// Formats the single summary header for intermediate processes (reasoning + tools).
-/// Collapsed by default: "▶ Process (N tools: ..., thought for X.Xs) · Ctrl+O to expand"
-/// Expanded when toggled: "▼ Process (N tools: ..., thought for X.Xs) · Ctrl+O to collapse"
-pub fn format_process_header(
-    expanded: bool,
+/// The ` (…)` meta segment of a process header, without glyph/hint styling.
+///
+/// One implementation for the classic REPL (`format_process_header`) and
+/// the TUI card header: unique-name dedup, the `1 tool: x` / `N tools: a, b,
+/// +k` label, and the `thought for X.Xs` / `thinking` part. Returns an
+/// empty string when there is nothing to show.
+pub fn process_header_parts(
     tools_count: usize,
     tool_names: &[String],
     duration: Option<Duration>,
     has_reasoning: bool,
 ) -> String {
-    let glyph = if expanded {
-        "▼".cyan().bold()
-    } else {
-        "▶".cyan().bold()
-    };
-
     let mut parts = Vec::new();
-
     if tools_count > 0 {
         let unique_names: Vec<String> = {
             let mut set = Vec::new();
@@ -184,7 +179,6 @@ pub fn format_process_header(
             }
             set
         };
-
         let tools_label = if tools_count == 1 {
             format!(
                 "1 tool: {}",
@@ -203,7 +197,6 @@ pub fn format_process_header(
         };
         parts.push(tools_label);
     }
-
     if let Some(d) = duration {
         if d.as_millis() >= 100 {
             parts.push(format!("thought for {:.1}s", d.as_secs_f32()));
@@ -213,20 +206,92 @@ pub fn format_process_header(
     } else if has_reasoning {
         parts.push("thinking".to_string());
     }
-
-    let meta = if parts.is_empty() {
+    if parts.is_empty() {
         String::new()
     } else {
         format!(" ({})", parts.join(" · "))
-    };
+    }
+}
 
+/// Formats the single summary header for intermediate processes (reasoning + tools).
+/// Collapsed by default: "▶ Process (N tools: ..., thought for X.Xs) · Ctrl+O to expand"
+/// Expanded when toggled: "▼ Process (N tools: ..., thought for X.Xs) · Ctrl+O to collapse"
+#[allow(dead_code)]
+pub fn format_process_header(
+    expanded: bool,
+    tools_count: usize,
+    tool_names: &[String],
+    duration: Option<Duration>,
+    has_reasoning: bool,
+) -> String {
+    format_process_header_for_width(
+        expanded,
+        tools_count,
+        tool_names,
+        duration,
+        has_reasoning,
+        0,
+    )
+}
+
+/// Width-bounded form of [`format_process_header`].
+///
+/// Priority under pressure is glyph + `Process` + the expand/collapse hint,
+/// then the tools/thinking meta. Tool-name detail drops before the hint is
+/// clipped mid-token.
+pub fn format_process_header_for_width(
+    expanded: bool,
+    tools_count: usize,
+    tool_names: &[String],
+    duration: Option<Duration>,
+    has_reasoning: bool,
+    width: usize,
+) -> String {
+    let glyph = if expanded {
+        "▼".cyan().bold()
+    } else {
+        "▶".cyan().bold()
+    };
     let hint = if expanded {
         " · Ctrl+O to collapse".dimmed()
     } else {
         " · Ctrl+O to expand".dimmed()
     };
+    let full_meta = process_header_parts(tools_count, tool_names, duration, has_reasoning);
+    let header = format!("{} {}{}{}", glyph, "Process".bold(), full_meta, hint);
+    if width == 0
+        || dialoguer::console::measure_text_width(&strip_ansi_codes_clone(&header)) <= width
+    {
+        return header;
+    }
 
-    format!("{} {}{}{}", glyph, "Process".bold(), meta, hint)
+    let mut compact_parts = Vec::new();
+    if tools_count > 0 {
+        compact_parts.push(if tools_count == 1 {
+            "1 tool".to_string()
+        } else {
+            format!("{tools_count} tools")
+        });
+    }
+    let compact_meta = if compact_parts.is_empty() {
+        String::new()
+    } else {
+        format!(" ({})", compact_parts.join(" · "))
+    };
+    let compact = format!("{} {}{}{}", glyph, "Process".bold(), compact_meta, hint);
+    if dialoguer::console::measure_text_width(&strip_ansi_codes_clone(&compact)) <= width {
+        return compact;
+    }
+    // Still too wide: drop the count meta too, keeping glyph/label/hint.
+    let bare = format!("{} {}{}", glyph, "Process".bold(), hint);
+    if dialoguer::console::measure_text_width(&strip_ansi_codes_clone(&bare)) <= width {
+        return bare;
+    }
+    super::blocks::truncate_to_cells(&strip_ansi_codes_clone(&bare), width)
+}
+
+fn strip_ansi_codes_clone(text: &str) -> String {
+    dialoguer::console::strip_ansi_codes(text).to_string()
 }
 
 /// Render a tool result as the line that closes a tool call: an error's first line, a short

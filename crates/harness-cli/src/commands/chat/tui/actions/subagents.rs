@@ -6,7 +6,10 @@ use super::*;
 pub async fn collect_subagent_entries(
     env: &Env<'_>,
     web_bridge: Option<&crate::commands::chat::tui::web_bridge::WebBridge>,
-) -> Vec<SubagentUiEntry> {
+) -> (
+    Vec<SubagentUiEntry>,
+    std::collections::HashMap<String, harness_core::tools::delegate::SubagentTaskRecord>,
+) {
     // Web-only: the daemon owns subagents/jobs. Local queues stay empty.
     let mut entries = Vec::new();
     let mut tasks: Vec<harness_core::tasks::JobSummary> = Vec::new();
@@ -86,7 +89,11 @@ pub async fn collect_subagent_entries(
         let mut turns = Vec::new();
         let mut log_tail = Vec::new();
         if is_sub {
-            if let Ok(outcome) = env.store.replay_transcript(&task.id, usize::MAX).await {
+            if let Ok(outcome) = env
+                .store
+                .replay_transcript(&task.id, env.config.session.resume_max_messages)
+                .await
+            {
                 let parsed = parse_turns_from_history(&outcome.history);
                 turns = if is_worker {
                     worker_turns_from_history(parsed, &title, &task.status)
@@ -134,7 +141,7 @@ pub async fn collect_subagent_entries(
         let (agent, title) = parse_delegate_goal(&rec.goal);
         let turns = if rec.id.starts_with("sub_") {
             env.store
-                .replay_transcript(&rec.id, usize::MAX)
+                .replay_transcript(&rec.id, env.config.session.resume_max_messages)
                 .await
                 .map(|outcome| parse_turns_from_history(&outcome.history))
                 .unwrap_or_default()
@@ -153,7 +160,7 @@ pub async fn collect_subagent_entries(
         });
     }
 
-    entries
+    (entries, sub_records)
 }
 
 fn parse_delegate_goal(goal: &str) -> (String, String) {
@@ -242,10 +249,45 @@ fn preserve_selection(old_ids: &[String], old_selected: usize, new_ids: &[String
     old_selected.min(new_ids.len() - 1)
 }
 
+/// Whether the drawer filter should drop `active_only` once the entries carry
+/// their authoritative statuses. Persistent agents stay talkable after they
+/// finish, so if the last active row just finished while the filter was on,
+/// keeping `active_only` would make the drawer read empty. The user can
+/// re-enable the filter manually.
+fn should_clear_active_only(
+    active_only: bool,
+    items: &[SubagentUiEntry],
+    jobs: &[harness_core::tasks::JobSummary],
+) -> bool {
+    active_only
+        && !items.iter().any(|i| i.status == "running")
+        && !jobs.iter().any(|j| is_job_active(&j.status))
+        && (!items.is_empty() || !jobs.is_empty())
+}
+
+/// A locally-reported entry can keep a stale `running` status after its
+/// delegate finishes: `collect_subagent_entries` has no sub-record for it
+/// and it is no longer in the live delegate set. Without this the drawer
+/// snapshot keeps spinning and `active_only` never clears. Keep a terminal
+/// activity word when present, otherwise read as completed.
+fn finish_stale_running(item: &mut SubagentUiEntry, is_live: bool) {
+    if item.status != "running" || is_live {
+        return;
+    }
+    let activity = item.activity.trim().to_ascii_lowercase();
+    item.status =
+        if activity.starts_with("failed") || matches!(activity.as_str(), "cancelled" | "stopped") {
+            item.activity.clone()
+        } else {
+            "completed".to_string()
+        };
+    item.activity = item.status.clone();
+}
+
 pub async fn open_subagent_message_input(env: &Env<'_>, st: &mut TuiState, id: String, mode: &str) {
     let (title, prompt) = match mode {
-        "queue" => ("Queue to subagent", "Message queued for the next round (Enter to queue, Esc to cancel):"),
-        "steer" => ("Steer subagent", "Guidance injected mid-turn (Enter to steer now, Esc to cancel):"),
+        "queue" => ("Queue to subagent", "Message for the next round, or wakes a finished agent (Enter to queue, Esc to cancel):"),
+        "steer" => ("Steer subagent", "Guidance now, or wakes a finished agent (Enter to steer, Esc to cancel):"),
         _ => ("Interrupt subagent", "Message that stops the current call and continues the same turn (Enter to interrupt, Esc to cancel):"),
     };
     let _ = env;
@@ -292,20 +334,27 @@ pub async fn interrupt_job(env: &Env<'_>, st: &mut TuiState, id: &str) {
 }
 
 pub async fn pause_or_resume_subagent(env: &Env<'_>, st: &mut TuiState, id: &str) {
-    let is_paused = match &st.modal {
+    let status = match &st.modal {
         ActiveModal::SubagentsModal { items, .. } => items
             .iter()
             .find(|i| i.id == id)
-            .is_some_and(|i| i.status.starts_with("paused")),
+            .map(|i| i.status.clone())
+            .unwrap_or_default(),
         ActiveModal::SubagentInspector {
             items, current_idx, ..
         } => items
             .get(*current_idx)
-            .is_some_and(|i| i.status.starts_with("paused")),
-        _ => false,
+            .map(|i| i.status.clone())
+            .unwrap_or_default(),
+        _ => String::new(),
     };
-    let _ = is_paused;
-    let action = if is_paused { "resume" } else { "pause" };
+    let is_paused = status.starts_with("paused");
+    let is_finished = status.starts_with("completed") || status.starts_with("failed");
+    let action = if is_paused || is_finished {
+        "resume_full"
+    } else {
+        "pause"
+    };
     let outcome = match &env.web_bridge {
         Some(bridge) => bridge
             .control_subagent(env.session_id.as_str(), id, action, None)
@@ -321,6 +370,9 @@ pub async fn pause_or_resume_subagent(env: &Env<'_>, st: &mut TuiState, id: &str
     match outcome.as_deref() {
         Some("paused") => env.ui.emit_above(&format!("Paused subagent [{id}]")),
         Some("resumed") => env.ui.emit_above(&format!("Resumed subagent [{id}]")),
+        Some("ResumedWithMessage") => env
+            .ui
+            .emit_above(&format!("Subagent [{id}]: woke and resumed")),
         Some(_) => env.ui.emit_above(&format!("Toggled subagent [{id}]")),
         None => env
             .ui
@@ -330,7 +382,7 @@ pub async fn pause_or_resume_subagent(env: &Env<'_>, st: &mut TuiState, id: &str
 }
 
 pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
-    let items = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
+    let (items, _sub_records) = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
     let jobs = drawer_jobs(env, st).await;
     if items.is_empty() && jobs.is_empty() {
         env.ui
@@ -351,7 +403,7 @@ pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
 }
 
 pub async fn open_subagent_inspector(env: &Env<'_>, st: &mut TuiState, target_id: &str) {
-    let items = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
+    let (items, _sub_records) = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
     if items.is_empty() {
         env.ui.emit_above("No subagents found");
         return;
@@ -406,19 +458,9 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
     ) {
         return;
     }
-    let fresh_items = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
+    let (fresh_items, sub_records) = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
     let fresh_jobs = drawer_jobs(env, st).await;
     let now = chrono::Utc::now();
-    // Web-only: records come from the daemon tasks endpoint.
-    let mut sub_records: std::collections::HashMap<
-        String,
-        harness_core::tools::delegate::SubagentTaskRecord,
-    > = std::collections::HashMap::new();
-    if let Some(bridge) = &env.web_bridge {
-        if let Some(tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
-            sub_records = tasks.into_iter().map(|r| (r.id.clone(), r)).collect();
-        }
-    }
     match &mut st.modal {
         ActiveModal::SubagentsModal {
             items,
@@ -469,6 +511,34 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
                     };
                     item.status = status_str;
                     item.elapsed_secs = (end_at - rec.started_at).num_seconds().max(0) as u64;
+                } else {
+                    // No remote record: a locally-finished delegate leaves
+                    // `delegate_task_records()` terminal but still lands
+                    // here as `running` when it was collected while live.
+                    // `active_delegate_tasks()` is the live set (empty for
+                    // a finished id), so the helper can settle it.
+                    let is_live = env
+                        .ui
+                        .active_delegate_tasks()
+                        .iter()
+                        .any(|(id, _, _)| id == &item.id);
+                    // `delegate_task_records` already carries the terminal
+                    // status for a locally finished task; prefer it over
+                    // the generic completed fallback when present.
+                    if !is_live {
+                        if let Some(rec) = env
+                            .ui
+                            .delegate_task_records()
+                            .iter()
+                            .find(|r| r.id == item.id && r.status != "running")
+                        {
+                            item.status = rec.status.clone();
+                            item.activity = rec.activity.clone();
+                            item.elapsed_secs = rec.elapsed_secs;
+                        } else {
+                            finish_stale_running(item, is_live);
+                        }
+                    }
                 }
                 if let Some(snap) = snapshot {
                     if item.status == "running" || item.status == "paused" {
@@ -487,6 +557,12 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
                 if item.status != "running" && item.status != "paused" {
                     item.activity = item.status.clone();
                 }
+            }
+            // Decide after the authoritative record rewrite above: a row
+            // collected as `running` may just have finished in `sub_records`,
+            // and the filter must not hide that finished persistent agent.
+            if should_clear_active_only(*active_only, items, jobs) {
+                *active_only = false;
             }
             let sub_visible = drawer_visible_sub_indices(items, *active_only);
             let sub_ids: Vec<String> = sub_visible.iter().map(|&i| items[i].id.clone()).collect();
@@ -593,4 +669,95 @@ pub(crate) fn open_profile_create_providers(st: &mut TuiState, name: String, sum
         selected: 0,
         action: SelectAction::ProfileCreateProviders { name, summary },
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(status: &str) -> SubagentUiEntry {
+        SubagentUiEntry {
+            id: "sub_finished_1".to_string(),
+            agent: "explore".to_string(),
+            title: "Audit drawer".to_string(),
+            status: status.to_string(),
+            activity: status.to_string(),
+            elapsed_secs: 3,
+            turns: Vec::new(),
+            log_tail: Vec::new(),
+        }
+    }
+
+    fn job(status: &str) -> harness_core::tasks::JobSummary {
+        harness_core::tasks::JobSummary {
+            id: "job_1".to_string(),
+            command: "echo hi".to_string(),
+            workdir: ".".to_string(),
+            status: status.to_string(),
+            elapsed_secs: 1,
+            log_path: "job_1.log".to_string(),
+            is_daemon: false,
+        }
+    }
+
+    #[test]
+    fn stale_running_collection_to_completed_record_clears_active_only() {
+        // `collect_subagent_entries` can hand back a stale `running` status;
+        // the authoritative record rewrite in `refresh_subagents_if_open`
+        // then lands `completed`. Deciding the filter against the stale
+        // snapshot keeps `active_only` set and hides the finished agent.
+        let stale_running = vec![entry("running")];
+        assert!(!should_clear_active_only(true, &stale_running, &[]));
+
+        let mut finished = entry("completed");
+        finished.activity = "completed".to_string();
+        assert!(should_clear_active_only(true, &[finished.clone()], &[]));
+        assert_eq!(
+            drawer_visible_sub_indices(&[finished], false),
+            vec![0],
+            "finished persistent agent stays visible once the filter clears"
+        );
+    }
+
+    #[test]
+    fn stale_running_snapshot_finishes_to_completed_when_not_live() {
+        // No sub-record and no live delegate left: the helper must pull the
+        // row out of `running` so the drawer snapshot stops spinning and
+        // `should_clear_active_only` can unfilter it. Live rows are untouched.
+        let mut stale = entry("running");
+        stale.activity = "running".to_string();
+        finish_stale_running(&mut stale, false);
+        assert_eq!(stale.status, "completed");
+        assert_eq!(stale.activity, "completed");
+        assert!(should_clear_active_only(true, &[stale.clone()], &[]));
+        assert_eq!(drawer_visible_sub_indices(&[stale], false), vec![0]);
+
+        let mut live = entry("running");
+        finish_stale_running(&mut live, true);
+        assert_eq!(live.status, "running");
+        assert!(!should_clear_active_only(true, &[live], &[]));
+
+        let mut failed = entry("running");
+        failed.activity = "failed: boom".to_string();
+        finish_stale_running(&mut failed, false);
+        assert_eq!(failed.status, "failed: boom");
+        assert_eq!(failed.activity, "failed: boom");
+    }
+
+    #[test]
+    fn active_only_stays_set_while_any_row_is_still_active() {
+        let running = vec![entry("running")];
+        assert!(!should_clear_active_only(true, &running, &[]));
+
+        let finished = vec![entry("completed")];
+        let active_job = vec![job("running")];
+        assert!(!should_clear_active_only(true, &finished, &active_job));
+    }
+
+    #[test]
+    fn active_only_never_clears_without_rows_or_when_already_off() {
+        assert!(!should_clear_active_only(true, &[], &[]));
+        let finished = vec![entry("completed")];
+        assert!(!should_clear_active_only(false, &finished, &[]));
+    }
 }

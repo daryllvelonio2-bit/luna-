@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
 import type { WorkspaceBrowseResult } from '../types';
 import { Folder, ArrowUp, Home, Check, X } from 'lucide-react';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface WorkspaceModalProps {
   isOpen: boolean;
@@ -62,20 +63,13 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
     }
   }, []);
 
+  const cardRef = useModalA11y<HTMLDivElement>(isOpen, onClose);
+
   useEffect(() => {
     if (!isOpen) return;
     setRecent(loadRecent());
     loadDir(currentWorkspace || undefined);
   }, [isOpen, currentWorkspace, loadDir]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
 
   if (!isOpen) return null;
 
@@ -98,9 +92,11 @@ export const WorkspaceModal: React.FC<WorkspaceModalProps> = ({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        ref={cardRef}
         className="modal-card modal-card-wide"
         role="dialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-label="Select workspace"
         onClick={(e) => e.stopPropagation()}
       >

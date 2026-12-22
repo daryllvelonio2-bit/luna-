@@ -3,7 +3,34 @@
 use super::*;
 
 pub async fn refresh_tabs(env: &Env<'_>, st: &mut TuiState) {
+    // Throttle to at most once per 500ms: bursts coalesce into the first
+    // refresh, and the next call after the window picks up the latest
+    // store state. The guard is dropped before any await.
+    static LAST_TAB_REFRESH: std::sync::OnceLock<std::sync::Mutex<Option<std::time::Instant>>> =
+        std::sync::OnceLock::new();
+    {
+        let mut last = LAST_TAB_REFRESH
+            .get_or_init(|| std::sync::Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        if last.is_some_and(|prev| now.duration_since(prev) < std::time::Duration::from_millis(500))
+        {
+            return;
+        }
+        *last = Some(now);
+    }
     let sessions = env.store.list().await.unwrap_or_default();
+    apply_session_tabs(env, st, sessions).await;
+}
+
+/// Pure tab-list derivation from a session listing (split out so the settle
+/// path can refresh tabs off-loop without re-deriving inline).
+pub(crate) async fn apply_session_tabs(
+    env: &Env<'_>,
+    st: &mut TuiState,
+    sessions: Vec<harness_core::SessionRecord>,
+) {
     let non_worker: Vec<_> = sessions
         .into_iter()
         .filter(|s| {
@@ -153,9 +180,20 @@ pub fn apply_agent_mode(env: &Env<'_>, st: &mut TuiState, mode: AgentMode) {
         }
     }
     super::sync_working_mode_remote(env, st);
-    if mode != previous {
-        env.ui
-            .set_transient_error(Some(format!("Working mode changed to {}", mode.label())));
+    if let Some(notice) = mode_change_notice(previous, mode) {
+        env.ui.set_transient_error(Some(notice));
+    }
+}
+
+/// The announcement for a mode transition: `Some` only when the mode
+/// actually changed (user-initiated), `None` on same-mode reapplies
+/// (session restore/switch/new). Pure so the invariant is unit-testable
+/// without a full `Env`.
+fn mode_change_notice(previous: AgentMode, next: AgentMode) -> Option<String> {
+    if next != previous {
+        Some(format!("Working mode changed to {}", next.label()))
+    } else {
+        None
     }
 }
 
@@ -861,4 +899,25 @@ pub async fn open_session_picker(env: &Env<'_>, st: &mut TuiState) {
         sessions,
         selected,
     };
+}
+
+#[cfg(test)]
+mod mode_notice_tests {
+    use super::*;
+
+    #[test]
+    fn mode_change_announces_exactly_once_and_reapply_is_silent() {
+        assert_eq!(
+            mode_change_notice(AgentMode::Default, AgentMode::Plan).as_deref(),
+            Some("Working mode changed to Plan")
+        );
+        assert_eq!(
+            mode_change_notice(AgentMode::Plan, AgentMode::Work).as_deref(),
+            Some("Working mode changed to Work")
+        );
+        // Restore/switch/new reapply paths pass the current mode: silent.
+        for mode in [AgentMode::Default, AgentMode::Work, AgentMode::Plan] {
+            assert_eq!(mode_change_notice(mode, mode), None, "{mode:?} reapply");
+        }
+    }
 }

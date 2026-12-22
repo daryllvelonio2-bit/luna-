@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { ShieldAlert, KeyRound, Cpu, ListChecks, X } from 'lucide-react';
 import { api } from '../api';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 interface DecisionModelGateModalProps {
   isOpen: boolean;
@@ -35,12 +36,20 @@ export const DecisionModelGateModal: React.FC<DecisionModelGateModalProps> = ({
   onSaved,
 }) => {
   const [draft, setDraft] = useState('');
+  const cardRef = useModalA11y<HTMLDivElement>(isOpen, onClose);
 
   if (!isOpen) return null;
 
   return (
     <div className="modal-backdrop">
-      <div className="modal-card">
+      <div
+        ref={cardRef}
+        className="modal-card"
+        role="dialog"
+        aria-modal="true"
+        aria-label="Auto mode needs a decision model"
+        tabIndex={-1}
+      >
         <div className="modal-header">
           <div className="modal-title-row">
             <ShieldAlert size={17} className="text-warning" />

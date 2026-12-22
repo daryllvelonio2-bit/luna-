@@ -287,6 +287,7 @@ pub(crate) fn key_keeps_landing(key: &AppKey, prompt_empty: bool) -> bool {
         // `/` on an empty prompt opens the command menu, which owns the screen.
         AppKey::Char('/') => !prompt_empty,
         AppKey::Char(_)
+        | AppKey::Paste(_)
         | AppKey::Backspace
         | AppKey::Delete
         | AppKey::Left

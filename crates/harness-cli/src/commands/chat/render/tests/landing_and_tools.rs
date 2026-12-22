@@ -989,6 +989,29 @@ fn process_header_formats_expanded_header() {
 }
 
 #[test]
+fn process_header_drops_tool_names_before_clipping_hint_at_narrow_width() {
+    let tools = vec![
+        "a-very-long-tool-name".to_string(),
+        "another-long-tool".to_string(),
+    ];
+    let header = format_process_header_for_width(
+        false,
+        2,
+        &tools,
+        Some(Duration::from_millis(2400)),
+        true,
+        40,
+    );
+    let plain = dialoguer::console::strip_ansi_codes(&header).to_string();
+    assert!(
+        dialoguer::console::measure_text_width(&plain) <= 40,
+        "fits 40 cells: {plain:?}"
+    );
+    assert!(plain.contains("2 tools"), "count survives: {plain}");
+    assert!(plain.contains("Ctrl+O to expand"), "hint survives: {plain}");
+}
+
+#[test]
 fn a_tool_call_is_stamped_with_its_verdict_once() {
     use harness_core::{Message, ToolResult};
 

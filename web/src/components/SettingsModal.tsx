@@ -34,6 +34,7 @@ import {
   RefreshCw,
   ArrowUpCircle,
 } from 'lucide-react';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 export type SettingsTab =
   | 'general'
@@ -179,6 +180,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       .catch(() => {});
   }, []);
 
+  const cardRef = useModalA11y<HTMLDivElement>(isOpen, onClose);
+
   useEffect(() => {
     if (!isOpen) return;
     setTab(initialTab);
@@ -220,15 +223,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         .catch(() => {});
     }
   }, [isOpen, tab, sessionId, loadProfiles, loadInstructions]);
-
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, onClose]);
 
   const filteredProviders = useMemo(() => {
     const q = providerQuery.trim().toLowerCase();
@@ -367,9 +361,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div
+        ref={cardRef}
         className="settings-shell"
         role="dialog"
         aria-modal="true"
+        tabIndex={-1}
         aria-label="Settings"
         onClick={(e) => e.stopPropagation()}
       >

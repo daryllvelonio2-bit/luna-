@@ -63,6 +63,7 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
             arguments: Some(serde_json::json!({ "path": "." })),
             duration_secs: Some(0.2),
             is_error: false,
+            diff_counts: None,
         },
         TurnProcessItem::thinking_with_duration("round 2 reasoning", Some(2.0)),
         TurnProcessItem {
@@ -75,6 +76,7 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
             arguments: Some(serde_json::json!({ "command": "ls -la /home/janelle" })),
             duration_secs: Some(0.4),
             is_error: false,
+            diff_counts: None,
         },
     ];
     let snap = TuiLiveSnapshot {
@@ -112,6 +114,7 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
         84,
         80,
         false,
+        false, // scrolled_up
     );
 
     let rendered: Vec<String> = out.iter().map(line_text).collect();
@@ -185,6 +188,7 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
         84,
         80,
         false,
+        false, // scrolled_up
     );
     let rendered2: Vec<String> = out2.iter().map(line_text).collect();
     assert_eq!(rendered2.join("\n"), joined);
@@ -205,6 +209,7 @@ fn active_tool_collapses_previous_thinking_only_when_auto_hide_is_on() {
             arguments: Some(serde_json::json!({ "pattern": "todo" })),
             duration_secs: None,
             is_error: false,
+            diff_counts: None,
         },
     ];
     let snap = TuiLiveSnapshot::default();
@@ -234,6 +239,7 @@ fn active_tool_collapses_previous_thinking_only_when_auto_hide_is_on() {
             84,
             80,
             false,
+            false, // scrolled_up
         );
         out.iter().map(line_text).collect::<Vec<_>>().join("\n")
     };
@@ -463,6 +469,7 @@ fn completed_turn_renders_interleaved_thinking_prose_and_tool_cards() {
                 arguments: Some(serde_json::json!({ "path": "." })),
                 duration_secs: None,
                 is_error: false,
+                diff_counts: None,
             },
             TurnProcessItem::thinking_with_duration("second thought", Some(2.0)),
             TurnProcessItem::assistant_text("Found it. Let me inspect."),
@@ -476,6 +483,7 @@ fn completed_turn_renders_interleaved_thinking_prose_and_tool_cards() {
                 arguments: Some(serde_json::json!({ "path": "README.md" })),
                 duration_secs: None,
                 is_error: false,
+                diff_counts: None,
             },
             TurnProcessItem::thinking_with_duration("final thought", Some(0.5)),
         ],
@@ -652,6 +660,7 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
             arguments: Some(serde_json::json!({ "path": "src/lib.rs" })),
             duration_secs: None,
             is_error: false,
+            diff_counts: None,
         }],
         duration: Duration::from_secs(2),
         reply: "Done.".to_string(),
@@ -764,6 +773,7 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
         84,
         80,
         false,
+        false, // scrolled_up
     );
     let live_uncapped = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(live_uncapped.contains("thought line 1"), "{live_uncapped}");
@@ -789,6 +799,7 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
         84,
         80,
         false,
+        false, // scrolled_up
     );
     let live_capped = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(!live_capped.contains("thought line 1\n"), "{live_capped}");
@@ -814,6 +825,8 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
     let (session_load_tx, session_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tabs_refresh_tx, tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (history_load_tx, history_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut st = TuiState {
         deferred_commands: std::collections::VecDeque::new(),
         turns: vec![TurnRecord {
@@ -890,6 +903,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         spinner_tick: 0,
         cwd_label: "/workspace".to_string(),
         session_pinned_skills: Vec::new(),
+        startup_session_name: None,
         version: "0.1.8".to_string(),
         update_status: None,
         last_rendered_rect: (100, 30),
@@ -897,6 +911,11 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         picker_loading: None,
         picker_tx,
         picker_rx,
+        tabs_refresh_tx,
+        tabs_refresh_rx,
+        history_load_tx,
+        history_load_rx,
+        startup_history_seed_len: 0,
         session_switching: None,
         session_load_tx,
         session_load_rx,
@@ -1220,6 +1239,7 @@ fn tool_cards_in_box_truncate_to_ten_lines_and_expand_on_click() {
         arguments: Some(serde_json::json!({ "command": "cargo check" })),
         duration_secs: Some(1.0),
         is_error: false,
+        diff_counts: None,
     };
 
     // When closed (open = false)
@@ -1328,6 +1348,7 @@ fn tool_output_with_tabs_and_diffs_never_exceeds_width() {
         arguments: None,
         duration_secs: Some(0.5),
         is_error: false,
+        diff_counts: None,
     };
 
     let mut out = Vec::new();

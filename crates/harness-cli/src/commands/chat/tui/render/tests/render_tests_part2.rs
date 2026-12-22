@@ -30,6 +30,7 @@ fn test_subagent_inspector_lines_formatting() {
                 arguments: None,
                 duration_secs: Some(0.2),
                 is_error: false,
+                diff_counts: None,
             }],
             duration: std::time::Duration::from_secs(14),
             reply: "The repository contains a modular CLI harness.".to_string(),
@@ -207,6 +208,7 @@ fn a_childs_activity_never_reaches_the_transcript() {
         84,
         80,
         false,
+        false, // scrolled_up
     );
 
     let text: Vec<String> = out.iter().map(line_text).collect();
@@ -429,6 +431,7 @@ fn test_turn_footer_renders_additions_and_deletions() {
             arguments: None,
             duration_secs: Some(1.2),
             is_error: false,
+            diff_counts: None,
         }],
         duration: std::time::Duration::from_millis(2200),
         reply: "Patch applied successfully.".to_string(),
@@ -499,6 +502,270 @@ fn test_turn_footer_renders_additions_and_deletions() {
         .join("\n");
     assert!(!empty_text.contains("+0"), "expected no +0 in {empty_text}");
     assert!(!empty_text.contains("-0"), "expected no -0 in {empty_text}");
+
+    // Narrow-width regression: a full-stats turn at width 40 must fit, must
+    // never show a lone `+a` without its `-d` (partial diff), and must never
+    // end with an orphan ` · ` separator.
+    let full_stats_turn = TurnRecord {
+        user_query: "apply patch".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: vec![TurnProcessItem {
+            tool_name: "patch".to_string(),
+            call_formatted: "patch(path: \"src/main.rs\")".to_string(),
+            result_formatted: "✔ applied".to_string(),
+            diff_lines: vec![
+                "\x1b[48;2;200;0;0m\x1b[38;2;255;255;255;1m  - old_code();\x1b[0m".to_string(),
+                "\x1b[48;2;0;160;0m\x1b[38;2;255;255;255;1m  + new_code_1();\x1b[0m".to_string(),
+                "\x1b[48;2;0;160;0m\x1b[38;2;255;255;255;1m  + new_code_2();\x1b[0m".to_string(),
+            ],
+            output: String::new(),
+            output_dropped: 0,
+            arguments: None,
+            duration_secs: Some(1.2),
+            is_error: false,
+            diff_counts: None,
+        }],
+        duration: std::time::Duration::from_millis(2200),
+        reply: "Patch applied successfully.".to_string(),
+        command_output: false,
+        stats: Some(crate::commands::chat::render::TurnStats {
+            started_at: None,
+            finished_at: None,
+            duration: std::time::Duration::from_millis(2200),
+            prompt_tokens: Some(12_100),
+            completion_tokens: Some(1_400),
+            cached_tokens: None,
+            rounds: Some(5),
+            model_retries: 0,
+            tool_count: 1,
+            tool_time: std::time::Duration::from_millis(1200),
+            cost_usd: None,
+        }),
+    };
+    let mut out_narrow = Vec::new();
+    let mut hits_narrow = Vec::new();
+    render_single_settled_turn(
+        &mut out_narrow,
+        &mut hits_narrow,
+        0,
+        &full_stats_turn,
+        None,
+        false,
+        true,
+        None,
+        &empty_set,
+        &empty_set,
+        &empty_turns,
+        &empty_turns,
+        "Build",
+        "gemini-3.8-flash",
+        40,
+        36,
+    );
+    let narrow_lines: Vec<String> = out_narrow.iter().map(line_text).collect();
+    for line in &narrow_lines {
+        assert!(
+            line.width() <= 40,
+            "narrow footer line exceeds width 40 ({} cells): {line:?}",
+            line.width()
+        );
+    }
+    // The footer is the line carrying the mode/model prefix; find it rather
+    // than assuming a fixed index in the rendered turn.
+    let footer = narrow_lines
+        .iter()
+        .find(|line| line.trim_start().starts_with("Build"))
+        .expect("narrow footer line");
+    let has_add = footer.contains('+');
+    let has_del = footer.contains('-');
+    assert!(
+        has_add == has_del,
+        "partial diff in narrow footer (lone +a without -d or vice versa): {footer:?}"
+    );
+    let trimmed = footer.trim_end();
+    assert!(
+        !trimmed.ends_with('·'),
+        "narrow footer ends with orphan separator: {footer:?}"
+    );
+}
+
+#[test]
+fn command_output_turn_bypasses_stats_footer() {
+    let turn = TurnRecord {
+        user_query: "/help".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: Vec::new(),
+        duration: std::time::Duration::from_secs(2),
+        reply: "help output".to_string(),
+        command_output: true,
+        stats: Some(crate::commands::chat::render::TurnStats {
+            started_at: None,
+            finished_at: None,
+            duration: std::time::Duration::from_secs(2),
+            prompt_tokens: Some(123),
+            completion_tokens: Some(45),
+            cached_tokens: None,
+            rounds: Some(9),
+            model_retries: 0,
+            tool_count: 7,
+            tool_time: std::time::Duration::from_secs(1),
+            cost_usd: Some(1.25),
+        }),
+    };
+    let empty_set = std::collections::HashSet::new();
+    let empty_turns = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_single_settled_turn(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        None,
+        false,
+        true,
+        None,
+        &empty_set,
+        &empty_set,
+        &empty_turns,
+        &empty_turns,
+        "Build",
+        "model",
+        80,
+        76,
+    );
+    let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("help output"), "command output: {text}");
+    assert!(
+        !text.contains("123"),
+        "slash output must hide prompt tokens: {text}"
+    );
+    assert!(
+        !text.contains("$1.2500"),
+        "slash output must hide cost: {text}"
+    );
+    assert!(
+        !text.contains("9 rounds"),
+        "slash output must hide rounds: {text}"
+    );
+}
+
+#[test]
+fn unreported_remote_tokens_read_as_interrupted_not_zero_tok() {
+    // The remote settle wraps the wire `u32`s in `Some(..)` unconditionally,
+    // where `0` is the unreported default. The TUI must treat `Some(0)` like
+    // `None` — mark the turn interrupted and show no fake `0 tok`/`↑0`/`↓0` —
+    // matching the classic footer's suppression.
+    let turn = TurnRecord {
+        user_query: "remote ask".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: Vec::new(),
+        duration: std::time::Duration::from_secs(2),
+        reply: "remote answer".to_string(),
+        command_output: false,
+        stats: Some(crate::commands::chat::render::TurnStats {
+            started_at: None,
+            finished_at: None,
+            duration: std::time::Duration::from_secs(2),
+            prompt_tokens: Some(0),
+            completion_tokens: Some(0),
+            cached_tokens: None,
+            rounds: None,
+            model_retries: 0,
+            tool_count: 0,
+            tool_time: std::time::Duration::ZERO,
+            cost_usd: None,
+        }),
+    };
+    let empty_set = std::collections::HashSet::new();
+    let empty_turns = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_single_settled_turn(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        None,
+        false,
+        true,
+        None,
+        &empty_set,
+        &empty_set,
+        &empty_turns,
+        &empty_turns,
+        "Build",
+        "model",
+        80,
+        76,
+    );
+    let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        text.contains("· interrupted"),
+        "unreported tokens mark interrupted: {text}"
+    );
+    assert!(!text.contains("0 tok"), "no fake zero-token total: {text}");
+    assert!(
+        !text.contains('↑') && !text.contains('↓'),
+        "no fake zero-token splits: {text}"
+    );
+}
+
+#[test]
+fn resumed_meta_footer_shows_no_fake_stats() {
+    // Resume/switch loads build `TurnMeta { output_tokens: None, stats: None }`
+    // per replayed turn (sessions.rs, mod.rs init). The settled footer keeps
+    // only the `Mode · Model` provenance line plus any real diff counts —
+    // no duration, tok/s, or interrupted marker is invented for history.
+    let turn = TurnRecord {
+        user_query: "resumed ask".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: Vec::new(),
+        duration: std::time::Duration::ZERO,
+        reply: "resumed answer".to_string(),
+        command_output: false,
+        stats: None,
+    };
+    let meta = TurnMeta {
+        mode: "Build".to_string(),
+        model: "model".to_string(),
+        output_tokens: None,
+        stats: None,
+    };
+    let empty_set = std::collections::HashSet::new();
+    let empty_turns = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_single_settled_turn(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        Some(&meta),
+        false,
+        true,
+        None,
+        &empty_set,
+        &empty_set,
+        &empty_turns,
+        &empty_turns,
+        "Build",
+        "model",
+        80,
+        76,
+    );
+    let text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(text.contains("resumed answer"), "reply renders: {text}");
+    for fake in ["0.0s", " tok", "tok/s", "interrupted", "+0", "-0"] {
+        assert!(
+            !text.contains(fake),
+            "no invented footer fragment {fake:?}: {text}"
+        );
+    }
 }
 
 #[test]
@@ -522,6 +789,7 @@ fn test_total_code_changes_across_sessions() {
             arguments: None,
             duration_secs: None,
             is_error: false,
+            diff_counts: None,
         }],
         duration: std::time::Duration::ZERO,
         reply: "".to_string(),
@@ -539,6 +807,7 @@ fn test_total_code_changes_across_sessions() {
         arguments: None,
         duration_secs: None,
         is_error: false,
+        diff_counts: None,
     }];
 
     let (added, deleted) = st.total_code_changes(Some(&in_flight));
@@ -586,6 +855,7 @@ fn read_only_turns_never_animate_the_diff_counter() {
             arguments: Some(serde_json::json!({ "path": "src/lib.rs" })),
             duration_secs: Some(0.3),
             is_error: false,
+            diff_counts: None,
         }],
         duration: std::time::Duration::ZERO,
         reply: String::new(),
@@ -628,6 +898,7 @@ fn diff_counter_never_resets_down_to_low_value() {
         arguments: None,
         duration_secs: None,
         is_error: false,
+        diff_counts: None,
     }];
 
     st.update_diff_counter(Some(&in_flight));
@@ -703,6 +974,7 @@ fn diff_counter_is_session_only_and_ignores_context_signs() {
             arguments: None,
             duration_secs: None,
             is_error: false,
+            diff_counts: None,
         }],
         duration: Duration::ZERO,
         reply: String::new(),
@@ -1342,6 +1614,7 @@ fn multiline_cd_command_shows_subsequent_lines_without_hiding() {
         })),
         duration_secs: Some(0.4),
         is_error: false,
+        diff_counts: None,
     };
 
     let mut out = Vec::new();
@@ -1384,6 +1657,7 @@ fn command_header_truncates_after_three_blocks_and_expands_on_click() {
         })),
         duration_secs: Some(1.2),
         is_error: false,
+        diff_counts: None,
     };
 
     // Collapsed: first 3 command lines + clickable truncation indicator.
@@ -1466,6 +1740,7 @@ fn running_command_header_truncates_and_expands_on_click() {
             arguments: Some(serde_json::json!({ "command": command })),
             duration_secs: None,
             is_error: false,
+            diff_counts: None,
         },
     ];
     let make_snap = |tool_output_expanded: bool| TuiLiveSnapshot {
@@ -1501,6 +1776,7 @@ fn running_command_header_truncates_and_expands_on_click() {
             80,
             76,
             false,
+            false, // scrolled_up
         );
         (out, hits)
     };
@@ -1678,7 +1954,8 @@ fn opencode_subagent_tool_card_hides_prompt_and_routes_click_to_inspector() {
         })),
         duration_secs: Some(0.2),
         is_error: false,
-    };
+        diff_counts: None,
+        };
 
     let mut out = Vec::new();
     let mut hits = Vec::new();
@@ -1751,7 +2028,8 @@ fn delegate_task_single_background_spawn_matches_opencode_card_design() {
         })),
         duration_secs: Some(0.1),
         is_error: false,
-    };
+        diff_counts: None,
+        };
 
     let mut out = Vec::new();
     let mut hits = Vec::new();
@@ -1806,7 +2084,8 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         })),
         duration_secs: Some(0.1),
         is_error: false,
-    };
+        diff_counts: None,
+        };
 
     let click_batch = subagent_click_target(
         &batch_item.tool_name,
@@ -1851,7 +2130,8 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         })),
         duration_secs: Some(0.1),
         is_error: false,
-    };
+        diff_counts: None,
+        };
     let mut z_out = Vec::new();
     let mut z_hits = Vec::new();
     push_completed_tool_card(
@@ -1884,6 +2164,7 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         arguments: Some(serde_json::json!({ "action": "list" })),
         duration_secs: Some(0.05),
         is_error: false,
+        diff_counts: None,
     };
     let mut l_out = Vec::new();
     let mut l_hits = Vec::new();

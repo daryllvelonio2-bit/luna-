@@ -59,7 +59,7 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
     accent_auto: Color::Rgb(250, 188, 72),
     text_primary: Color::Rgb(246, 247, 250),
     text_muted: Color::Rgb(158, 166, 182),
-    text_dim: Color::Rgb(104, 112, 128),
+    text_dim: Color::Rgb(128, 136, 152),
     logo_gray: Color::Rgb(152, 160, 176),
     green_ok: Color::Rgb(74, 214, 128),
     red_err: Color::Rgb(248, 92, 108),
@@ -82,6 +82,43 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
     diff_del_bg: Color::Rgb(96, 28, 36),
 };
 
+/// Monochrome palette for `NO_COLOR` / `TERM=dumb`: every fg/bg is
+/// `Reset`, so hierarchy survives on bold/reverse alone and no RGB is
+/// ever emitted.
+pub const MONO_PALETTE: ThemePalette = ThemePalette {
+    bg_canvas: Color::Reset,
+    bg_surface: Color::Reset,
+    bg_elevated: Color::Reset,
+    bg_code: Color::Reset,
+    bg_selected: Color::Reset,
+    bg_selection: Color::Reset,
+    bg_approval: Color::Reset,
+    bg_approval_selected: Color::Reset,
+    border_subtle: Color::Reset,
+    accent_coral: Color::Reset,
+    accent_plan: Color::Reset,
+    accent_auto: Color::Reset,
+    text_primary: Color::Reset,
+    text_muted: Color::Reset,
+    text_dim: Color::Reset,
+    logo_gray: Color::Reset,
+    green_ok: Color::Reset,
+    red_err: Color::Reset,
+    yellow_warn: Color::Reset,
+    cyan_link: Color::Reset,
+    code_inline: Color::Reset,
+    code_keyword: Color::Reset,
+    code_string: Color::Reset,
+    code_number: Color::Reset,
+    code_comment: Color::Reset,
+    code_function: Color::Reset,
+    code_key: Color::Reset,
+    note_accent: Color::Reset,
+    scanner_trail: [Color::Reset, Color::Reset, Color::Reset],
+    diff_add_bg: Color::Reset,
+    diff_del_bg: Color::Reset,
+};
+
 pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
     bg_canvas: Color::Rgb(252, 252, 254),
     bg_surface: Color::Rgb(236, 239, 245),
@@ -97,7 +134,9 @@ pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
     accent_auto: Color::Rgb(164, 96, 0),
     text_primary: Color::Rgb(12, 14, 18),
     text_muted: Color::Rgb(66, 72, 86),
-    text_dim: Color::Rgb(106, 114, 128),
+    // WCAG: previous (106,114,128) read 4.21:1 on light surface (fails
+    // 4.5:1). (92,98,112) reads ~5.3:1 while staying dimmer than muted.
+    text_dim: Color::Rgb(92, 98, 112),
     logo_gray: Color::Rgb(92, 98, 112),
     green_ok: Color::Rgb(18, 122, 54),
     red_err: Color::Rgb(188, 28, 44),
@@ -139,7 +178,7 @@ pub const TRANSPARENT_PALETTE: ThemePalette = ThemePalette {
     accent_auto: Color::Rgb(250, 188, 72),
     text_primary: Color::Rgb(246, 247, 250),
     text_muted: Color::Rgb(158, 166, 182),
-    text_dim: Color::Rgb(104, 112, 128),
+    text_dim: Color::Rgb(128, 136, 152),
     logo_gray: Color::Rgb(152, 160, 176),
     green_ok: Color::Rgb(74, 214, 128),
     red_err: Color::Rgb(248, 92, 108),
@@ -164,6 +203,15 @@ pub const TRANSPARENT_PALETTE: ThemePalette = ThemePalette {
 
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
 
+/// `NO_COLOR` (any value, per spec) or `TERM=dumb` requests the mono
+/// palette. Checked once and cached: env vars do not change mid-run.
+fn mono_requested() -> bool {
+    static MONO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *MONO.get_or_init(|| {
+        std::env::var_os("NO_COLOR").is_some() || std::env::var("TERM").is_ok_and(|t| t == "dumb")
+    })
+}
+
 pub fn set_active_theme(mode: ThemeMode) {
     ACTIVE_THEME.store(mode.index() as u8, Ordering::Relaxed);
 }
@@ -174,6 +222,9 @@ pub fn active_theme() -> ThemeMode {
 
 #[inline]
 pub fn palette_for(mode: ThemeMode) -> &'static ThemePalette {
+    if mono_requested() {
+        return &MONO_PALETTE;
+    }
     match mode {
         ThemeMode::Light => &LIGHT_PALETTE,
         ThemeMode::Transparent => &TRANSPARENT_PALETTE,

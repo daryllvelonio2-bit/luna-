@@ -30,6 +30,12 @@ export interface TranscriptMessageDto {
   tool_call_id?: string | null;
   is_error?: boolean;
   is_summary?: boolean;
+  usage?: {
+    prompt_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+    cached_tokens: number;
+  } | null;
 }
 
 /** One screenshot/image recorded for a session (metadata only; bytes come from the
@@ -473,10 +479,16 @@ export interface SubagentTaskRecord {
   id: string;
   goal: string;
   context?: string | null;
+  parent_session?: string | null;
+  // Serde externally-tagged enum: "Running" | { Paused: { since } } |
+  // { Completed: { reply, finished_at } } | { Failed: { error, finished_at } }.
+  // Legacy/internal `{ status }` objects are still tolerated at runtime by
+  // SessionDrawers' formatter, but the daemon shape is canonical here.
   status:
-    | { status: 'running' }
-    | { status: 'completed'; reply: string; duration_ms: number }
-    | { status: 'failed'; error: string; duration_ms: number }
+    | 'Running'
+    | { Paused: { since: string } }
+    | { Completed: { reply: string; finished_at: string } }
+    | { Failed: { error: string; finished_at: string } }
     | string;
   started_at: string;
   log_path?: string;
@@ -636,6 +648,8 @@ export type AppEvent =
       duration_ms: number;
       prompt_tokens: number;
       completion_tokens: number;
+      cached_tokens?: number;
+      model_calls?: number;
     }
   | { kind: 'turn_failed'; session_id: string; error: string }
   | { kind: 'resync' }

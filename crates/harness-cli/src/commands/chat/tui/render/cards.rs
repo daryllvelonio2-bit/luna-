@@ -235,7 +235,11 @@ pub(crate) fn render_single_settled_turn(
     // replay dropped the event payload); replayed turns have none and keep
     // the bare `Mode · Model` footer. Parts come from the shared
     // `turn_footer_parts` so this line and the classic REPL's cannot drift.
-    let stats = meta.and_then(|m| m.stats.as_ref()).or(turn.stats.as_ref());
+    let stats = if turn.command_output {
+        None
+    } else {
+        meta.and_then(|m| m.stats.as_ref()).or(turn.stats.as_ref())
+    };
     let mode_str = if is_compaction {
         "Compacted"
     } else {
@@ -291,6 +295,22 @@ pub(crate) fn render_single_settled_turn(
                 Style::default().fg(text_muted()).bg(bg_canvas()),
             ));
         }
+        // Cancelled/interrupted turns know their clock but not their
+        // tokens: mark them so they never read as completed (classic parity).
+        // `Some(0)` is the remote wire's unreported default (see
+        // `TurnStats::total_tokens`), so it counts as unknown here too —
+        // otherwise an unreported remote settle reads as a completed
+        // zero-token turn in the TUI while the classic footer stays bare.
+        let tokens_unknown = |t: Option<u32>| t.is_none_or(|n| n == 0);
+        if tokens_unknown(stats.prompt_tokens)
+            && tokens_unknown(stats.completion_tokens)
+            && stats.duration > std::time::Duration::ZERO
+        {
+            footer_spans.push(Span::styled(
+                " · interrupted",
+                Style::default().fg(text_dim()).bg(bg_canvas()),
+            ));
+        }
     } else if let Some(toks) = meta.and_then(|m| m.output_tokens) {
         // Legacy path: completion tokens without full stats (older meta).
         if dur_secs > 0.05 && toks > 0 {
@@ -316,6 +336,42 @@ pub(crate) fn render_single_settled_turn(
             format!("-{turn_deleted}"),
             Style::default().fg(red_err()).bg(bg_canvas()),
         ));
+    }
+    // Width-aware footer with explicit drop priority, lowest value first:
+    // 1) the whole diff segment (` · +a -d`) as ONE unit — popping raw tail
+    //    spans could leave a lone `+2` with deletions silently gone;
+    // 2) tail spans (averages, then rates). A dropped span may orphan its
+    //    " · " separator, which goes with it. `width` is the card width.
+    let max_w = width.saturating_sub(2);
+    let mut total: usize = footer_spans.iter().map(|s| s.content.width()).sum();
+    if total > max_w && turn_added + turn_deleted > 0 {
+        // Diff segment is the last 4 spans: " · ", "+a", " ", "-d".
+        let n = footer_spans.len();
+        if n >= 4 {
+            let seg: Vec<_> = footer_spans.drain(n - 4..).collect();
+            total -= seg.iter().map(|s| s.content.width()).sum::<usize>();
+        }
+    }
+    while total > max_w && footer_spans.len() > 3 {
+        let Some(dropped) = footer_spans.pop() else {
+            break;
+        };
+        total -= dropped.content.width();
+        if matches!(footer_spans.last().map(|s| s.content.as_ref()), Some(" · ")) {
+            if let Some(sep) = footer_spans.pop() {
+                total -= sep.content.width();
+            }
+        }
+    }
+    if total > max_w {
+        // Ellipsis-truncate the joined line as a last resort (mode/model
+        // segment only survives at extreme widths).
+        let joined: String = footer_spans.iter().map(|s| s.content.as_ref()).collect();
+        let cut = crate::commands::chat::render::truncate_to_cells(&joined, max_w.max(1));
+        footer_spans = vec![Span::styled(
+            cut,
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        )];
     }
     out.push(Line::default());
     out.push(Line::from(footer_spans));
@@ -448,6 +504,7 @@ pub(crate) fn build_active_and_notice_lines(
             width,
             card_inner_w,
             pty_pane_open,
+            st.scroll_from_bottom > 0,
         );
         active_lines.push(Line::default());
     }
@@ -505,52 +562,46 @@ pub(crate) fn render_completed_turn_process(
         tool_items.len()
     };
 
-    let mut parts = Vec::new();
-    if tools_count > 0 {
-        let unique_names: Vec<String> = {
-            let mut set = Vec::new();
-            for name in &tool_names {
-                if !set.contains(name) {
-                    set.push(name.clone());
-                }
-            }
-            set
-        };
-        let tools_label = if tools_count == 1 {
-            format!(
-                "1 tool: {}",
-                unique_names.first().map(|s| s.as_str()).unwrap_or("tool")
-            )
-        } else if unique_names.len() <= 2 {
-            format!("{} tools: {}", tools_count, unique_names.join(", "))
-        } else {
-            format!(
-                "{} tools: {}, {}, +{}",
-                tools_count,
-                unique_names[0],
-                unique_names[1],
-                unique_names.len() - 2
-            )
-        };
-        parts.push(tools_label);
-    }
-    if turn.duration.as_millis() >= 100 {
-        parts.push(format!("thought for {:.1}s", turn.duration.as_secs_f32()));
-    } else if has_reasoning {
-        parts.push("thinking".to_string());
-    }
-
-    let meta = if parts.is_empty() {
-        String::new()
-    } else {
-        format!(" ({})", parts.join(" · "))
-    };
-
     let glyph = if is_turn_expanded { "▼" } else { "▶" };
     let hint = if is_turn_expanded {
         " · Ctrl+O to collapse"
     } else {
         " · Ctrl+O to expand"
+    };
+
+    // Shared with the classic REPL header (`format_process_header_for_width`):
+    // full meta when it fits the card, else compact count-only meta, else
+    // glyph/label/hint — never an over-wide line at narrow widths.
+    let plain_header = |meta: &str| -> String { format!("{glyph} Process{meta}{hint}") };
+    let full_meta = crate::commands::chat::render::process_header_parts(
+        tools_count,
+        &tool_names,
+        Some(turn.duration),
+        has_reasoning,
+    );
+    let max_header_w = card_inner_w.saturating_sub(2);
+    let meta = if dialoguer::console::measure_text_width(&plain_header(&full_meta)) <= max_header_w
+    {
+        full_meta
+    } else {
+        let mut compact_parts = Vec::new();
+        if tools_count > 0 {
+            compact_parts.push(if tools_count == 1 {
+                "1 tool".to_string()
+            } else {
+                format!("{tools_count} tools")
+            });
+        }
+        let compact_meta = if compact_parts.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", compact_parts.join(" · "))
+        };
+        if dialoguer::console::measure_text_width(&plain_header(&compact_meta)) <= max_header_w {
+            compact_meta
+        } else {
+            String::new()
+        }
     };
 
     let header_idx = out.len();
@@ -715,19 +766,6 @@ fn head_text(s: &str, budget: usize) -> &str {
     }
 }
 
-fn fnv_mix(h: &mut u64, v: u64) {
-    *h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    *h = h.wrapping_mul(0x100_0000_01b3);
-}
-
-fn fnv_str(h: &mut u64, s: &str) {
-    for b in s.as_bytes() {
-        *h ^= *b as u64;
-        *h = h.wrapping_mul(0x100_0000_01b3);
-    }
-    fnv_mix(h, 0xff);
-}
-
 /// Everything a completed in-flight item's rendering depends on. Completed items are
 /// immutable once their verdict lands, so this fingerprint is stable across the frames
 /// of a long turn while the running tail keeps changing below them.
@@ -742,7 +780,7 @@ fn active_item_fingerprint(
     card_inner_w: usize,
     theme_hash: u64,
 ) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut h: u64 = FNV_SEED;
     fnv_str(&mut h, &item.tool_name);
     fnv_str(&mut h, &item.output);
     fnv_str(&mut h, &item.call_formatted);
@@ -759,7 +797,7 @@ fn active_item_fingerprint(
         fnv_str(&mut h, diff);
     }
     if let Some(args) = &item.arguments {
-        fnv_str(&mut h, &serde_json::to_string(args).unwrap_or_default());
+        fnv_json_value(&mut h, args);
     }
     fnv_mix(&mut h, open_thinking as u64);
     fnv_mix(&mut h, open_tool as u64);
@@ -769,6 +807,41 @@ fn active_item_fingerprint(
     fnv_mix(&mut h, card_inner_w as u64);
     fnv_mix(&mut h, theme_hash);
     h
+}
+
+/// Allocation-free structural hash of a JSON value, replacing a
+/// `serde_json::to_string` + hash per item per frame. Same collision
+/// profile for cache-key purposes; object key order is iteration order,
+/// matching what items actually store.
+fn fnv_json_value(h: &mut u64, v: &serde_json::Value) {
+    use serde_json::Value;
+    match v {
+        Value::Null => fnv_mix(h, 0x4e55_4c4c),
+        Value::Bool(b) => fnv_mix(h, *b as u64),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                fnv_mix(h, i as u64);
+            } else if let Some(u) = n.as_u64() {
+                fnv_mix(h, u);
+            } else if let Some(f) = n.as_f64() {
+                fnv_mix(h, f.to_bits());
+            }
+        }
+        Value::String(s) => fnv_str(h, s),
+        Value::Array(items) => {
+            fnv_mix(h, items.len() as u64);
+            for item in items {
+                fnv_json_value(h, item);
+            }
+        }
+        Value::Object(map) => {
+            fnv_mix(h, map.len() as u64);
+            for (k, val) in map {
+                fnv_str(h, k);
+                fnv_json_value(h, val);
+            }
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -791,6 +864,7 @@ pub(crate) fn render_active_turn_process(
     width: usize,
     card_inner_w: usize,
     pty_pane_open: bool,
+    scrolled_up: bool,
 ) {
     // A tool call is "active" while the live activity card is on screen or a recorded step has
     // not produced a result yet. That is exactly the moment the preceding thinking block should
@@ -809,10 +883,15 @@ pub(crate) fn render_active_turn_process(
     // and replayed on later frames; without this a long turn re-parsed and re-wrapped every
     // earlier step on every 80ms animation frame, and input lagged worse the longer it ran.
     let theme_hash = {
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-        fnv_str(
+        use harness_core::ThemeMode;
+        let mut h: u64 = FNV_SEED;
+        fnv_mix(
             &mut h,
-            &format!("{:?}", crate::commands::chat::tui::theme::active_theme()),
+            match crate::commands::chat::tui::theme::active_theme() {
+                ThemeMode::Dark => 0,
+                ThemeMode::Light => 1,
+                ThemeMode::Transparent => 2,
+            },
         );
         h
     };
@@ -1057,11 +1136,22 @@ pub(crate) fn render_active_turn_process(
                     } else {
                         tail_text(trimmed, bounded_render_budget(block_limit.unwrap_or(50)))
                     };
-                if live_reasoning_cache.reasoning != render_src
-                    || live_reasoning_cache.card_inner_w != reasoning_inner_w
+                // Mirror the live-content debounce: append-only growth inside a 50ms
+                // window reuses the last render while the user is scrolled up
+                // reading history; following the tail always re-parses for freshness.
+                let append_only = render_src.starts_with(live_reasoning_cache.reasoning.as_str());
+                let debounced = scrolled_up
+                    && live_reasoning_cache
+                        .rendered_at
+                        .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50))
+                    && append_only;
+                if (live_reasoning_cache.reasoning != render_src
+                    || live_reasoning_cache.card_inner_w != reasoning_inner_w)
+                    && !debounced
                 {
                     live_reasoning_cache.reasoning = render_src.to_string();
                     live_reasoning_cache.card_inner_w = reasoning_inner_w;
+                    live_reasoning_cache.rendered_at = Some(std::time::Instant::now());
                     live_reasoning_cache.lines = render_markdown(render_src, reasoning_inner_w);
                 }
                 let skip = if view_mode == LiveThinkingView::Expanded {
@@ -1108,13 +1198,30 @@ pub(crate) fn render_active_turn_process(
         }
     }
 
-    // Live streaming reply text
+    // Live streaming reply text. Re-parsing the WHOLE accumulated reply on
+    // every frame is O(reply²) over a long stream, so append-only growth
+    // inside a 50ms window reuses the last render — but only while the
+    // user is scrolled up reading history. When following the tail
+    // (`scroll_from_bottom == 0`), freshness wins: the user is watching
+    // the newest lines arrive. Settle replay from the store remains the
+    // correctness backstop either way. Width changes always re-parse.
     if !snap.content.trim().is_empty() {
-        if live_content_cache.content != snap.content
-            || live_content_cache.card_inner_w != card_inner_w
+        let append_only = snap
+            .content
+            .starts_with(live_content_cache.content.as_str());
+        let debounced = scrolled_up
+            && live_content_cache
+                .rendered_at
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50))
+            && append_only;
+        if (live_content_cache.content != snap.content
+            || live_content_cache.card_inner_w != card_inner_w)
+            && !debounced
         {
             live_content_cache.content = snap.content.clone();
             live_content_cache.card_inner_w = card_inner_w;
+            live_content_cache.rendered_at = Some(std::time::Instant::now());
+
             live_content_cache.lines.clear();
             live_content_cache.code_regions.clear();
             let (rendered, code_blocks) = render_markdown_with_code(&snap.content, card_inner_w);
@@ -1137,6 +1244,7 @@ pub(crate) fn render_active_turn_process(
         live_content_cache.content.clear();
         live_content_cache.lines.clear();
         live_content_cache.code_regions.clear();
+        live_content_cache.rendered_at = None;
         if snap.reasoning.trim().is_empty() && snap.activity_call.is_none() {
             let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
             out.push(Line::from(vec![
@@ -1961,7 +2069,11 @@ pub(crate) fn push_compaction_running_card(
     spinner_tick: usize,
     width: usize,
 ) {
-    let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
+    // Same pacing as the classic compaction line: hold each glyph 2 ticks
+    // so a long fold reads as a pulse, not a flicker (classic: 160ms/frame).
+    let spinner = SPINNER_FRAMES[(spinner_tick
+        / crate::commands::chat::render::COMPACTION_SPIN_HOLD)
+        % SPINNER_FRAMES.len()];
     let why = if forced { "requested" } else { "automatic" };
     out.push(Line::default());
     push_compaction_divider(out, width);

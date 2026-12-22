@@ -211,6 +211,7 @@ impl ObserverState {
         } else {
             Vec::new()
         };
+        let diff_counts = Some(crate::commands::chat::render::count_diff_lines(&diff_lines));
         if name != "todo_list" {
             self.ui.begin_block(OutputBlockKind::Tool);
             // The call goes into the live region the instant it is invoked, so a slow tool is
@@ -233,6 +234,7 @@ impl ObserverState {
                     arguments: Some(arguments),
                     duration_secs: None,
                     is_error: false,
+                    diff_counts,
                 });
         }
     }
@@ -271,6 +273,12 @@ impl ObserverState {
         } else {
             " (success)".green().to_string()
         };
+        // Precompute outside the lock: both depend only on (name, is_error,
+        // output), never on locked state. Holding `in_flight_tools` across
+        // formatting (incl. possible JSON parses) stalls every frame that
+        // clones the vec to render.
+        let pre_result = format_tool_result_for(Some(&name), is_error, &output);
+        let (pre_bounded, pre_dropped) = bounded_tool_output_for(Some(&name), &output);
         let (line, diff_to_show) = {
             let mut tools = self
                 .in_flight_tools
@@ -298,13 +306,16 @@ impl ObserverState {
             let target = target_idx.and_then(|idx| tools.get_mut(idx));
             if let Some(item) = target {
                 item.call_formatted.push_str(&status);
-                item.result_formatted = format_tool_result_for(Some(&name), is_error, &output);
-                let (bounded, dropped) = bounded_tool_output_for(Some(&name), &output);
-                item.output = bounded;
-                item.output_dropped = dropped;
+                item.result_formatted = pre_result;
+                item.output = pre_bounded;
+                item.output_dropped = pre_dropped;
                 item.is_error = is_error;
                 item.duration_secs = elapsed_secs;
-                let diff = if !is_error && is_diff_or_write_tool(&name) {
+                // The classic emit path below is the only consumer of the
+                // cloned diff; in TUI mode the items render from the vec
+                // itself, so cloning up to 2000 lines per completion was
+                // pure waste.
+                let diff = if !is_error && !self.ui.is_tui_mode() && is_diff_or_write_tool(&name) {
                     item.diff_lines.clone()
                 } else {
                     Vec::new()
@@ -338,29 +349,28 @@ impl ObserverState {
         // The reasoning produced before the cut is already in the live region; settle it so
         // it stays on screen instead of disappearing when the next call starts.
         self.settle_reasoning_for_next_step();
+        let tool_count;
         if self.ui.is_tui_mode() {
-            if let Some(prose) = self.ui.take_live_content() {
-                if !prose.trim().is_empty() {
-                    self.in_flight_tools
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .push(TurnProcessItem::assistant_text(prose));
-                }
-            } else if !partial.trim().is_empty() {
-                self.in_flight_tools
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(TurnProcessItem::assistant_text(&partial));
-            }
-            let mut tools = self
-                .in_flight_tools
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if !tools
-                .iter()
-                .any(|t| t.is_user_message() && t.output == shown)
+            let prose = self.ui.take_live_content();
             {
-                tools.push(TurnProcessItem::user_message(&shown));
+                let mut tools = self
+                    .in_flight_tools
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if let Some(prose) = prose {
+                    if !prose.trim().is_empty() {
+                        tools.push(TurnProcessItem::assistant_text(prose));
+                    }
+                } else if !partial.trim().is_empty() {
+                    tools.push(TurnProcessItem::assistant_text(&partial));
+                }
+                if !tools
+                    .iter()
+                    .any(|t| t.is_user_message() && t.output == shown)
+                {
+                    tools.push(TurnProcessItem::user_message(&shown));
+                }
+                tool_count = tools.len();
             }
             self.ui.notify_tui();
         } else {
@@ -379,12 +389,12 @@ impl ObserverState {
             self.ui.begin_block(OutputBlockKind::User);
             self.ui
                 .emit_above(&right_aligned_user_message(&shown, get_terminal_width()));
+            tool_count = self
+                .in_flight_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .len();
         }
-        let tool_count = self
-            .in_flight_tools
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .len();
         self.interruptions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -399,15 +409,17 @@ impl ObserverState {
 
     fn handle_steered(&self, text: &str) {
         self.settle_reasoning_for_next_step();
+        let steer = format!("Steer: {text}");
         let line = format!("{} Delivered steer into turn: {}", "⏩".cyan().bold(), text);
         let mut tools = self
             .in_flight_tools
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if !tools.iter().any(|t| {
-            t.is_user_message() && (t.output == text || t.output == format!("Steer: {text}"))
-        }) {
-            tools.push(TurnProcessItem::user_message(format!("Steer: {text}")));
+        if !tools
+            .iter()
+            .any(|t| t.is_user_message() && (t.output == text || t.output == steer))
+        {
+            tools.push(TurnProcessItem::user_message(steer));
         }
         self.ui.emit_above(&line);
     }

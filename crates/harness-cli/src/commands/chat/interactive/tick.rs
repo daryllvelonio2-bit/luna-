@@ -317,6 +317,7 @@ pub(super) async fn approval(
                 arguments: None,
                 duration_secs: None,
                 is_error: false,
+                diff_counts: None,
             });
     }
     if is_run {

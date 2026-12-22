@@ -1017,6 +1017,9 @@ pub struct LiveContentCache {
     pub lines: Vec<Line<'static>>,
     /// Code-block regions of the cached render, so copy hit boxes survive cache hits.
     pub code_regions: Vec<crate::commands::chat::tui::markdown::CodeBlockRegion>,
+    /// Last full-parse time; append-only growth inside the debounce window
+    /// reuses `lines` instead of re-parsing (see `render_active_turn_process`).
+    pub rendered_at: Option<std::time::Instant>,
 }
 
 /// Cached rendered markdown lines for active live reasoning.
@@ -1025,6 +1028,9 @@ pub struct LiveReasoningCache {
     pub reasoning: String,
     pub card_inner_w: usize,
     pub lines: Vec<Line<'static>>,
+    /// Last full-parse time; append-only growth inside the debounce window
+    /// reuses `lines` instead of re-parsing (see `render_active_turn_process`).
+    pub rendered_at: Option<std::time::Instant>,
 }
 
 pub use modals::*;
@@ -1153,6 +1159,9 @@ pub struct TuiState {
     pub spinner_tick: usize,
     pub cwd_label: String,
     pub session_pinned_skills: Vec<String>,
+    /// Stored session name read off-loop at startup (see `PickerLoad::StartupChrome`);
+    /// applied to the status line by the loop once it lands. `None` until then.
+    pub startup_session_name: Option<String>,
     pub version: String,
     pub last_rendered_rect: (u16, u16),
     /// Provider list shown by the first step of `/models`. Refreshed off-loop so the modal never
@@ -1260,6 +1269,26 @@ pub struct TuiState {
     pub(crate) web_bridge: Option<crate::commands::chat::tui::web_bridge::WebBridge>,
     /// Whether a turn is currently executing on `luna web` for the displayed session.
     pub(crate) remote_turn_active: bool,
+    /// Sender handed to the deferred settle-path tab refresh task. The task
+    /// lists sessions off-loop and sends the records here; the event loop
+    /// applies them via `apply_session_tabs`, so the settled-transcript frame
+    /// never waits on the all-sessions listing.
+    pub(crate) tabs_refresh_tx:
+        tokio::sync::mpsc::UnboundedSender<Vec<harness_core::SessionRecord>>,
+    /// Receiver polled by the event loop for deferred tab refreshes.
+    pub(crate) tabs_refresh_rx:
+        tokio::sync::mpsc::UnboundedReceiver<Vec<harness_core::SessionRecord>>,
+    /// Sender handed to the startup prompt-history file read. The task reads
+    /// `history.txt` on a blocking thread and sends the entries here; the loop
+    /// merges them ahead of the turn-derived seed (see
+    /// `merge_prompt_history_file`) so the first frame never waits on disk.
+    pub(crate) history_load_tx: tokio::sync::mpsc::UnboundedSender<Vec<String>>,
+    /// Receiver polled by the event loop for the deferred history read.
+    pub(crate) history_load_rx: tokio::sync::mpsc::UnboundedReceiver<Vec<String>>,
+    /// Length of the turn-derived prompt-history seed at startup, so the
+    /// deferred file merge can tell post-startup entries from seed entries
+    /// and shift a live history cursor by the inserted file count.
+    pub(crate) startup_history_seed_len: usize,
     /// Incoming `AppEvent`s from `luna web`'s `/api/ws` for the displayed session.
     pub(crate) remote_event_rx:
         Option<tokio::sync::mpsc::UnboundedReceiver<harness_app::events::AppEvent>>,
@@ -1267,6 +1296,25 @@ pub struct TuiState {
 
 /// How long a changed digit takes to roll to its new value.
 const DIFF_ROLL_MS: f64 = 640.0;
+
+/// FNV-1a offset basis shared by the render-cache fingerprints below.
+pub(crate) const FNV_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+
+/// Mix one word into an FNV-style fingerprint hash (shared by the settled
+/// diff counter here and the active-item cache in `render::cards`).
+pub(crate) fn fnv_mix(h: &mut u64, v: u64) {
+    *h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    *h = h.wrapping_mul(0x100_0000_01b3);
+}
+
+/// Mix a string's bytes (plus a separator word) into a fingerprint hash.
+pub(crate) fn fnv_str(h: &mut u64, s: &str) {
+    for b in s.as_bytes() {
+        *h ^= *b as u64;
+        *h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    fnv_mix(h, 0xff);
+}
 
 impl TuiState {
     /// Whether no modal is currently owning the keyboard.
@@ -1318,11 +1366,8 @@ impl TuiState {
         &self,
         in_flight: Option<&[crate::commands::chat::render::TurnProcessItem]>,
     ) -> u64 {
-        fn mix(h: &mut u64, v: u64) {
-            *h ^= v.wrapping_add(0x9e37_79b9_7f4a_7c15);
-            *h = h.wrapping_mul(0x100_0000_01b3);
-        }
-        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        use fnv_mix as mix;
+        let mut h: u64 = FNV_SEED;
         mix(&mut h, self.turns.len() as u64);
         mix(&mut h, self.compacted_added as u64);
         mix(&mut h, self.compacted_deleted as u64);

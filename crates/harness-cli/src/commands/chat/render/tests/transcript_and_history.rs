@@ -10,8 +10,10 @@ fn stats_fixture() -> TurnStats {
         completion_tokens: Some(1_400),
         cached_tokens: Some(4_600),
         rounds: Some(5),
+        model_retries: 0,
         tool_count: 3,
         tool_time: Duration::from_secs_f32(5.4),
+        cost_usd: None,
     }
 }
 
@@ -24,6 +26,10 @@ fn footer_shows_total_split_rounds_averages_and_tps() {
     assert!(footer.contains("↓1400"), "completion split: {footer}");
     assert!(footer.contains("38% cached"), "cached share: {footer}");
     assert!(footer.contains("5 rounds"), "rounds: {footer}");
+    assert!(
+        !footer.contains("retry"),
+        "zero retries stay hidden: {footer}"
+    );
     assert!(footer.contains("avg 10s/round"), "avg/round: {footer}");
     assert!(footer.contains("3 tools"), "tools: {footer}");
     assert!(footer.contains("avg 1.8s/tool"), "avg/tool: {footer}");
@@ -41,8 +47,10 @@ fn footer_hides_fake_zeros_and_guards_tps_and_averages() {
         completion_tokens: None,
         cached_tokens: None,
         rounds: None,
+        model_retries: 0,
         tool_count: 0,
         tool_time: Duration::ZERO,
+        cost_usd: None,
     };
     assert!(format_turn_footer(&empty, 200).is_none());
 
@@ -67,11 +75,52 @@ fn footer_hides_fake_zeros_and_guards_tps_and_averages() {
         completion_tokens: None,
         cached_tokens: None,
         rounds: None,
+        model_retries: 0,
         tool_count: 1,
         tool_time: Duration::ZERO,
+        cost_usd: None,
     };
     let footer = format_turn_footer(&cancelled, 200).expect("footer present");
     assert_eq!(footer, "3.0s · 1 tool");
+
+    // The remote settle wraps wire `u32`s in `Some(..)` unconditionally, where
+    // `0` is the unreported default (same convention as cached/rounds there).
+    // `Some(0)` must read as unknown — no fake `0 tok`, no `↑0`/`↓0` splits —
+    // or an unreported remote/hand-off settle contradicts "unknown is never 0".
+    let mut unreported = stats_fixture();
+    unreported.prompt_tokens = Some(0);
+    unreported.completion_tokens = Some(0);
+    let footer = format_turn_footer(&unreported, 200).expect("footer present");
+    assert!(!footer.contains(" tok"), "no fake total: {footer}");
+    assert!(!footer.contains('↑'), "no fake prompt split: {footer}");
+    assert!(!footer.contains('↓'), "no fake completion split: {footer}");
+
+    // One reported half still totals and splits on its own; the zero half hides.
+    let mut prompt_only = stats_fixture();
+    prompt_only.completion_tokens = Some(0);
+    let footer = format_turn_footer(&prompt_only, 200).expect("footer present");
+    assert!(footer.contains("12.1k tok"), "prompt-only total: {footer}");
+    assert!(footer.contains("↑12.1k"), "prompt split kept: {footer}");
+    assert!(
+        !footer.contains('↓'),
+        "zero completion split hidden: {footer}"
+    );
+}
+
+#[test]
+fn footer_shows_cost_only_when_pricing_is_known() {
+    let mut priced = stats_fixture();
+    priced.cost_usd = Some(0.012_34);
+    let footer = format_turn_footer(&priced, 200).expect("footer present");
+    assert!(footer.contains("$0.0123"), "known cost: {footer}");
+    assert!(!format_turn_footer(&stats_fixture(), 200)
+        .expect("footer present")
+        .contains('$'));
+
+    let mut retried = stats_fixture();
+    retried.model_retries = 2;
+    let footer = format_turn_footer(&retried, 200).expect("footer present");
+    assert!(footer.contains("2 retries"), "positive retries: {footer}");
 }
 
 #[test]
@@ -84,6 +133,29 @@ fn footer_truncates_on_narrow_terminals() {
     assert!(footer.ends_with('…'), "ellipsis marks the cut: {footer}");
 }
 
+/// Snapshot widths: the footer must fit (or ellipsize) at every terminal
+/// size a user actually has, and must be complete at wide widths.
+#[test]
+fn footer_fits_snapshot_widths() {
+    for width in [40usize, 80, 120] {
+        let footer = format_turn_footer(&stats_fixture(), width).expect("footer present");
+        assert!(
+            dialoguer::console::measure_text_width(&footer) <= width,
+            "fits {width} cells: {footer:?}"
+        );
+    }
+    let wide = format_turn_footer(&stats_fixture(), 200).expect("footer present");
+    assert!(
+        !wide.ends_with('…'),
+        "complete at 200 cells, no ellipsis: {wide}"
+    );
+    let narrow = format_turn_footer(&stats_fixture(), 40).expect("footer present");
+    assert!(
+        narrow.ends_with('…') || dialoguer::console::measure_text_width(&narrow) <= 40,
+        "narrow either fits or ellipsizes: {narrow:?}"
+    );
+}
+
 #[test]
 fn humanize_footer_tokens_stays_exact_below_10k() {
     assert_eq!(humanize_footer_tokens(0), "0");
@@ -92,6 +164,142 @@ fn humanize_footer_tokens_stays_exact_below_10k() {
     assert_eq!(humanize_footer_tokens(12_345), "12.3k");
     assert_eq!(humanize_footer_tokens(272_000), "272k");
     assert_eq!(humanize_footer_tokens(1_000_000), "1M");
+}
+
+/// Replayed/resumed history never invents a stats footer: every turn built
+/// from stored messages carries `stats: None` and a zero duration, so the
+/// classic renderer draws no footer line (and no fake `0.0s`/`0 tok`) for
+/// resumed sessions, subagent viewers (same replay path), or hand-off
+/// continuations replayed from history.
+#[test]
+fn replayed_history_turns_render_no_stats_footer() {
+    use harness_core::Message;
+
+    let history = vec![
+        StoredMessage {
+            id: 1,
+            seq: 1,
+            message: Message::user("first question"),
+            is_summary: false,
+        },
+        StoredMessage {
+            id: 2,
+            seq: 2,
+            message: Message::assistant("first answer"),
+            is_summary: false,
+        },
+    ];
+
+    let turns = parse_turns_from_history(&history);
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].stats.is_none(), "replay carries no measured facts");
+    assert_eq!(turns[0].duration, Duration::ZERO);
+
+    let rendered = render_turn_lines(&turns, false, 100)
+        .into_iter()
+        .map(|l| plain(&l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("first answer"),
+        "reply still renders bare: {rendered}"
+    );
+    for fake in [" tok", "↑", "↓", "tok/s", "0.0s", "interrupted"] {
+        assert!(
+            !rendered.contains(fake),
+            "no invented footer fragment {fake:?}: {rendered}"
+        );
+    }
+}
+
+/// A harness-owned resume turn (background subagent finished) is hidden from
+/// replay — `clean_user_query_for_transcript` drops it — so the turn Luna
+/// answers it with opens from an empty user line, and the stored system
+/// message carrying the child's result must not leak into the transcript.
+#[test]
+fn resumed_subagent_turn_hides_the_harness_prompt_and_result_envelope() {
+    use harness_core::tools::delegate::{SubagentStatus, SubagentTaskRecord};
+    use harness_core::Message;
+
+    let record = SubagentTaskRecord {
+        id: "sub_1".to_string(),
+        goal: "audit the delegate viewer".to_string(),
+        context: None,
+        status: SubagentStatus::Completed {
+            reply: "child result body".to_string(),
+            finished_at: chrono::Utc::now(),
+        },
+        started_at: chrono::Utc::now(),
+        log_path: None,
+        parent_session: None,
+    };
+    let system_message = format_subagent_system_message(&record);
+    assert!(
+        system_message.starts_with(BACKGROUND_SUBAGENT_RESUME_PREFIX),
+        "{system_message}"
+    );
+
+    let history = vec![
+        StoredMessage {
+            id: 1,
+            seq: 1,
+            message: Message::user("audit the viewer"),
+            is_summary: false,
+        },
+        StoredMessage {
+            id: 2,
+            seq: 2,
+            message: Message::assistant("spawning a subagent"),
+            is_summary: false,
+        },
+        // The stored system envelope carrying the child's result: replay
+        // skips `Role::System` entirely, so it must never reach the transcript.
+        StoredMessage {
+            id: 3,
+            seq: 3,
+            message: harness_core::Message {
+                role: Role::System,
+                content: Some(system_message),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                tool_result: None,
+                usage: None,
+            },
+            is_summary: false,
+        },
+        StoredMessage {
+            id: 4,
+            seq: 4,
+            message: Message::user(background_subagent_resume_prompt()),
+            is_summary: false,
+        },
+        StoredMessage {
+            id: 5,
+            seq: 5,
+            message: Message::assistant("the subagent reported back"),
+            is_summary: false,
+        },
+    ];
+
+    let turns = parse_turns_from_history(&history);
+    assert_eq!(turns.len(), 2, "resume prompt opens its own turn");
+    assert_eq!(turns[1].user_query, "", "harness prompt is not a user line");
+    assert_eq!(turns[1].reply, "the subagent reported back");
+    assert!(turns.iter().all(|t| t.stats.is_none()));
+
+    let rendered = render_turn_lines(&turns, false, 100)
+        .into_iter()
+        .map(|l| plain(&l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        !rendered.contains("child result body"),
+        "result envelope stays model-side: {rendered}"
+    );
+    assert!(
+        !rendered.contains("background subagent finished"),
+        "sentinel stays hidden: {rendered}"
+    );
 }
 
 #[test]
@@ -158,6 +366,45 @@ fn parse_turns_from_history_handles_multistep_and_empty_queries() {
     assert_eq!(turns[1].reply, "final reply");
     assert_eq!(turns[1].tool_items.len(), 1);
     assert_eq!(turns[1].reasoning.as_deref(), Some("thinking..."));
+}
+
+/// Performance smoke for very large resumed histories. Ignored by default:
+/// run with `--ignored --nocapture` when changing the parser. 2,500
+/// user/assistant pairs (5,000 messages) must parse within a generous 2s
+/// local budget; the parser is linear, so a blowup here means a new
+/// quadratic path (e.g. per-message history rescans).
+#[test]
+#[ignore]
+fn parse_5k_message_history_within_budget() {
+    use harness_core::Message;
+    use std::time::Instant;
+
+    let mut history = Vec::with_capacity(5_000);
+    for n in 0..2_500_i64 {
+        let user_id = n * 2 + 1;
+        history.push(StoredMessage {
+            id: user_id,
+            seq: user_id,
+            message: Message::user(format!("question {n}")),
+            is_summary: false,
+        });
+        history.push(StoredMessage {
+            id: user_id + 1,
+            seq: user_id + 1,
+            message: Message::assistant(format!("answer {n}")),
+            is_summary: false,
+        });
+    }
+
+    let started = Instant::now();
+    let turns = parse_turns_from_history(&history);
+    let elapsed = started.elapsed();
+    assert_eq!(turns.len(), 2_500);
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "5k-message parse exceeded budget: {elapsed:?}"
+    );
+    eprintln!("5k parse smoke: {elapsed:?} for {} turns", turns.len());
 }
 
 /// A replay that opens inside a turn — the window landed past the user message that anchors it

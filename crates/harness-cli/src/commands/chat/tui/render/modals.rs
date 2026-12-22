@@ -82,6 +82,9 @@ pub(crate) fn render_modal(
                     Style::default().fg(text_muted()).bg(bg_elevated()),
                 )));
             }
+            if let Some(badge) = picker_range_badge(scroll, list_h, items.len(), inner_w) {
+                lines.push(badge);
+            }
             frame.render_widget(Paragraph::new(lines), inner);
         }
         ActiveModal::SessionPicker {
@@ -158,6 +161,9 @@ pub(crate) fn render_modal(
                     Style::default().fg(text_muted()).bg(bg_elevated()),
                 )));
             }
+            if let Some(badge) = picker_range_badge(scroll, list_h, filtered.len(), inner_w) {
+                lines.push(badge);
+            }
             frame.render_widget(Paragraph::new(lines), inner);
         }
         ActiveModal::ProviderPicker {
@@ -222,10 +228,25 @@ pub(crate) fn render_modal(
                 ]));
             }
             if filtered.is_empty() {
+                let loading = st.picker_loading.is_some();
+                let (msg, fg) = if loading {
+                    (
+                        format!(
+                            " {} Loading providers…",
+                            SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()]
+                        ),
+                        accent_coral(),
+                    )
+                } else {
+                    (" No providers match".to_string(), text_muted())
+                };
                 lines.push(Line::from(Span::styled(
-                    truncate_str(" No providers match", inner_w),
-                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                    truncate_str(&msg, inner_w),
+                    Style::default().fg(fg).bg(bg_elevated()),
                 )));
+            }
+            if let Some(badge) = picker_range_badge(scroll, list_h, filtered.len(), inner_w) {
+                lines.push(badge);
             }
             frame.render_widget(Paragraph::new(lines), inner);
         }
@@ -299,14 +320,23 @@ pub(crate) fn render_modal(
                     .as_deref()
                     .is_some_and(|p| p.eq_ignore_ascii_case(provider))
                 {
-                    (" Loading models…", accent_coral())
+                    (
+                        format!(
+                            " {} Loading models…",
+                            SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()]
+                        ),
+                        accent_coral(),
+                    )
                 } else {
-                    (" No models match", text_muted())
+                    (" No models match".to_string(), text_muted())
                 };
                 lines.push(Line::from(Span::styled(
-                    truncate_str(msg, inner_w),
+                    truncate_str(&msg, inner_w),
                     Style::default().fg(fg).bg(bg_elevated()),
                 )));
+            }
+            if let Some(badge) = picker_range_badge(scroll, list_h, filtered.len(), inner_w) {
+                lines.push(badge);
             }
             frame.render_widget(Paragraph::new(lines), inner);
         }
@@ -338,35 +368,47 @@ pub(crate) fn render_modal(
             let list_h = (inner.height as usize).max(1);
             let sel = (*selected).min(items.len().saturating_sub(1));
             let scroll = sel.saturating_sub(list_h.saturating_sub(1));
-            let lines: Vec<Line<'static>> = items
-                .iter()
-                .enumerate()
-                .skip(scroll)
-                .take(list_h)
-                .map(|(idx, item)| {
-                    let is_sel = idx == sel;
-                    let bg = if is_sel { bg_selected() } else { bg_elevated() };
-                    let prefix = if is_sel { " ▸ " } else { "   " };
-                    let text = format!(
-                        "{prefix}{}",
-                        truncate_str(item, (inner.width as usize).saturating_sub(3))
-                    );
-                    let pad = (inner.width as usize).saturating_sub(text.width());
-                    Line::from(vec![
-                        Span::styled(
-                            text,
-                            Style::default()
-                                .fg(if is_sel {
-                                    accent_coral()
-                                } else {
-                                    text_primary()
-                                })
-                                .bg(bg),
-                        ),
-                        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
-                    ])
-                })
-                .collect();
+            let mut lines: Vec<Line<'static>> = if items.is_empty() {
+                vec![Line::from(Span::styled(
+                    truncate_str("  No items", (inner.width as usize).saturating_sub(1)),
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                ))]
+            } else {
+                items
+                    .iter()
+                    .enumerate()
+                    .skip(scroll)
+                    .take(list_h)
+                    .map(|(idx, item)| {
+                        let is_sel = idx == sel;
+                        let bg = if is_sel { bg_selected() } else { bg_elevated() };
+                        let prefix = if is_sel { " ▸ " } else { "   " };
+                        let text = format!(
+                            "{prefix}{}",
+                            truncate_str(item, (inner.width as usize).saturating_sub(3))
+                        );
+                        let pad = (inner.width as usize).saturating_sub(text.width());
+                        Line::from(vec![
+                            Span::styled(
+                                text,
+                                Style::default()
+                                    .fg(if is_sel {
+                                        accent_coral()
+                                    } else {
+                                        text_primary()
+                                    })
+                                    .bg(bg),
+                            ),
+                            Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+                        ])
+                    })
+                    .collect()
+            };
+            if let Some(badge) =
+                picker_range_badge(scroll, list_h, items.len(), inner.width as usize)
+            {
+                lines.push(badge);
+            }
             frame.render_widget(Paragraph::new(lines), inner);
         }
         ActiveModal::InputModal {
@@ -452,17 +494,26 @@ pub(crate) fn render_modal(
             let inner = draw_modal_frame(frame, rect, title, "↑/↓ · pgup/pgdn · esc");
             let visible = (inner.height as usize).max(1);
             let max_scroll = lines.len().saturating_sub(visible);
-            let rows: Vec<Line<'static>> = lines
-                .iter()
-                .skip((*scroll).min(max_scroll))
-                .take(visible)
-                .map(|line| {
-                    Line::from(Span::styled(
-                        truncate_str(line, (inner.width as usize).saturating_sub(1)),
-                        Style::default().fg(text_primary()).bg(bg_elevated()),
-                    ))
-                })
-                .collect();
+            let clamped_scroll = (*scroll).min(max_scroll);
+            *scroll = clamped_scroll;
+            let rows: Vec<Line<'static>> = if lines.is_empty() {
+                vec![Line::from(Span::styled(
+                    truncate_str("  (empty)", (inner.width as usize).saturating_sub(1)),
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                ))]
+            } else {
+                lines
+                    .iter()
+                    .skip(clamped_scroll)
+                    .take(visible)
+                    .map(|line| {
+                        Line::from(Span::styled(
+                            truncate_str(line, (inner.width as usize).saturating_sub(1)),
+                            Style::default().fg(text_primary()).bg(bg_elevated()),
+                        ))
+                    })
+                    .collect()
+            };
             frame.render_widget(Paragraph::new(rows), inner);
         }
         ActiveModal::ThinkingPicker { current, selected } => {
@@ -477,7 +528,7 @@ pub(crate) fn render_modal(
             let list_h = (inner.height as usize).max(1);
             let sel = (*selected).min(options.len().saturating_sub(1));
             let scroll = sel.saturating_sub(list_h.saturating_sub(1));
-            let lines: Vec<Line<'static>> = options
+            let mut lines: Vec<Line<'static>> = options
                 .iter()
                 .enumerate()
                 .skip(scroll)
@@ -504,6 +555,11 @@ pub(crate) fn render_modal(
                     ])
                 })
                 .collect();
+            if let Some(badge) =
+                picker_range_badge(scroll, list_h, options.len(), inner.width as usize)
+            {
+                lines.push(badge);
+            }
             frame.render_widget(Paragraph::new(lines), inner);
         }
         ActiveModal::OrchestratorEditor {
@@ -904,6 +960,7 @@ pub(crate) fn render_modal(
             let total_preview = preview_lines.len();
             let max_dscroll = total_preview.saturating_sub(preview_budget);
             let dscroll = (*diff_scroll).min(max_dscroll);
+            *diff_scroll = dscroll;
             let range_badge = if preview_budget > 0 && total_preview > preview_budget {
                 format!(
                     " {}-{} / {} ",
@@ -1018,6 +1075,7 @@ pub(crate) fn render_modal(
                 let box_inner_w = box_w.saturating_sub(3);
                 let max_scroll = reply_rendered.len().saturating_sub(reply_budget);
                 let scroll = (*reply_scroll).min(max_scroll);
+                *reply_scroll = scroll;
                 for rline in reply_rendered.iter().skip(scroll).take(reply_budget) {
                     let mut spans = vec![
                         Span::styled(" ", Style::default().bg(bg_approval())),
@@ -1472,12 +1530,14 @@ pub(crate) fn render_modal(
             ];
             let visible_h = (inner.height as usize).max(1);
             let max_scroll = help_rows.len().saturating_sub(visible_h);
+            let clamped_scroll = (*scroll).min(max_scroll);
+            *scroll = clamped_scroll;
             let inner_w = inner.width as usize;
             let key_col = (inner_w / 3).clamp(8, 28);
             let desc_max = inner_w.saturating_sub(key_col + 2);
             let lines: Vec<Line<'static>> = help_rows
                 .iter()
-                .skip((*scroll).min(max_scroll))
+                .skip(clamped_scroll)
                 .take(visible_h)
                 .map(|(k, v)| {
                     if k.is_empty() {
@@ -1509,7 +1569,16 @@ pub(crate) fn render_modal(
         } => {
             let rect = drawer_rect(screen);
             st.modal_rect = Some(rect);
-            render_drawer(frame, rect, items, jobs, *tab, *selected, *active_only);
+            render_drawer(
+                frame,
+                rect,
+                items,
+                jobs,
+                *tab,
+                *selected,
+                *active_only,
+                spinner_tick,
+            );
         }
         ActiveModal::SubagentInspector {
             items,
@@ -1520,13 +1589,14 @@ pub(crate) fn render_modal(
             let (w, h) = responsive_modal_size(screen, 4, 2, 60, 110, 14, 38);
             let rect = centered_rect(screen, w, h);
             st.modal_rect = Some(rect);
-            render_subagent_inspector(frame, rect, items, *current_idx, *scroll, spinner_tick);
+            render_subagent_inspector(frame, rect, items, *current_idx, scroll, spinner_tick);
         }
         ActiveModal::SkillsList { entries, selected } => {
             let (w, h) = responsive_modal_size(screen, 4, 2, 54, 88, 12, 24);
             let rect = centered_rect(screen, w, h);
             st.modal_rect = Some(rect);
-            let inner = draw_modal_frame(frame, rect, "Skills list", "esc close · space toggle");
+            let inner =
+                draw_modal_frame(frame, rect, "Skills list", "↑/↓ move · space toggle · esc");
             let inner_w = inner.width as usize;
             let name_w = entries
                 .iter()
@@ -1535,7 +1605,16 @@ pub(crate) fn render_modal(
                 .unwrap_or(0)
                 .clamp(8, 28);
             let mut lines: Vec<Line<'static>> = Vec::new();
-            for (idx, entry) in entries.iter().enumerate() {
+            if entries.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    truncate_str("  No skills found", inner_w),
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                )));
+            }
+            // Window to the inner height
+            let list_h = (inner.height as usize).max(1);
+            let start = (*selected).saturating_sub(list_h.saturating_sub(1));
+            for (idx, entry) in entries.iter().enumerate().skip(start).take(list_h) {
                 let is_sel = idx == *selected;
                 let prefix = if is_sel { " ▸ " } else { "   " };
                 let row = format!(
@@ -1552,6 +1631,9 @@ pub(crate) fn render_modal(
                     Style::default().fg(text_muted()).bg(bg_elevated())
                 };
                 lines.push(Line::from(Span::styled(truncate_str(&row, inner_w), style)));
+            }
+            if let Some(badge) = picker_range_badge(start, list_h, entries.len(), inner_w) {
+                lines.push(badge);
             }
             frame.render_widget(Paragraph::new(lines), inner);
         }
@@ -1572,11 +1654,18 @@ pub(crate) fn render_modal(
             let mut lines: Vec<Line<'static>> = Vec::new();
             if entries.is_empty() {
                 lines.push(Line::from(Span::styled(
-                    "  no MCP servers configured — add an `mcp.servers` block to the config",
-                    Style::default().fg(text_muted()),
+                    truncate_str(
+                        "  no MCP servers configured — add an `mcp.servers` block to the config",
+                        inner_w,
+                    ),
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
                 )));
             }
-            for (idx, entry) in entries.iter().enumerate() {
+            // Window like every other list: without this the selection
+            // scrolls off-screen past ~22 rows and toggles act invisibly.
+            let list_h = (inner.height as usize).max(1);
+            let start = (*selected).saturating_sub(list_h.saturating_sub(1));
+            for (idx, entry) in entries.iter().enumerate().skip(start).take(list_h) {
                 let is_sel = idx == *selected;
                 let prefix = if is_sel { " ▸ " } else { "   " };
                 let fg = if entry.session {
@@ -1597,6 +1686,9 @@ pub(crate) fn render_modal(
                     name_w = name_w
                 );
                 lines.push(Line::from(Span::styled(truncate_str(&row, inner_w), style)));
+            }
+            if let Some(badge) = picker_range_badge(start, list_h, entries.len(), inner_w) {
+                lines.push(badge);
             }
             frame.render_widget(Paragraph::new(lines), inner);
         }
@@ -1754,6 +1846,32 @@ pub(crate) fn update_popup_lines(
     lines
 }
 
+/// Right-aligned `start-end/total` scroll badge for windowed picker lists,
+/// appended as a dim footer line only when the list actually scrolls.
+pub(crate) fn picker_range_badge(
+    scroll: usize,
+    visible: usize,
+    total: usize,
+    inner_w: usize,
+) -> Option<Line<'static>> {
+    if total <= visible || total == 0 {
+        return None;
+    }
+    let end = (scroll + visible).min(total);
+    let text = format!("{}-{} / {}", scroll + 1, end, total);
+    Some(Line::from(Span::styled(
+        truncate_str(
+            &format!(
+                "{}{}",
+                " ".repeat(inner_w.saturating_sub(text.width())),
+                text
+            ),
+            inner_w,
+        ),
+        Style::default().fg(text_dim()).bg(bg_elevated()),
+    )))
+}
+
 pub(crate) fn draw_modal_frame(frame: &mut Frame, rect: Rect, title: &str, hint: &str) -> Rect {
     frame.render_widget(Clear, rect);
     let border_text_w = rect.width.saturating_sub(4) as usize;
@@ -1770,7 +1888,7 @@ pub(crate) fn draw_modal_frame(frame: &mut Frame, rect: Rect, title: &str, hint:
                 .add_modifier(Modifier::BOLD),
         ));
     if border_text_w >= 8 && !hint.is_empty() {
-        let hint_disp = truncate_str(hint, border_text_w);
+        let hint_disp = truncate_hint_preserving_keys(hint, border_text_w);
         block = block.title_bottom(
             Line::from(Span::styled(
                 format!(" {hint_disp} "),
@@ -1782,6 +1900,28 @@ pub(crate) fn draw_modal_frame(frame: &mut Frame, rect: Rect, title: &str, hint:
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     inner
+}
+
+/// Truncate a modal hint so trailing key affordances (`esc`, `ctrl+s`)
+/// survive: if the full hint fits, keep it; else if it ends with a key
+/// phrase, show head + `…` + that tail; otherwise plain cell truncation.
+fn truncate_hint_preserving_keys(hint: &str, max_cells: usize) -> String {
+    if hint.width() <= max_cells {
+        return hint.to_string();
+    }
+    for key in ["esc later", "ctrl+s", "esc"] {
+        if let Some(pos) = hint.rfind(key) {
+            let tail = &hint[pos..];
+            let tail_w = tail.width();
+            if tail_w + 1 < max_cells {
+                let head_budget = max_cells - tail_w - 1;
+                let head = truncate_str(&hint[..pos], head_budget + 1);
+                let head = head.trim_end_matches('…');
+                return format!("{head}…{tail}");
+            }
+        }
+    }
+    truncate_str(hint, max_cells)
 }
 
 pub(crate) fn draw_approval_frame(frame: &mut Frame, rect: Rect, hint: &str) -> Rect {

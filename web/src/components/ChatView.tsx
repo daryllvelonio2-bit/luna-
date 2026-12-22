@@ -138,6 +138,8 @@ type RenderTurn =
       reasoningCount: number;
       toolCount: number;
       key: string;
+      /** Summed provider usage over this turn's assistant messages (rounds). */
+      usage?: { prompt: number; completion: number; cached: number; rounds: number };
     };
 
 /** Path spellings the various providers use for the same target. */
@@ -160,6 +162,42 @@ function shortenPath(value: string, workspaceRoot?: string): string {
 function truncateEnd(value: string, max: number): string {
   const flat = value.replace(/\s+/g, ' ').trim();
   return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat;
+}
+
+/** Same token dialect as the TUI/REPL footers (exact below 10k, then k/M). */
+function humanizeWebTokens(count: number): string {
+  if (count >= 1_000_000) {
+    const m = count / 1_000_000;
+    return count % 1_000_000 === 0 ? `${count / 1_000_000}M` : `${Math.round(m * 10) / 10}M`;
+  }
+  if (count >= 10_000) {
+    const k = count / 1_000;
+    return k >= 100 || count % 1_000 === 0 ? `${Math.round(k)}k` : `${(Math.round(k * 10) / 10).toFixed(1).replace(/\.0$/, '')}k`;
+  }
+  return String(count);
+}
+
+/**
+ * Dimmed stats line for a settled web turn. Tokens only — per-message
+ * duration is not stored, so no tok/s or averages are fabricated here.
+ * Returns null when the provider reported no usage for the turn.
+ */
+function formatWebTurnFooter(
+  turn: Extract<RenderTurn, { kind: 'assistant' }>
+): string | null {
+  const u = turn.usage;
+  if (!u || (u.prompt === 0 && u.completion === 0)) return null;
+  const total = u.prompt + u.completion;
+  const parts = [`${humanizeWebTokens(total)} tok`];
+  if (u.prompt > 0 || u.completion > 0) {
+    parts.push(`↑${humanizeWebTokens(u.prompt)} ↓${humanizeWebTokens(u.completion)}`);
+  }
+  if (u.cached > 0 && u.prompt > 0) {
+    parts.push(`${Math.round((u.cached / u.prompt) * 100)}% cached`);
+  }
+  if (u.rounds > 0) parts.push(`${u.rounds} ${u.rounds === 1 ? 'round' : 'rounds'}`);
+  if (turn.toolCount > 0) parts.push(`${turn.toolCount} ${turn.toolCount === 1 ? 'tool' : 'tools'}`);
+  return parts.join(' · ');
 }
 
 interface PrimaryTarget {
@@ -431,6 +469,14 @@ function buildRenderTurns(messages: TranscriptMessageDto[]): RenderTurn[] {
     });
 
     const hasContent = Boolean(m.content && m.content.trim().length > 0);
+    if (m.role === 'assistant' && m.usage) {
+      const u = m.usage;
+      currentAssistant.usage ??= { prompt: 0, completion: 0, cached: 0, rounds: 0 };
+      currentAssistant.usage.prompt += u.prompt_tokens || 0;
+      currentAssistant.usage.completion += u.completion_tokens || 0;
+      currentAssistant.usage.cached += u.cached_tokens || 0;
+      currentAssistant.usage.rounds += 1;
+    }
     if (hasContent && m.content) {
       if (rawTools.length > 0) {
         currentAssistant.activities.push({
@@ -762,6 +808,12 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
           </div>
         ))}
 
+        {!isLive &&
+          (() => {
+            const footer = formatWebTurnFooter(turn);
+            return footer ? <div className="turn-stats-footer">{footer}</div> : null;
+          })()}
+
         {hasProse && !isLive && (
           <div className="turn-actions">
             <button
@@ -969,17 +1021,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [pendingSudo]);
 
-  // Keep viewport anchored to bottom during live turns without laggy smooth-scroll fighting tokens
+  // Scroll anchoring: follow the tail only while the user is near the
+  // bottom. Once they scroll up to read, never yank them back — not even
+  // when a turn ends (the old idle branch snapped on any messages change).
+  const followRef = useRef(true);
+  const prevSessionForScrollRef = useRef(sessionId);
   useEffect(() => {
     const el = messagesAreaRef.current;
     if (!el) return;
+    if (prevSessionForScrollRef.current !== sessionId) {
+      prevSessionForScrollRef.current = sessionId;
+      followRef.current = true;
+    }
     const raf = requestAnimationFrame(() => {
-      if (turnRunning) {
-        const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-        if (distanceFromBottom < 260) {
-          el.scrollTop = el.scrollHeight;
-        }
-      } else if (messages.length > 0) {
+      if (followRef.current) {
         el.scrollTop = el.scrollHeight;
       }
     });
@@ -1008,12 +1063,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
     (turn: Extract<RenderTurn, { kind: 'assistant' }>) => {
       const text = turn.finalContents.join('\n\n').trim();
       if (!text) return;
-      copyToClipboard(text).then(() => {
-        setCopiedTurnKey(turn.key);
-        setTimeout(() => setCopiedTurnKey(null), 1800);
-      }).catch(() => {});
+      copyToClipboard(text)
+        .then(() => {
+          setCopiedTurnKey(turn.key);
+          setTimeout(() => setCopiedTurnKey(null), 1800);
+        })
+        .catch(() => {
+          onNotify?.('Copy failed — clipboard unavailable', 'err');
+        });
     },
-    []
+    [onNotify]
   );
 
   const approvalToolName =
@@ -1345,10 +1404,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       {notices.length > 0 && (
-        <div className="notices-strip">
+        <div className="notices-strip" aria-live="polite" aria-atomic="false">
           {notices.map((n) => (
             <div
               key={n.id}
+              role={n.kind === 'err' ? 'alert' : undefined}
               className={`notice-pill ${n.kind === 'err' ? 'notice-pill-err' : ''}`}
             >
               <span>{n.text}</span>
@@ -1367,14 +1427,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       <div className={`chat-split-layout ${activePlugin && pluginPanelOpen ? 'split-open' : ''}`}>
         <div className="chat-main-pane">
-          <div className="messages-area" ref={messagesAreaRef}>
+          <div
+            className="messages-area"
+            ref={messagesAreaRef}
+            onScroll={(e) => {
+              const el = e.currentTarget;
+              const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+              followRef.current = distance < 260;
+            }}
+          >
             <div className="messages-column">
           {hiddenTurnCount > 0 && (
             <div className="load-earlier-wrap">
               <button
                 type="button"
                 className="load-earlier-btn"
-                onClick={() => setVisibleTurnLimit((v) => v + 40)}
+                onClick={() => {
+                  const el = messagesAreaRef.current;
+                  const prevHeight = el ? el.scrollHeight : 0;
+                  setVisibleTurnLimit((v) => v + 40);
+                  // Anchor compensation: prepended turns grow scrollHeight;
+                  // shift scrollTop by the delta so the first visible turn
+                  // stays put instead of jumping down.
+                  if (el) {
+                    requestAnimationFrame(() => {
+                      const delta = el.scrollHeight - prevHeight;
+                      if (delta > 0) el.scrollTop += delta;
+                    });
+                  }
+                }}
               >
                 Show earlier messages ({hiddenTurnCount} hidden)
               </button>
