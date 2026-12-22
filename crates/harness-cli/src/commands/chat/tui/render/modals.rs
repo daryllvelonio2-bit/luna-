@@ -1933,19 +1933,10 @@ pub(crate) fn picker_range_badge(
 /// One selectable list row in the canonical modal style: padded label on the
 /// left, right-aligned muted status on the right, `bg_selected` wash when
 /// selected. Shared by the command palette, session picker, and the
-/// background-work drawer so every list surface looks identical.
-pub(crate) fn modal_list_row(
-    left: &str,
-    right: &str,
-    selected: bool,
-    width: usize,
-) -> Line<'static> {
-    modal_list_row_capped(left, right, selected, width, (width / 2).min(20))
-}
-
-/// [`modal_list_row`] with an explicit right-column cap. The drawer passes a
-/// wider cap: its statuses (`Failed: to spawn: oom`, `Error: no child
-/// processes`) carry detail the 20-cell modal budget would ellipsize.
+/// background-work drawer so every list surface looks identical. The drawer
+/// passes a wider right cap than the modal default: its statuses
+/// (`Failed: to spawn: oom`, `Error: no child processes`) carry detail the
+/// 20-cell modal budget would ellipsize.
 pub(crate) fn modal_list_row_capped(
     left: &str,
     right: &str,

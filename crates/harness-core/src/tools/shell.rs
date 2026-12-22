@@ -1161,7 +1161,10 @@ impl TerminalTool {
                 ))
             }
             Done::Finished(Ok(wait_res)) if wait_res.completed => {
-                let out = serde_json::to_string_pretty(&wait_res.job).unwrap_or_default();
+                // Foreground contract is the command's raw output (the inline
+                // drain's shape), not the job JSON — exec consumers and the
+                // agent read `output` as the command's stdout/stderr.
+                let out = wait_res.job.output_tail;
                 let is_err = !wait_res.job.status.starts_with("completed");
                 Ok(if is_err {
                     ToolResult::error(call_id, out)

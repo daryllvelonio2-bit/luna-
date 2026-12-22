@@ -496,14 +496,6 @@ impl DrawerTab {
             DrawerTab::Terminals => DrawerTab::Shell,
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            DrawerTab::Subagents => "Subagents",
-            DrawerTab::Shell => "Shell",
-            DrawerTab::Terminals => "Terminals",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
