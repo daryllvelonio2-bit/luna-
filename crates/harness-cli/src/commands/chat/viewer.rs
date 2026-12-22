@@ -353,7 +353,9 @@ async fn handle_viewer_key(
         AppKey::Char('t') | AppKey::Char('T') => {
             // Talk to the selected persistent agent: prompt for one line, then
             // steer it if running or wake it if finished. Shell jobs no-op.
-            let target = tasks.get(state.selected_idx).filter(|task| task_is_subagent(task));
+            let target = tasks
+                .get(state.selected_idx)
+                .filter(|task| task_is_subagent(task));
             if let (Some(dt), Some(task)) = (ctx.delegate_tool, target) {
                 let id = task.id.clone();
                 let _ = execute!(io::stdout(), LeaveAlternateScreen, Show);
@@ -574,7 +576,9 @@ fn render_viewer_frame(
         "BACKGROUND TASKS".bold(),
         format!("[{} active • {} total]", running_count, all_tasks.len()).dimmed()
     );
-    let header_right = "[Tab: next • r: resume • t: talk • x: kill • q: close]".dimmed().to_string();
+    let header_right = "[Tab: next • r: resume • t: talk • x: kill • q: close]"
+        .dimmed()
+        .to_string();
     let left_len = dialoguer::console::strip_ansi_codes(&header_left)
         .chars()
         .count();
@@ -992,7 +996,11 @@ mod tests {
     #[test]
     fn every_mutating_viewer_key_refreshes_through_refresh_viewer() {
         let src = include_str!("viewer.rs");
-        for key in ["AppKey::Char('r')", "AppKey::Char('t')", "AppKey::Char('x')"] {
+        for key in [
+            "AppKey::Char('r')",
+            "AppKey::Char('t')",
+            "AppKey::Char('x')",
+        ] {
             let start = src.find(key).expect("viewer key arm exists");
             let rest = &src[start..];
             let end = rest[1..]
@@ -1027,8 +1035,8 @@ mod tests {
             pending_messages: 2,
             paused: true,
         };
-        let row = dialoguer::console::strip_ansi_codes(&format_snapshot_row(&snap).unwrap())
-            .to_string();
+        let row =
+            dialoguer::console::strip_ansi_codes(&format_snapshot_row(&snap).unwrap()).to_string();
         assert!(row.contains("read_file · viewer.rs"), "{row}");
         assert!(row.contains("tools 3/4"), "{row}");
         assert!(row.contains("+2 queued"), "{row}");

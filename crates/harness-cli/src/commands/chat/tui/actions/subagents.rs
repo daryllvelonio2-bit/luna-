@@ -249,6 +249,22 @@ fn preserve_selection(old_ids: &[String], old_selected: usize, new_ids: &[String
     old_selected.min(new_ids.len() - 1)
 }
 
+/// Whether the drawer filter should drop `active_only` once the entries carry
+/// their authoritative statuses. Persistent agents stay talkable after they
+/// finish, so if the last active row just finished while the filter was on,
+/// keeping `active_only` would make the drawer read empty. The user can
+/// re-enable the filter manually.
+fn should_clear_active_only(
+    active_only: bool,
+    items: &[SubagentUiEntry],
+    jobs: &[harness_core::tasks::JobSummary],
+) -> bool {
+    active_only
+        && !items.iter().any(|i| i.status == "running")
+        && !jobs.iter().any(|j| is_job_active(&j.status))
+        && (!items.is_empty() || !jobs.is_empty())
+}
+
 pub async fn open_subagent_message_input(env: &Env<'_>, st: &mut TuiState, id: String, mode: &str) {
     let (title, prompt) = match mode {
         "queue" => ("Queue to subagent", "Message for the next round, or wakes a finished agent (Enter to queue, Esc to cancel):"),
@@ -442,17 +458,6 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
             let old_sel_job = *selected_job;
             *items = fresh_items;
             *jobs = fresh_jobs;
-            // Persistent agents: if the last running row finished while
-            // `active_only` was set, showing only active rows would make the
-            // drawer read empty even though finished agents remain talkable.
-            // Clear the filter in that transition (the user can re-enable it).
-            if *active_only
-                && !items.iter().any(|i| i.status == "running")
-                && !jobs.iter().any(|j| is_job_active(&j.status))
-                && (!items.is_empty() || !jobs.is_empty())
-            {
-                *active_only = false;
-            }
             for item in items.iter_mut() {
                 let snapshot: Option<harness_core::tools::delegate::SubagentProgressSnapshot> =
                     match &env.web_bridge {
@@ -505,6 +510,12 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
                 if item.status != "running" && item.status != "paused" {
                     item.activity = item.status.clone();
                 }
+            }
+            // Decide after the authoritative record rewrite above: a row
+            // collected as `running` may just have finished in `sub_records`,
+            // and the filter must not hide that finished persistent agent.
+            if should_clear_active_only(*active_only, items, jobs) {
+                *active_only = false;
             }
             let sub_visible = drawer_visible_sub_indices(items, *active_only);
             let sub_ids: Vec<String> = sub_visible.iter().map(|&i| items[i].id.clone()).collect();
@@ -611,4 +622,70 @@ pub(crate) fn open_profile_create_providers(st: &mut TuiState, name: String, sum
         selected: 0,
         action: SelectAction::ProfileCreateProviders { name, summary },
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(status: &str) -> SubagentUiEntry {
+        SubagentUiEntry {
+            id: "sub_finished_1".to_string(),
+            agent: "explore".to_string(),
+            title: "Audit drawer".to_string(),
+            status: status.to_string(),
+            activity: status.to_string(),
+            elapsed_secs: 3,
+            turns: Vec::new(),
+            log_tail: Vec::new(),
+        }
+    }
+
+    fn job(status: &str) -> harness_core::tasks::JobSummary {
+        harness_core::tasks::JobSummary {
+            id: "job_1".to_string(),
+            command: "echo hi".to_string(),
+            workdir: ".".to_string(),
+            status: status.to_string(),
+            elapsed_secs: 1,
+            log_path: "job_1.log".to_string(),
+            is_daemon: false,
+        }
+    }
+
+    #[test]
+    fn stale_running_collection_to_completed_record_clears_active_only() {
+        // `collect_subagent_entries` can hand back a stale `running` status;
+        // the authoritative record rewrite in `refresh_subagents_if_open`
+        // then lands `completed`. Deciding the filter against the stale
+        // snapshot keeps `active_only` set and hides the finished agent.
+        let stale_running = vec![entry("running")];
+        assert!(!should_clear_active_only(true, &stale_running, &[]));
+
+        let mut finished = entry("completed");
+        finished.activity = "completed".to_string();
+        assert!(should_clear_active_only(true, &[finished.clone()], &[]));
+        assert_eq!(
+            drawer_visible_sub_indices(&[finished], false),
+            vec![0],
+            "finished persistent agent stays visible once the filter clears"
+        );
+    }
+
+    #[test]
+    fn active_only_stays_set_while_any_row_is_still_active() {
+        let running = vec![entry("running")];
+        assert!(!should_clear_active_only(true, &running, &[]));
+
+        let finished = vec![entry("completed")];
+        let active_job = vec![job("running")];
+        assert!(!should_clear_active_only(true, &finished, &active_job));
+    }
+
+    #[test]
+    fn active_only_never_clears_without_rows_or_when_already_off() {
+        assert!(!should_clear_active_only(true, &[], &[]));
+        let finished = vec![entry("completed")];
+        assert!(!should_clear_active_only(false, &finished, &[]));
+    }
 }

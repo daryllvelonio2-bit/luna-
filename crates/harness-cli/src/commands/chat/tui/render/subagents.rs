@@ -1009,11 +1009,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
-    fn drawer_buffer_text(
-        terminal: &Terminal<TestBackend>,
-        width: u16,
-        height: u16,
-    ) -> String {
+    fn drawer_buffer_text(terminal: &Terminal<TestBackend>, width: u16, height: u16) -> String {
         let buffer = terminal.backend().buffer();
         (0..height)
             .map(|y| {
@@ -1025,10 +1021,7 @@ mod tests {
             .join("\n")
     }
 
-    fn render_drawer_snapshot(
-        items: &[SubagentUiEntry],
-        active_only: bool,
-    ) -> String {
+    fn render_drawer_snapshot(items: &[SubagentUiEntry], active_only: bool) -> String {
         let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
         terminal
             .draw(|frame| {

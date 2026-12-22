@@ -380,7 +380,7 @@ fn parse_5k_message_history_within_budget() {
     use std::time::Instant;
 
     let mut history = Vec::with_capacity(5_000);
-    for n in 0..2_500_u64 {
+    for n in 0..2_500_i64 {
         let user_id = n * 2 + 1;
         history.push(StoredMessage {
             id: user_id,

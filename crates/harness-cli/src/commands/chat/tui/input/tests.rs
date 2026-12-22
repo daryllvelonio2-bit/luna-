@@ -148,7 +148,7 @@ fn approval_ask_and_suggest_take_different_routes() {
 
 #[test]
 fn drawer_click_index_skips_tab_and_blank_rows() {
-    use super::super::render::subagents::{drawer_click_index, drawer_visible_index};
+    use super::super::render::subagents::drawer_visible_index;
 
     // Rect rows 0..=2 are border, tab bar, and the blank separator.
     assert_eq!(drawer_visible_index(0, 0), None);
