@@ -254,7 +254,7 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
             let mut term = signal(SignalKind::terminate()).ok();
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {}
-                t = async { match term.as_mut() { Some(s) => { let _ = s.recv().await; }, None => std::future::pending::<()>().await } } => { let _ = t; }
+                _ = async { match term.as_mut() { Some(s) => { let _ = s.recv().await; }, None => std::future::pending::<()>().await } } => {}
             }
         }
         #[cfg(not(unix))]

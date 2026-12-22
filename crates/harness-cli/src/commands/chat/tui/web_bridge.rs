@@ -147,7 +147,9 @@ async fn probe_running_web(base_url: &str, token: &str) -> bool {
     else {
         return false;
     };
-    let url = format!("{}/api/auth/status", base_url.trim_end_matches('/'));
+    // Authenticated endpoint: /api/auth/status is public and would accept any
+    // daemon regardless of token, seeding a later 401 against a stale daemon.
+    let url = format!("{}/api/heartbeat", base_url.trim_end_matches('/'));
     client
         .get(url)
         .header("X-Luna-Local-Token", token)
