@@ -771,45 +771,46 @@ impl Tool for TerminalTool {
                         };
                         return Ok(ToolResult::success(
                             call_id,
-                            self.detach_result_text(&job_id, &effective_command, &log_path, &tail),
+                            self.detach_result_text(&job_id, effective_command, &log_path, &tail),
                         ));
                     }
                     WaitDone::Waited(wait_res) => match wait_res {
-                    Ok(wait_res) if wait_res.completed => {
-                        let out = serde_json::to_string_pretty(&wait_res.job).unwrap_or_default();
-                        let is_err = !wait_res.job.status.starts_with("completed");
-                        return Ok(if is_err {
-                            ToolResult::error(call_id, out)
-                        } else {
-                            ToolResult::success(call_id, out)
-                        });
-                    }
-                    Ok(wait_res) => {
-                        let msg = json!({
-                            "job_id": wait_res.job.id,
-                            "command": wait_res.job.command,
-                            "status": wait_res.job.status,
-                            "backgrounded": true,
-                            "log_path": wait_res.job.log_path,
-                            "output_tail": wait_res.job.output_tail,
-                            "message": format!(
-                                "Command still running after {}ms and moved to background. Use process(action='wait'|'poll'|'send_input'|'kill', job_id='{}') or finish your turn to be notified on completion.",
-                                clamped_ms, wait_res.job.id
-                            ),
-                        });
-                        return Ok(ToolResult::success(
-                            call_id,
-                            serde_json::to_string_pretty(&msg).unwrap_or_default(),
-                        ));
-                    }
-                    Err(HarnessError::Cancelled) => {
-                        let _ = queue.kill(&job_id);
-                        return Ok(ToolResult::error(call_id, "Command cancelled"));
-                    }
-                    Err(e) => {
-                        return Ok(ToolResult::error(call_id, e.to_string()));
-                    }
-                    }
+                        Ok(wait_res) if wait_res.completed => {
+                            let out =
+                                serde_json::to_string_pretty(&wait_res.job).unwrap_or_default();
+                            let is_err = !wait_res.job.status.starts_with("completed");
+                            return Ok(if is_err {
+                                ToolResult::error(call_id, out)
+                            } else {
+                                ToolResult::success(call_id, out)
+                            });
+                        }
+                        Ok(wait_res) => {
+                            let msg = json!({
+                                "job_id": wait_res.job.id,
+                                "command": wait_res.job.command,
+                                "status": wait_res.job.status,
+                                "backgrounded": true,
+                                "log_path": wait_res.job.log_path,
+                                "output_tail": wait_res.job.output_tail,
+                                "message": format!(
+                                    "Command still running after {}ms and moved to background. Use process(action='wait'|'poll'|'send_input'|'kill', job_id='{}') or finish your turn to be notified on completion.",
+                                    clamped_ms, wait_res.job.id
+                                ),
+                            });
+                            return Ok(ToolResult::success(
+                                call_id,
+                                serde_json::to_string_pretty(&msg).unwrap_or_default(),
+                            ));
+                        }
+                        Err(HarnessError::Cancelled) => {
+                            let _ = queue.kill(&job_id);
+                            return Ok(ToolResult::error(call_id, "Command cancelled"));
+                        }
+                        Err(e) => {
+                            return Ok(ToolResult::error(call_id, e.to_string()));
+                        }
+                    },
                 }
             }
         }
@@ -1049,7 +1050,6 @@ impl TerminalTool {
         }
     }
 
-
     /// Run a command as a queue job, waiting on it in the foreground.
     ///
     /// This is the detachable path: output flows into the job log from the
@@ -1145,14 +1145,16 @@ impl TerminalTool {
             }
             Done::Detached => {
                 signal.take();
-                let job = queue.poll(&job_id, 40).unwrap_or(crate::tasks::JobPollResult {
-                    id: job_id.clone(),
-                    command: effective_command.to_string(),
-                    status: "running".to_string(),
-                    elapsed_secs: 0,
-                    log_path: String::new(),
-                    output_tail: String::new(),
-                });
+                let job = queue
+                    .poll(&job_id, 40)
+                    .unwrap_or(crate::tasks::JobPollResult {
+                        id: job_id.clone(),
+                        command: effective_command.to_string(),
+                        status: "running".to_string(),
+                        elapsed_secs: 0,
+                        log_path: String::new(),
+                        output_tail: String::new(),
+                    });
                 Ok(ToolResult::success(
                     call_id,
                     self.detach_result_text(&job_id, &job.command, &job.log_path, &job.output_tail),
@@ -1177,7 +1179,7 @@ impl TerminalTool {
                 };
                 Ok(ToolResult::success(
                     call_id,
-                    self.detach_result_text(&job_id, &effective_command, &log_path, &tail),
+                    self.detach_result_text(&job_id, effective_command, &log_path, &tail),
                 ))
             }
             Done::Finished(Err(HarnessError::Cancelled)) => {

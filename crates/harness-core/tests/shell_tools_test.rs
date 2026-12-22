@@ -1244,7 +1244,6 @@ async fn test_terminal_allowlist_enforcement_and_operator_chaining() {
         .contains("Command chaining and substitution operators"));
 }
 
-
 /// Ctrl+D detach: a foreground command moved to the background returns the
 /// detached result (telling the agent it may reply now) while the command
 /// keeps running to completion in the queue.
@@ -1254,8 +1253,8 @@ async fn test_terminal_detach_moves_running_command_to_background() {
     let tmp = tempfile::tempdir().unwrap();
     let jobs_dir = tmp.path().join("jobs");
     let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
-    let term =
-        TerminalTool::new(tmp.path().to_path_buf(), 30, 50_000).with_background_queue(queue.clone());
+    let term = TerminalTool::new(tmp.path().to_path_buf(), 30, 50_000)
+        .with_background_queue(queue.clone());
     let cancel = tokio_util::sync::CancellationToken::new();
 
     let signal = queue.detach_signal();
@@ -1316,8 +1315,8 @@ async fn test_terminal_detach_wins_wait_ms_before_async() {
     let tmp = tempfile::tempdir().unwrap();
     let jobs_dir = tmp.path().join("jobs");
     let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
-    let term =
-        TerminalTool::new(tmp.path().to_path_buf(), 30, 50_000).with_background_queue(queue.clone());
+    let term = TerminalTool::new(tmp.path().to_path_buf(), 30, 50_000)
+        .with_background_queue(queue.clone());
     let cancel = tokio_util::sync::CancellationToken::new();
 
     let signal = queue.detach_signal();
@@ -1351,13 +1350,17 @@ async fn test_idle_detach_request_does_not_leak_into_next_command() {
     let tmp = tempfile::tempdir().unwrap();
     let jobs_dir = tmp.path().join("jobs");
     let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
-    let term =
-        TerminalTool::new(tmp.path().to_path_buf(), 10, 50_000).with_background_queue(queue.clone());
+    let term = TerminalTool::new(tmp.path().to_path_buf(), 10, 50_000)
+        .with_background_queue(queue.clone());
     let cancel = tokio_util::sync::CancellationToken::new();
 
     queue.request_detach();
     let res = term
-        .execute("c_idle", &json!({ "command": "echo 'ran inline'" }), &cancel)
+        .execute(
+            "c_idle",
+            &json!({ "command": "echo 'ran inline'" }),
+            &cancel,
+        )
         .await
         .unwrap();
 

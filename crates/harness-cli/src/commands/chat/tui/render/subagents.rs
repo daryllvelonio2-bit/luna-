@@ -291,11 +291,15 @@ pub(crate) fn render_drawer(
             } else {
                 label.clone()
             };
-            rows.push(super::modals::modal_list_row(
+            // Drawer statuses carry detail (`Failed: to spawn: …`) the
+            // 20-cell modal budget would ellipsize; allow up to half the row.
+            let right_cap = (inner.width as usize / 2).max(20);
+            rows.push(super::modals::modal_list_row_capped(
                 &left,
                 status,
                 is_sel,
                 inner.width as usize,
+                right_cap,
             ));
         }
         if let Some(badge) = picker_range_badge(

@@ -1940,13 +1940,25 @@ pub(crate) fn modal_list_row(
     selected: bool,
     width: usize,
 ) -> Line<'static> {
+    modal_list_row_capped(left, right, selected, width, (width / 2).min(20))
+}
+
+/// [`modal_list_row`] with an explicit right-column cap. The drawer passes a
+/// wider cap: its statuses (`Failed: to spawn: oom`, `Error: no child
+/// processes`) carry detail the 20-cell modal budget would ellipsize.
+pub(crate) fn modal_list_row_capped(
+    left: &str,
+    right: &str,
+    selected: bool,
+    width: usize,
+    max_right: usize,
+) -> Line<'static> {
     let bg = if selected {
         bg_selected()
     } else {
         bg_elevated()
     };
     let raw_right = format!(" {right} ");
-    let max_right = (width / 2).min(20);
     let right_disp = if width < 18 {
         String::new()
     } else {
