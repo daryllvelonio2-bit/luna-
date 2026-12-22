@@ -1,7 +1,8 @@
 //! Zen free-limit recovery (`/opencode-free-bypass`): when the free route hits its
 //! per-IP limit mid-work, toggle mobile data off/on to mint a fresh IP (and bucket),
-//! soft-cancel the in-flight call, send `continue`, and keep re-sending `continue`
-//! every 10 seconds until real progress events prove the agent woke up again.
+//! verify the IP actually changed, and only then let the send path retry the
+//! **original request** — no `continue` message, no soft-cancel, no new turn. The
+//! attempt is awaited inline in the send loop, so nothing races the toggle.
 //!
 //! The trigger is deliberately narrow:
 //! - It fires **once per distinct limit hit**: the moment Zen returns the free-limit
@@ -10,30 +11,18 @@
 //!   of what it took). Retries of the same hit do not re-fire it.
 //! - It only proceeds when the public IP **actually changed** after the toggle. Same IP
 //!   afterwards means the toggle did not take (data never dropped, carrier held the
-//!   lease) and continuing would just re-hit the same spent bucket — so the cycle
-//!   aborts and says so instead of spamming `continue`.
+//!   lease) and retrying would just re-hit the same spent bucket — so the cycle
+//!   aborts and says so instead of retrying pointlessly.
 //! - It only runs when armed with `/opencode-free-bypass` and a device serial is
 //!   configured; toggling a phone's data is a visible side effect the user opts into.
-//!
-//! Progress is observed, not assumed: the recovery loop watches the agent's own event
-//! stream (`ContentDelta` / `ToolExecuting` / `ToolExecuted` / `ReasoningDelta` after
-//! the send) and only stops once one arrives. The agent "not waking up" after a cancel
-//! is exactly the failure this loop exists to ride out.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
 use tokio::sync::Mutex;
 
-use crate::agent::{AgentEvent, InterruptHandle, InterruptOutcome};
-
 /// How long mobile data stays off during the toggle: 0.5 seconds, as specified.
 pub const DATA_OFF_MS: u64 = 500;
-/// How long to wait for progress after each `continue` before sending another.
-pub const CONTINUE_INTERVAL_SECS: u64 = 10;
-/// Hard bound on recovery continues per trigger, so a dead route cannot loop forever.
-pub const MAX_CONTINUES: u32 = 30;
 
 /// What the toggle driver does, supplied by the platform layer (adb shell-out) so this
 /// state machine stays testable with a fake.
@@ -82,20 +71,21 @@ pub fn global_bypass() -> Arc<QuotaBypass> {
 /// One recovery cycle's outcome, reported to observers/logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecoveryOutcome {
-    /// IP changed and progress was observed after `continues` continue(s).
-    Recovered { continues: u32 },
-    /// The toggle ran but the public IP did not change; nothing was sent.
+    /// The toggle ran and the public IP actually changed: the send path should now
+    /// re-send the original request immediately (no message is injected).
+    RetryNow { ip_before: String, ip_after: String },
+    /// The toggle ran but the public IP did not change; nothing was retried early.
     IpUnchanged { ip_before: String, ip_after: String },
-    /// IP changed, but no progress event arrived within the continue budget.
-    NoProgress { continues: u32 },
-    /// The toggle/detection itself failed.
+    /// The toggle/detection itself failed (or the bypass was not armed on this hit).
     ToggleFailed { reason: String },
 }
 
-/// The recovery coordinator: fed quota-hit notifications from the provider client,
-/// drives at most one cycle at a time, and reports each cycle once.
+/// The recovery coordinator: awaited inline by the send path on a free-limit hit,
+/// drives at most one cycle at a time, and reports each cycle once. There is no
+/// background forwarder and no injected message: the caller (the provider client's
+/// send loop) awaits [`QuotaRecovery::recover`] and, on `RetryNow`, re-sends the
+/// original request unchanged.
 pub struct QuotaRecovery {
-    handle: Arc<InterruptHandle>,
     toggle: Arc<dyn DataToggle>,
     armed: Arc<QuotaBypass>,
     /// A cycle is running (guards against overlapping triggers from retries).
@@ -105,43 +95,16 @@ pub struct QuotaRecovery {
     /// hit on the same IP after a completed cycle may fire again — that is a genuinely
     /// new exhaustion of a fresh bucket after real work.
     last_triggered_segment: Mutex<Option<String>>,
-    /// The shared progress flag between the observer tap and the recovery loop.
-    pub progress_watch: Arc<ProgressWatch>,
-    /// Hits forwarded on this channel run one cycle each via the forwarder task.
-    pub hits_tx: tokio::sync::mpsc::UnboundedSender<(String, Option<String>)>,
 }
 
 impl QuotaRecovery {
-    /// Build the coordinator and spawn its hit-forwarder: every `(segment, ip)` sent on
-    /// [`QuotaRecovery::hits_sender`] runs one cycle through [`QuotaRecovery::on_quota_hit`].
-    /// The task ends when all senders drop (the provider client's callback holds one).
-    pub fn new(
-        handle: Arc<InterruptHandle>,
-        toggle: Arc<dyn DataToggle>,
-        armed: Arc<QuotaBypass>,
-    ) -> Arc<Self> {
-        let (hits_tx, mut hits_rx) = tokio::sync::mpsc::unbounded_channel();
-        let coordinator = Arc::new(Self {
-            handle,
+    pub fn new(toggle: Arc<dyn DataToggle>, armed: Arc<QuotaBypass>) -> Arc<Self> {
+        Arc::new(Self {
             toggle,
             armed,
             in_flight: Mutex::new(false),
             last_triggered_segment: Mutex::new(None),
-            progress_watch: Arc::new(ProgressWatch::new()),
-            hits_tx,
-        });
-        let forward = coordinator.clone();
-        tokio::spawn(async move {
-            while let Some((segment_key, ip)) = hits_rx.recv().await {
-                forward.on_quota_hit(&segment_key, ip, |_| {}).await;
-            }
-        });
-        coordinator
-    }
-
-    /// A sender the provider callback pushes hits into.
-    pub fn hits_sender(&self) -> tokio::sync::mpsc::UnboundedSender<(String, Option<String>)> {
-        self.hits_tx.clone()
+        })
     }
 
     /// Whether a recovery cycle is currently running.
@@ -149,17 +112,17 @@ impl QuotaRecovery {
         *self.in_flight.lock().await
     }
 
-    /// Notify a Zen free-limit hit on `segment_key` (sha256 of the IP at hit time).
-    /// Returns `Some(outcome)` when a cycle actually ran to a conclusion here; `None`
-    /// when the bypass is disarmed, a cycle is already running, or this exact hit
-    /// already triggered one. `progress` is called with each new agent event observed
-    /// during the wait phase (the caller typically forwards progress detection into it,
-    /// or polls [`Self::handle`] state — see `run_cycle`).
-    pub async fn on_quota_hit(
+    /// Await the recovery cycle for a Zen free-limit hit on `segment_key` (sha256 of
+    /// the IP at hit time). Returns `Some(outcome)` when a cycle actually ran to a
+    /// conclusion here; `None` when the bypass is disarmed, a cycle is already
+    /// running, or this exact hit already triggered one. The caller awaits this
+    /// inline in its send loop: on `RetryNow` it re-sends the original request at
+    /// once (no injected message); on any other outcome it falls through to the
+    /// normal bounded retries.
+    pub async fn recover(
         &self,
         segment_key: &str,
         ip_before: Option<String>,
-        mut progress: impl FnMut(&AgentEvent),
     ) -> Option<RecoveryOutcome> {
         if !self.armed.is_armed() {
             return None;
@@ -181,17 +144,12 @@ impl QuotaRecovery {
             }
             *guard = true;
         }
-        let outcome = self.run_cycle(segment_key, ip_before, &mut progress).await;
+        let outcome = self.run_cycle(ip_before).await;
         *self.in_flight.lock().await = false;
         Some(outcome)
     }
 
-    async fn run_cycle(
-        &self,
-        _segment_key: &str,
-        ip_before: Option<String>,
-        progress: &mut impl FnMut(&AgentEvent),
-    ) -> RecoveryOutcome {
+    async fn run_cycle(&self, ip_before: Option<String>) -> RecoveryOutcome {
         let before = match ip_before {
             Some(ip) => ip,
             None => {
@@ -221,138 +179,18 @@ impl QuotaRecovery {
             };
         }
 
-        // 3) Cancel-then-continue via the soft interrupt: it cuts the in-flight model
-        //    call (nothing is mid-tool) and queues the text into the same turn, so the
-        //    agent resumes with full context instead of starting over.
-        let mut continues = 0u32;
-        loop {
-            continues += 1;
-            if continues > MAX_CONTINUES {
-                return RecoveryOutcome::NoProgress {
-                    continues: continues - 1,
-                };
-            }
-            // Only progress produced *after* this continue counts.
-            self.progress_watch.reset();
-            let outcome = self.handle.interrupt(CONTINUE_TEXT);
-            match outcome {
-                InterruptOutcome::Idle => {
-                    // No turn is running (it already died on the limit, or finished).
-                    // The interrupt handle drops the text when idle, so the wake is
-                    // handed back to the caller via `progress` as a synthetic event it
-                    // can turn into a fresh turn start.
-                    progress(&AgentEvent::Steered {
-                        text: CONTINUE_TEXT.to_string(),
-                    });
-                    return RecoveryOutcome::Recovered { continues };
-                }
-                InterruptOutcome::Streaming | InterruptOutcome::Queued => {}
-            }
-
-            // 4) Wait up to CONTINUE_INTERVAL_SECS for a real progress event. The
-            //    runtime's observer tap notes every such event into `progress_watch`;
-            //    if none arrives, the agent did not wake — send `continue` again.
-            if self
-                .progress_watch
-                .waited(Duration::from_secs(CONTINUE_INTERVAL_SECS))
-                .await
-            {
-                return RecoveryOutcome::Recovered { continues };
-            }
-            tracing::warn!(
-                continues,
-                "no agent progress within {}s of continue; sending again",
-                CONTINUE_INTERVAL_SECS
-            );
+        // 3) Fresh bucket: tell the send loop to re-send the original request now.
+        //    Nothing is injected into the transcript — the same messages go out again.
+        RecoveryOutcome::RetryNow {
+            ip_before: before,
+            ip_after: after,
         }
-    }
-}
-
-/// The text sent to wake the agent. Short, imperative, and clearly a continuation of the
-/// same task (it lands inside the same turn via the soft interrupt).
-pub const CONTINUE_TEXT: &str = "continue";
-
-/// A one-shot progress flag: the runtime's observer tap calls [`ProgressWatch::note`]
-/// for every real progress event; the recovery loop waits on it per interval.
-#[derive(Debug, Default)]
-pub struct ProgressWatch {
-    fired: AtomicBool,
-}
-
-impl ProgressWatch {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Record a progress event (called from the observer tap).
-    pub fn note(&self) {
-        self.fired.store(true, Ordering::SeqCst);
-    }
-
-    /// Wrap in an `Arc` for sharing with the observer tap.
-    pub fn shared(self: Arc<Self>) -> Arc<Self> {
-        self
-    }
-
-    /// Clear the flag (called before each continue is sent).
-    pub fn reset(&self) {
-        self.fired.store(false, Ordering::SeqCst);
-    }
-
-    pub fn fired(&self) -> bool {
-        self.fired.load(Ordering::SeqCst)
-    }
-
-    /// Wait up to `window`, polling finely so a progress event ends the wait promptly.
-    /// Returns whether progress fired within the window; the flag is left set for the
-    /// caller to reset before the next continue.
-    pub async fn waited(&self, window: Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + window;
-        loop {
-            if self.fired() {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return self.fired();
-            }
-            tokio::time::sleep(Duration::from_millis(200)).await;
-        }
-    }
-}
-
-/// Whether an agent event counts as the agent actually working again.
-pub fn is_progress_event(event: &AgentEvent) -> bool {
-    match event {
-        AgentEvent::ContentDelta(text) => !text.is_empty(),
-        AgentEvent::ReasoningDelta(text) => !text.is_empty(),
-        AgentEvent::ToolExecuting { .. }
-        | AgentEvent::ToolExecuted { .. }
-        | AgentEvent::ToolOutput { .. }
-        | AgentEvent::ThinkingEncrypted => true,
-        _ => false,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_real_output_counts_as_progress() {
-        assert!(is_progress_event(&AgentEvent::ContentDelta("hi".into())));
-        assert!(!is_progress_event(&AgentEvent::ContentDelta(String::new())));
-        assert!(is_progress_event(&AgentEvent::ReasoningDelta(
-            "thinking".into()
-        )));
-        assert!(is_progress_event(&AgentEvent::ToolExecuting {
-            name: "read_file".into(),
-            arguments: serde_json::json!({}),
-        }));
-        assert!(!is_progress_event(&AgentEvent::ContextTokensUpdated {
-            tokens_used: 10,
-            reset: false,
-        }));
-    }
 
     #[test]
     fn bypass_toggles() {
@@ -380,7 +218,6 @@ mod tests {
         let armed = Arc::new(QuotaBypass::new());
         armed.toggle();
         QuotaRecovery::new(
-            Arc::new(InterruptHandle::new()),
             Arc::new(FakeToggle {
                 calls: Mutex::new(0),
                 after: after.map(str::to_string),
@@ -390,27 +227,27 @@ mod tests {
     }
 
     /// The actual-limit rule: one hit triggers one cycle; the same segment's retries
-    /// never re-fire it; the cycle only proceeds when the IP actually changed.
+    /// never re-fire it; the cycle only proceeds when the IP actually changed, and then
+    /// the caller re-sends the original request (no message is injected).
     #[tokio::test]
     async fn one_hit_one_cycle_and_only_on_real_ip_change() {
         let recovery = coordinator(Some("203.0.113.9"));
 
-        let first = recovery
-            .on_quota_hit("seg-a", Some("203.0.113.7".into()), |_| {})
-            .await;
+        let first = recovery.recover("seg-a", Some("203.0.113.7".into())).await;
         assert_eq!(
             first,
-            Some(RecoveryOutcome::Recovered { continues: 1 }),
-            "idle agent: the wake is handed back immediately"
+            Some(RecoveryOutcome::RetryNow {
+                ip_before: "203.0.113.7".into(),
+                ip_after: "203.0.113.9".into(),
+            }),
+            "changed IP: re-send the original request now"
         );
 
-        let retry = recovery
-            .on_quota_hit("seg-a", Some("203.0.113.9".into()), |_| {})
-            .await;
+        let retry = recovery.recover("seg-a", Some("203.0.113.9".into())).await;
         assert_eq!(retry, None, "the same hit's retries must not re-fire");
 
         let unchanged = coordinator(Some("203.0.113.7"))
-            .on_quota_hit("seg-a", Some("203.0.113.7".into()), |_| {})
+            .recover("seg-a", Some("203.0.113.7".into()))
             .await;
         assert_eq!(
             unchanged,
@@ -418,14 +255,13 @@ mod tests {
                 ip_before: "203.0.113.7".into(),
                 ip_after: "203.0.113.7".into(),
             }),
-            "same IP after the toggle: abort instead of spamming continue"
+            "same IP after the toggle: abort instead of retrying pointlessly"
         );
     }
 
     #[tokio::test]
     async fn disarmed_bypass_never_cycles() {
         let recovery = QuotaRecovery::new(
-            Arc::new(InterruptHandle::new()),
             Arc::new(FakeToggle {
                 calls: Mutex::new(0),
                 after: Some("203.0.113.9".into()),
@@ -433,9 +269,7 @@ mod tests {
             Arc::new(QuotaBypass::new()),
         );
         assert_eq!(
-            recovery
-                .on_quota_hit("seg-a", Some("203.0.113.7".into()), |_| {})
-                .await,
+            recovery.recover("seg-a", Some("203.0.113.7".into())).await,
             None
         );
     }

@@ -131,9 +131,13 @@ fn error_delta_events(
     }
 }
 
-/// The free-limit callback: invoked with (segment_key, ip) the moment Zen answers the
-/// free-limit shape, so the runtime can start the IP-reset recovery cycle.
-pub type QuotaHitCallback = Arc<dyn Fn(String, Option<String>) + Send + Sync>;
+/// The free-limit recovery hook: awaited inline by the send path the moment Zen answers
+/// the free-limit shape. Returns `true` when the IP actually changed and the original
+/// request should be re-sent at once (no message is injected); `false` to fall through
+/// to the normal bounded retries.
+pub type QuotaHitHook = std::sync::Arc<
+    dyn Fn(String, Option<String>) -> futures_util::future::BoxFuture<'static, bool> + Send + Sync,
+>;
 
 /// Expand one `choices` entry into the events its delta carries.
 fn append_choice_events(
@@ -387,17 +391,17 @@ fn is_free_usage_limit_body(text: &str) -> bool {
 
 /// The retryable rate-limit error for a Zen free-limit rejection.
 ///
-/// The core loop re-sends on its fixed 5/10/15/20s schedule (see
+/// The core loop re-sends after a fixed 5-second wait (see
 /// `harness_core::agent::retry_delay_secs`); the stated reset is hours away, and honoring
-/// it would park the turn past any point where a network reset could help. Across that
-/// ~50s window, if the user's IP has been reset, the fresh bucket lets the turn complete
-/// with no manual resend; if not, the bounded attempts fail the turn as before. The
-/// carried `retry_after_secs` is capped at 30s for display/other consumers; the actual
-/// waits come from the core schedule.
-fn free_usage_limit_error(provider: &str, retry_after_secs: Option<u64>) -> HarnessError {
+/// it would park the turn past any point where a network reset could help. Across the
+/// bounded retries, if the user's IP has been reset, the fresh bucket lets the turn
+/// complete with no manual resend; if not, the attempts fail the turn as before. The
+/// carried `retry_after_secs` is therefore always the fixed 5s the loop will actually
+/// wait, whatever the provider stated.
+fn free_usage_limit_error(provider: &str, _retry_after_secs: Option<u64>) -> HarnessError {
     HarnessError::RateLimited {
         provider: provider.to_string(),
-        retry_after_secs: Some(retry_after_secs.unwrap_or(30).min(30)),
+        retry_after_secs: Some(harness_core::agent::RETRY_WAIT_SECS),
     }
 }
 
@@ -501,7 +505,7 @@ pub struct GenericProviderClient {
     ip_store: Option<Arc<dyn harness_core::usage::IpSegmentStore>>,
     /// Called synchronously when Zen answers the free-limit shape, so the runtime can
     /// start the IP-reset recovery cycle without the client knowing about recovery.
-    on_quota_hit: Option<QuotaHitCallback>,
+    on_quota_hit: Option<QuotaHitHook>,
     /// `provider`/`model` asked to describe an image when this client's model turns out not to
     /// accept one. Empty means no fallback: an image rejection surfaces as an error.
     image_fallback: Option<(String, String)>,
@@ -587,7 +591,7 @@ impl GenericProviderClient {
 
     /// Register the free-limit callback: invoked with (segment_key, ip) the moment Zen
     /// answers the free-limit shape on this route.
-    pub fn with_quota_hit_callback(mut self, callback: Option<QuotaHitCallback>) -> Self {
+    pub fn with_quota_hit_callback(mut self, callback: Option<QuotaHitHook>) -> Self {
         self.on_quota_hit = callback;
         self
     }
@@ -615,27 +619,29 @@ impl GenericProviderClient {
         Some(key)
     }
 
-    /// Record a free-limit hit and notify the recovery callback (segment key + IP at hit
-    /// time). The callback is synchronous and must not block; the runtime spawns the
-    /// cycle from it. Hard gate: a client that is not literally `opencode-free` never
-    /// records IP attempts and never fires the callback — the whole bypass/IP-ledger
-    /// feature is scoped to that one route, every other provider is untouched.
-    async fn note_quota_hit(&self) {
+    /// Record a free-limit hit, then **await** the recovery hook (toggle + IP-change
+    /// verify). Returns `true` when the hook says the IP changed and the caller should
+    /// re-send the original request at once. Hard gate: a client that is not literally
+    /// `opencode-free` never records IP attempts and never fires the hook — the whole
+    /// bypass/IP-ledger feature is scoped to that one route, every other provider is
+    /// untouched.
+    async fn note_quota_hit(&self) -> bool {
         if !is_zen_free_route(&self.provider_id) {
-            return;
+            return false;
         }
         let key = self
             .record_ip_attempt(harness_core::usage::IpAttemptOutcome::QuotaHit)
             .await;
-        if let Some(callback) = self.on_quota_hit.as_ref() {
-            let ip = crate::ip_segment::detect_public_ip(&self.http_client).await;
-            let segment = key.unwrap_or_else(|| {
-                ip.as_deref()
-                    .map(crate::ip_segment::segment_key)
-                    .unwrap_or_default()
-            });
-            callback(segment, ip);
-        }
+        let Some(callback) = self.on_quota_hit.as_ref() else {
+            return false;
+        };
+        let ip = crate::ip_segment::detect_public_ip(&self.http_client).await;
+        let segment = key.unwrap_or_else(|| {
+            ip.as_deref()
+                .map(crate::ip_segment::segment_key)
+                .unwrap_or_default()
+        });
+        callback(segment, ip).await
     }
 
     pub fn set_session_id(&mut self, session_id: Option<String>) {
@@ -1181,9 +1187,12 @@ impl GenericProviderClient {
                 )
                 .into_owned();
                 if is_free_usage_limit_body(&body_text) {
-                    if is_zen_free_route(&self.provider_id) {
-                        self.note_quota_hit().await;
-                    }
+                    // Awaited recovery first: if the bypass toggle changed the IP, it
+                    // returns true and we re-send the original request at once below
+                    // (same rotation). Anything else falls through to the bounded
+                    // session rotations / core retries exactly as before.
+                    let _recovered =
+                        is_zen_free_route(&self.provider_id) && self.note_quota_hit().await;
                     // Same rotation as the streaming path: a spent Zen session bucket
                     // strands this session while fresh ones work. This path's headers
                     // come from the process-global cache, so rotate that one.
@@ -1318,15 +1327,15 @@ impl GenericProviderClient {
                 )
                 .into_owned();
                 if is_free_usage_limit_body(&body_text) {
-                    if is_zen_free {
-                        self.record_ip_attempt(harness_core::usage::IpAttemptOutcome::QuotaHit)
-                            .await;
-                    }
+                    // Awaited recovery first: toggle + IP-change verify happens here,
+                    // inline, before any retry. On success the rotation below re-sends
+                    // the original request immediately on the fresh bucket.
+                    let _recovered = is_zen_free && self.note_quota_hit().await;
                     // A spent Zen session bucket strands this Luna session while fresh
                     // sessions work (probed: identical bodies pass with a fresh session
                     // id). Rotate this session's id and re-send at once, bounded; once
                     // rotations are spent, the retryable error hands over to the core
-                    // loop's 5/10/15/20s waits, inside which an IP reset also lands.
+                    // loop's fixed 5-second waits, inside which an IP reset also lands.
                     if failover_attempts < MAX_ZEN_SESSION_ROTATIONS {
                         failover_attempts += 1;
                         let fresh = crate::opencode::rotate_session_id_for(
