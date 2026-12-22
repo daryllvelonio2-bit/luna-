@@ -8,6 +8,11 @@ pub enum HarnessError {
     #[error("Adaptive failure detector triggered: {failures} consecutive non-working tool calls. Last failing tool: '{last_tool}'")]
     ConsecutiveFailuresExceeded { failures: usize, last_tool: String },
 
+    #[error(
+        "Doom-loop detector halted turn after {repeats} no-progress rounds repeating: {calls}"
+    )]
+    DoomLoopDetected { repeats: usize, calls: String },
+
     #[error("Rate limited by provider '{provider}'. Retry after: {retry_after_secs:?} seconds")]
     RateLimited {
         provider: String,
