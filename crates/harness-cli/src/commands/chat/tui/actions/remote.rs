@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use super::super::super::interactive::state::Env;
 use super::super::super::observers::agent_observer;
 use super::super::super::render::TurnProcessItem;
-use super::super::state::{ActiveModal, AgentMode, PendingModal, TuiState};
+use super::super::state::{ActiveModal, AgentMode, PendingModal, SettleReplayPending, TuiState};
 use super::{apply_session_tabs, refresh_tabs, sync_turn_meta_len};
 use crate::commands::context_window::context_window;
 
@@ -559,6 +559,117 @@ pub(crate) fn drain_active_queue(env: &Env<'_>, st: &mut TuiState) -> bool {
 /// `apply_session_tabs`. The store's `list()` runs on the SQLite connection
 /// pool (async, no blocking lock held across the await), so spawning it
 /// cannot stall the settle.
+/// Fold in an off-loop settle replay when it has landed. Polled at the top of
+/// every event-loop iteration (cheap `try_recv` while pending); returns true
+/// when a replay was applied so the caller can force a redraw. Until this
+/// runs, `remote_turn_active` stays up as the settle gate — queued messages
+/// must not launch into a session whose transcript hasn't settled yet — but
+/// key input and drawing never wait on the replay itself.
+pub(crate) async fn apply_settle_replay(env: &mut Env<'_>, st: &mut TuiState) -> bool {
+    let Some(mut pending) = st.settle_replay.take() else {
+        return false;
+    };
+    let new_turns = match pending.rx.try_recv() {
+        Ok(Ok(turns)) => turns,
+        Ok(Err(_)) | Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+            // Replay failed or the task died: drop the gate so the composer
+            // unblocks; the on-screen turns stay as they were (a later resync
+            // rebuilds them from the store).
+            st.remote_turn_active = false;
+            drain_active_queue(env, st);
+            return true;
+        }
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {
+            st.settle_replay = Some(pending);
+            return false;
+        }
+    };
+
+    let previous_turns_len = pending.previous_turns_len;
+    st.turns = new_turns;
+    // Perf: a settle normally appends (or rewrites) only the last turn. Keep
+    // earlier turns' rendered lines instead of forcing a full
+    // settled-transcript rebuild on the next frame: same length invalidates
+    // from the last turn, growth is append-only, shrink clears.
+    if st.turns.len() == previous_turns_len && !st.turns.is_empty() {
+        let last = st.turns.len() - 1;
+        st.settled_cache.invalidate_from_turn(last);
+    } else if st.turns.len() < previous_turns_len {
+        st.settled_cache.clear();
+    }
+    sync_turn_meta_len(env, st);
+    // Attach the settled turn's facts (dropped by the replay) to the rebuilt
+    // last turn so its footer can show tokens, rounds and tok/s.
+    if let Some(stats) = pending.pending_stats.take() {
+        if let (Some(turn), Some(meta)) = (st.turns.last_mut(), st.turn_meta.last_mut()) {
+            let tool_count = turn
+                .tool_items
+                .iter()
+                .filter(|it| !it.is_thinking() && !it.is_assistant_text() && !it.is_user_message())
+                .count();
+            let tool_time: std::time::Duration = turn
+                .tool_items
+                .iter()
+                .filter(|it| !it.is_thinking() && !it.is_assistant_text() && !it.is_user_message())
+                .filter_map(|it| it.duration_secs)
+                .fold(std::time::Duration::ZERO, |acc, secs| {
+                    acc + std::time::Duration::from_secs_f32(secs.max(0.0))
+                });
+            let mut stats = stats;
+            stats.tool_count = tool_count;
+            stats.tool_time = tool_time;
+            turn.duration = stats.duration;
+            meta.output_tokens = stats.completion_tokens;
+            meta.stats = Some(stats);
+        }
+    }
+    st.jump_to_latest();
+    st.remote_turn_active = false;
+
+    // Orchestrator hand-off: switch phase on the daemon and continue the same
+    // session there (web-only equivalent of the old local `enter_phase`).
+    if let Some(handoff) = pending.handoff.take() {
+        if let Some(name) = st.active_orchestrator.clone() {
+            if let Some(orch) = env.config.orchestrators.get(&name).cloned() {
+                let phase: super::orchestrator::Phase = handoff.clone().into();
+                let block = super::orchestrator::build_handoff_block(&name, &orch, &handoff);
+                let spec = super::orchestrator::phase_spec(&orch, phase, 0);
+                match super::orchestrator::switch_agent_phase(
+                    env,
+                    st,
+                    &spec,
+                    st.reasoning_effort,
+                    block,
+                    phase,
+                )
+                .await
+                {
+                    Ok(switched) => {
+                        st.phase = phase;
+                        st.reasoning_effort = switched.effort;
+                        *env.current_provider = switched.provider;
+                        *env.current_model = switched.model.clone();
+                        launch_remote_or_local_turn_with_mode(
+                            super::orchestrator::HANDOFF_CONTINUE_PROMPT,
+                            None,
+                            Some("steer"),
+                            env,
+                            st,
+                        );
+                    }
+                    Err(error) => {
+                        env.ui.set_transient_error(Some(format!(
+                            "Orchestrator hand-off failed: {error}"
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    drain_active_queue(env, st);
+    true
+}
+
 fn refresh_tabs_after_settle(env: &Env<'_>, st: &TuiState) {
     // Preserve the 500ms throttle `refresh_tabs` applies sender-side: its
     // counter is a function-local static in `sessions.rs` (not shared), so
@@ -657,7 +768,6 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 AppEvent::TurnFinished { handoff, .. } => handoff.clone(),
                 _ => None,
             };
-            st.remote_turn_active = false;
             env.ui.set_turn_active(false);
             env.ui.clear_live_state();
             env.in_flight_tools
@@ -672,113 +782,35 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 &env.config.usage.price_table(),
             );
             let previous_turns_len = st.turns.len();
-            if let Ok(new_turns) = super::replay_and_parse(
-                env.store.as_ref(),
-                env.session_id.as_str(),
-                env.config.session.resume_max_messages,
-            )
-            .await
-            {
-                st.turns = new_turns;
-                // Perf: a settle normally appends (or rewrites) only the last
-                // turn. Keep earlier turns' rendered lines instead of forcing
-                // a full settled-transcript rebuild on the next frame:
-                // - same length: the last turn changed (stats/duration attached
-                //   below), so invalidate from it;
-                // - grew: the append-only cache path renders only new turns;
-                // - shrank/rewound: clear (shape changed materially).
-                if st.turns.len() == previous_turns_len && !st.turns.is_empty() {
-                    let last = st.turns.len() - 1;
-                    st.settled_cache.invalidate_from_turn(last);
-                } else if st.turns.len() < previous_turns_len {
-                    st.settled_cache.clear();
-                }
-                sync_turn_meta_len(env, st);
-                // Attach the settled turn's facts (dropped by the replay)
-                // to the rebuilt last turn so its footer can show tokens,
-                // rounds and tok/s instead of the dead `output_tokens: None`.
-                if let Some(stats) = pending_stats {
-                    if let (Some(turn), Some(meta)) = (st.turns.last_mut(), st.turn_meta.last_mut())
-                    {
-                        let tool_count = turn
-                            .tool_items
-                            .iter()
-                            .filter(|it| {
-                                !it.is_thinking()
-                                    && !it.is_assistant_text()
-                                    && !it.is_user_message()
-                            })
-                            .count();
-                        let tool_time: std::time::Duration = turn
-                            .tool_items
-                            .iter()
-                            .filter(|it| {
-                                !it.is_thinking()
-                                    && !it.is_assistant_text()
-                                    && !it.is_user_message()
-                            })
-                            .filter_map(|it| it.duration_secs)
-                            .fold(std::time::Duration::ZERO, |acc, secs| {
-                                acc + std::time::Duration::from_secs_f32(secs.max(0.0))
-                            });
-                        let mut stats = stats;
-                        stats.tool_count = tool_count;
-                        stats.tool_time = tool_time;
-                        turn.duration = stats.duration;
-                        meta.output_tokens = stats.completion_tokens;
-                        meta.stats = Some(stats);
-                    }
-                }
-                st.jump_to_latest();
-            }
+            // Replay OFF-LOOP: awaiting several hundred message parses inline
+            // here froze key input for seconds on long sessions, right at the
+            // moment Esc's user reaches for the composer. The replay runs on a
+            // spawned task (multi-thread runtime); `apply_settle_replay` folds
+            // it in when it lands. `remote_turn_active` stays up until then —
+            // it is the settle gate, and `cancel_pending` reads exactly that
+            // combination (remote up, UI bit down) while the replay is out.
+            let store = env.store.clone();
+            let sid = env.session_id.clone();
+            let limit = env.config.session.resume_max_messages;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let res = super::replay_and_parse(&store, &sid, limit)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(res);
+            });
+            st.settle_replay = Some(SettleReplayPending {
+                rx,
+                pending_stats,
+                previous_turns_len,
+                handoff,
+            });
             // Tabs refresh is deferred off-loop (see
             // `refresh_tabs_after_settle`): the settled transcript must not
             // wait on the all-sessions listing.
             refresh_tabs_after_settle(env, st);
-            // Orchestrator hand-off: the daemon turn ended by handing control
-            // to the preset's other model. Switch phase on the daemon and
-            // continue the same session there (web-only equivalent of the old
-            // local `enter_phase` + internal turn).
-            if let Some(handoff) = handoff {
-                if let Some(name) = st.active_orchestrator.clone() {
-                    if let Some(orch) = env.config.orchestrators.get(&name).cloned() {
-                        let phase: super::orchestrator::Phase = handoff.clone().into();
-                        let block =
-                            super::orchestrator::build_handoff_block(&name, &orch, &handoff);
-                        let spec = super::orchestrator::phase_spec(&orch, phase, 0);
-                        match super::orchestrator::switch_agent_phase(
-                            env,
-                            st,
-                            &spec,
-                            st.reasoning_effort,
-                            block,
-                            phase,
-                        )
-                        .await
-                        {
-                            Ok(switched) => {
-                                st.phase = phase;
-                                st.reasoning_effort = switched.effort;
-                                *env.current_provider = switched.provider;
-                                *env.current_model = switched.model.clone();
-                                launch_remote_or_local_turn_with_mode(
-                                    super::orchestrator::HANDOFF_CONTINUE_PROMPT,
-                                    None,
-                                    Some("steer"),
-                                    env,
-                                    st,
-                                );
-                            }
-                            Err(error) => {
-                                env.ui.set_transient_error(Some(format!(
-                                    "Orchestrator hand-off failed: {error}"
-                                )));
-                            }
-                        }
-                    }
-                }
-            }
-            drain_active_queue(env, st);
+            // The queue drains in `apply_settle_replay`, once the replayed
+            // transcript is folded in and the settle gate drops.
         }
         AppEvent::ModelChanged {
             provider, model, ..

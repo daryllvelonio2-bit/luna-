@@ -1082,6 +1082,20 @@ pub struct DecisionGate {
     pub needs_instructions: bool,
 }
 
+/// A daemon turn settled, but its transcript replay is still running off-loop.
+/// The settle handler used to `await` the full replay (up to
+/// `resume_max_messages` parses) inline in the event loop, freezing input for
+/// seconds on long sessions — most visibly right after Esc, when the user
+/// immediately reaches for the composer. The replay now runs on a spawned
+/// task; the loop applies it via `apply_settle_replay` when it lands, keeping
+/// `remote_turn_active` up as the settle gate in the meantime.
+pub struct SettleReplayPending {
+    pub rx: tokio::sync::oneshot::Receiver<Result<Vec<TurnRecord>, String>>,
+    pub pending_stats: Option<crate::commands::chat::render::TurnStats>,
+    pub previous_turns_len: usize,
+    pub handoff: Option<harness_core::TurnHandoff>,
+}
+
 pub struct TuiState {
     pub turns: Vec<TurnRecord>,
     pub turn_meta: Vec<TurnMeta>,
@@ -1288,6 +1302,9 @@ pub struct TuiState {
     pub(crate) web_bridge: Option<crate::commands::chat::tui::web_bridge::WebBridge>,
     /// Whether a turn is currently executing on `luna web` for the displayed session.
     pub(crate) remote_turn_active: bool,
+    /// Off-loop settle replay in flight (see [`SettleReplayPending`]); applied
+    /// by the event loop as soon as the spawned replay task lands.
+    pub(crate) settle_replay: Option<SettleReplayPending>,
     /// Sender handed to the deferred settle-path tab refresh task. The task
     /// lists sessions off-loop and sends the records here; the event loop
     /// applies them via `apply_session_tabs`, so the settled-transcript frame

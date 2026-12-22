@@ -295,6 +295,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     };
 
     loop {
+        // Fold in an off-loop settle replay the moment it lands. This is a
+        // cheap try_recv while pending and never waits on the replay itself —
+        // the freeze this replaces was the inline replay blocking key input.
+        if actions::apply_settle_replay(&mut env, &mut st).await {
+            needs_redraw = true;
+        }
         // Streaming coalesce: if a token notify is pending but we drew very
         // recently, sleep briefly instead of repainting. The select below
         // still wakes instantly on keys/resize/turn-end, which set
@@ -1077,6 +1083,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         queue: VecDeque::new(),
         decision_gate: None,
         deferred_commands: VecDeque::new(),
+        settle_replay: None,
         current_cancel: CancellationToken::new(),
         active_turn: None,
         active_goal: None,

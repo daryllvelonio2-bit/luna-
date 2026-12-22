@@ -829,6 +829,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
     let (history_load_tx, history_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut st = TuiState {
         deferred_commands: std::collections::VecDeque::new(),
+        settle_replay: None,
         turns: vec![TurnRecord {
             user_query: "turn one".to_string(),
             reasoning: None,
