@@ -71,7 +71,9 @@ against accidental quadratic behavior meanwhile.
 
 1. Let the newest `main` CI run finish green (fmt + clippy + workspace tests + web typecheck/build).
 2. Run `scripts/auto_build_install.py` (reuses the CI `luna-binary-linux` artifact) and smoke-launch `~/.local/bin/luna --version`.
-3. Manual verify: large-session switch, tool-heavy turn, cancel, narrow terminal, mode cycle on TUI/classic/web.
+3. Manual/headless verify: large-session switch, tool-heavy turn, cancel, narrow terminal, mode cycle on TUI/classic/web.
+   - 2026-12-22 headless evidence on `luna 0.3.0 (5c2fa307)`: forked the 3,666-message session `s601b7270` → `se67a08e4` (0.38s) and resumed it with a trivial turn (10.1s incl. model round-trip); a 4-tool-call `--json` turn settled with usage/footer stats; SIGINT at 6s during a counting turn produced no partial `result` event; web API mode cycle Default→Work→Plan→Default read back correctly with approvals untouched; a background child completed, `delegate_task(action:"talk")` returned `ResumedWithMessage`, and its second leg completed (`WOKE-OK`).
+   - The web control endpoint needs an *active* materialized session (the forked session above was not active in the already-running daemon), so web `talk`/`progress` on a finished agent is covered by the shared core path + typecheck rather than this probe; narrow-terminal rendering is covered by the width-fit unit tests. A human pass on the three interactive surfaces remains the only outstanding manual item.
 
 ## Persistent-agent summary
 

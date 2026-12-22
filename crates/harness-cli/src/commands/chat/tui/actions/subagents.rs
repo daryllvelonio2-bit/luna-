@@ -275,13 +275,12 @@ fn finish_stale_running(item: &mut SubagentUiEntry, is_live: bool) {
         return;
     }
     let activity = item.activity.trim().to_ascii_lowercase();
-    item.status = if activity.starts_with("failed")
-        || matches!(activity.as_str(), "cancelled" | "stopped")
-    {
-        item.activity.clone()
-    } else {
-        "completed".to_string()
-    };
+    item.status =
+        if activity.starts_with("failed") || matches!(activity.as_str(), "cancelled" | "stopped") {
+            item.activity.clone()
+        } else {
+            "completed".to_string()
+        };
     item.activity = item.status.clone();
 }
 
