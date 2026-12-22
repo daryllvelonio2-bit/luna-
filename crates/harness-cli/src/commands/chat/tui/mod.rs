@@ -427,18 +427,22 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                                     .get("reset_count")
                                     .and_then(|v| v.as_u64())
                                     .unwrap_or(0),
+                                stage: state.get("stage").and_then(|v| v.as_u64()).unwrap_or(0)
+                                    as u8,
                             });
                         }
                     } else {
                         cached_bypass = Some(BypassIndicator {
                             armed: harness_core::quota_recovery::global_bypass().is_armed(),
                             resets: env.usage.bypass_reset_count().await,
+                            stage: harness_core::quota_recovery::recovery_stage(),
                         });
                     }
                 }
                 Some(cached_bypass.unwrap_or(BypassIndicator {
                     armed: false,
                     resets: 0,
+                    stage: 0,
                 }))
             } else {
                 None

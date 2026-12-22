@@ -16,7 +16,7 @@
 //! - It only runs when armed with `/opencode-free-bypass` and a device serial is
 //!   configured; toggling a phone's data is a visible side effect the user opts into.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -78,6 +78,30 @@ pub fn global_bypass() -> Arc<QuotaBypass> {
     GLOBAL_BYPASS
         .get_or_init(|| Arc::new(QuotaBypass::new()))
         .clone()
+}
+
+/// Recovery stage for the footer indicator (`↓ ↑ ⏹` beside the reset count):
+/// how far the last recovery cycle actually got, process-wide like the flag.
+pub const STAGE_IDLE: u8 = 0;
+/// Data toggle started (down).
+pub const STAGE_DOWN: u8 = 1;
+/// Toggle completed / public IP changed (up).
+pub const STAGE_UP: u8 = 2;
+/// Session hard-stopped for the `/continue` respawn (stop).
+pub const STAGE_STOPPED: u8 = 3;
+/// `/continue` turn respawned after the stop.
+pub const STAGE_RESUMED: u8 = 4;
+
+static RECOVERY_STAGE: AtomicU8 = AtomicU8::new(STAGE_IDLE);
+
+/// Current recovery stage (see `STAGE_*`).
+pub fn recovery_stage() -> u8 {
+    RECOVERY_STAGE.load(Ordering::SeqCst)
+}
+
+/// Advance/record the recovery stage.
+pub fn set_recovery_stage(stage: u8) {
+    RECOVERY_STAGE.store(stage, Ordering::SeqCst);
 }
 
 /// One recovery cycle's outcome, reported to observers/logs.
@@ -234,7 +258,9 @@ impl QuotaRecovery {
 
         // 1) Toggle data off (0.5s) and back on. No settle, no single read: the carrier
         //    may take seconds to hand out the new lease, so the next step polls.
+        set_recovery_stage(STAGE_DOWN);
         self.toggle.toggle_data(DATA_OFF_MS).await;
+        set_recovery_stage(STAGE_UP);
 
         // 2) Poll the public IP until it differs — the retry fires the instant it does,
         //    with no fixed wait sat out. The window bounds a dead toggle so one hit

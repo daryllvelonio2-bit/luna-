@@ -598,6 +598,21 @@ pub(crate) fn render_composer_card(
                 if bypass.resets == 1 { "" } else { "s" }
             );
             footer_spans.push(Span::styled(label, bypass_style));
+            // Stage icons for the last recovery cycle: ↓ toggle down,
+            // ↑ back up (IP changed), ⏹ session stopped. Lit (accent)
+            // once reached, muted before. Resumed (stage 4) keeps all lit.
+            footer_spans.push(Span::styled(
+                " ",
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            ));
+            for (icon, stage) in [("↓", 1u8), ("↑", 2u8), ("⏹", 3u8)] {
+                let style = if bypass.stage >= stage {
+                    Style::default().fg(accent_coral()).bg(bg_surface())
+                } else {
+                    Style::default().fg(text_muted()).bg(bg_surface())
+                };
+                footer_spans.push(Span::styled(icon, style));
+            }
         }
         if st.voice_active {
             footer_spans.push(Span::styled(
@@ -644,11 +659,11 @@ pub(crate) fn render_composer_card(
                 }
             }
             if span_w(&footer_spans) > avail && info.bypass_armed.is_some() {
-                // 1b) bypass badge + its separator (now the last two spans) —
-                // approval/mode/model still survive; the badge returns at
-                // normal widths.
-                if footer_spans.len() >= 2 {
-                    footer_spans.truncate(footer_spans.len() - 2);
+                // 1b) bypass badge group (sep + label + space + 3 stage
+                // icons = last six spans once voice is dropped) — approval/
+                // mode/model still survive; the badge returns at normal widths.
+                if footer_spans.len() >= 6 {
+                    footer_spans.truncate(footer_spans.len() - 6);
                 }
             }
             if span_w(&footer_spans) > avail {
