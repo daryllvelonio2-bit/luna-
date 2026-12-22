@@ -1257,4 +1257,67 @@ mod tests {
             assert!(!finished.contains(frame), "{finished}");
         }
     }
+
+    #[test]
+    fn drawer_snapshot_finished_row_stops_spinning_beside_running_row() {
+        // Single-entry snapshots cannot prove a finished row stopped spinning
+        // while another subagent is still running: the spinner glyph then
+        // legitimately appears elsewhere in the buffer. Pin it per row — the
+        // finished row reads Completed with no spinner frame on its line,
+        // the still-running row keeps its spinner (tick fixed at 0, so this
+        // is deterministic), and row order is preserved after the finish.
+        let items = [
+            SubagentUiEntry {
+                id: "sub_running_mixed".to_string(),
+                agent: "explore".to_string(),
+                title: "Scan repository".to_string(),
+                status: "running".to_string(),
+                activity: "running".to_string(),
+                elapsed_secs: 5,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            },
+            SubagentUiEntry {
+                id: "sub_finished_mixed".to_string(),
+                agent: "general".to_string(),
+                title: "Write summary".to_string(),
+                status: "completed".to_string(),
+                activity: "completed".to_string(),
+                elapsed_secs: 7,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            },
+        ];
+
+        let visible = drawer_visible_subs(&items, false);
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].1, "Running");
+        assert_eq!(visible[0].2, 0);
+        assert_eq!(visible[1].1, "Completed");
+        assert_eq!(visible[1].2, 1);
+        let active = drawer_visible_subs(&items, true);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].2, 0);
+
+        let snapshot = render_drawer_snapshot(&items, false);
+        let running_line = snapshot
+            .lines()
+            .find(|line| line.contains("Scan repository"))
+            .expect("running row missing from drawer snapshot");
+        let finished_line = snapshot
+            .lines()
+            .find(|line| line.contains("Write summary"))
+            .expect("finished row missing from drawer snapshot");
+
+        assert!(running_line.contains("Running"), "{snapshot}");
+        assert!(running_line.contains(SPINNER_FRAMES[0]), "{snapshot}");
+        assert!(finished_line.contains("Completed"), "{snapshot}");
+        assert!(!finished_line.contains("Running"), "{snapshot}");
+        for frame in SPINNER_FRAMES {
+            assert!(!finished_line.contains(frame), "{snapshot}");
+        }
+        let running_pos = snapshot.find("Scan repository").unwrap();
+        let finished_pos = snapshot.find("Write summary").unwrap();
+        assert!(running_pos < finished_pos, "{snapshot}");
+    }
 }
