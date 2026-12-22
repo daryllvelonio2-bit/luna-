@@ -916,6 +916,7 @@ fn approval_verdict_colors_approved_blue_and_file_cyan() {
         diff: None,
         arguments: json!({ "path": "/home/janelle/fts-verify/src/main.rs", "content": "fn main() {}\n" }),
         fallback_reason: None,
+        context: None,
     };
     let line = format_approval_verdict(true, &req);
     assert!(line.contains("Approved:"), "got: {}", line);
@@ -936,6 +937,7 @@ fn approval_verdict_formats_terminal_unbloated() {
         diff: None,
         arguments: json!({ "command": "cargo run --quiet 2>&1 | tail -110" }),
         fallback_reason: None,
+        context: None,
     };
     let line = format_approval_verdict(true, &req);
     assert!(line.contains("$"), "got: {}", line);
@@ -955,6 +957,7 @@ fn approval_verdict_formats_note_uuid_shortened() {
         diff: None,
         arguments: json!({ "id": "note_5d26a9f8-b905-43aa-8168-3f286a96ee3f" }),
         fallback_reason: None,
+        context: None,
     };
     let line = format_approval_verdict(true, &req);
     assert!(line.contains("note_5d26a9f8…"), "got: {}", line);

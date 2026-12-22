@@ -119,6 +119,7 @@ async fn auto_with_a_decider_judges_a_build_before_the_level_rules() {
         diff: None,
         arguments: serde_json::json!({"command": "cargo build"}),
         fallback_reason: None,
+        context: None,
     };
     // The decider's denial reaches the agent as feedback, and never becomes a prompt.
     assert_eq!(
@@ -214,6 +215,7 @@ async fn a_decider_fallback_prompts_the_human_with_the_reason_attached() {
         diff: None,
         arguments: serde_json::json!({"command": "cargo test"}),
         fallback_reason: None,
+        context: None,
     };
     assert_eq!(
         approver.approve(&request).await.unwrap(),

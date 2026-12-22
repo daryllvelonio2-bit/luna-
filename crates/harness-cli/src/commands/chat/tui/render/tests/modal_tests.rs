@@ -119,6 +119,7 @@ fn approval_modal_renders_four_choices_input_and_reply() {
             diff: Some("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,1 @@\n-a\n+b\n".to_string()),
             arguments: serde_json::json!({}),
             fallback_reason: None,
+            context: None,
         },
         resp_tx: tx,
         selected: 3,
@@ -198,6 +199,7 @@ fn approval_modal_falls_back_to_content_preview_when_diff_is_none() {
                 "content": "line one\nline two"
             }),
             fallback_reason: None,
+            context: None,
         },
         resp_tx: tx,
         selected: 0,
@@ -449,6 +451,7 @@ fn modals_adapt_responsively_to_small_terminal_sizes() {
             diff: Some("--- a/src/main.rs\n+++ b/src/main.rs\n-old\n+new\n".to_string()),
             arguments: serde_json::json!({}),
             fallback_reason: None,
+            context: None,
         },
         resp_tx: tx,
         selected: 0,

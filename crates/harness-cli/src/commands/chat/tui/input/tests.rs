@@ -100,6 +100,7 @@ fn approval_ask_and_suggest_take_different_routes() {
         diff: None,
         arguments: serde_json::Value::Null,
         fallback_reason: None,
+        context: None,
     };
 
     // Whitespace is not a suggestion.
