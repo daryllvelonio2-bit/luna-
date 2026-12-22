@@ -2791,11 +2791,15 @@ mod tests {
             false,
         );
         let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
-        assert!(joined.contains("│ "), "prefix kept: {joined}");
+        assert!(
+            out.is_empty(),
+            "idle branch renders nothing into the transcript (status phrase \
+             lives in the chrome strip; see \
+             idle_turn_status_is_the_last_chrome_row): {joined}"
+        );
         assert!(
             !joined.contains("Luna is"),
-            "status phrase moved to the chrome strip (see \
-             idle_turn_status_is_the_last_chrome_row): {joined}"
+            "status phrase moved to the chrome strip: {joined}"
         );
         assert!(!joined.contains("Thinking…"), "no timer word: {joined}");
         assert!(!joined.contains("12.3s"), "no turn timer: {joined}");

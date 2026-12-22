@@ -98,18 +98,22 @@ pub enum RecoveryOutcome {
 /// then fires immediately, with no fixed wait sat out in between.
 pub const IP_POLL_INTERVAL_MS: u64 = 500;
 /// How long the recovery loop polls for the IP to change before giving up on this hit
-/// and falling through to the normal bounded retries. Bounds a dead toggle ( carrier
-/// never re-leases, no data) so one hit cannot park the turn forever.
-pub const IP_CHANGE_WINDOW_SECS: u64 = 30;
+/// and falling through to the normal bounded retries. Measured carrier re-lease
+/// after an off/on toggle is ~1s (and the manual toggle→wait→continue ritual
+/// that works in seconds uses ~5s), so 5s is generous headroom; the old 30s
+/// window just parked the turn. The client re-sends after every cycle anyway
+/// (rotation loop), so an unconfirmed poll still ends in a resend — the window
+/// only decides how long to *wait* for the new lease before resending.
+pub const IP_CHANGE_WINDOW_SECS: u64 = 5;
 /// How long a segment stays suppressed after a recovery cycle finishes on it.
-/// The same hit's own retries (Zen session rotations, core backoff re-sends in
-/// the seconds after the hit) must never re-fire a toggle — but suppression is
-/// a cooldown, not a life sentence: the old permanent per-segment block meant
-/// one failed cycle (carrier slow to re-lease, transient adb/IP-detection
-/// hiccup) disabled the bypass for that IP forever, and every later free-limit
-/// hit on it silently skipped recovery. Distinct hits on the same IP after
-/// real work (minutes later) re-trigger normally.
-pub const SEGMENT_COOLDOWN_SECS: u64 = 60;
+/// Short by design: the working manual ritual is toggle → resend, and if that
+/// resend hits the limit again, toggle → resend again (bounded spam the client
+/// rotation loop drives). 5s debounces truly simultaneous hits while letting
+/// consecutive rotations re-toggle. Suppression is a cooldown, not a life
+/// sentence: the old permanent per-segment block meant one failed cycle
+/// disabled the bypass for that IP forever (ledger showed segments with 16
+/// quota hits and no further toggles).
+pub const SEGMENT_COOLDOWN_SECS: u64 = 5;
 
 /// The recovery coordinator: awaited inline by the send path on a free-limit hit,
 /// drives at most one cycle at a time, and reports each cycle once. There is no
@@ -329,14 +333,14 @@ mod tests {
         armed.toggle();
         let mut recovery = QuotaRecovery::new(toggle, armed);
         // Tests: no cooldown wait, and a 3s poll window (enough polls for the
-        // late-lease fake, far short of the production 30s).
+        // late-lease fake, far short of nothing in particular).
         let r = Arc::get_mut(&mut recovery).expect("freshly built coordinator is unique");
         r.segment_cooldown = std::time::Duration::ZERO;
         r.poll_window = std::time::Duration::from_secs(3);
         recovery
     }
 
-    /// Default 60s segment cooldown (production dedup semantics) with a short
+    /// Default 5s segment cooldown (production dedup semantics) with a short
     /// poll window, for the cooldown assertions.
     fn coordinator_default_cooldown(toggle: Arc<FakeToggle>) -> Arc<QuotaRecovery> {
         let armed = Arc::new(QuotaBypass::new());
