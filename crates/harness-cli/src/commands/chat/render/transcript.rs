@@ -256,7 +256,6 @@ pub struct TurnStats {
     /// Priced cost for this turn in USD, captured at settle from the
     /// configured price table. `None` means pricing is unknown (or usage
     /// was not reported): the footer hides it rather than claiming $0.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
 }
 
