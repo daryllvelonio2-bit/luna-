@@ -2072,16 +2072,50 @@ where
         cancel_token: &CancellationToken,
         call_token: &CancellationToken,
     ) -> Result<StreamEnd, HarnessError> {
+        // First-event deadline: a stream that produces nothing at all hangs
+        // here until the HTTP client's 600s timeout. The known case is the
+        // bypass IP switch: the resend's connection was accepted (headers)
+        // but rides a dead pre-toggle route, so no chunk ever arrives.
+        // Bounded wait, then the buffered fallback re-sends on a fresh
+        // connection. Only the wait for the *first* event is bounded —
+        // legitimately long generations are untouched afterwards.
+        const FIRST_EVENT_TIMEOUT_SECS: u64 = 30;
+        enum FirstEvent {
+            Event(Result<StreamEvent, HarnessError>),
+            Ended,
+            TimedOut,
+        }
+        let mut seen_any_event = false;
         loop {
             let event = tokio::select! {
                 biased;
                 _ = cancel_token.cancelled() => return Ok(StreamEnd::Cancelled),
                 _ = call_token.cancelled() => return Ok(StreamEnd::Interrupted),
-                ev = stream.next() => match ev {
-                    Some(event) => event,
-                    None => return Ok(StreamEnd::Ended),
+                ev = async {
+                    if seen_any_event {
+                        match stream.next().await {
+                            Some(e) => FirstEvent::Event(e),
+                            None => FirstEvent::Ended,
+                        }
+                    } else {
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(FIRST_EVENT_TIMEOUT_SECS),
+                            stream.next(),
+                        )
+                        .await
+                        {
+                            Ok(Some(e)) => FirstEvent::Event(e),
+                            Ok(None) => FirstEvent::Ended,
+                            Err(_) => FirstEvent::TimedOut,
+                        }
+                    }
+                } => match ev {
+                    FirstEvent::Event(e) => e,
+                    FirstEvent::Ended => return Ok(StreamEnd::Ended),
+                    FirstEvent::TimedOut => return Ok(StreamEnd::Fallback),
                 }
             };
+            seen_any_event = true;
 
             let event = match event {
                 Ok(event) => event,
