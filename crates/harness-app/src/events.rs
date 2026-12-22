@@ -38,6 +38,10 @@ pub enum AppEvent {
         /// that predate the field still parse.
         #[serde(default)]
         handoff: Option<harness_core::TurnHandoff>,
+        /// Messages replayed from the session store into this turn's context
+        /// (`TurnOutcome::replayed`), so headless drivers can report it.
+        #[serde(default)]
+        replayed: Option<u64>,
     },
     TurnFailed {
         session_id: String,

@@ -1858,6 +1858,7 @@ async fn manage_goal(
                         model_calls: outcome.model_calls,
                         model_retries: outcome.model_retries,
                         handoff: outcome.handoff.clone(),
+                        replayed: outcome.replayed.as_ref().map(|r| r.replayed as u64),
                     });
 
                     match GoalRunState::evaluate_reply(&reply) {

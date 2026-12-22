@@ -1483,3 +1483,82 @@ mod goal_cli_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod web_only_guard_tests {
+    //! Regression guard: user-turn entrypoints must execute only through the
+    //! `luna web` daemon bridge. Fails if a new local `Agent::new` / turn
+    //! driver appears in `harness-cli` outside the allowlist below.
+    //!
+    //! Allowlist (each entry is a deliberate, reported exception):
+    //! - `eval/runner.rs`: benchmark harness with a scripted provider; not a
+    //!   user conversation (the daemon has no scripted provider to replay).
+    //! - `commands/gateway/mod.rs`, `commands/voice/mod.rs`: BLOCKED routes
+    //!   (see migration report) — allowlisted here only so this guard proves
+    //!   no *further* local routes appear; delete entries as they migrate.
+    //! - `commands/chat/setup.rs`: inert `DenyAll` stub agent carried by the
+    //!   web-only runtime fields; it never executes a user turn (bridge is
+    //!   always connected in `web_only`).
+    //! - test code: `#[cfg(test)]` modules and `tests.rs` files never ship.
+
+    const ALLOWLIST: &[&str] = &[
+        "eval/runner.rs",
+        "commands/gateway/mod.rs",
+        "commands/voice/mod.rs",
+        "commands/chat/setup.rs",
+    ];
+
+    #[test]
+    fn no_new_local_user_turn_routes_in_harness_cli() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut violations = Vec::new();
+        fn walk(dir: &std::path::Path, root: &std::path::Path, out: &mut Vec<String>) {
+            let entries = match std::fs::read_dir(dir) {
+                Ok(e) => e,
+                Err(_) => return,
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(&path, root, out);
+                } else if path.extension().is_some_and(|x| x == "rs") {
+                    let rel = path
+                        .strip_prefix(root)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    if ALLOWLIST.iter().any(|a| rel.ends_with(a)) {
+                        continue;
+                    }
+                    if rel.contains("tests.rs") || rel.contains("/tests/") {
+                        continue;
+                    }
+                    let Ok(src) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    // Strip cfg(test) modules crudely: only flag matches outside them.
+                    let mut in_test_mod = false;
+                    for (i, line) in src.lines().enumerate() {
+                        if line.contains("#[cfg(test)]") {
+                            in_test_mod = true;
+                        }
+                        if in_test_mod {
+                            continue;
+                        }
+                        for needle in ["Agent::new(", ".run_turn(", ".run_task("] {
+                            if line.contains(needle) {
+                                out.push(format!("{rel}:{}: {}", i + 1, line.trim()));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk(&root, &root, &mut violations);
+        assert!(
+            violations.is_empty(),
+            "local user-turn route(s) must go through the web bridge (WebBridge::send_message):\n{}",
+            violations.join("\n")
+        );
+    }
+}

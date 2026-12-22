@@ -15,7 +15,7 @@ mod render;
 pub(in crate::commands::chat::tui) mod session_lock;
 mod state;
 pub(in crate::commands::chat) mod theme;
-pub(in crate::commands::chat) mod web_bridge;
+pub(crate) mod web_bridge;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
