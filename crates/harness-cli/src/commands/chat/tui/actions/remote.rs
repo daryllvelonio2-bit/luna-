@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::super::interactive::state::Env;
 use super::super::super::observers::agent_observer;
-use super::super::super::render::TurnProcessItem;
+use super::super::super::render::{interrupted_message_resume_prompt, TurnProcessItem};
 use super::super::state::{ActiveModal, AgentMode, PendingModal, SettleReplayPending, TuiState};
 use super::{apply_session_tabs, refresh_tabs, sync_turn_meta_len};
 use crate::commands::context_window::context_window;
@@ -626,6 +626,62 @@ pub(crate) async fn apply_settle_replay(env: &mut Env<'_>, st: &mut TuiState) ->
     st.jump_to_latest();
     st.remote_turn_active = false;
 
+    // When the settle arrived via a local Esc (`cancel_pending` was true
+    // before the gate dropped), a steer/redirect the daemon already stored
+    // in the transcript was delivered into a turn that then died before any
+    // model call acted on it. Dropping the local queued copy alone leaves
+    // that message unanswered while the session looks stopped. Resume it:
+    // the replay above already carries the delivered row, so a single
+    // continue-style prompt (the local TUI's
+    // `interrupted_message_resume_prompt`) makes the next turn take the
+    // message up without re-sending its text. A duplicate is also dropped
+    // when the daemon's own cancel drain relaunched — `settled` in that
+    // case is a fresh turn, not this settle — but the queue here is the
+    // foreground copy the daemon does not own, so resuming it is the only
+    // launch that covers it.
+    let settle_after_cancel = pending.settle_after_cancel;
+    if settle_after_cancel && !st.queue.is_empty() {
+        let delivered: Vec<String> = st
+            .turns
+            .iter()
+            .rev()
+            .take(4)
+            .flat_map(|turn| {
+                let mut texts = vec![turn.user_query.clone()];
+                texts.extend(
+                    turn.tool_items
+                        .iter()
+                        .filter(|item| item.is_user_message())
+                        .map(|item| item.output.clone()),
+                );
+                texts
+            })
+            .collect();
+        let needle_hit = |queued: &str| {
+            let needle = queued.trim();
+            !needle.is_empty() && delivered.iter().any(|stored| stored.contains(needle))
+        };
+        if st.queue.front().is_some_and(|q| needle_hit(q)) {
+            // Stored-but-unanswered: keep the copy out of the queue (it is
+            // already in the transcript) and resume once, ahead of anything
+            // genuinely new that is still waiting.
+            let mut kept: std::collections::VecDeque<String> = st
+                .queue
+                .drain(..)
+                .filter(|queued| !needle_hit(queued))
+                .collect();
+            if kept
+                .front()
+                .is_some_and(|q| q == interrupted_message_resume_prompt())
+            {
+                kept.pop_front();
+            }
+            kept.push_front(interrupted_message_resume_prompt());
+            st.queue.append(&mut kept);
+            env.ui.set_queue_depth(st.queue.len());
+        }
+    }
+
     // Orchestrator hand-off: switch phase on the daemon and continue the same
     // session there (web-only equivalent of the old local `enter_phase`).
     if let Some(handoff) = pending.handoff.take() {
@@ -714,9 +770,150 @@ pub(crate) async fn apply_deferred_tabs_refresh(
     apply_session_tabs(env, st, sessions).await;
 }
 
+
+/// Queue a prompt for its owning session, parked or orphaned. Returns the
+/// receiver half; the caller spawns the daemon resolver for it.
+fn queue_pending_modal_for_session(
+    st: &mut TuiState,
+    session_id: &str,
+    pending: PendingModal,
+) {
+    if let Some(slot) = st.background_sessions.get_mut(session_id) {
+        slot.pending_modals.push_back(pending);
+    } else {
+        st.orphan_pending_modals
+            .entry(session_id.to_string())
+            .or_default()
+            .push_back(pending);
+    }
+}
+
+/// Remove exactly one prompt by daemon request id from the active modal or
+/// queue. A resolved event for a different request leaves this session's
+/// waiting prompt untouched.
+fn remove_pending_modal_by_id(st: &mut TuiState, request_id: &str) {
+    let active_matches = match &st.modal {
+        ActiveModal::Approval { request_id: id, .. }
+        | ActiveModal::Clarify { request_id: id, .. }
+        | ActiveModal::Sudo { request_id: id, .. } => id == request_id,
+        _ => false,
+    };
+    if active_matches {
+        st.modal = ActiveModal::None;
+        st.promote_pending_modal();
+        return;
+    }
+    if let Some(pos) = st
+        .pending_modals
+        .iter()
+        .position(|m| m.request_id() == request_id)
+    {
+        st.pending_modals.remove(pos);
+    }
+}
+
+/// Route an event for a session that is not displayed. Interactive prompts
+/// survive with their owning session (parked slot or orphan queue adopted
+/// on switch); resolved events remove only that exact request. Other
+/// lifecycle events need no mutation here: bridge busy badges track them
+/// and transcript/active-turn state hydrates on return.
+fn handle_background_remote_event(env: &Env<'_>, st: &mut TuiState, evt: AppEvent) {
+    let session_id = evt.session_id().to_string();
+    let Some(bridge) = env.web_bridge.clone() else {
+        return;
+    };
+    match evt {
+        AppEvent::ApprovalRequested { request_id, request, .. } => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            queue_pending_modal_for_session(
+                st,
+                &session_id,
+                PendingModal::Approval {
+                    request_id: request_id.clone(),
+                    req: request,
+                    resp_tx: tx,
+                },
+            );
+            let sid = session_id.clone();
+            let ui = env.ui.clone();
+            tokio::spawn(async move {
+                if let Ok(decision) = rx.await {
+                    if let Err(err) = bridge.resolve_approval(&sid, &request_id, decision).await {
+                        ui.set_transient_error(Some(err));
+                    }
+                }
+            });
+        }
+        AppEvent::ClarifyRequested { request_id, request, .. } => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            queue_pending_modal_for_session(
+                st,
+                &session_id,
+                PendingModal::Clarify {
+                    request_id: request_id.clone(),
+                    req: request,
+                    resp_tx: tx,
+                },
+            );
+            let sid = session_id.clone();
+            let ui = env.ui.clone();
+            tokio::spawn(async move {
+                if let Ok(resp) = rx.await {
+                    if let Err(err) = bridge.resolve_clarify(&sid, &request_id, resp).await {
+                        ui.set_transient_error(Some(err));
+                    }
+                }
+            });
+        }
+        AppEvent::SudoRequested { request_id, command, .. } => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            queue_pending_modal_for_session(
+                st,
+                &session_id,
+                PendingModal::Sudo {
+                    request_id: request_id.clone(),
+                    prompt: format!("sudo password for: {command}"),
+                    resp_tx: tx,
+                },
+            );
+            let sid = session_id.clone();
+            let ui = env.ui.clone();
+            tokio::spawn(async move {
+                if let Ok(pwd) = rx.await {
+                    if let Err(err) = bridge.resolve_sudo(&sid, &request_id, pwd).await {
+                        ui.set_transient_error(Some(err));
+                    }
+                }
+            });
+        }
+        AppEvent::ApprovalResolved { request_id, .. }
+        | AppEvent::ClarifyResolved { request_id, .. }
+        | AppEvent::SudoResolved { request_id, .. } => {
+            remove_background_pending_modal_by_id(st, &session_id, &request_id);
+        }
+        _ => {}
+    }
+}
+
+fn remove_background_pending_modal_by_id(st: &mut TuiState, session_id: &str, request_id: &str) {
+    if let Some(slot) = st.background_sessions.get_mut(session_id) {
+        slot.remove_pending_by_request_id(request_id);
+        return;
+    }
+    if let Some(queue) = st.orphan_pending_modals.get_mut(session_id) {
+        if let Some(pos) = queue.iter().position(|m| m.request_id() == request_id) {
+            queue.remove(pos);
+        }
+        if queue.is_empty() {
+            st.orphan_pending_modals.remove(session_id);
+        }
+    }
+}
+
 /// Apply one `AppEvent` received from `luna web`'s `/api/ws` stream.
 pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState, evt: AppEvent) {
     if evt.session_id() != env.session_id.as_str() {
+        handle_background_remote_event(env, st, evt);
         return;
     }
 
@@ -804,6 +1001,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 pending_stats,
                 previous_turns_len,
                 handoff,
+                settle_after_cancel,
             });
             // Tabs refresh is deferred off-loop (see
             // `refresh_tabs_after_settle`): the settled transcript must not
@@ -836,6 +1034,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             if let Some(bridge) = env.web_bridge.clone() {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 st.pending_modals.push_back(PendingModal::Approval {
+                    request_id: request_id.clone(),
                     req: request,
                     resp_tx: tx,
                 });
@@ -852,17 +1051,8 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 });
             }
         }
-        AppEvent::ApprovalResolved { .. } => {
-            if matches!(st.modal, ActiveModal::Approval { .. }) {
-                st.modal = ActiveModal::None;
-                st.promote_pending_modal();
-            } else if let Some(pos) = st
-                .pending_modals
-                .iter()
-                .position(|m| matches!(m, PendingModal::Approval { .. }))
-            {
-                st.pending_modals.remove(pos);
-            }
+        AppEvent::ApprovalResolved { request_id, .. } => {
+            remove_pending_modal_by_id(st, &request_id);
         }
         AppEvent::ClarifyRequested {
             request_id,
@@ -872,6 +1062,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             if let Some(bridge) = env.web_bridge.clone() {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 st.pending_modals.push_back(PendingModal::Clarify {
+                    request_id: request_id.clone(),
                     req: request,
                     resp_tx: tx,
                 });
@@ -887,17 +1078,8 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 });
             }
         }
-        AppEvent::ClarifyResolved { .. } => {
-            if matches!(st.modal, ActiveModal::Clarify { .. }) {
-                st.modal = ActiveModal::None;
-                st.promote_pending_modal();
-            } else if let Some(pos) = st
-                .pending_modals
-                .iter()
-                .position(|m| matches!(m, PendingModal::Clarify { .. }))
-            {
-                st.pending_modals.remove(pos);
-            }
+        AppEvent::ClarifyResolved { request_id, .. } => {
+            remove_pending_modal_by_id(st, &request_id);
         }
         AppEvent::SudoRequested {
             request_id,
@@ -907,6 +1089,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             if let Some(bridge) = env.web_bridge.clone() {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 st.pending_modals.push_back(PendingModal::Sudo {
+                    request_id: request_id.clone(),
                     prompt: format!("sudo password for: {command}"),
                     resp_tx: tx,
                 });
@@ -922,17 +1105,8 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 });
             }
         }
-        AppEvent::SudoResolved { .. } => {
-            if matches!(st.modal, ActiveModal::Sudo { .. }) {
-                st.modal = ActiveModal::None;
-                st.promote_pending_modal();
-            } else if let Some(pos) = st
-                .pending_modals
-                .iter()
-                .position(|m| matches!(m, PendingModal::Sudo { .. }))
-            {
-                st.pending_modals.remove(pos);
-            }
+        AppEvent::SudoResolved { request_id, .. } => {
+            remove_pending_modal_by_id(st, &request_id);
         }
         AppEvent::JobCompleted { .. } => {}
         AppEvent::SubagentStarted { id, goal, .. } => {

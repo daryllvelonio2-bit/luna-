@@ -70,7 +70,7 @@ pub async fn handle_mouse(
                     *selected = next;
                 }
                 ActiveModal::Clarify {
-                    scroll,
+                    request_id,scroll,
                     follow_selection,
                     ..
                 } => {
@@ -78,7 +78,7 @@ pub async fn handle_mouse(
                     *follow_selection = false;
                 }
                 ActiveModal::Approval {
-                    reply,
+                    request_id,reply,
                     reply_scroll,
                     diff_scroll,
                     ..
@@ -176,7 +176,7 @@ pub async fn handle_mouse(
                     *scroll += 3;
                 }
                 ActiveModal::Clarify {
-                    scroll,
+                    request_id,scroll,
                     follow_selection,
                     ..
                 } => {
@@ -184,7 +184,7 @@ pub async fn handle_mouse(
                     *follow_selection = false;
                 }
                 ActiveModal::Approval {
-                    reply,
+                    request_id,reply,
                     reply_scroll,
                     diff_scroll,
                     ..
@@ -204,7 +204,18 @@ pub async fn handle_mouse(
                         || mouse.row < r.y
                         || mouse.row >= r.y + r.height
                     {
-                        close_modal_with_cancel(st);
+                        // Approval/Clarify/Sudo block a daemon turn on a
+                        // oneshot: an outside click is not a decision, so
+                        // it must never synthesize Deny/cancel. Dismissive
+                        // pickers keep their outside-click close.
+                        if !matches!(
+                            st.modal,
+                            ActiveModal::Approval { .. }
+                                | ActiveModal::Clarify { .. }
+                                | ActiveModal::Sudo { .. }
+                        ) {
+                            close_modal_with_cancel(st);
+                        }
                     } else if matches!(st.modal, ActiveModal::SubagentsModal { .. }) {
                         // Drawer clicks: tab bar row switches tab; list rows move the cursor.
                         let rel_row = mouse.row - r.y;

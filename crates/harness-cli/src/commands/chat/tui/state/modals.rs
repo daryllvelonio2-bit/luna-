@@ -22,14 +22,17 @@ use crate::commands::clarify::{ClarifyRequest, ClarifyResponse};
 /// either parked in the background or waiting behind another open modal.
 pub enum PendingModal {
     Approval {
+        request_id: String,
         req: ApprovalRequest,
         resp_tx: oneshot::Sender<ApprovalDecision>,
     },
     Clarify {
+        request_id: String,
         req: ClarifyRequest,
         resp_tx: oneshot::Sender<ClarifyResponse>,
     },
     Sudo {
+        request_id: String,
         prompt: String,
         resp_tx: oneshot::Sender<Option<String>>,
     },
@@ -44,9 +47,18 @@ impl PendingModal {
         }
     }
 
+    pub fn request_id(&self) -> &str {
+        match self {
+            Self::Approval { request_id, .. }
+            | Self::Clarify { request_id, .. }
+            | Self::Sudo { request_id, .. } => request_id,
+        }
+    }
+
     pub fn into_active_modal(self) -> ActiveModal {
         match self {
-            Self::Approval { req, resp_tx } => ActiveModal::Approval {
+            Self::Approval { request_id, req, resp_tx } => ActiveModal::Approval {
+                request_id,
                 req,
                 resp_tx,
                 selected: 0,
@@ -58,7 +70,8 @@ impl PendingModal {
                 reply_scroll: 0,
                 error: None,
             },
-            Self::Clarify { req, resp_tx } => ActiveModal::Clarify {
+            Self::Clarify { request_id, req, resp_tx } => ActiveModal::Clarify {
+                request_id,
                 req,
                 resp_tx,
                 question_idx: 0,
@@ -69,7 +82,12 @@ impl PendingModal {
                 scroll: 0,
                 follow_selection: true,
             },
-            Self::Sudo { prompt, resp_tx } => ActiveModal::Sudo {
+            Self::Sudo {
+                request_id,
+                prompt,
+                resp_tx,
+            } => ActiveModal::Sudo {
+                request_id,
                 prompt,
                 resp_tx,
                 input: String::new(),
@@ -144,6 +162,23 @@ pub struct BackgroundSession {
 impl BackgroundSession {
     pub fn has_pending_popup(&self) -> bool {
         self.pending_modals.iter().any(|m| !m.is_closed())
+    }
+
+    /// Remove a queued prompt by daemon request id. Used when another client
+    /// resolves it while this session is parked: dropping the sender wakes
+    /// this TUI's resolver task as already-handled, without cancelling the
+    /// daemon decision (the daemon already consumed it).
+    pub fn remove_pending_by_request_id(&mut self, request_id: &str) -> bool {
+        if let Some(pos) = self
+            .pending_modals
+            .iter()
+            .position(|m| m.request_id() == request_id)
+        {
+            self.pending_modals.remove(pos);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -409,6 +444,7 @@ pub enum ActiveModal {
         return_to_list: bool,
     },
     Approval {
+        request_id: String,
         req: ApprovalRequest,
         resp_tx: oneshot::Sender<ApprovalDecision>,
         selected: usize,
@@ -421,6 +457,7 @@ pub enum ActiveModal {
         error: Option<String>,
     },
     Clarify {
+        request_id: String,
         req: ClarifyRequest,
         resp_tx: oneshot::Sender<ClarifyResponse>,
         question_idx: usize,
@@ -432,6 +469,7 @@ pub enum ActiveModal {
         follow_selection: bool,
     },
     Sudo {
+        request_id: String,
         prompt: String,
         resp_tx: oneshot::Sender<Option<String>>,
         input: String,

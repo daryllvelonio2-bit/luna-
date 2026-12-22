@@ -297,20 +297,30 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
     {
         let modal = std::mem::replace(&mut st.modal, ActiveModal::None);
         match modal {
-            ActiveModal::Approval { req, resp_tx, .. } => {
+            ActiveModal::Approval { request_id, req, resp_tx, .. } => {
                 pending_modals.push_front(
-                    crate::commands::chat::tui::state::PendingModal::Approval { req, resp_tx },
+                    crate::commands::chat::tui::state::PendingModal::Approval {
+                        request_id,
+                        req,
+                        resp_tx,
+                    },
                 );
             }
-            ActiveModal::Clarify { req, resp_tx, .. } => {
+            ActiveModal::Clarify { request_id, req, resp_tx, .. } => {
                 pending_modals.push_front(
-                    crate::commands::chat::tui::state::PendingModal::Clarify { req, resp_tx },
+                    crate::commands::chat::tui::state::PendingModal::Clarify {
+                        request_id,
+                        req,
+                        resp_tx,
+                    },
                 );
             }
             ActiveModal::Sudo {
+               request_id,
                 prompt, resp_tx, ..
             } => {
                 pending_modals.push_front(crate::commands::chat::tui::state::PendingModal::Sudo {
+                    request_id,
                     prompt,
                     resp_tx,
                 });
@@ -453,6 +463,14 @@ pub(crate) async fn restore_background_session(
     st.diff_anim_target_deleted = slot.session_max_deleted;
     st.diff_anim_start = None;
     st.pending_modals = slot.pending_modals;
+    if let Some(mut orphans) = st.orphan_pending_modals.remove(env.session_id.as_str()) {
+        // Orphans arrived while this session was neither displayed nor
+        // parked (or before its slot existed); they retain arrival order
+        // ahead of anything queued since restore began.
+        let mut adopted = std::mem::take(&mut st.pending_modals);
+        adopted.append(&mut orphans);
+        st.pending_modals = adopted;
+    }
     st.session_lock = slot.session_lock;
     st.remote_turn_active = slot.remote_turn_active;
     if let Some(ref bridge) = env.web_bridge {
@@ -950,12 +968,17 @@ pub async fn apply_session_load(
                     st.selection = None;
                     st.pending_transcript_click = None;
                     st.selection_notice = None;
-                    st.remote_turn_active = false;
                     env.ui.set_status(&target_model, 0, ctx_max);
                     env.ui.set_session_name(&record.name);
                     env.ui.clear_live_state();
                     env.ui.clear_transient_error();
+                    if let Some(mut orphans) = st.orphan_pending_modals.remove(&target_id) {
+                        let mut adopted = std::mem::take(&mut st.pending_modals);
+                        adopted.append(&mut orphans);
+                        st.pending_modals = adopted;
+                    }
                     st.promote_pending_modal();
+                    super::hydrate_remote_active_turn(env, st).await;
                     clear_switching_if_mine(&mut st.session_switching, &target_id);
                 }
                 // Normal cold switch: park the outgoing session and swap.
@@ -978,7 +1001,6 @@ pub async fn apply_session_load(
                     park_or_discard_current_session(env, st).await;
                     *env.session_id = target_id.clone();
                     st.session_lock = Some(new_lock);
-                    st.remote_turn_active = false;
                     if let Some(ref bridge) = env.web_bridge {
                         bridge.set_session(&target_id);
                     }
@@ -1016,6 +1038,11 @@ pub async fn apply_session_load(
                     env.ui.set_session_name(&record.name);
                     env.ui.clear_live_state();
                     env.ui.clear_transient_error();
+                    if let Some(mut orphans) = st.orphan_pending_modals.remove(&target_id) {
+                        let mut adopted = std::mem::take(&mut st.pending_modals);
+                        adopted.append(&mut orphans);
+                        st.pending_modals = adopted;
+                    }
                     st.promote_pending_modal();
                     // Hydrate runs while the loading flag is still set: the
                     // loop paints the loading screen, not a half-swapped

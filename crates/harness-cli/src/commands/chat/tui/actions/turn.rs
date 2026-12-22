@@ -227,7 +227,6 @@ pub async fn handle_background_turn_end(
     // The transcript resyncs on reselection (`resync_remote_session`).
     let _ = env;
     if let Some(slot) = st.background_sessions.get_mut(bg_session_id) {
-        slot.pending_modals.clear();
         slot.has_unread_done = true;
         slot.pending_job_turn = None;
         slot.pending_delegate_turn = None;

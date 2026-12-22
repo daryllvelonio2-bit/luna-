@@ -114,7 +114,7 @@ fn approval_modal_renders_four_choices_input_and_reply() {
     use ratatui::Terminal;
     let mut st = test_dummy_tui_state();
     let (tx, _rx) = tokio::sync::oneshot::channel();
-    st.modal = ActiveModal::Approval {
+    st.modal = ActiveModal::Approval {request_id: "test-req".to_string(),
         req: harness_core::ApprovalRequest {
             tool: "patch".to_string(),
             call_id: "c99".to_string(),
@@ -192,7 +192,7 @@ fn approval_modal_falls_back_to_content_preview_when_diff_is_none() {
     use ratatui::Terminal;
     let mut st = test_dummy_tui_state();
     let (tx, _rx) = tokio::sync::oneshot::channel();
-    st.modal = ActiveModal::Approval {
+    st.modal = ActiveModal::Approval {request_id: "test-req".to_string(),
         req: harness_core::ApprovalRequest {
             tool: "write_file".to_string(),
             call_id: "c100".to_string(),
@@ -329,7 +329,7 @@ fn clarify_modal_wraps_long_choices_without_truncation() {
     use ratatui::Terminal;
     let mut st = test_dummy_tui_state();
     let (tx, _rx) = tokio::sync::oneshot::channel();
-    st.modal = ActiveModal::Clarify {
+    st.modal = ActiveModal::Clarify {request_id: "test-req".to_string(),
             req: ClarifyRequest {
                 questions: vec![ClarifyItem {
                     question: "What should it do?: Pick the capability the model must demonstrate in full detail.".to_string(),
@@ -388,7 +388,7 @@ fn clarify_modal_scrolls_to_follow_selection_on_short_screen() {
                 format!("Option {i} \u{2013} Detailed description number {i} explaining everything thoroughly for the user")
             })
             .collect();
-    st.modal = ActiveModal::Clarify {
+    st.modal = ActiveModal::Clarify {request_id: "test-req".to_string(),
         req: ClarifyRequest {
             questions: vec![ClarifyItem {
                 question: "Choose one option:".to_string(),
@@ -452,7 +452,7 @@ fn modals_adapt_responsively_to_small_terminal_sizes() {
     // 1. Approval modal on a small 44x12 terminal must keep all 4 choices visible and centered inside bounds.
     let mut st = test_dummy_tui_state();
     let (tx, _rx) = tokio::sync::oneshot::channel();
-    st.modal = ActiveModal::Approval {
+    st.modal = ActiveModal::Approval {request_id: "test-req".to_string(),
         req: harness_core::ApprovalRequest {
             tool: "patch".to_string(),
             call_id: "c1".to_string(),
@@ -487,7 +487,7 @@ fn modals_adapt_responsively_to_small_terminal_sizes() {
 
     // 2. Clarify modal shrinks cleanly onto a 38x11 screen without exceeding bounds.
     let (ctx, _crx) = tokio::sync::oneshot::channel();
-    st.modal = ActiveModal::Clarify {
+    st.modal = ActiveModal::Clarify {request_id: "test-req".to_string(),
         req: ClarifyRequest {
             questions: vec![ClarifyItem {
                 question: "Pick a target format for this build?".to_string(),

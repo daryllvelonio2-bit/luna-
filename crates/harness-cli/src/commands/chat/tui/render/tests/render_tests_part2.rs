@@ -1178,7 +1178,7 @@ fn tab_bar_colors_background_pending_popup_yellow_done_green_and_inactive_plain(
 
     let (tx, _rx) = tokio::sync::oneshot::channel();
     let mut ask_queue = VecDeque::new();
-    ask_queue.push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+    ask_queue.push_back(crate::commands::chat::tui::state::PendingModal::Approval {request_id: "test-req".to_string(),
         req: harness_core::ApprovalRequest::default(),
         resp_tx: tx,
     });
@@ -1240,12 +1240,12 @@ fn promote_pending_modal_skips_closed_and_waits_while_modal_open() {
     let (open_tx, _open_rx) = tokio::sync::oneshot::channel();
 
     st.pending_modals
-        .push_back(crate::commands::chat::tui::state::PendingModal::Sudo {
+        .push_back(crate::commands::chat::tui::state::PendingModal::Sudo {request_id: "test-req".to_string(),
             prompt: "ls".to_string(),
             resp_tx: closed_tx,
         });
     st.pending_modals
-        .push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+        .push_back(crate::commands::chat::tui::state::PendingModal::Approval {request_id: "test-req".to_string(),
             req: harness_core::ApprovalRequest::default(),
             resp_tx: open_tx,
         });

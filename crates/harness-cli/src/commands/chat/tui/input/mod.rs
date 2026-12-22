@@ -104,7 +104,7 @@ pub fn handle_paste(env: &Env<'_>, st: &mut TuiState, text: &str) {
             *selected = 0;
         }
         ActiveModal::Approval {
-            input,
+            request_id,input,
             editing_input,
             ..
         } if *editing_input => {
@@ -112,7 +112,7 @@ pub fn handle_paste(env: &Env<'_>, st: &mut TuiState, text: &str) {
             env.approval_activity.notify_one();
         }
         ActiveModal::Clarify {
-            custom,
+            request_id,custom,
             editing_custom,
             follow_selection,
             ..
