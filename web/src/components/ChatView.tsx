@@ -367,8 +367,41 @@ const ToolResultPreview: React.FC<{ output: string; isError?: boolean }> = ({
   );
 };
 
+/** Canonical TUI subagent card header (`subagents.rs format_subagent_card_header`):
+ *  `Subagent [agent]: goal (+N more)` with the diamond lead. Returns null for
+ *  non-subagent tools and for pure control actions (list/poll/wait). */
+function subagentCardHeader(
+  name: string,
+  args: unknown
+): { label: string; agent: string } | null {
+  if (name !== 'subagent' && name !== 'delegate_task') return null;
+  if (!args || typeof args !== 'object') return null;
+  const obj = args as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const tasks = Array.isArray(obj.tasks) ? (obj.tasks as Array<Record<string, unknown>>) : null;
+  const action = str(obj.action);
+  if (action && ['list', 'poll', 'wait'].includes(action) && !tasks) return null;
+  const first = tasks?.[0];
+  const agent =
+    str(obj.agent) ?? str(obj.subagent_type) ?? str(obj.worker) ??
+    (first ? (str(first.agent) ?? str(first.worker) ?? str(first.role)) : null) ??
+    'general';
+  const rawDesc =
+    (first ? (str(first.title) ?? str(first.description) ?? str(first.goal)) : null) ??
+    str(obj.description) ?? str(obj.title) ?? str(obj.goal);
+  const desc = rawDesc ? truncateEnd(rawDesc, 76) : null;
+  const count = tasks ? tasks.length : 1;
+  const extra = count > 1 ? ` (+${count - 1} more)` : '';
+  if (desc) return { label: `Subagent [${agent}]: ${desc}${extra}`, agent };
+  if (action === 'spawn' || name === 'subagent') return { label: `Subagent [${agent}]`, agent };
+  return null;
+}
+
 function getToolIcon(name: string) {
   const lower = name.toLowerCase();
+  if (lower === 'subagent' || lower === 'delegate_task') {
+    return <span className="tool-step-subagent-mark" aria-hidden="true">\u25C8</span>;
+  }
   if (lower.includes('terminal') || lower.includes('shell') || lower.includes('exec')) {
     return <Terminal size={13} />;
   }
@@ -694,6 +727,9 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                   const params = extraParams(primary, tc.arguments, workspaceRoot);
                   const isActiveRunning = !tc.hasOutput && isLive;
                   const errorLine = tc.isError ? firstOutputLine(tc.output) : '';
+                  // Subagent steps use the canonical TUI card header
+                  // (`\u25C8 Subagent [agent]: goal`) instead of the raw tool name.
+                  const subHeader = subagentCardHeader(tc.name, tc.arguments);
 
                   return (
                     <div key={tc.id} className="tool-step">
@@ -705,8 +741,14 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                       >
                         <span className="tool-step-left">
                           <span className="tool-step-icon">{getToolIcon(tc.name)}</span>
-                          <span className="tool-step-name">{tc.name}</span>
-                          {summary && (
+                          {subHeader ? (
+                            <span className="tool-step-subagent-label" title={subHeader.label}>
+                              {subHeader.label}
+                            </span>
+                          ) : (
+                            <>
+                              <span className="tool-step-name">{tc.name}</span>
+                              {summary && (
                             <span
                               className="tool-step-summary"
                               title={
@@ -714,9 +756,11 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                                   ? primary.raw
                                   : summary
                               }
-                            >
-                              {summary}
-                            </span>
+                                >
+                                  {summary}
+                                </span>
+                              )}
+                            </>
                           )}
                         </span>
                         <span className="tool-step-right">
@@ -725,6 +769,10 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                           ) : tc.isError ? (
                             <span className="tool-status tool-status-error" title={errorLine}>
                               Error
+                            </span>
+                          ) : subHeader && tc.hasOutput ? (
+                            <span className="tool-status tool-status-done" aria-label="Completed">
+                              \u2713
                             </span>
                           ) : null}
                           <ChevronDown
