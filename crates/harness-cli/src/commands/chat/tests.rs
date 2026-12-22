@@ -955,7 +955,7 @@ async fn execute_slash_command_plan_toggle_and_unrecognized() {
     .await
     .unwrap();
     assert!(
-        matches!(resume_res, SlashOutcome::Resume { display } if display == "/continue"),
+        matches!(&resume_res, SlashOutcome::Resume { display } if display.as_str() == "/continue"),
         "bare /continue asks the loop to resume: {resume_res:?}"
     );
 
