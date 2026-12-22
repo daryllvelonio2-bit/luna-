@@ -1757,6 +1757,7 @@ fn multiline_cd_command_shows_subsequent_lines_without_hiding() {
         None,
         80,
         76,
+        None,
     );
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
@@ -1802,6 +1803,7 @@ fn command_header_truncates_after_three_blocks_and_expands_on_click() {
         None,
         80,
         76,
+        None,
     );
     let joined_closed = out_closed
         .iter()
@@ -1842,6 +1844,7 @@ fn command_header_truncates_after_three_blocks_and_expands_on_click() {
         None,
         80,
         76,
+        None,
     );
     let joined_open = out_open
         .iter()
@@ -2108,6 +2111,7 @@ fn opencode_subagent_tool_card_hides_prompt_and_routes_click_to_inspector() {
         None,
         80,
         76,
+        None,
     );
 
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
@@ -2191,6 +2195,7 @@ fn delegate_task_single_background_spawn_matches_opencode_card_design() {
         None,
         90,
         86,
+        None,
     );
 
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
@@ -2257,6 +2262,7 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         None,
         90,
         86,
+        None,
     );
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
@@ -2303,6 +2309,7 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         None,
         90,
         86,
+        None,
     );
     let z_joined = z_out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
@@ -2338,6 +2345,7 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         None,
         90,
         86,
+        None,
     );
     let l_joined = l_out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(

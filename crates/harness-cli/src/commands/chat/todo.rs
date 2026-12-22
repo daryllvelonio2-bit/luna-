@@ -141,15 +141,16 @@ pub fn format_call(arguments: &serde_json::Value, scope: &TodoScope) -> String {
 }
 
 /// A `todo_list` result as checklist lines for the classic transcript:
-/// `✔ #1 done task`-style rows (glyph from the core status), with a
-/// `Todos: done/total` header. Non-list results pass through trimmed.
+/// `[✓] #1 done task`-style rows, with a `To-Do Tasks - [ ] done/total`
+/// header. In-progress rows carry the rotating-bar frame `|` (static here;
+/// the TUI animates it). Non-list results pass through trimmed.
 pub fn format_result_lines(output: &str) -> Vec<String> {
     let trimmed = output.trim();
     if trimmed.is_empty() {
         return Vec::new();
     }
     if trimmed == "[todo list is empty]" {
-        return vec!["○ No tasks".to_string()];
+        return vec!["[ ] No tasks".to_string()];
     }
     let mut rows: Vec<String> = Vec::new();
     let mut done = 0usize;
@@ -183,12 +184,17 @@ pub fn format_result_lines(output: &str) -> Vec<String> {
         if status == TodoStatus::Done {
             done += 1;
         }
-        rows.push(format!("{} #{} {}", status.glyph(), id, text));
+        let mark = match status {
+            TodoStatus::Done => "[✓]",
+            TodoStatus::InProgress => " | ",
+            TodoStatus::Pending => "[ ]",
+        };
+        rows.push(format!("{mark} #{id} {text}"));
     }
     if rows.is_empty() || total == 0 {
         return trimmed.lines().map(|l| l.to_string()).collect();
     }
-    let mut out = vec![format!("Todos: {done}/{total} done")];
+    let mut out = vec![format!("To-Do Tasks - [ ] {done}/{total} done")];
     out.extend(rows);
     out
 }
@@ -251,17 +257,17 @@ mod tests {
         let output = "[0] pending write the parser\n[1] done test it\n[2] in_progress ship it";
         let lines = format_result_lines(output);
         let text = lines.join("\n");
-        assert!(text.contains("Todos: 1/3 done"), "got: {}", text);
-        assert!(text.contains("○ #0 write the parser"), "got: {}", text);
-        assert!(text.contains("✔ #1 test it"), "got: {}", text);
-        assert!(text.contains("▸ #2 ship it"), "got: {}", text);
+        assert!(text.contains("To-Do Tasks - [ ] 1/3 done"), "got: {}", text);
+        assert!(text.contains("[ ] #0 write the parser"), "got: {}", text);
+        assert!(text.contains("[✓] #1 test it"), "got: {}", text);
+        assert!(text.contains(" |  #2 ship it"), "got: {}", text);
     }
 
     #[test]
     fn an_empty_result_has_no_tasks_line() {
         assert_eq!(
             format_result_lines("[todo list is empty]"),
-            vec!["○ No tasks"]
+            vec!["[ ] No tasks"]
         );
         assert!(format_result_lines("").is_empty());
     }
