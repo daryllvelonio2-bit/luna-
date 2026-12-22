@@ -334,6 +334,19 @@ fn slash_commands_includes_sessions_picker() {
 }
 
 #[test]
+fn slash_commands_includes_continue() {
+    use super::commands::{RESERVED_COMMAND_NAMES, SLASH_COMMANDS};
+    assert!(
+        SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/continue"),
+        "/continue must be registered in SLASH_COMMANDS"
+    );
+    assert!(
+        RESERVED_COMMAND_NAMES.contains(&"/continue"),
+        "/continue must be reserved so no worker can shadow it"
+    );
+}
+
+#[test]
 fn slash_commands_includes_bg_model_and_instructions() {
     use super::commands::SLASH_COMMANDS;
     assert!(
@@ -909,6 +922,77 @@ async fn execute_slash_command_plan_toggle_and_unrecognized() {
     .unwrap();
     assert!(feature_toggles.enabled(Feature::Memory));
     assert!(agent.lock().await.config().memory_enabled);
+
+    // /continue resumes without sending anything new; extra text is usage.
+    let resume_res = execute_slash_command(
+        "/continue",
+        Some(&mut rx),
+        &ui,
+        &mut config,
+        &cred_manager,
+        &discovery,
+        &agent,
+        &store,
+        &mut session_id,
+        &mut current_provider,
+        &mut current_model,
+        &mut compact_provider,
+        &mut compact_model,
+        &mut turns,
+        &mut process_expanded,
+        &todo_scope,
+        None,
+        &[],
+        &feature_toggles,
+        &plan_mode,
+        None,
+        None,
+        None,
+        None,
+        &display_settings,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(resume_res, SlashOutcome::Resume { display } if display == "/continue"),
+        "bare /continue asks the loop to resume: {resume_res:?}"
+    );
+
+    let usage_res = execute_slash_command(
+        "/continue with this text",
+        Some(&mut rx),
+        &ui,
+        &mut config,
+        &cred_manager,
+        &discovery,
+        &agent,
+        &store,
+        &mut session_id,
+        &mut current_provider,
+        &mut current_model,
+        &mut compact_provider,
+        &mut compact_model,
+        &mut turns,
+        &mut process_expanded,
+        &todo_scope,
+        None,
+        &[],
+        &feature_toggles,
+        &plan_mode,
+        None,
+        None,
+        None,
+        None,
+        &display_settings,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(usage_res, SlashOutcome::Continue),
+        "/continue with text is usage only, never a resume with text: {usage_res:?}"
+    );
 }
 
 #[test]

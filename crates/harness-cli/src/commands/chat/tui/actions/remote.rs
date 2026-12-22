@@ -474,6 +474,56 @@ pub(crate) fn launch_remote_or_local_turn_with_mode(
     });
 }
 
+/// Submit a `/continue` wake through `luna web`: the daemon replays the
+/// stored transcript and the model picks up from its last turn. Nothing new
+/// is sent as a user prompt — the message body stays empty and the mode
+/// tells the daemon to continue instead of starting a fresh prompt turn.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch_continue_turn(display: Option<&str>, env: &Env<'_>, st: &mut TuiState) {
+    let Some(bridge) = env.web_bridge.clone() else {
+        env.ui.set_transient_error(Some(
+            "luna web daemon is not connected - restart Luna (chat requires the daemon)".into(),
+        ));
+        return;
+    };
+
+    env.ui.clear_memory_notices();
+    env.ui.set_turn_active(true);
+    st.current_cancel = CancellationToken::new();
+    st.current_query = display.unwrap_or("/continue").to_string();
+    st.turn_start = std::time::Instant::now();
+    st.remote_turn_active = true;
+    st.jump_to_latest();
+    env.in_flight_tools
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    env.ui.clear_live_state();
+
+    let session_id = env.session_id.clone();
+    bridge.mark_session_busy(&session_id);
+    let approval_level = env.approval_level();
+    let working_mode = remote_working_mode(st.mode);
+    let ui = env.ui.clone();
+    tokio::spawn(async move {
+        if let Err(err) = bridge
+            .set_session_approvals(&session_id, approval_level)
+            .await
+        {
+            ui.set_transient_error(Some(err));
+        }
+        if let Err(err) = bridge.set_session_mode(&session_id, working_mode).await {
+            ui.set_transient_error(Some(err));
+        }
+        if let Err(err) = bridge
+            .send_message(&session_id, String::new(), Vec::new(), "continue")
+            .await
+        {
+            bridge.emit_local_turn_failed(&session_id, err);
+        }
+    });
+}
+
 /// Whether the foreground queue has a waiting message and nothing (local turn,
 /// remote turn, or compaction) is blocking its launch.
 pub(crate) fn can_drain_active_queue(st: &TuiState, compacting: bool) -> bool {

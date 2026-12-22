@@ -314,6 +314,7 @@ pub(crate) const RESERVED_COMMAND_NAMES: &[&str] = &[
     "/clear",
     "/steer",
     "/queue",
+    "/continue",
     "/interrupt",
     "/heartbeat",
     "/hb",

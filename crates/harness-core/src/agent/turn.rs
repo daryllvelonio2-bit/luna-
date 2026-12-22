@@ -579,6 +579,19 @@ struct OpenedTurn {
     history: Vec<StoredMessage>,
     messages: Vec<Message>,
     replay_notice: Option<ReplayNotice>,
+    /// The user prompt this turn answers. For `/continue` this is the last
+    /// user message already stored in the session, never a newly written row.
+    user_message: Message,
+}
+
+/// How a turn gets its opening prompt.
+#[derive(Clone, Copy)]
+enum TurnInput<'a> {
+    /// A fresh user prompt: appended to the store at turn open, as before.
+    Prompt(&'a str),
+    /// `/continue`: wake the agent on the transcript already stored. Nothing
+    /// new is written as a user row, and no prompt-submit hook fires.
+    Continue,
 }
 
 /// The transcript and tallies a turn's loop carries from round to round.
@@ -655,6 +668,32 @@ where
         user_input: &str,
         cancel_token: CancellationToken,
     ) -> Result<TurnOutcome, HarnessError> {
+        self.run_turn_with_input(TurnInput::Prompt(user_input), cancel_token)
+            .await
+    }
+
+    /// Continue the session's last exchange without sending anything new.
+    ///
+    /// This is the turn a user asks for after stopping (or losing) a turn
+    /// mid-work: replay the stored transcript exactly as the next normal turn
+    /// would see it, then let the model pick up from its last turn. No new
+    /// user row is written — the request's tail is whatever the session
+    /// already ends with — and no prompt-submit hook fires, because there is
+    /// no new prompt. An empty session has nothing to continue and errors
+    /// instead of calling the model on an empty conversation.
+    pub async fn continue_turn(
+        &self,
+        cancel_token: CancellationToken,
+    ) -> Result<TurnOutcome, HarnessError> {
+        self.run_turn_with_input(TurnInput::Continue, cancel_token)
+            .await
+    }
+
+    async fn run_turn_with_input(
+        &self,
+        input: TurnInput<'_>,
+        cancel_token: CancellationToken,
+    ) -> Result<TurnOutcome, HarnessError> {
         // Tool calls carry no session argument, so the turn's session rides in a task-local: a
         // background job started here belongs to this session and must be reported to it, not
         // to whichever session the user happens to be looking at when the job stops. The
@@ -668,18 +707,18 @@ where
                     Some(self.steer_queue.clone()),
                     self.observer.clone(),
                     self.persistent.clone(),
-                    self.run_turn_inner(user_input, cancel_token),
+                    self.run_turn_inner(input, cancel_token),
                 )
                 .await
             }
-            None => self.run_turn_inner(user_input, cancel_token).await,
+            None => self.run_turn_inner(input, cancel_token).await,
         }
     }
 
     /// The turn itself, run under the session scope [`Agent::run_turn`] sets.
     async fn run_turn_inner(
         &self,
-        user_input: &str,
+        input: TurnInput<'_>,
         cancel_token: CancellationToken,
     ) -> Result<TurnOutcome, HarnessError> {
         self.completed_fold
@@ -693,7 +732,7 @@ where
         // queued for it rather than reported as idle.
         let _interrupt_guard = self.interrupt.begin_turn();
         // 1. Replay, bound the context, open the checkpoint and collect the turn's tools.
-        let setup = self.begin_turn(user_input).await?;
+        let setup = self.begin_turn(input).await?;
         let system_text = setup.system_text;
         let active_memories = setup.active_memories;
         let mut state = setup.state;
@@ -733,20 +772,25 @@ where
     /// they are on, else `compact_at_tokens`), and `run_fold` is the only place a fold is written —
     /// a fold that marked rows without writing a summary would replace the turns it removed with
     /// nothing, which reads as the agent losing the conversation.
-    async fn begin_turn(&self, user_input: &str) -> Result<TurnSetup<'_>, HarnessError> {
-        let opened = self.open_turn(user_input).await?;
+    async fn begin_turn(&self, input: TurnInput<'_>) -> Result<TurnSetup<'_>, HarnessError> {
+        let opened = self.open_turn(input).await?;
         let system_text = opened.system_text;
         let active_memories = opened.active_memories;
         let history = opened.history;
         let replay_notice = opened.replay_notice;
         let mut messages = opened.messages;
+        let user_message = opened.user_message;
 
-        // Persist the prompt before anything else in the turn can fail: a turn that dies on it
-        // (dropped connection, exhausted retries) must still leave the prompt in the store, or a
-        // resumed session replays a transcript missing the latest chat.
-        let user_message = Message::user(user_input);
-        self.append(&user_message, false).await?;
-        self.record_user_artifacts(user_input).await;
+        // A fresh prompt is persisted before anything else in the turn can fail: a turn that dies
+        // on it (dropped connection, exhausted retries) must still leave the prompt in the store,
+        // or a resumed session replays a transcript missing the latest chat. A continued turn
+        // (`/continue`) has no new prompt to write — its last user row is already stored.
+        if matches!(input, TurnInput::Prompt(_)) {
+            self.append(&user_message, false).await?;
+            if let Some(content) = user_message.content.as_deref() {
+                self.record_user_artifacts(content).await;
+            }
+        }
 
         let fold_policy = self.fold_policy();
         // The newest fold this turn starts from. A fold that lands while the turn runs rewrites the
@@ -765,7 +809,7 @@ where
 
         // Open this turn's file snapshot after the fold: every return path closes it, including
         // the error ones, so a later turn cannot silently capture into the wrong checkpoint.
-        let checkpoint = self.begin_checkpoint_guard(user_input);
+        let checkpoint = self.begin_checkpoint_guard(user_message.content.as_deref());
 
         // Already appended to the store at turn start, above.
         // A turn can be several model calls (tool loop, retries); the ledger wants the turn's
@@ -776,7 +820,10 @@ where
         // request outright.
         let tools = self.turn_tools(&messages).await?;
 
-        debug!("Starting agent task loop for query: '{}'", user_input);
+        debug!(
+            "Starting agent task loop for query: '{}'",
+            user_message.content.as_deref().unwrap_or("")
+        );
 
         Ok(TurnSetup {
             system_text,
@@ -1038,21 +1085,54 @@ where
     ///    would otherwise be the size of the folded transcript.
     ///
     /// 1.5 Hooks see the prompt before the model does; a refusal ends the turn unspent.
-    async fn open_turn(&self, user_input: &str) -> Result<OpenedTurn, HarnessError> {
-        let (system_text, active_memories) = self.system_prompt_with_memories(user_input).await?;
+    /// A continued turn (`/continue`) skips both the new user row and the
+    /// prompt-submit hook: the request is the stored transcript as-is, and
+    /// its last user message (already in the store) stands in as the turn's
+    /// prompt for the loop's bookkeeping.
+    async fn open_turn(&self, input: TurnInput<'_>) -> Result<OpenedTurn, HarnessError> {
+        let memory_query = match input {
+            TurnInput::Prompt(text) => text.to_string(),
+            TurnInput::Continue => String::new(),
+        };
+        let (system_text, active_memories) =
+            self.system_prompt_with_memories(&memory_query).await?;
         let (history, replay_notice) = self.load_history().await?;
         let mut messages = Vec::with_capacity(history.len() + 3);
         messages.push(Message::system(system_text.clone()));
         messages.extend(self.replay_messages(&history));
-        messages.push(Message::user(user_input));
-        self.emit_hook_event(HookEvent::UserPromptSubmit, Some(user_input))
-            .await?;
+        let user_message = match input {
+            TurnInput::Prompt(text) => {
+                messages.push(Message::user(text));
+                self.emit_hook_event(HookEvent::UserPromptSubmit, Some(text))
+                    .await?;
+                Message::user(text)
+            }
+            TurnInput::Continue => {
+                let last_user = history
+                    .iter()
+                    .rev()
+                    .find(|stored| stored.message.role == Role::User)
+                    .map(|stored| stored.message.clone())
+                    .ok_or_else(|| {
+                        HarnessError::SessionError(
+                            "nothing to continue: this session has no user message yet".to_string(),
+                        )
+                    })?;
+                if messages.len() <= 1 {
+                    return Err(HarnessError::SessionError(
+                        "nothing to continue: this session has no history yet".to_string(),
+                    ));
+                }
+                last_user
+            }
+        };
         Ok(OpenedTurn {
             system_text,
             active_memories,
             history,
             messages,
             replay_notice,
+            user_message,
         })
     }
 
@@ -1081,14 +1161,14 @@ where
 
     /// Open this turn's file snapshot. Every return path closes it, including the error ones, so a
     /// later turn cannot silently capture into the wrong checkpoint.
-    fn begin_checkpoint_guard(&self, user_input: &str) -> super::CheckpointGuard<'_> {
+    fn begin_checkpoint_guard(&self, user_input: Option<&str>) -> super::CheckpointGuard<'_> {
         if let Some(controller) = self.checkpoints.as_ref() {
             controller.begin(
                 self.session
                     .as_ref()
                     .map(|binding| binding.session_id.as_str())
                     .unwrap_or("unbound"),
-                Some(user_input),
+                user_input,
             );
         }
         super::CheckpointGuard {

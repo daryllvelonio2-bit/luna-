@@ -185,6 +185,24 @@ impl<'a> SlashContext<'a> {
         Ok(SlashOutcome::Continue)
     }
 
+    pub(super) async fn cmd_continue(
+        &mut self,
+        arg: Option<&str>,
+    ) -> Result<SlashOutcome, HarnessError> {
+        if let Some(extra) = arg.map(str::trim).filter(|s| !s.is_empty()) {
+            self.ui.emit_above(&format!(
+                "{} Usage: {} — it takes no text; the agent picks up from its last turn",
+                "•".cyan(),
+                "/continue".bold()
+            ));
+            let _ = extra;
+            return Ok(SlashOutcome::Continue);
+        }
+        Ok(SlashOutcome::Resume {
+            display: "/continue".to_string(),
+        })
+    }
+
     pub(super) async fn cmd_goal(
         &mut self,
         arg: Option<&str>,

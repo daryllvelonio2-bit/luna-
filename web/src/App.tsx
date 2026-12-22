@@ -105,7 +105,7 @@ export const App: React.FC = () => {
   const [decisionGate, setDecisionGate] = useState<{
     text: string;
     images?: string[];
-    sendMode?: 'steer' | 'queue';
+    sendMode?: 'steer' | 'queue' | 'continue';
     needsModel: boolean;
     needsInstructions: boolean;
     draft: string;
@@ -838,7 +838,7 @@ export const App: React.FC = () => {
   );
 
   const handleSendMessage = useCallback(
-    async (text: string, images?: string[], sendMode?: 'steer' | 'queue') => {
+    async (text: string, images?: string[], sendMode?: 'steer' | 'queue' | 'continue') => {
       const sid = activeSessionIdRef.current;
       if (!sid) return;
 
@@ -848,11 +848,21 @@ export const App: React.FC = () => {
           : text;
 
       if (!turnRunning) {
-        optimisticQueryRef.current = { sid, query: composedDisplay };
+        // `/continue` sends no new prompt: the visible row is the command
+        // itself, not an empty user message.
+        const display = sendMode === 'continue' ? '/continue' : composedDisplay;
+        optimisticQueryRef.current = { sid, query: display };
         setTurnRunning(true);
         setMessages((prev) => [
           ...prev,
-          { role: 'user', content: composedDisplay, tool_calls: [] },
+          { role: 'user', content: display, tool_calls: [] },
+        ]);
+      } else if (sendMode === 'continue') {
+        // A wake while a turn runs: show that continue was requested; the
+        // daemon answers with a conflict in that case.
+        setMessages((prev) => [
+          ...prev,
+          { role: 'user', content: '/continue', tool_calls: [] },
         ]);
       }
 
@@ -1225,6 +1235,15 @@ export const App: React.FC = () => {
       if (cmd === '/settings') {
         setSettingsTab('general');
         setIsSettingsOpen(true);
+        return true;
+      }
+      if (cmd === '/continue') {
+        if (arg) {
+          showError('Usage: /continue — it takes no text.');
+          return true;
+        }
+        if (!sid) return true;
+        void handleSendMessage('', [], 'continue');
         return true;
       }
       if (cmd === '/new') {
