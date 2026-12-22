@@ -101,6 +101,15 @@ pub const IP_POLL_INTERVAL_MS: u64 = 500;
 /// and falling through to the normal bounded retries. Bounds a dead toggle ( carrier
 /// never re-leases, no data) so one hit cannot park the turn forever.
 pub const IP_CHANGE_WINDOW_SECS: u64 = 30;
+/// How long a segment stays suppressed after a recovery cycle finishes on it.
+/// The same hit's own retries (Zen session rotations, core backoff re-sends in
+/// the seconds after the hit) must never re-fire a toggle — but suppression is
+/// a cooldown, not a life sentence: the old permanent per-segment block meant
+/// one failed cycle (carrier slow to re-lease, transient adb/IP-detection
+/// hiccup) disabled the bypass for that IP forever, and every later free-limit
+/// hit on it silently skipped recovery. Distinct hits on the same IP after
+/// real work (minutes later) re-trigger normally.
+pub const SEGMENT_COOLDOWN_SECS: u64 = 60;
 
 /// The recovery coordinator: awaited inline by the send path on a free-limit hit,
 /// drives at most one cycle at a time, and reports each cycle once. There is no
@@ -112,11 +121,14 @@ pub struct QuotaRecovery {
     armed: Arc<QuotaBypass>,
     /// A cycle is running (guards against overlapping triggers from retries).
     in_flight: Mutex<bool>,
-    /// The segment key of the last limit hit that already triggered a cycle, so the
-    /// same hit's retries (session rotations, core backoff) never re-fire it. A *new*
-    /// hit on the same IP after a completed cycle may fire again — that is a genuinely
-    /// new exhaustion of a fresh bucket after real work.
-    last_triggered_segment: Mutex<Option<String>>,
+    /// `(segment key, when its last cycle finished)` for cooldown suppression
+    /// (see [`SEGMENT_COOLDOWN_SECS`]): the same hit's immediate retries never
+    /// re-fire, but a later distinct hit on the same IP does.
+    last_triggered_segment: Mutex<Option<(String, std::time::Instant)>>,
+    /// Suppress same-segment re-triggers for this long after a cycle finishes.
+    segment_cooldown: std::time::Duration,
+    /// IP-change poll window for one cycle (production: [`IP_CHANGE_WINDOW_SECS`]).
+    poll_window: std::time::Duration,
 }
 
 impl QuotaRecovery {
@@ -126,6 +138,8 @@ impl QuotaRecovery {
             armed,
             in_flight: Mutex::new(false),
             last_triggered_segment: Mutex::new(None),
+            segment_cooldown: std::time::Duration::from_secs(SEGMENT_COOLDOWN_SECS),
+            poll_window: std::time::Duration::from_secs(IP_CHANGE_WINDOW_SECS),
         })
     }
 
@@ -149,16 +163,9 @@ impl QuotaRecovery {
         if !self.armed.is_armed() {
             return None;
         }
-        {
-            // One hit triggers one cycle: the same segment's retries (session rotations,
-            // core backoff re-sends) must not re-fire until a cycle has completed and a
-            // genuinely new hit arrives on (possibly) a fresh segment.
-            let mut last = self.last_triggered_segment.lock().await;
-            if last.as_deref() == Some(segment_key) {
-                return None;
-            }
-            *last = Some(segment_key.to_string());
-        }
+        // In-flight first: a concurrent hit during a running cycle must not
+        // record segment state (the old order poisoned the segment even
+        // though this hit never ran a cycle).
         {
             let mut guard = self.in_flight.lock().await;
             if *guard {
@@ -166,8 +173,48 @@ impl QuotaRecovery {
             }
             *guard = true;
         }
+        {
+            // Cooldown suppression: the same hit's immediate retries (session
+            // rotations, core backoff re-sends) never re-fire, but suppression
+            // expires — a later distinct hit on the same IP re-triggers even
+            // if the previous cycle failed. Permanent suppression (the old
+            // behavior) meant one failed cycle disabled recovery for that IP
+            // for the rest of the process lifetime.
+            let mut last = self.last_triggered_segment.lock().await;
+            if let Some((seg, finished_at)) = last.as_ref() {
+                if seg == segment_key && finished_at.elapsed() < self.segment_cooldown {
+                    *self.in_flight.lock().await = false;
+                    return None;
+                }
+            }
+            *last = Some((segment_key.to_string(), std::time::Instant::now()));
+        }
         let outcome = self.run_cycle(ip_before).await;
+        // Cooldown runs from cycle completion, whatever the outcome was.
+        *self.last_triggered_segment.lock().await =
+            Some((segment_key.to_string(), std::time::Instant::now()));
         *self.in_flight.lock().await = false;
+        match &outcome {
+            RecoveryOutcome::RetryNow { .. } => {
+                tracing::info!(
+                    segment = %segment_key.chars().take(8).collect::<String>(),
+                    "quota recovery: public IP changed after data toggle; re-sending original request"
+                );
+            }
+            RecoveryOutcome::IpUnchanged { .. } => {
+                tracing::warn!(
+                    segment = %segment_key.chars().take(8).collect::<String>(),
+                    "quota recovery: public IP unchanged after data toggle ({}s window); bypass will retry on a later hit after cooldown",
+                    self.poll_window.as_secs()
+                );
+            }
+            RecoveryOutcome::ToggleFailed { reason } => {
+                tracing::warn!(
+                    segment = %segment_key.chars().take(8).collect::<String>(),
+                    "quota recovery: toggle cycle failed: {reason}"
+                );
+            }
+        }
         Some(outcome)
     }
 
@@ -188,8 +235,7 @@ impl QuotaRecovery {
         // 2) Poll the public IP until it differs — the retry fires the instant it does,
         //    with no fixed wait sat out. The window bounds a dead toggle so one hit
         //    cannot park the turn forever; expiry falls through to normal retries.
-        let deadline =
-            tokio::time::Instant::now() + std::time::Duration::from_secs(IP_CHANGE_WINDOW_SECS);
+        let deadline = tokio::time::Instant::now() + self.poll_window;
         let mut last_seen = before.clone();
         loop {
             match self.toggle.detect_ip().await {
@@ -281,7 +327,24 @@ mod tests {
     fn coordinator_with(toggle: Arc<FakeToggle>) -> Arc<QuotaRecovery> {
         let armed = Arc::new(QuotaBypass::new());
         armed.toggle();
-        QuotaRecovery::new(toggle, armed)
+        let mut recovery = QuotaRecovery::new(toggle, armed);
+        // Tests: no cooldown wait, and a 3s poll window (enough polls for the
+        // late-lease fake, far short of the production 30s).
+        let r = Arc::get_mut(&mut recovery).expect("freshly built coordinator is unique");
+        r.segment_cooldown = std::time::Duration::ZERO;
+        r.poll_window = std::time::Duration::from_secs(3);
+        recovery
+    }
+
+    /// Default 60s segment cooldown (production dedup semantics) with a short
+    /// poll window, for the cooldown assertions.
+    fn coordinator_default_cooldown(toggle: Arc<FakeToggle>) -> Arc<QuotaRecovery> {
+        let armed = Arc::new(QuotaBypass::new());
+        armed.toggle();
+        let mut recovery = QuotaRecovery::new(toggle, armed);
+        let r = Arc::get_mut(&mut recovery).expect("freshly built coordinator is unique");
+        r.poll_window = std::time::Duration::from_secs(3);
+        recovery
     }
 
     /// The actual-limit rule: one hit triggers one cycle; the same segment's retries
@@ -289,7 +352,7 @@ mod tests {
     /// the caller re-sends the original request (no message is injected).
     #[tokio::test]
     async fn one_hit_one_cycle_and_only_on_real_ip_change() {
-        let recovery = coordinator(Some("203.0.113.9"));
+        let recovery = coordinator_default_cooldown(fake(Some("203.0.113.9"), 0));
 
         let first = recovery.recover("seg-a", Some("203.0.113.7".into())).await;
         assert_eq!(
@@ -314,6 +377,41 @@ mod tests {
                 ip_after: "203.0.113.7".into(),
             }),
             "same IP after the toggle: abort instead of retrying pointlessly"
+        );
+    }
+
+    /// Regression: a FAILED cycle must not poison the segment forever. The old
+    /// permanent per-segment block meant one IpUnchanged cycle (slow carrier,
+    /// transient adb/IP hiccup) silently disabled recovery for every later
+    /// hit on that IP — the ledger showed segments with 16 quota hits and no
+    /// further toggles. With cooldown semantics (zero here), the next hit on
+    /// the same segment re-fires the toggle.
+    #[tokio::test]
+    async fn failed_cycle_does_not_poison_segment() {
+        let toggle = fake(None, 0);
+        let recovery = coordinator_with(toggle.clone());
+
+        let first = recovery.recover("seg-a", Some("203.0.113.7".into())).await;
+        assert_eq!(
+            first,
+            Some(RecoveryOutcome::IpUnchanged {
+                ip_before: "203.0.113.7".into(),
+                ip_after: "203.0.113.7".into(),
+            })
+        );
+        let second = recovery.recover("seg-a", Some("203.0.113.7".into())).await;
+        assert_eq!(
+            second,
+            Some(RecoveryOutcome::IpUnchanged {
+                ip_before: "203.0.113.7".into(),
+                ip_after: "203.0.113.7".into(),
+            }),
+            "a later hit on the same segment must re-fire after a failed cycle"
+        );
+        assert_eq!(
+            *toggle.calls.lock().await,
+            2,
+            "both hits toggled data (no permanent poisoning)"
         );
     }
 
