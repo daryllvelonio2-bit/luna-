@@ -1153,8 +1153,47 @@ pub async fn run_slash_command(
     // Composer-level control commands (`/interrupt`, `/steer`, `/queue ...`, `/goal ...`)
     if st.remote_turn_active {
         match crate::commands::chat::turn::composer_command(cmd) {
-            Some(crate::commands::chat::turn::ComposerCommand::Interrupt) => {
-                super::interrupt_turn(env, st).await;
+            Some(crate::commands::chat::turn::ComposerCommand::Interrupt(text)) => {
+                if text.is_empty() {
+                    // Bare /interrupt: hard stop (Esc equivalent).
+                    super::interrupt_turn(env, st).await;
+                } else if env.web_bridge.is_some() {
+                    // Soft interrupt WITH message over the web route: daemon
+                    // redirect mode deposits into the agent interrupt queue
+                    // and cancels the call in flight; the agent drains the
+                    // text as the next round. (The old path hard-stopped via
+                    // /interrupt endpoint and dropped the message.)
+                    let label = format!("Interrupt: {text}");
+                    super::send_remote_mid_turn_message(
+                        text.clone(),
+                        Vec::new(),
+                        "redirect",
+                        "↳ Interrupting with message".to_string(),
+                        &label,
+                        env,
+                        st,
+                    );
+                    stamp_mid_turn_user_status(env, &text, "↳ interrupting with message");
+                } else {
+                    env.in_flight_tools
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(TurnProcessItem::user_message(&text));
+                    st.jump_to_latest();
+                    match env.interrupt_handle.interrupt(&text) {
+                        harness_core::InterruptOutcome::Streaming => {
+                            stamp_mid_turn_user_status(env, &text, "↳ interrupting with message");
+                        }
+                        harness_core::InterruptOutcome::Queued => {
+                            stamp_mid_turn_user_status(
+                                env,
+                                &text,
+                                "⏸ held until the running tool finishes",
+                            );
+                        }
+                        harness_core::InterruptOutcome::Idle => {}
+                    }
+                }
                 return Ok(Flow::Continue);
             }
             Some(crate::commands::chat::turn::ComposerCommand::GoalStop) => {

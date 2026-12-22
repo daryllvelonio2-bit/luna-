@@ -653,8 +653,10 @@ pub(super) enum ComposerCommand {
     Queue(String),
     /// `/steer <text>`: insert the text right after the next model call.
     Steer(String),
-    /// `/interrupt`: abort the model request in flight.
-    Interrupt,
+    /// `/interrupt [message]`: with a message, soft-cancel the call in flight
+    /// and deliver the text as the next round (the agent drains it); bare,
+    /// hard-stop the turn.
+    Interrupt(String),
     /// `/goal stop|cancel|off`: stop an active autonomous goal loop (and cancel its running turn).
     GoalStop,
     /// `/goal` or `/goal status`: inspect active autonomous goal loop status without waiting on turns.
@@ -686,7 +688,7 @@ pub(super) fn composer_command(line: &str) -> Option<ComposerCommand> {
         } else {
             ComposerCommand::Steer(arg.to_string())
         }),
-        "/interrupt" => Some(ComposerCommand::Interrupt),
+        "/interrupt" => Some(ComposerCommand::Interrupt(arg.to_string())),
         "/goal"
             if arg.eq_ignore_ascii_case("stop")
                 || arg.eq_ignore_ascii_case("cancel")
@@ -777,7 +779,62 @@ pub(super) async fn handle_composer_command(
                 ));
             }
         }
-        ComposerCommand::Interrupt => {
+        ComposerCommand::Interrupt(text) if !text.is_empty() => {
+            // Soft interrupt WITH message: cancel the call in flight and let
+            // the agent drain the text as the next round. Web route goes
+            // through the daemon's redirect mode (its default branch deposits
+            // into the agent interrupt queue); local route interrupts directly.
+            // Bare /interrupt (empty text) keeps the hard-stop path below.
+            if let Some(bridge) = bridge {
+                let sid = session_id.to_string();
+                let t = text.clone();
+                let b = (*bridge).clone();
+                tokio::spawn(async move {
+                    let _ = b.send_message(&sid, t, Vec::new(), "redirect").await;
+                });
+                if *active_turn {
+                    in_flight_tools
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(TurnProcessItem::user_message(format!("Interrupt: {text}")));
+                }
+                ui.emit_above(&format!(
+                    "{} Interrupted with message: {}",
+                    "⏩".cyan().bold(),
+                    text
+                ));
+            } else {
+                match interrupt_handle.interrupt(&text) {
+                    harness_core::InterruptOutcome::Streaming => {
+                        if *active_turn {
+                            in_flight_tools
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(TurnProcessItem::user_message(format!("Interrupt: {text}")));
+                        }
+                        ui.emit_above(&format!(
+                            "{} Interrupted with message: {}",
+                            "⏩".cyan().bold(),
+                            text
+                        ));
+                    }
+                    harness_core::InterruptOutcome::Queued => {
+                        ui.emit_above(&format!(
+                            "{} Interrupt held until the running tool finishes: {}",
+                            "⏸".yellow().bold(),
+                            text
+                        ));
+                    }
+                    harness_core::InterruptOutcome::Idle => {
+                        ui.emit_above(&format!(
+                            "{} Nothing to interrupt — Luna is not thinking",
+                            "•".dimmed()
+                        ));
+                    }
+                }
+            }
+        }
+        ComposerCommand::Interrupt(_) => {
             if active_goal.take().is_some() {
                 ui.set_goal_status(None);
             }
