@@ -1435,7 +1435,22 @@ where
                         && state.executed_tools.len() == tools_before_call =>
                 {
                     state.model_retries = state.model_retries.saturating_add(1);
-                    let delay = retry_delay_with_jitter(&e, attempt);
+                    // Soft-cancel + immediate resend for the free route: a
+                    // free-limit error retries with NO clock delay. The
+                    // recovery toggle (client-side, on the 429) is what
+                    // changes the bucket; sleeping on a fixed backoff only
+                    // parks the turn. The next attempt is a fresh call —
+                    // the automated continue → soft-cancel → resend.
+                    let is_free_limit = self
+                        .provider
+                        .provider_id()
+                        .eq_ignore_ascii_case("opencode-free")
+                        && matches!(e, HarnessError::RateLimited { .. });
+                    let delay = if is_free_limit {
+                        std::time::Duration::ZERO
+                    } else {
+                        retry_delay_with_jitter(&e, attempt)
+                    };
                     let delay_secs = (delay.as_secs_f64()).ceil() as u64;
                     warn!(
                         "Model request failed ({}), retrying attempt {}/{} in {:.2}s...",
@@ -2075,11 +2090,23 @@ where
         // First-event deadline: a stream that produces nothing at all hangs
         // here until the HTTP client's 600s timeout. The known case is the
         // bypass IP switch: the resend's connection was accepted (headers)
-        // but rides a dead pre-toggle route, so no chunk ever arrives.
-        // Bounded wait, then the buffered fallback re-sends on a fresh
-        // connection. Only the wait for the *first* event is bounded —
-        // legitimately long generations are untouched afterwards.
-        const FIRST_EVENT_TIMEOUT_SECS: u64 = 30;
+        // but rides a dead pre-toggle route, so no chunk ever arrives — and
+        // the send that works is the *next* one (the manual ritual is
+        // send → soft-cancel → resend; a single post-toggle send hangs).
+        // Bounded wait, then the buffered fallback performs that resend on a
+        // fresh connection. The free route gets a short 5s bound (its first
+        // reasoning chunk is normally ~1–2s; the post-toggle dead send is
+        // the common hang), other providers keep 30s. Only the wait for the
+        // *first* event is bounded — long generations are untouched after.
+        let first_event_timeout_secs = if self
+            .provider
+            .provider_id()
+            .eq_ignore_ascii_case("opencode-free")
+        {
+            5
+        } else {
+            30
+        };
         enum FirstEvent {
             Event(Result<StreamEvent, HarnessError>),
             Ended,
@@ -2099,7 +2126,7 @@ where
                         }
                     } else {
                         match tokio::time::timeout(
-                            std::time::Duration::from_secs(FIRST_EVENT_TIMEOUT_SECS),
+                            std::time::Duration::from_secs(first_event_timeout_secs),
                             stream.next(),
                         )
                         .await
