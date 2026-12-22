@@ -2234,10 +2234,19 @@ async fn get_bypass_state(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let cfg = state.config.read().await.clone();
+    // Global persistent reset total (all sessions/restarts), read from the
+    // ledger like /api/usage; an unreadable ledger reports 0 rather than
+    // failing the state poll the TUI footer depends on.
+    let reset_count = match harness_core::usage::UsageLedger::open(Some(cfg.paths.usage_db.clone()))
+    {
+        Ok(ledger) => ledger.bypass_reset_count().await.unwrap_or(0),
+        Err(_) => 0,
+    };
     Ok(Json(serde_json::json!({
         "armed": harness_core::quota_recovery::global_bypass().is_armed(),
         "device_serial": cfg.usage.ip_reset.device_serial,
         "off_seconds": cfg.usage.ip_reset.off_seconds,
+        "reset_count": reset_count,
     })))
 }
 

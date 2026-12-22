@@ -59,6 +59,24 @@ impl UsageRecorder {
             .await;
     }
 
+    /// Increment the persistent global bypass reset counter (successful
+    /// opencode-free IP resets). No-op when recording is off.
+    pub async fn record_bypass_reset(&self) {
+        if let Some(ledger) = &self.ledger {
+            if let Err(error) = ledger.record_bypass_reset().await {
+                tracing::warn!("bypass reset count record failed: {error}");
+            }
+        }
+    }
+
+    /// The persistent global bypass reset total (0 when recording is off).
+    pub async fn bypass_reset_count(&self) -> u64 {
+        match &self.ledger {
+            Some(ledger) => ledger.bypass_reset_count().await.unwrap_or(0),
+            None => 0,
+        }
+    }
+
     pub fn ledger(&self) -> Option<&Arc<UsageLedger>> {
         self.ledger.as_ref()
     }

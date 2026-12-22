@@ -345,13 +345,21 @@ impl AppRuntime {
         let quota_hit_callback: Option<harness_providers::client::QuotaHitHook> =
             quota_recovery.as_ref().map(|recovery| {
                 let recovery = recovery.clone();
+                let usage = usage.clone();
                 Arc::new(move |segment: String, ip: Option<String>| {
                     let recovery = recovery.clone();
+                    let usage = usage.clone();
                     Box::pin(async move {
-                        matches!(
+                        let recovered = matches!(
                             recovery.recover(&segment, ip).await,
                             Some(harness_core::quota_recovery::RecoveryOutcome::RetryNow { .. })
-                        )
+                        );
+                        if recovered {
+                            // Persistent global counter shown beside the
+                            // bypass indicator; survives sessions/restarts.
+                            usage.record_bypass_reset().await;
+                        }
+                        recovered
                     }) as futures_util::future::BoxFuture<'static, bool>
                 }) as harness_providers::client::QuotaHitHook
             });

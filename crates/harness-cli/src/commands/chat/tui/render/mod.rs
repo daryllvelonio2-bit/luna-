@@ -57,6 +57,15 @@ pub struct LandingFeaturesStatus {
     pub pinned_skills: Vec<String>,
 }
 
+/// `opencode-free` bypass indicator state for the footer: arm flag plus the
+/// persistent global reset total (successful data-toggle IP resets across all
+/// sessions/restarts, from the usage ledger).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BypassIndicator {
+    pub armed: bool,
+    pub resets: u64,
+}
+
 pub struct FooterInfo<'a> {
     pub provider: &'a str,
     pub model: &'a str,
@@ -65,9 +74,9 @@ pub struct FooterInfo<'a> {
     /// every frame (never cached in `TuiState`, so Tab/`/approvals` changes
     /// show on the next frame).
     pub approval_level: harness_core::ApprovalLevel,
-    /// `opencode-free` bypass arm state, shown beside the approval token ONLY
+    /// `opencode-free` bypass state, shown beside the approval token ONLY
     /// when the active provider is `opencode-free` (`None` hides it entirely).
-    pub bypass_armed: Option<bool>,
+    pub bypass_armed: Option<BypassIndicator>,
     pub session_id: &'a str,
     pub in_flight_tools: &'a [crate::commands::chat::render::TurnProcessItem],
     pub features: LandingFeaturesStatus,

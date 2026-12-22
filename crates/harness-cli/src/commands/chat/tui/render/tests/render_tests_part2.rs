@@ -1629,8 +1629,20 @@ fn composer_card_footer_shows_bypass_badge_only_for_opencode_free_state() {
     use ratatui::Terminal;
 
     for (bypass_armed, expected) in [
-        (Some(true), Some("bypass ON")),
-        (Some(false), Some("bypass OFF")),
+        (
+            Some(BypassIndicator {
+                armed: true,
+                resets: 3,
+            }),
+            Some("bypass ON · 3 resets"),
+        ),
+        (
+            Some(BypassIndicator {
+                armed: false,
+                resets: 1,
+            }),
+            Some("bypass OFF · 1 reset"),
+        ),
         (None, None),
     ] {
         let mut st = test_dummy_tui_state();
