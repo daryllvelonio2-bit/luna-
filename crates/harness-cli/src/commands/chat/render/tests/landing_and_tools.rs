@@ -1193,13 +1193,3 @@ fn todo_results_format_as_conversation_checklist_lines() {
     assert_eq!(lines[1], "○ #0 write the parser");
     assert_eq!(lines[2], "✔ #1 test it");
 }
-
-fn harness_cli_todo_snapshot() -> harness_core::tools::todo::TodoSnapshot {
-    harness_core::tools::todo::TodoSnapshot {
-        items: vec![harness_core::tools::todo::TodoItem {
-            id: 0,
-            text: "write the parser".to_string(),
-            status: harness_core::tools::todo::TodoStatus::Pending,
-        }],
-    }
-}

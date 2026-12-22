@@ -2265,15 +2265,21 @@ fn parse_todo_result_line(
     let (id_str, rest) = rest.split_once(']')?;
     let id: u64 = id_str.trim().parse().ok()?;
     let rest = rest.trim_start();
-    let (status, text) = if let Some(t) = rest.strip_prefix("in_progress") {
-        (TodoStatus::InProgress, t.trim_start())
-    } else if let Some(t) = rest.strip_prefix("pending") {
-        (TodoStatus::Pending, t.trim_start())
-    } else if let Some(t) = rest.strip_prefix("done") {
-        (TodoStatus::Done, t.trim_start())
+    let status = if rest.starts_with("in_progress") {
+        TodoStatus::InProgress
+    } else if rest.starts_with("pending") {
+        TodoStatus::Pending
+    } else if rest.starts_with("done") {
+        TodoStatus::Done
     } else {
         return None;
     };
+    let text = match status {
+        TodoStatus::InProgress => rest.strip_prefix("in_progress")?,
+        TodoStatus::Pending => rest.strip_prefix("pending")?,
+        TodoStatus::Done => rest.strip_prefix("done")?,
+    }
+    .trim_start();
     Some((id, status, text))
 }
 
@@ -2405,6 +2411,7 @@ pub(crate) fn push_todo_card_body(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_running_tool_card(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,

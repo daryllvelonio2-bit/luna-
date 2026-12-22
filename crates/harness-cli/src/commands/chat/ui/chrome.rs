@@ -58,23 +58,6 @@ impl ChatUi {
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
     }
-    /// Whether the todo panel is folded to a single row.
-    pub fn todo_collapsed(&self) -> bool {
-        self.todo_collapsed.load(Ordering::SeqCst)
-    }
-    /// Fold or unfold the todo panel, and say which way it went.
-    pub fn toggle_todo_collapsed(&self) -> bool {
-        let folded = !self.todo_collapsed.load(Ordering::SeqCst);
-        self.todo_collapsed.store(folded, Ordering::SeqCst);
-        if self.is_tui_mode() {
-            self.notify_tui();
-            return folded;
-        }
-        if self.box_drawn.load(Ordering::SeqCst) {
-            self.redraw_box();
-        }
-        folded
-    }
     /// Show a delegated child above the composer.
     pub fn start_delegate_task(&self, id: &str, goal: &str) {
         let now = std::time::Instant::now();
