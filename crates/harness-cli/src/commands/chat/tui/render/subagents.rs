@@ -83,6 +83,8 @@ fn drawer_status_word(status: &str) -> String {
         "Paused".to_string()
     } else if status.eq_ignore_ascii_case("cancelled") {
         "Cancelled".to_string()
+    } else if status.eq_ignore_ascii_case("stopped") {
+        "Stopped".to_string()
     } else if let Some(rest) = status.strip_prefix("failed") {
         let rest = rest.trim_start_matches([':', ' ']);
         if rest.is_empty() {
@@ -1148,6 +1150,39 @@ mod tests {
 
         let finished = render_drawer_snapshot(&[entry], false);
         assert!(finished.contains("Cancelled"), "{finished}");
+        assert!(finished.contains("Audit drawer"), "{finished}");
+        assert!(!finished.contains("Running"), "{finished}");
+        assert!(!finished.contains("⠋"), "{finished}");
+    }
+
+    #[test]
+    fn drawer_snapshot_after_stop_stays_visible_title_cased_without_spinner() {
+        // `stopped` is produced by `finish_stale_running` when a row's terminal
+        // activity word is "stopped", and by the jobs store. It must read
+        // "Stopped" like the other human status words (not verbatim
+        // lowercase), stay visible when inactive rows are shown, and never
+        // spin: only `running` gets the spinner prefix in `drawer_row`.
+        let entry = SubagentUiEntry {
+            id: "sub_stopped_1".to_string(),
+            agent: "explore".to_string(),
+            title: "Audit drawer".to_string(),
+            status: "stopped".to_string(),
+            activity: "stopped".to_string(),
+            elapsed_secs: 3,
+            turns: Vec::new(),
+            log_tail: Vec::new(),
+        };
+
+        let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].1, "Stopped");
+        assert_eq!(
+            drawer_visible_subs(std::slice::from_ref(&entry), true).len(),
+            0
+        );
+
+        let finished = render_drawer_snapshot(&[entry], false);
+        assert!(finished.contains("Stopped"), "{finished}");
         assert!(finished.contains("Audit drawer"), "{finished}");
         assert!(!finished.contains("Running"), "{finished}");
         assert!(!finished.contains("⠋"), "{finished}");
