@@ -580,8 +580,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     Some(Ok(ev)) => {
                         let should_redraw = match &ev {
                             crossterm::event::Event::Mouse(m) => {
-                                m.kind != crossterm::event::MouseEventKind::Moved
-                                    || st.composer.image_count() > 0
+                                // Moved redraws now that hover washes track
+                                // the pointer; a move that lands on the same
+                                // cell as the last frame is still cheap and
+                                // keeps image-preview close buttons live.
+                                let _ = m;
+                                true
                             }
                             crossterm::event::Event::Key(k) => {
                                 k.kind != crossterm::event::KeyEventKind::Release
@@ -1078,6 +1082,8 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         hit_boxes: Vec::new(),
         transcript_hit_boxes: Vec::new(),
         composer_hit_boxes: Vec::new(),
+        hint_hit_boxes: Vec::new(),
+        hover_hit_boxes: Vec::new(),
         pointer: None,
         last_click: None,
         click_count: 0,
@@ -1085,6 +1091,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         composer_area: (0, 0, 0, 0),
         composer_input_area: (0, 0, 0, 0),
         composer_scroll_off: 0,
+        composer_selection: None,
         transcript_area: (0, 0, 0, 0),
         transcript_start: 0,
         transcript_visible_text: Vec::new(),

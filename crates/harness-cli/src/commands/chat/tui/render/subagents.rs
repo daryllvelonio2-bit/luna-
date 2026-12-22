@@ -448,36 +448,57 @@ pub(crate) fn render_subagent_inspector(
     frame.render_widget(Paragraph::new(rows), body_rect);
 }
 
-pub(crate) fn push_subagent_log_lines(
+/// Empty-transcript fallback, styled with the main transcript's plain
+/// canvas/surface tones (goal rendered as a user card, log tail as plain
+/// canvas lines) — no bespoke elevated mixture.
+fn push_inspector_fallback_lines(
     lines: &mut Vec<Line<'static>>,
-    log_tail: &[String],
+    item: &SubagentUiEntry,
+    width: usize,
     card_inner_w: usize,
 ) {
-    for raw in log_tail {
-        let clean = clean_terminal_text(raw);
-        let trimmed = clean.trim_start();
-        let color = if trimmed.starts_with("▶ Tool Call:") {
-            text_primary()
-        } else if trimmed.starts_with("✔ Tool Result") && trimmed.contains("FAILED") {
-            red_err()
-        } else if trimmed.starts_with("✔ Tool Result") {
-            green_ok()
-        } else if trimmed.starts_with("===") || trimmed.starts_with("───") {
-            text_muted()
-        } else {
-            text_primary()
-        };
-        let mut style = Style::default().fg(color).bg(bg_elevated());
-        if trimmed.starts_with("▶ Tool Call:") || trimmed.starts_with("✔ Tool Result") {
-            style = style.add_modifier(Modifier::BOLD);
-        }
-        if clean.trim().is_empty() {
-            lines.push(Line::default());
-        } else {
-            for wrapped in wrap_plain_text(&clean, card_inner_w) {
-                lines.push(Line::from(Span::styled(format!("  {wrapped}"), style)));
+    if !item.title.trim().is_empty() {
+        push_user_card(lines, &item.title, width, card_inner_w);
+        lines.push(Line::default());
+    }
+    if !item.log_tail.is_empty() {
+        for raw in &item.log_tail {
+            let clean = clean_terminal_text(raw);
+            let trimmed = clean.trim_start();
+            let color = if trimmed.starts_with("▶ Tool Call:") {
+                text_primary()
+            } else if trimmed.starts_with("✔ Tool Result") && trimmed.contains("FAILED") {
+                red_err()
+            } else if trimmed.starts_with("✔ Tool Result") {
+                green_ok()
+            } else if trimmed.starts_with("===") || trimmed.starts_with("───") {
+                text_muted()
+            } else {
+                text_primary()
+            };
+            let mut style = Style::default().fg(color).bg(bg_canvas());
+            if trimmed.starts_with("▶ Tool Call:") || trimmed.starts_with("✔ Tool Result") {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            if clean.trim().is_empty() {
+                lines.push(Line::default());
+            } else {
+                for wrapped in wrap_plain_text(&clean, card_inner_w) {
+                    lines.push(Line::from(Span::styled(format!("  {wrapped}"), style)));
+                }
             }
         }
+        lines.push(Line::default());
+    } else if item.status == "running" {
+        lines.push(Line::from(Span::styled(
+            "  Tools and responses will appear here live.",
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        )));
+    } else {
+        lines.push(Line::from(Span::styled(
+            format!("  No transcript recorded. (Status: {})", item.status),
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        )));
     }
 }
 
@@ -489,197 +510,40 @@ pub(crate) fn build_subagent_inspector_lines(
     let card_inner_w = width.saturating_sub(4).max(10);
 
     if item.turns.is_empty() {
-        if !item.title.trim().is_empty() {
-            lines.push(Line::from(vec![
-                Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_elevated())),
-                Span::styled(
-                    "Task Goal: ",
-                    Style::default()
-                        .fg(accent_coral())
-                        .add_modifier(Modifier::BOLD)
-                        .bg(bg_elevated()),
-                ),
-            ]));
-            for qline in wrap_plain_text(&item.title, card_inner_w) {
-                let pad = card_inner_w.saturating_sub(qline.width());
-                lines.push(Line::from(vec![
-                    Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_elevated())),
-                    Span::styled(qline, Style::default().fg(text_primary()).bg(bg_elevated())),
-                    Span::styled(" ".repeat(pad), Style::default().bg(bg_elevated())),
-                ]));
-            }
-            lines.push(Line::default());
-        }
-
-        if !item.log_tail.is_empty() {
-            push_subagent_log_lines(&mut lines, &item.log_tail, card_inner_w);
-            lines.push(Line::default());
-        } else if item.status == "running" {
-            lines.push(Line::from(Span::styled(
-                "  Tools and responses will appear here live.",
-                Style::default().fg(text_muted()).bg(bg_elevated()),
-            )));
-        } else {
-            lines.push(Line::from(Span::styled(
-                format!("  No transcript recorded. (Status: {})", item.status),
-                Style::default().fg(text_muted()).bg(bg_elevated()),
-            )));
-        }
-
+        push_inspector_fallback_lines(&mut lines, item, width, card_inner_w);
         return lines;
     }
 
+    // Reuse the ORIGINAL main TUI settled-turn renderer for each child turn:
+    // same user/tool/thinking cards, theme, headers, and block_limit behavior
+    // as the conversation transcript. Hit targets are collected but inert
+    // here (the modal owns mouse input; scroll only).
+    let mut hit_targets: Vec<(usize, TranscriptClickTarget)> = Vec::new();
+    let empty_thinking: std::collections::HashSet<(usize, usize)> =
+        std::collections::HashSet::new();
+    let empty_tools: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let empty_turns: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (turn_idx, turn) in item.turns.iter().enumerate() {
-        if !turn.user_query.trim().is_empty() {
-            let label = if turn_idx == 0 {
-                "Task Goal"
-            } else {
-                "Follow-up"
-            };
-            lines.push(Line::from(vec![
-                Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_elevated())),
-                Span::styled(
-                    format!("{label}: "),
-                    Style::default()
-                        .fg(accent_coral())
-                        .add_modifier(Modifier::BOLD)
-                        .bg(bg_elevated()),
-                ),
-            ]));
-            for qline in wrap_plain_text(&turn.user_query, card_inner_w) {
-                let pad = card_inner_w.saturating_sub(qline.width());
-                lines.push(Line::from(vec![
-                    Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_elevated())),
-                    Span::styled(qline, Style::default().fg(text_primary()).bg(bg_elevated())),
-                    Span::styled(" ".repeat(pad), Style::default().bg(bg_elevated())),
-                ]));
-            }
-            lines.push(Line::default());
-        }
-
-        let (turn_glyph, turn_color) = subagent_status_glyph(&item.status, 0);
-        let mut header_spans = vec![
-            Span::styled(
-                format!("{turn_glyph} "),
-                Style::default().fg(turn_color).bg(bg_elevated()),
-            ),
-            Span::styled(
-                format!("Subagent [{}]", item.agent),
-                Style::default()
-                    .fg(text_primary())
-                    .bg(bg_elevated())
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ];
-        // Replay forbids inventing a duration: a zero here means "not measured", not 0.0s.
-        if !turn.duration.is_zero() {
-            header_spans.push(Span::styled(
-                format!(" · {:.1}s", turn.duration.as_secs_f64()),
-                Style::default().fg(text_muted()).bg(bg_elevated()),
-            ));
-        }
-        lines.push(Line::from(header_spans));
-
-        if let Some(ref reasoning) = turn.reasoning {
-            lines.push(Line::from(Span::styled(
-                "  ◈ Thinking",
-                Style::default()
-                    .fg(text_muted())
-                    .bg(bg_elevated())
-                    .add_modifier(Modifier::ITALIC),
-            )));
-            for rline in wrap_plain_text(reasoning, card_inner_w) {
-                lines.push(Line::from(Span::styled(
-                    format!("    {rline}"),
-                    Style::default().fg(text_muted()).bg(bg_elevated()),
-                )));
-            }
-            lines.push(Line::default());
-        }
-
-        if !turn.tool_items.is_empty() {
-            for t_item in &turn.tool_items {
-                let glyph = if t_item.is_error { "✖ " } else { "✓ " };
-                let glyph_color = if t_item.is_error {
-                    red_err()
-                } else {
-                    green_ok()
-                };
-                let desc = if !t_item.call_formatted.is_empty() {
-                    &t_item.call_formatted
-                } else {
-                    &t_item.tool_name
-                };
-                lines.push(Line::from(vec![
-                    Span::styled("  ", Style::default()),
-                    Span::styled(
-                        glyph,
-                        Style::default()
-                            .fg(glyph_color)
-                            .bg(bg_elevated())
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        truncate_str(desc, card_inner_w.saturating_sub(4)),
-                        Style::default().fg(text_primary()).bg(bg_elevated()),
-                    ),
-                ]));
-                for diff in t_item.diff_lines.iter().take(6) {
-                    let clean = clean_terminal_text(diff);
-                    let c = if clean.trim_start().starts_with('+') {
-                        green_ok()
-                    } else if clean.trim_start().starts_with('-') {
-                        red_err()
-                    } else {
-                        text_muted()
-                    };
-                    lines.push(Line::from(Span::styled(
-                        format!("      {}", truncate_str(&clean, card_inner_w)),
-                        Style::default().fg(c).bg(bg_elevated()),
-                    )));
-                }
-            }
-            lines.push(Line::default());
-        } else if !turn.tools.is_empty() {
-            for tool in &turn.tools {
-                let glyph = if tool.is_error { "✖ " } else { "✓ " };
-                let glyph_color = if tool.is_error { red_err() } else { green_ok() };
-                lines.push(Line::from(vec![
-                    Span::styled("  ", Style::default().bg(bg_elevated())),
-                    Span::styled(
-                        glyph,
-                        Style::default()
-                            .fg(glyph_color)
-                            .bg(bg_elevated())
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        truncate_str(&tool.name, 24),
-                        Style::default()
-                            .fg(text_primary())
-                            .bg(bg_elevated())
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!(
-                            " {}",
-                            truncate_str(&tool.output, card_inner_w.saturating_sub(28))
-                        ),
-                        Style::default().fg(text_muted()).bg(bg_elevated()),
-                    ),
-                ]));
-            }
-            lines.push(Line::default());
-        }
-
-        if !turn.reply.is_empty() {
-            let rendered = render_markdown(&turn.reply, card_inner_w);
-            for rline in rendered {
-                lines.push(rline);
-            }
-            lines.push(Line::default());
-        }
+        render_single_settled_turn(
+            &mut lines,
+            &mut hit_targets,
+            turn_idx,
+            turn,
+            None,
+            true,
+            true,
+            None,
+            &empty_thinking,
+            &empty_tools,
+            &empty_turns,
+            &empty_turns,
+            "Build",
+            "",
+            width,
+            card_inner_w,
+        );
     }
+    let _ = hit_targets;
 
     lines
 }
@@ -1559,12 +1423,10 @@ mod tests {
     }
 
     #[test]
-    fn inspector_body_uses_canonical_modal_surface_and_status_glyph() {
-        // The inspector body renders inside `draw_modal_frame` (bg_elevated):
-        // every span must sit on that surface (not the transcript-card
-        // bg_surface), and the per-turn header must use the shared
-        // status glyph/color (like the inspector header), not a bespoke
-        // cyan dot+label.
+    fn inspector_body_reuses_main_settled_turn_renderer() {
+        // The inspector body reuses `render_single_settled_turn`: the query
+        // lands in the main user card (bg_surface) and the reply in the
+        // main markdown block, with no bespoke per-turn header row.
         let entry = SubagentUiEntry {
             id: "sub_canon_1".to_string(),
             agent: "Explore".to_string(),
@@ -1585,22 +1447,6 @@ mod tests {
             log_tail: Vec::new(),
         };
         let lines = build_subagent_inspector_lines(&entry, 80);
-        for line in &lines {
-            for span in &line.spans {
-                assert_ne!(
-                    span.style.bg,
-                    Some(bg_surface()),
-                    "inspector body span on card surface: {:?}",
-                    span.content
-                );
-                assert_ne!(
-                    span.style.fg,
-                    Some(cyan_link()),
-                    "inspector body span uses bespoke cyan: {:?}",
-                    span.content
-                );
-            }
-        }
         let text: String = lines
             .iter()
             .map(|l| {
@@ -1611,7 +1457,17 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(text.contains("\u{2713} Subagent [Explore]"), "{text}");
+        assert!(text.contains("Map it"), "{text}");
+        assert!(text.contains("Done."), "{text}");
+        assert!(!text.contains("Subagent [Explore]"), "{text}");
+        // At least one span sits on the main card surface (user card).
+        assert!(
+            lines
+                .iter()
+                .flat_map(|l| l.spans.iter())
+                .any(|sp| sp.style.bg == Some(bg_surface())),
+            "inspector body must reuse main bg_surface cards: {text}"
+        );
     }
 
     #[test]
