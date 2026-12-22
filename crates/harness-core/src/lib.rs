@@ -84,7 +84,7 @@ pub use session::{
     SessionRecord, SessionStore, SqliteSessionStore, StoredMessage, CHARS_PER_TOKEN,
     CHECKPOINT_SECTIONS, HEURISTIC_IMAGE_CHARS, HEURISTIC_TOLERANCE,
 };
-pub use tasks::BackgroundTaskQueue;
+pub use tasks::{BackgroundTaskQueue, DetachSignal};
 pub use traits::{
     is_opencode_agent_route_id, MemoryEngine, ModelProvider, NotesEngine, Tool, ToolMiddleware,
     ToolProgress, ToolRegistry,

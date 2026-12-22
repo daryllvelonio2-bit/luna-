@@ -117,6 +117,29 @@ pub async fn handle_key(
         return Ok(Flow::Continue);
     }
 
+    // Ctrl+D in the free composer moves a blocking foreground command to
+    // the background: the running terminal tool detaches its job, tells the
+    // agent, and the turn can end while the command keeps running. With
+    // nothing to detach it is a no-op with a hint (the drawer's Ctrl+D kill
+    // keeps its meaning while a modal owns the keys, above).
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && (key.code == KeyCode::Char('d') || key.code == KeyCode::Char('D'))
+    {
+        if st.active_turn.is_some() || st.remote_turn_active {
+            env.bg_queue.request_detach();
+            env.ui.set_transient_error(Some(
+                "Detaching the running command to the background…".to_string(),
+            ));
+        } else {
+            env.ui.set_transient_error(Some(
+                "Ctrl+D: nothing to detach — no command is running. \
+                 (Ctrl+B opens background work; Esc×2 stops a turn.)"
+                    .to_string(),
+            ));
+        }
+        return Ok(Flow::Continue);
+    }
+
     // Shift+Tab cycles Agent Mode (`Build` -> `Auto` -> `Plan`).
     if key.code == KeyCode::BackTab {
         apply_agent_mode(env, st, st.mode.cycle());
