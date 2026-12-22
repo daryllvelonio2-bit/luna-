@@ -1189,8 +1189,24 @@ impl GenericProviderClient {
                     // returns true and we re-send the original request at once below
                     // (same rotation). Anything else falls through to the bounded
                     // session rotations / core retries exactly as before.
-                    let _recovered =
+                    let recovered =
                         is_zen_free_route(&self.provider_id) && self.note_quota_hit().await;
+                    if recovered {
+                        // Soft-cancel + resend (the manual continue ritual,
+                        // automated): the toggle minted a fresh IP bucket, so
+                        // drop this spent attempt series entirely — rotate the
+                        // Zen affinity and restart the send loop with a fresh
+                        // attempt budget instead of burning the remaining
+                        // rotations against the spent bucket and erroring out.
+                        failover_attempts = 0;
+                        let fresh = crate::opencode::rotate_opencode_session_id();
+                        warn!(
+                            provider = %self.provider_id,
+                            session = %fresh,
+                            "Zen free limit recovered (IP changed); soft-cancelled spent attempt and resending original request"
+                        );
+                        continue;
+                    }
                     // Same rotation as the streaming path: a spent Zen session bucket
                     // strands this session while fresh ones work. This path's headers
                     // come from the process-global cache, so rotate that one.
@@ -1328,7 +1344,26 @@ impl GenericProviderClient {
                     // Awaited recovery first: toggle + IP-change verify happens here,
                     // inline, before any retry. On success the rotation below re-sends
                     // the original request immediately on the fresh bucket.
-                    let _recovered = is_zen_free && self.note_quota_hit().await;
+                    let recovered = is_zen_free && self.note_quota_hit().await;
+                    if recovered {
+                        // Soft-cancel + resend (the manual continue ritual,
+                        // automated): recovery toggled data and the public IP
+                        // changed, so drop this spent attempt series — rotate
+                        // this session's Zen affinity, refresh the attempt
+                        // budget, and re-send the original request on the
+                        // fresh bucket instead of erroring after the capped
+                        // rotations against the spent one.
+                        failover_attempts = 0;
+                        let fresh = crate::opencode::rotate_session_id_for(
+                            self.session_id.as_deref().unwrap_or_default(),
+                        );
+                        warn!(
+                            provider = %self.provider_id,
+                            session = %fresh,
+                            "Zen free limit recovered (IP changed); soft-cancelled spent attempt and resending original request"
+                        );
+                        continue;
+                    }
                     // A spent Zen session bucket strands this Luna session while fresh
                     // sessions work (probed: identical bodies pass with a fresh session
                     // id). Rotate this session's id and re-send at once, bounded; once
