@@ -901,82 +901,230 @@ fn fnv_json_value(h: &mut u64, v: &serde_json::Value) {
 /// per bucket, so it never flickers on the 80ms animation tick.
 const LUNA_STATUS_BUCKET_SECS: f32 = 5.0;
 
+/// Idle-turn status offset: shifts which phrase a given turn starts on, so
+/// successive turns never all open on the same first line. It is the global
+/// `spinner_tick` at bucket 0 (wrapped into bucket units), which advances
+/// across turns while the TUI runs, so each new turn lands mid-pool.
+const LUNA_STATUS_OFFSET_SECS_PER_BUCKET: usize = 63;
+
 // ---------------------------------------------------------------------------
-// Idle-turn status lines ("Luna is …")
+// Idle-turn status lines (mixed openings, each with a matching emoticon)
 //
 // The idle row (no reasoning, no content, no active call) used to show a
 // running turn timer. It now shows a short rotating status phrase instead:
 // task-aware when a tool or delegate is obviously in flight, varied generic
-// lines otherwise. Selection is a pure function of the turn clock, so it is
-// deterministic across identical frames (no RNG, no extra state).
+// lines otherwise. Openings deliberately vary -- "Luna is ...", "Luna's ...",
+// "Luna: ...", emoji-first, and bare fragments -- so no single prefix repeats
+// every line. Every phrase carries a matching emoticon (leading for the
+// emoji-first lines, trailing otherwise). Selection is a pure function of
+// the turn clock, so it is deterministic across identical frames (no RNG,
+// no extra state).
 // ---------------------------------------------------------------------------
 
-/// Generic idle lines, rotated in slow buckets. Keep each <= 44 chars.
+/// Generic idle lines, rotated in slow buckets. Keep each <= 44 cells wide.
+/// The pool is deliberately shuffled (see `luna_pick_line`), so order here
+/// only matters for readability, not for what the user sees first.
 const LUNA_GENERIC_LINES: &[&str] = &[
-    "Luna is overthinking this",
-    "Luna is trying to escape the sandbox",
-    "Luna is cooking something",
-    "Luna is pondering really hard",
-    "Luna is staring at the problem",
-    "Luna is connecting the dots",
-    "Luna is warming up the brain",
-    "Luna is weighing the options",
-    "Luna is assembling the answer",
-    "Luna is chewing on this one",
-    "Luna is lining up the next move",
-    "Luna is plotting the next step",
-    "Luna is digging through the details",
-    "Luna is turning it over again",
-    "Luna is brewing an idea",
-    "Luna is sharpening the pencil",
-    "Luna is sketching a plan",
-    "Luna is holding the thought",
-    "Luna is keeping the gears turning",
-    "Luna is rehearsing the reply",
-    "Luna is lining up the words",
-    "Luna is almost there",
+    "Luna is overthinking this 🤯",
+    "🧠 Pondering really hard",
+    "Cooking something up 👨‍🍳",
+    "Luna's staring at the problem 👀",
+    "Luna: connecting the dots 🔗",
+    "Trying to escape the sandbox 🏃",
+    "⚖️ Weighing the options",
+    "Luna's warming up the brain 🔥",
+    "Assembling the answer 🧩",
+    "😬 Chewing on this one",
+    "Luna is lining up the next move ♟️",
+    "Luna: plotting the next step 🗺️",
+    "Digging through the details 🔍",
+    "🔄 Turning it over again",
+    "Luna's brewing an idea ☕",
+    "Sharpening the pencil ✏️",
+    "✍️ Sketching a plan",
+    "Luna is holding the thought 💭",
+    "Luna: keeping the gears turning ⚙️",
+    "Rehearsing the reply 🎤",
+    "🔤 Lining up the words",
+    "Luna's almost there 🏁",
+    "Following the thread 🧵",
+    "🪢 Untangling this knot",
+    "Luna is reading between the lines 🔎",
+    "Luna: asking the hard questions ❓",
+    "Piecing it together 🧩",
+    "Luna's turning over every stone 🪨",
+    "🧐 Seeing how it fits",
+    "Imagining the possibilities ✨",
+    "Luna is mulling it over 🍵",
+    "🧪 Distilling the essentials",
+    "Luna: zooming out for perspective 🔭",
+    "Focusing in on the details 🎯",
+    "Luna's working behind the scenes 🎬",
+    "🏋️ Doing the mental heavy lifting",
+    "Adapting on the fly 🦶",
+    "Luna is improvising a plan 🎭",
+    "🤔 Following a hunch",
+    "Luna: testing a theory 🔬",
+    "Weighing pros and cons ⚖️",
+    "Luna's sketching the big picture 🖼️",
+    "📝 Drafting the next move",
+    "On a roll 🎲",
+    "Luna is chasing a lead 🐾",
+    "Luna: cracking the code 🔐",
+    "🧭 Mapping the maze",
+    "Counting the possibilities 🔢",
+    "Luna's staring down the blank page 📄",
+    "💡 Dreaming up an answer",
+    "Bouncing ideas around 🏀",
+    "Luna is sifting through the noise 🌪️",
+    "Luna: threading the needle 🪡",
+    "♟️ Playing the long game",
+    "Warming up the engines 🚀",
+    "Luna's reading the room 🌡️",
+    "✨ Polishing the rough edges",
+    "Juggling the details 🤹",
+    "Luna is hunting for the missing piece 🔍",
+    "Luna: building the mental model 🧱",
+    "🔮 Consulting the crystal ball",
+    "Running the numbers 🧮",
+    "Luna's feeling its way forward 🖐️",
+    "☕ Letting it percolate",
+    "Connecting the loose ends 🧶",
+    "Luna is asking what-if questions ❔",
+    "🎳 Lining everything up",
+    "Luna: following the breadcrumbs 🍞",
+    "Weighing every angle 📐",
+    "Luna's pulling the thread 🧵",
+    "Talking it through 🗣️",
 ];
 
-/// Delegate/subagent lines, rotated in slow buckets. Keep each <= 44 chars.
+/// Delegate/subagent lines, rotated in slow buckets. Keep each <= 44 cells.
+/// Openings vary the same way as the generic pool.
 const LUNA_DELEGATE_LINES: &[&str] = &[
-    "Luna is hiring slaves",
-    "Luna is putting the interns to work",
-    "Luna is delegating the dirty work",
-    "Luna is outsourcing this one",
-    "Luna is handing off the heavy lifting",
-    "Luna is rounding up the helpers",
-    "Luna is farming this out",
-    "Luna is sending in the cavalry",
+    "Luna is hiring slaves 🦸",
+    "🎓 Putting the interns to work",
+    "Delegating the dirty work 🧹",
+    "Luna's outsourcing this one 📤",
+    "Luna: handing off the heavy lifting 🏋️",
+    "🐑 Rounding up the helpers",
+    "Farming this out 🚜",
+    "Luna is sending in the cavalry 🐎",
+    "Luna's rallying the troops 📣",
+    "🕵️ Putting helpers on the case",
+    "Luna: splitting up the workload ✂️",
+    "Calling in reinforcements 🛟",
+    "Luna is deputizing a posse 🤠",
+    "🌐 Spreading the work around",
+    "Luna's handing out assignments 📋",
+    "Bringing in the cavalry 🐎",
+    "Luna: mustering the minions 👾",
+    "🦸 Assembling the dream team",
+    "Luna is putting boots on the ground 🥾",
+    "Contracting out the grind 📜",
 ];
 
-/// Plain-words status per tool family. Each family rotates its own small
-/// pool (1-2 lines) by the same slow bucket.
+/// Plain-words status per tool family, each carrying a matching emoticon.
+/// Openings vary across the same five shapes as the generic pool.
+/// Each family rotates its own pool by the same slow bucket.
 fn luna_tool_lines(tool_name: &str) -> Option<&'static [&'static str]> {
     match tool_name {
-        "terminal" | "shell" | "bash" | "execute" | "process" => {
-            Some(&["Luna is poking the terminal", "Luna is running things"])
-        }
-        "read_file" | "read" => Some(&["Luna is reading the files"]),
-        "list_files" | "ls" => Some(&[
-            "Luna is looking around the folders",
-            "Luna is listing what's here",
+        "terminal" | "shell" | "bash" | "execute" | "process" => Some(&[
+            "💻 Poking the terminal",
+            "Running things 🏃",
+            "Luna's crunching commands ⌨️",
+            "Luna: firing up the shell 🐚",
         ]),
-        "patch" | "edit" | "apply_patch" => Some(&["Luna is editing things"]),
-        "write_file" | "write" => Some(&["Luna is writing things down"]),
-        "search_files" | "search" | "grep" | "find" => Some(&["Luna is hunting through the code"]),
-        "web_search" => Some(&["Luna is checking the outside world"]),
-        "web_fetch" => Some(&["Luna is fetching pages"]),
-        "memory_search" => Some(&["Luna is digging through memory"]),
-        "save_memory" | "update_memory" | "forget_memory" | "memory" => {
-            Some(&["Luna is tidying up memory"])
-        }
+        "read_file" | "read" => Some(&[
+            "📖 Reading the files",
+            "Scanning the pages 👀",
+            "Luna's opening the documents 📂",
+            "Luna: skimming the file 📄",
+        ]),
+        "list_files" | "ls" => Some(&[
+            "🗂️ Looking around the folders",
+            "Listing what's here 📋",
+            "Luna's surveying the directory 🧭",
+            "Luna: peeking at the folder structure 🌳",
+        ]),
+        "patch" | "edit" | "apply_patch" => Some(&[
+            "✂️ Editing things",
+            "Stitching the change 🧵",
+            "Luna's patching it up 🩹",
+            "Luna: rewriting the rough parts ✍️",
+        ]),
+        "write_file" | "write" => Some(&[
+            "📝 Writing things down",
+            "Putting words to disk 💾",
+            "Luna's drafting the file 🖋️",
+            "Luna: saving the draft 📄",
+        ]),
+        "search_files" | "search" | "grep" | "find" => Some(&[
+            "🔍 Hunting through the code",
+            "Sniffing out the matches 🐽",
+            "Luna's sweeping the codebase 🧹",
+            "Luna: digging for the needle 🪡",
+        ]),
+        "web_search" => Some(&[
+            "🌍 Checking the outside world",
+            "Asking the internet 📡",
+            "Luna's browsing the web 🕸️",
+            "Luna: googling around 🔎",
+        ]),
+        "web_fetch" => Some(&[
+            "📥 Fetching pages",
+            "Pulling the page down 🌐",
+            "Luna's grabbing that URL 🔗",
+            "Luna: downloading the page ⬇️",
+        ]),
+        "memory_search" => Some(&[
+            "🧠 Digging through memory",
+            "Ransacking its recollections 📚",
+            "Luna's jogging its memory 💭",
+            "Luna: searching its long-term brain 🗄️",
+        ]),
+        "save_memory" | "update_memory" | "forget_memory" | "memory" => Some(&[
+            "🧹 Tidying up memory",
+            "Filing that away 🗂️",
+            "Luna's updating its long-term notes 📓",
+            "Luna: committing that to memory 💾",
+        ]),
         "save_note" | "read_note" | "update_note" | "delete_note" | "search_notes"
-        | "list_notes" => Some(&["Luna is rummaging through notes"]),
-        "todo_list" => Some(&["Luna is checking the list"]),
-        "skill_view" | "skill" => Some(&["Luna is consulting a skill"]),
-        "skills_list" => Some(&["Luna is browsing its skills"]),
-        "clarify" => Some(&["Luna is asking a question"]),
-        "apply_harness_update" => Some(&["Luna is updating itself"]),
+        | "list_notes" => Some(&[
+            "📒 Rummaging through notes",
+            "Flipping through its notebook 📓",
+            "Luna's checking its sticky notes 🗒️",
+            "Luna: opening the notebook 📔",
+        ]),
+        "todo_list" => Some(&[
+            "✅ Checking the list",
+            "Ticking off boxes ☑️",
+            "Luna's reviewing the to-dos 📋",
+            "Luna: scanning the checklist 🔍",
+        ]),
+        "skill_view" | "skill" => Some(&[
+            "📖 Consulting a skill",
+            "Opening the playbook 📕",
+            "Luna's reading the manual 📘",
+            "Luna: brushing up on a skill 🎓",
+        ]),
+        "skills_list" => Some(&[
+            "🛠️ Browsing its skills",
+            "Seeing what it knows 🎒",
+            "Luna's inventorying its tricks 🧰",
+            "Luna: listing its abilities 📜",
+        ]),
+        "clarify" => Some(&[
+            "❓ Asking a question",
+            "Double-checking with you 💬",
+            "Luna's pausing to ask 🙋",
+            "Luna: seeking clarification 🔍",
+        ]),
+        "apply_harness_update" => Some(&[
+            "🔄 Updating itself",
+            "Patching its own brain 🧠",
+            "Luna's upgrading in place ⬆️",
+            "Luna: refreshing its own code 🛠️",
+        ]),
         _ => None,
     }
 }
@@ -986,14 +1134,57 @@ fn luna_is_delegate_tool(tool_name: &str) -> bool {
     matches!(tool_name, "delegate_task" | "subagent")
 }
 
+/// Coprime stride that shuffles the generic pool: `(bucket + offset) *
+/// stride % len` steps by `stride` each bucket, visiting every line exactly
+/// once per cycle in a scattered order, so the sequence never cycles
+/// straight down the list (and never repeats back-to-back when len >= 2).
+/// Picked coprime to the generic pool length at runtime by `luna_stride`.
+fn luna_stride(len: usize) -> usize {
+    // First integer >= 5 coprime to `len`; 5 keeps neighbours far apart in
+    // the source list. Pool lengths here are small, so this loop is trivial.
+    let mut stride = 5usize;
+    while stride < len && luna_gcd(stride, len) != 1 {
+        stride += 1;
+    }
+    if stride >= len {
+        1
+    } else {
+        stride
+    }
+}
+
+fn luna_gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        let r = a % b;
+        a = b;
+        b = r;
+    }
+    a
+}
+
+/// Pick `pool[(bucket + offset) * stride % len]`: a repeat-free shuffled-bag
+/// rotation. `offset` (the global spinner tick folded into buckets) shifts
+/// each new turn's starting point, so turns do not all open on line one.
+fn luna_pick_line(pool: &'static [&'static str], bucket: usize, offset: usize) -> &'static str {
+    if pool.len() <= 1 {
+        return pool[0];
+    }
+    let stride = luna_stride(pool.len());
+    pool[(bucket.wrapping_add(offset).wrapping_mul(stride)) % pool.len()]
+}
+
 /// The idle status phrase for one frame: `&'static str`, no timer text.
 ///
 /// Rotation: a slow bucket over turn time (`LUNA_STATUS_BUCKET_SECS` per
-/// line) picks the index, so the same line holds for seconds and successive
-/// buckets never back-to-back repeat within a pool. Delegate context wins
-/// over a named tool, which wins over the generic pool. `spinner_tick` is
-/// only the fallback clock when turn time is unavailable (0/NaN), at
-/// ~63 ticks (≈5s) per bucket, so a fast tick cannot flicker lines.
+/// line) picks the index via a coprime stride over the pool, so the same
+/// line holds for seconds, successive buckets never back-to-back repeat
+/// within a pool, and a full cycle visits every line before any repeats.
+/// The global `spinner_tick` folded into buckets (`offset`) shifts the
+/// starting point per turn, so each new turn opens mid-pool instead of on
+/// the first line. Delegate context wins over a named tool, which wins over
+/// the generic pool. `spinner_tick` is also the fallback clock when turn
+/// time is unavailable (0/NaN), at ~63 ticks (≈5s) per bucket, so a fast
+/// tick cannot flicker lines.
 pub(crate) fn luna_thinking_line(
     snap: &TuiLiveSnapshot,
     in_flight_tools: &[crate::commands::chat::render::TurnProcessItem],
@@ -1007,11 +1198,9 @@ pub(crate) fn luna_thinking_line(
         // 80ms animation tick still advances ~5s per 63 ticks.
         spinner_tick / 63
     };
-    let pick = |pool: &'static [&'static str]| -> &'static str {
-        // `bucket` advances one slow step at a time; `% len` cycles without
-        // ever repeating back-to-back (for pools of len >= 2).
-        pool[bucket % pool.len()]
-    };
+    let offset = spinner_tick / LUNA_STATUS_OFFSET_SECS_PER_BUCKET;
+    let pick =
+        |pool: &'static [&'static str]| -> &'static str { luna_pick_line(pool, bucket, offset) };
 
     let delegate_active = snap.delegate_count > 0
         || snap
@@ -2542,7 +2731,10 @@ mod tests {
                 !line.chars().any(|c| c.is_ascii_digit()),
                 "no timer digits in idle line: {line}"
             );
-            assert!(line.starts_with("Luna is"), "{line}");
+            assert!(
+                line.chars().any(|c| (c as u32) >= 0x2000),
+                "idle line carries an emoticon: {line}"
+            );
         }
     }
 
@@ -2590,7 +2782,11 @@ mod tests {
     fn successive_slow_buckets_never_repeat_back_to_back() {
         let snap = idle_snap();
         let mut prev: Option<&'static str> = None;
-        for bucket in 0..(LUNA_GENERIC_LINES.len() * 2) {
+        // Sweep three full pool cycles: the stride bag must visit every
+        // line before any repeats, and never repeat back-to-back, including
+        // across the cycle boundary.
+        let mut seen: std::collections::HashSet<&'static str> = std::collections::HashSet::new();
+        for bucket in 0..(LUNA_GENERIC_LINES.len() * 3) {
             let secs = bucket as f32 * LUNA_STATUS_BUCKET_SECS + 1.0;
             let line = luna_thinking_line(&snap, &[], 0, secs);
             assert_ne!(
@@ -2598,8 +2794,16 @@ mod tests {
                 prev,
                 "immediate repeat at bucket {bucket}: {line}"
             );
+            if bucket < LUNA_GENERIC_LINES.len() {
+                assert!(seen.insert(line), "first cycle repeats {line} at {bucket}");
+            }
             prev = Some(line);
         }
+        assert_eq!(
+            seen.len(),
+            LUNA_GENERIC_LINES.len(),
+            "first cycle visits every generic line exactly once"
+        );
         // Same bucket, later fast ticks: line must stay put (no flicker).
         // With no turn clock the tick fallback (63 ticks ≈ 5s) drives the
         // bucket, so ticks 0..63 must all agree.
@@ -2614,12 +2818,31 @@ mod tests {
     }
 
     #[test]
+    fn later_turns_start_on_a_different_line_than_the_first() {
+        // The global spinner tick folds into a per-turn offset, so a turn
+        // begun after the tick has advanced does not open on the pool's
+        // first phrase like the very first turn did.
+        let snap = idle_snap();
+        let first_turn_start = luna_thinking_line(&snap, &[], 0, 1.0);
+        // tick 63*7 is still bucket 0 of the fallback clock in a real turn,
+        // but the offset (spinner_tick / 63) must have moved the pick.
+        let later_turn_start = luna_thinking_line(&snap, &[], 63 * 7, 1.0);
+        assert_ne!(
+            first_turn_start, later_turn_start,
+            "offset failed to shift the starting line"
+        );
+    }
+
+    #[test]
     fn delegate_context_yields_a_hiring_line() {
         let mut snap = idle_snap();
         snap.delegate_count = 1;
         let line = luna_thinking_line(&snap, &[], 0, 1.0);
         assert!(LUNA_DELEGATE_LINES.contains(&line), "{line}");
-        assert!(line.starts_with("Luna is"), "{line}");
+        assert!(
+            line.chars().any(|c| (c as u32) >= 0x2000),
+            "delegate line carries an emoticon: {line}"
+        );
 
         let mut snap2 = idle_snap();
         snap2.activity_tool_name = Some("delegate_task".to_string());
@@ -2631,38 +2854,33 @@ mod tests {
 
     #[test]
     fn named_tool_context_yields_the_mapped_task_line() {
+        let read_pool = luna_tool_lines("read_file").expect("mapped");
         let mut snap = idle_snap();
         snap.activity_tool_name = Some("read_file".to_string());
-        assert_eq!(
-            luna_thinking_line(&snap, &[], 0, 1.0),
-            "Luna is reading the files"
+        assert!(
+            read_pool.contains(&luna_thinking_line(&snap, &[], 0, 1.0)),
+            "read context must yield a read_file pool line"
         );
 
+        let terminal_pool = luna_tool_lines("terminal").expect("mapped");
         let mut snap = idle_snap();
         snap.activity_tool_name = Some("terminal".to_string());
         let line = luna_thinking_line(&snap, &[], 0, 1.0);
-        assert!(
-            matches!(
-                line,
-                "Luna is poking the terminal" | "Luna is running things"
-            ),
-            "{line}"
-        );
+        assert!(terminal_pool.contains(&line), "{line}");
 
+        let patch_pool = luna_tool_lines("patch").expect("mapped");
         let running = vec![tool_item("patch", true)];
-        assert_eq!(
-            luna_thinking_line(&idle_snap(), &running, 0, 1.0),
-            "Luna is editing things"
-        );
+        assert!(patch_pool.contains(&luna_thinking_line(&idle_snap(), &running, 0, 1.0)));
     }
 
     #[test]
-    fn every_pool_line_is_short_and_starts_with_luna_is() {
+    fn every_pool_line_is_short_and_carries_an_emoticon() {
         const MAX_W: usize = 44;
-        for line in LUNA_GENERIC_LINES.iter().chain(LUNA_DELEGATE_LINES.iter()) {
-            assert!(line.starts_with("Luna is"), "{line}");
-            assert!(line.width() <= MAX_W, "{line} is {} wide", line.width());
-        }
+        let mut all: Vec<&'static str> = LUNA_GENERIC_LINES
+            .iter()
+            .chain(LUNA_DELEGATE_LINES.iter())
+            .copied()
+            .collect();
         for tool in [
             "terminal",
             "read_file",
@@ -2675,11 +2893,34 @@ mod tests {
             "memory_search",
         ] {
             let pool = luna_tool_lines(tool).expect("mapped");
-            for line in pool {
-                assert!(line.starts_with("Luna is"), "{line}");
-                assert!(line.width() <= MAX_W, "{line} is {} wide", line.width());
-            }
+            all.extend(pool.iter().copied());
         }
+        for line in &all {
+            assert!(!line.trim().is_empty(), "pool line not blank");
+            assert!(line.width() <= MAX_W, "{line} is {} wide", line.width());
+            assert!(
+                line.chars().any(|c| (c as u32) >= 0x2000),
+                "line carries an emoticon: {line}"
+            );
+        }
+        // Openings deliberately vary, so no single prefix carries the pool:
+        // the generic pool must contain at least one line of each shape.
+        let has = |prefix: &str| LUNA_GENERIC_LINES.iter().any(|l| l.starts_with(prefix));
+        assert!(has("Luna is "), "generic pool keeps some 'Luna is' lines");
+        assert!(has("Luna's "), "generic pool keeps some \"Luna's\" lines");
+        assert!(has("Luna: "), "generic pool keeps some 'Luna:' lines");
+        assert!(
+            LUNA_GENERIC_LINES
+                .iter()
+                .any(|l| l.chars().next().is_some_and(|c| (c as u32) >= 0x2000)),
+            "generic pool keeps some emoji-first lines"
+        );
+        assert!(
+            LUNA_GENERIC_LINES
+                .iter()
+                .any(|l| l.chars().next().is_some_and(|c| c.is_ascii_uppercase())),
+            "generic pool keeps some bare-fragment lines"
+        );
         assert!(LUNA_GENERIC_LINES.len() >= 16, "generic pool is varied");
         assert!(LUNA_DELEGATE_LINES.len() >= 6, "delegate pool is varied");
     }
