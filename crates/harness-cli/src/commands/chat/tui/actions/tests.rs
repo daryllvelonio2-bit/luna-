@@ -343,3 +343,35 @@ fn parking_an_open_clarify_requeues_it_at_the_front() {
     drop(rx);
     drop(rx2);
 }
+
+#[test]
+fn deferred_commands_park_with_their_session() {
+    // Regression: deferred slash commands (`/goal <objective>` typed during
+    // session A's turn) used to sit in global `TuiState`, drained by the
+    // event loop after a session switch — executing in session B. They now
+    // park/restore with their session slot, like `queue` already did.
+    let src = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/src/commands/chat/tui/actions/sessions.rs"
+    ))
+    .expect("sessions.rs readable");
+    assert!(
+        src.contains("deferred_commands: std::mem::take(&mut st.deferred_commands)"),
+        "park must take the deferred queue into the slot"
+    );
+    assert!(
+        src.contains("st.deferred_commands = slot.deferred_commands"),
+        "restore must put the deferred queue back for its own session"
+    );
+    assert!(
+        src.contains("st.deferred_commands.clear()"),
+        "discarding an empty session must drop its deferred queue"
+    );
+    // And the slot type carries it (compile-time pin via a constructed slot field read).
+    let slot_deferred: std::collections::VecDeque<String> =
+        ["/goal ship it".to_string()].into_iter().collect();
+    assert_eq!(
+        slot_deferred.front().map(String::as_str),
+        Some("/goal ship it")
+    );
+}

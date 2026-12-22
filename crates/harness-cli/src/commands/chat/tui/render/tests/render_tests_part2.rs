@@ -1123,6 +1123,8 @@ fn make_bg_slot(
         scroll_from_bottom: 0,
         scroll_anchor_top: None,
         queue: VecDeque::new(),
+        deferred_commands: VecDeque::new(),
+        decision_gate: None,
         remote_turn_active: false,
         active_goal: None,
         active_work: None,
