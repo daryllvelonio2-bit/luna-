@@ -41,6 +41,7 @@ mod session;
 mod ui;
 
 /// What the dispatcher wants the chat loop to do after a slash command.
+#[derive(Debug)]
 pub(crate) enum SlashOutcome {
     /// Command handled; keep the loop running.
     Continue,

@@ -959,15 +959,15 @@ impl WebState {
                             let next = match spill.pop_front() {
                                 Some(c) => Some(c),
                                 None => {
-                                    match tokio::time::timeout(
-                                        std::time::Duration::from_millis(150),
-                                        job_rx.recv(),
-                                    )
-                                    .await
-                                    {
-                                        Ok(v) => v,
-                                        Err(_) => None,
-                                    }
+                                    let next: Option<harness_core::tasks::JobCompletion> =
+                                        tokio::time::timeout(
+                                            std::time::Duration::from_millis(150),
+                                            job_rx.recv(),
+                                        )
+                                        .await
+                                        .ok()
+                                        .unwrap_or_default();
+                                    next
                                 }
                             };
                             match next {
