@@ -23,6 +23,14 @@ pub struct UsageRecorder {
 }
 
 impl UsageRecorder {
+    /// The persistent global bypass reset total (0 when recording is off).
+    pub async fn bypass_reset_count(&self) -> u64 {
+        match &self.ledger {
+            Some(ledger) => ledger.bypass_reset_count().await.unwrap_or(0),
+            None => 0,
+        }
+    }
+
     pub fn from_config(config: &harness_core::Config) -> Self {
         let ledger = if config.usage.enabled {
             match UsageLedger::open(Some(config.paths.usage_db.clone())) {

@@ -57,7 +57,7 @@ use super::todo;
 use super::ui::{ANIMATION_INTERVAL, QUOTA_CLOCK_INTERVAL};
 use crate::commands::context_window::context_window;
 use actions::{handle_background_turn_end, handle_turn_end, maybe_wake_work, run_slash_command};
-use render::{draw, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
+use render::{draw, BypassIndicator, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
 use state::{
     ActiveModal, AgentMode, BackgroundSession, ComposerState, LiveThinkingView, SlashPopupState,
     TuiState, TurnMeta,
@@ -284,7 +284,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     // `opencode-free` bypass footer indicator: daemon arm state is cached and
     // refreshed (throttled) only while that provider is active — recovery runs
     // in the daemon, so the TUI-local flag would be invisible in web-only mode.
-    let mut cached_bypass_armed: Option<bool> = None;
+    let mut cached_bypass: Option<BypassIndicator> = None;
     let mut last_bypass_refresh: Option<std::time::Instant> = None;
     // `sync_worker_turns` clones every subagent record; at the 80ms animation tick that
     // is pure waste while a delegate runs (its elapsed text changes once a second).
@@ -414,17 +414,32 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             // Bypass indicator state — only for `opencode-free`; every other
             // provider gets None and the footer renders exactly as before.
             let bypass_armed = if env.current_provider.eq_ignore_ascii_case("opencode-free") {
-                if let Some(bridge) = &env.web_bridge {
-                    if last_bypass_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
-                        last_bypass_refresh = Some(std::time::Instant::now());
+                if last_bypass_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                    last_bypass_refresh = Some(std::time::Instant::now());
+                    if let Some(bridge) = &env.web_bridge {
                         if let Ok(state) = bridge.get_opencode_free_bypass().await {
-                            cached_bypass_armed = state.get("armed").and_then(|v| v.as_bool());
+                            cached_bypass = Some(BypassIndicator {
+                                armed: state
+                                    .get("armed")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                                resets: state
+                                    .get("reset_count")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0),
+                            });
                         }
+                    } else {
+                        cached_bypass = Some(BypassIndicator {
+                            armed: harness_core::quota_recovery::global_bypass().is_armed(),
+                            resets: env.usage.bypass_reset_count().await,
+                        });
                     }
-                    Some(cached_bypass_armed.unwrap_or(false))
-                } else {
-                    Some(harness_core::quota_recovery::global_bypass().is_armed())
                 }
+                Some(cached_bypass.unwrap_or(BypassIndicator {
+                    armed: false,
+                    resets: 0,
+                }))
             } else {
                 None
             };

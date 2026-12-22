@@ -575,21 +575,29 @@ pub(crate) fn render_composer_card(
         ];
         // `opencode-free` bypass indicator, beside the approval token — only
         // present when that provider is active (FooterInfo::bypass_armed).
-        if let Some(armed) = info.bypass_armed {
+        // Shows the persistent global reset total beside the arm state.
+        if let Some(bypass) = info.bypass_armed {
             footer_spans.push(Span::styled(
                 " · ",
                 Style::default().fg(text_muted()).bg(bg_surface()),
             ));
             let mut bypass_style = Style::default()
-                .fg(if armed { green_ok() } else { text_muted() })
+                .fg(if bypass.armed {
+                    green_ok()
+                } else {
+                    text_muted()
+                })
                 .bg(bg_surface());
-            if armed {
+            if bypass.armed {
                 bypass_style = bypass_style.add_modifier(Modifier::BOLD);
             }
-            footer_spans.push(Span::styled(
-                if armed { "bypass ON" } else { "bypass OFF" },
-                bypass_style,
-            ));
+            let label = format!(
+                "bypass {} · {} reset{}",
+                if bypass.armed { "ON" } else { "OFF" },
+                bypass.resets,
+                if bypass.resets == 1 { "" } else { "s" }
+            );
+            footer_spans.push(Span::styled(label, bypass_style));
         }
         if st.voice_active {
             footer_spans.push(Span::styled(
