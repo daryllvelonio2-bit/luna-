@@ -651,7 +651,7 @@ pub(crate) fn format_subagent_card_header(
                 .map(|raw| summarize_subagent_title(raw, SUBAGENT_HEADER_MAX_CHARS))
                 .filter(|s| !s.is_empty());
             let agent_name = agent
-                .map(|a| capitalize_first(a))
+                .map(capitalize_first)
                 .unwrap_or_else(|| "General".to_string());
             let label = match (agent, desc) {
                 (Some(_), Some(d)) => format!("{agent_name} Subagent — {d}"),

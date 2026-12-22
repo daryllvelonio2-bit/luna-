@@ -1411,12 +1411,10 @@ pub(crate) fn render_active_turn_process(
                         card_inner_w,
                         tag,
                         limit,
-                        (!open_thinking).then(|| {
-                            (
-                                &mut tmp_hits,
-                                TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
-                            )
-                        }),
+                        (!open_thinking).then_some((
+                            &mut tmp_hits,
+                            TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
+                        )),
                     );
                     tmp_out.push(Line::default());
                 }
@@ -1430,12 +1428,10 @@ pub(crate) fn render_active_turn_process(
                     width,
                     card_inner_w,
                     limit,
-                    (!open_thinking).then(|| {
-                        (
-                            &mut tmp_hits,
-                            TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
-                        )
-                    }),
+                    (!open_thinking).then_some((
+                        &mut tmp_hits,
+                        TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
+                    )),
                 );
                 tmp_out.push(Line::default());
             } else {
@@ -2478,7 +2474,7 @@ pub(crate) fn push_todo_card_body(
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
     click_target: &TranscriptClickTarget,
     item: &crate::commands::chat::render::TurnProcessItem,
-    border_color: Color,
+    _border_color: Color,
     width: usize,
     card_inner_w: usize,
     spinner_tick: Option<usize>,
