@@ -333,6 +333,162 @@ pub fn is_destructive_call(tool: &str, arguments: &serde_json::Value) -> bool {
         .any(|command| is_destructive_command(command))
 }
 
+// ---------------------------------------------------------------------------
+// Read-only shell classification. `terminal` is tool-level mutating, so a
+// `git branch` needs a per-call read-only verdict before the gate (or the
+// `auto` decider) judges it — otherwise read-only inspection is denied with
+// an irrelevant instruction reason. The allowlist is deliberately narrow and
+// fail-closed: anything unlisted (builds, tests, `cargo` anything) is
+// mutating, so builds still get gated and judged like any other mutation.
+// ---------------------------------------------------------------------------
+
+/// First-token commands that only read. Exact set; no guessing.
+const READ_ONLY_FIRST_TOKENS: [&str; 19] = [
+    "ls", "cat", "head", "tail", "wc", "pwd", "echo", "printf", "whoami", "hostname", "date",
+    "which", "type", "file", "stat", "du", "df", "ps", "env",
+];
+
+/// `git` subcommands that only read. `push`/`commit`/`checkout` etc. mutate.
+const READ_ONLY_GIT_SUBCOMMANDS: [&str; 24] = [
+    "status",
+    "log",
+    "diff",
+    "show",
+    "branch",
+    "rev-parse",
+    "ls-files",
+    "ls-tree",
+    "cat-file",
+    "describe",
+    "shortlog",
+    "grep",
+    "blame",
+    "rev-list",
+    "name-only",
+    "remote",
+    "tag",
+    "whatchanged",
+    "verify-pack",
+    "config",
+    "reflog",
+    "stash",
+    "worktree",
+    "symbolic-ref",
+];
+
+/// Whether one shell command string is read-only: every `;`/`&&`/`||`/`|`/
+/// newline segment is independently read-only, there is no output redirection
+/// (file overwrite is a mutation), no command/process substitution, and no
+/// `sudo`. Anything else — including builds and tests — returns `false`.
+pub fn is_read_only_command(command: &str) -> bool {
+    if command.trim().is_empty() {
+        return false;
+    }
+    // Command substitution / backticks run nested commands the segment scan
+    // cannot see: `echo $(cargo build)` reads nothing and writes a lot.
+    if command.contains('$') || command.contains('`') {
+        return false;
+    }
+    let normalized = command.replace("&&", ";").replace("||", ";");
+    normalized
+        .split([';', '|', '\n', '\r'])
+        .all(|segment| is_read_only_segment(segment.trim()))
+}
+
+fn is_read_only_segment(segment: &str) -> bool {
+    if segment.is_empty() {
+        return false;
+    }
+    if is_destructive_command(segment) {
+        return false;
+    }
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    // Skip the same leading `env`/`NAME=value` prefix the destructive scan skips.
+    let mut start = 0;
+    while start < tokens.len() {
+        let token = tokens[start];
+        let is_assignment = token.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if token == "env" || is_assignment {
+            start += 1;
+        } else {
+            break;
+        }
+    }
+    let Some(first) = tokens.get(start).copied() else {
+        return false;
+    };
+    let command = first.rsplit('/').next().unwrap_or(first);
+    match command {
+        "find" => !tokens.contains(&"-delete") && !tokens.contains(&"-exec"),
+        "git" => is_read_only_git(&tokens[start + 1..]),
+        other => READ_ONLY_FIRST_TOKENS.contains(&other),
+    }
+}
+
+fn is_read_only_git(args: &[&str]) -> bool {
+    // Skip git's own flags (`git -C <path> status ...`) to find the subcommand,
+    // mirroring `is_destructive_git`.
+    let mut index = 0;
+    while index < args.len() {
+        match args[index] {
+            "-C" | "-c" => index += 2,
+            token if token.starts_with('-') => index += 1,
+            _ => break,
+        }
+    }
+    let Some(subcommand) = args.get(index).copied() else {
+        return false;
+    };
+    if !READ_ONLY_GIT_SUBCOMMANDS.contains(&subcommand) {
+        return false;
+    }
+    let rest = &args[index + 1..];
+    // `git remote update`/`add` mutate the repo but share the bare `remote`
+    // subcommand; `git config` writes with `--unset`/value args, so gate it
+    // to reads only. `git stash` bare lists, `stash push` mutates.
+    match subcommand {
+        "remote" => rest
+            .iter()
+            .all(|t| !t.starts_with('-') || *t == "-v" || *t == "--verbose"),
+        "config" => rest.iter().all(|t| t.starts_with('-')),
+        "stash" => rest.is_empty(),
+        _ => true,
+    }
+}
+
+/// Whether one `ApprovalRequest` is read-only shell work: a terminal-like
+/// tool whose exact command (target, or the `command` argument) is read-only.
+/// Non-terminal tools never qualify — their mutating/read-only split is the
+/// registry's job (`is_mutating_call`), not a string scan here.
+pub fn is_read_only_request(request: &ApprovalRequest) -> bool {
+    if !is_terminal_like_tool(&request.tool) {
+        return false;
+    }
+    is_read_only_call(&request.tool, &request.arguments, request.target.as_deref())
+}
+
+/// Whether one `(tool, arguments, target)` is read-only shell work. Wired at
+/// every layer that can misfire on inspection commands: the terminal tool's
+/// per-call mutability, the agent gate's `auto`-decider lane, and both
+/// approvers' judge step. Read-only means the user instruction gate has
+/// nothing to enforce — there is nothing to violate.
+pub fn is_read_only_call(tool: &str, arguments: &serde_json::Value, target: Option<&str>) -> bool {
+    if !is_terminal_like_tool(tool) {
+        return false;
+    }
+    // The tool may have rewritten the command (`rtk` prefix) before preview;
+    // judge the target when present, else the raw argument command(s).
+    let has_command_arg = command_strings(arguments)
+        .iter()
+        .any(|command| is_read_only_command(command));
+    match target.map(str::trim) {
+        Some(t) if !t.is_empty() => is_read_only_command(t),
+        _ => has_command_arg,
+    }
+}
+
 fn is_destructive_request(request: &ApprovalRequest) -> bool {
     if is_destructive_call(&request.tool, &request.arguments) {
         return true;
@@ -708,7 +864,10 @@ pub const DECIDER_SYSTEM_PROMPT: &str = "You are the approval decider for a codi
      You are given the user's priority instructions and one pending mutating tool call. \
      Reply with exactly one line: RUN if the call obeys every priority instruction (or no \
      instruction clearly applies to it), or DENY: <one-line reason naming the violated \
-     instruction> if it violates any of them. No other text, no markdown, no explanation.";
+     instruction> if it violates any of them. No other text, no markdown, no explanation. \
+     A read-only call — inspecting files, git status/log/diff, listing, searching — \
+     violates no instruction: always RUN it, even if an instruction elsewhere demands \
+     online builds or review. Only judge the call in front of you.";
 
 /// The user prompt handed to the decider: the active instructions first (they are the law here),
 /// then the call — tool, exact target/command, diff when present, and the argument keys so the
@@ -1090,6 +1249,80 @@ mod tests {
                 "{tool} {arguments} must be ordinary"
             );
         }
+    }
+
+    #[test]
+    fn read_only_classifier_accepts_inspection_and_rejects_builds() {
+        let read_only = [
+            "git branch",
+            "git status",
+            "git log --oneline -5",
+            "git -C app status",
+            "git diff HEAD",
+            "ls -la",
+            "cat Cargo.toml",
+            "cat Cargo.toml | head -20",
+            "git status && git branch",
+            "echo done",
+            "find . -name '*.rs'",
+            "git config --list",
+        ];
+        for command in read_only {
+            assert!(is_read_only_command(command), "{command} must be read-only");
+        }
+        let mutating = [
+            "cargo build",
+            "cargo test",
+            "cargo clippy",
+            "git push origin main",
+            "git checkout -- src/lib.rs",
+            "git remote update",
+            "git remote add evil https://example.com",
+            "git config user.email x@y.z",
+            "git stash push -m wip",
+            "rm -rf build",
+            "echo hi > out.txt",
+            "echo $(cargo build)",
+            "ls > out.txt",
+            "sudo systemctl restart x",
+            "",
+            "unknown_binary --flag",
+        ];
+        for command in mutating {
+            assert!(!is_read_only_command(command), "{command} must be mutating");
+        }
+    }
+
+    #[test]
+    fn read_only_request_only_qualifies_terminal_shell_work() {
+        let git_branch = ApprovalRequest {
+            tool: "terminal".to_string(),
+            call_id: "c1".to_string(),
+            target: Some("git branch".to_string()),
+            arguments: serde_json::json!({"command": "git branch"}),
+            ..Default::default()
+        };
+        assert!(is_read_only_request(&git_branch));
+        assert!(is_read_only_call(
+            "terminal",
+            &serde_json::json!({"command": "ls"}),
+            None
+        ));
+        let build = ApprovalRequest {
+            tool: "terminal".to_string(),
+            arguments: serde_json::json!({"command": "cargo build"}),
+            ..Default::default()
+        };
+        assert!(!is_read_only_request(&build), "builds stay gated");
+        let write = ApprovalRequest {
+            tool: "write_file".to_string(),
+            arguments: serde_json::json!({"path": "a.md", "content": "hi"}),
+            ..Default::default()
+        };
+        assert!(
+            !is_read_only_request(&write),
+            "non-terminal tools are never read-only here"
+        );
     }
 
     #[test]

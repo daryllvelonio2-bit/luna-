@@ -184,6 +184,14 @@ impl Approver for ChannelApprover {
         // destructive call the decider approved, which still deserves human eyes — falls
         // through to the prompt below. Read-only calls never reach this approver.
         if level == ApprovalLevel::Auto {
+            // Read-only inspection (`git branch`, `ls`) auto-runs: the decider
+            // exists to judge mutations (builds, writes), and judging a read
+            // against a builds instruction only produces nonsense denials.
+            // Mutating and build calls still fall through to the decider.
+            if harness_core::is_read_only_request(request) {
+                self.stats.record(harness_core::ApprovalOutcome::Run);
+                return Ok(ApprovalDecision::Run);
+            }
             if let Some(decider) = self.current_decider() {
                 match decider.decide(request).await {
                     Ok(decision) => {

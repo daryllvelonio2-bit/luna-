@@ -596,6 +596,15 @@ impl Tool for TerminalTool {
         true
     }
 
+    /// Per-call mutability: read-only inspection (`git branch`, `ls`) runs
+    /// ungated, everything else — builds, tests, writes — is mutating. The
+    /// verdict is conservative (fail-closed allowlist in
+    /// `approval::is_read_only_call`), which is what stops the `auto`
+    /// decider from judging a read command against a builds instruction.
+    fn is_mutating_call(&self, arguments: &serde_json::Value) -> bool {
+        !crate::approval::is_read_only_call("terminal", arguments, None)
+    }
+
     async fn preview(&self, args: &serde_json::Value) -> Option<ToolPreview> {
         let cmd = args.get("command").and_then(|c| c.as_str())?;
         let effective = self.resolve_command(cmd).await;

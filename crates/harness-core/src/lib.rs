@@ -33,12 +33,12 @@ pub use agent::{
 };
 pub use approval::{
     approval_policy_of, build_decision_prompt, is_destructive_call, is_destructive_command,
-    new_approval_policy_cell, outcome_of, parse_decision_reply, set_approval_level,
-    set_approvals_enabled, unified_diff, AllowAll, ApprovalDecision, ApprovalLevel, ApprovalMode,
-    ApprovalOutcome, ApprovalPolicyCell, ApprovalRequest, ApprovalSettings, ApprovalStats,
-    Approver, DecisionVerdict, DenyAll, FnApprover, NonInteractive, SessionApprovalPolicy,
-    ToolPreview, APPROVAL_DECISION_TIMEOUT_SECS, DECIDER_SYSTEM_PROMPT,
-    DEFAULT_APPROVAL_TIMEOUT_SECS,
+    is_read_only_call, is_read_only_command, is_read_only_request, new_approval_policy_cell,
+    outcome_of, parse_decision_reply, set_approval_level, set_approvals_enabled, unified_diff,
+    AllowAll, ApprovalDecision, ApprovalLevel, ApprovalMode, ApprovalOutcome, ApprovalPolicyCell,
+    ApprovalRequest, ApprovalSettings, ApprovalStats, Approver, DecisionVerdict, DenyAll,
+    FnApprover, NonInteractive, SessionApprovalPolicy, ToolPreview, APPROVAL_DECISION_TIMEOUT_SECS,
+    DECIDER_SYSTEM_PROMPT, DEFAULT_APPROVAL_TIMEOUT_SECS,
 };
 pub use capability::ModelCapabilities;
 pub use checkpoint::{

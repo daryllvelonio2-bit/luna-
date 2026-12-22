@@ -101,7 +101,10 @@ where
                 // "allow terminal" would otherwise waved through a local build the user's
                 // instructions forbid. The approver decides — `auto`+decider judges, `auto`
                 // without one runs (legacy), `yolo` runs. Read-only calls stay free.
-                if self.approval.auto_decider_active && self.needs_approval(call).await {
+                if self.approval.auto_decider_active
+                    && self.needs_approval(call).await
+                    && !crate::approval::is_read_only_call(&call.name, &call.arguments, None)
+                {
                     debug!(tool = %call.name, "allowed by rule but auto decider active: judged by approver");
                     return GateVerdict::NeedsHuman;
                 }
