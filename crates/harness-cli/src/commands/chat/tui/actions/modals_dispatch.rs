@@ -1995,10 +1995,7 @@ pub async fn apply_thinking_selection(
     // picker immediately (the daemon persists it as well). Best-effort.
     if let Some(bridge) = &env.web_bridge {
         let _ = bridge
-            .set_session_reasoning(
-                env.session_id.as_str(),
-                effort.map(|e| e.to_string()),
-            )
+            .set_session_reasoning(env.session_id.as_str(), effort.map(|e| e.to_string()))
             .await;
     }
 }
