@@ -151,6 +151,18 @@ fn drawer_status_word(status: &str) -> String {
         } else {
             format!("Killed: {detail}")
         }
+    } else if head.eq_ignore_ascii_case("error") {
+        // `BackgroundTaskQueue` records a wait failure as `error: …` — the
+        // last shell-job finish form. Title-case the head like every other
+        // status word instead of rendering the lowercase producer verbatim.
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Error".to_string()
+        } else if detail.starts_with('(') {
+            format!("Error {detail}")
+        } else {
+            format!("Error: {detail}")
+        }
     } else if word.is_empty() {
         "—".to_string()
     } else {
@@ -1611,6 +1623,39 @@ mod tests {
             if word != status {
                 assert!(!finished.contains(status), "{status} {finished}");
             }
+        }
+    }
+
+    #[test]
+    fn drawer_snapshot_after_wait_error_job_stays_visible_title_cased_without_spinner() {
+        // `BackgroundTaskQueue` records a wait failure as `error: …` — the
+        // last shell-job finish form. After finish the Shell-tab row must
+        // stay visible when inactive rows are shown, title-case its head
+        // word (`Error: …`), and never spin: only `running` gets the spinner
+        // prefix in `drawer_row`. Tick is fixed at 0, so the snapshot checks
+        // are deterministic with no timing.
+        for (status, word) in [("error: no child processes", "Error: no child processes")] {
+            let job = job_summary(status, false);
+            let visible =
+                drawer_visible_jobs(std::slice::from_ref(&job), DrawerTab::Shell, false);
+            assert_eq!(visible.len(), 1, "{status}");
+            assert_eq!(visible[0].1, word, "{status}");
+            assert_eq!(visible[0].2, 0, "{status}");
+            assert_eq!(
+                drawer_visible_jobs(std::slice::from_ref(&job), DrawerTab::Shell, true).len(),
+                0,
+                "{status}"
+            );
+
+            let finished = render_job_drawer_snapshot(&[job], DrawerTab::Shell, false);
+            assert!(finished.contains(word), "{status} {finished}");
+            assert!(finished.contains("cargo test"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+            // The verbatim lowercase producer word must not survive.
+            assert!(!finished.contains(status), "{status} {finished}");
         }
     }
 }
