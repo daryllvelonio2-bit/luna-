@@ -614,9 +614,10 @@ struct TurnState {
     /// Provider-internal transport retries below this loop are not counted.
     model_retries: u32,
     loop_rounds: usize,
-    /// Times this turn has rescued a dead free-route send by interrupting it
-    /// with a deposited "continue" (send → soft-cancel → resend). Bounded per
-    /// turn so a persistently silent route cannot loop forever.
+    /// Times this turn has rescued a dead free-route send by stopping the
+    /// call fast and continuing with nothing new sent (stop → 1s →
+    /// /continue resend; second stall → interrupt with "continue").
+    /// Bounded per turn so a persistently silent route cannot loop.
     soft_cancel_continues: usize,
     /// The newest fold this turn starts from. A fold that lands while the turn runs rewrites the
     /// stored transcript, and the checks use this to tell "still over the bar" from "over the bar
@@ -2068,19 +2069,25 @@ where
             // far describe a request the provider never finished. Drop them and keep the prose.
             StreamEnd::Interrupted => return Ok(acc.into_interrupted()),
             StreamEnd::FirstEventTimeout if is_free_route && *soft_cancel_continues < 2 => {
-                // Interrupt with /continue — the working manual ritual
-                // (send → soft-cancel → resend), automated: deposit
-                // "continue" through the interrupt handle and cut this call.
-                // `deliver_interrupted_reply` drains the queue as the next
-                // round's user message, so the turn resumes on a fresh call
-                // instead of hanging on this dead send. Bounded per turn.
+                // The 3-step ritual, 1s beats, no more:
+                //   1. stop the call fast (cancel token; returning drops
+                //      the stream + guard — stopped, not deleted the turn)
+                //   2. 1s pause
+                //   3. /continue: retry loop resends the SAME messages on a
+                //      fresh call (nothing new sent, no deposited row)
+                // If that continue-send also stalls, the next timeout takes
+                // the /interrupt step: deposit "continue" through the
+                // interrupt handle (soft-cancel + fresh round), after 1s.
                 *soft_cancel_continues += 1;
-                // The ritual's 1s beat: pause, then soft-cancel *with* the
-                // continue deposit so the next round resends as a fresh call.
-                tokio::select! {
-                    _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
-                    _ = cancel_token.cancelled() => return Err(HarnessError::Cancelled),
+                if *soft_cancel_continues == 1 {
+                    call_token.cancel();
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    return Err(HarnessError::RateLimited {
+                        provider: self.provider.provider_id().to_string(),
+                        retry_after_secs: None,
+                    });
                 }
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
                 self.interrupt.interrupt("continue");
                 return Ok(acc.into_interrupted());
             }
