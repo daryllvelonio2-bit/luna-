@@ -942,8 +942,8 @@ fn subagent_finished_card_shows_arrow_title_and_four_line_preview() {
 fn finished_todo_update_shows_full_list_and_anchors_changed_row() {
     // A single `update id=N done` result must render the FULL checklist
     // (every row), with only that row's mark changed — never a lone row.
-    let output = "[0] pending write the parser\n[1] done test it\n[2] pending ship it\n\
-                  [1] done test it (1/3 tasks completed)\n\n\
+    // Shape matches the tool reply: confirmation line, then the full list.
+    let output = "[1] done test it (1/3 tasks completed)\n\n\
                   [0] pending write the parser\n[1] done test it\n[2] pending ship it";
     let item = TurnProcessItem {
         tool_name: "todo_list".to_string(),
@@ -975,9 +975,10 @@ fn finished_todo_update_shows_full_list_and_anchors_changed_row() {
     // requiring every distinct task text and the header count).
     assert!(joined.contains("To-Do Tasks - [ ]"), "{joined}");
     assert!(joined.contains("write the parser"), "{joined}");
-    assert!(joined.contains("ship it"), "{joined}");
     // Collapsed at 2 rows: the changed row (index 1) is inside the window
-    // starting at 0, so both it and row 0 show; row 2 folds to the footer.
+    // starting at 0, so both it and row 0 show; row 2 folds to the footer
+    // (proving the full 3-row list was parsed, not a lone updated row).
+    assert!(!joined.contains("ship it"), "{joined}");
     assert!(joined.contains("[✓]"), "{joined}");
     assert!(joined.contains("more lines"), "{joined}");
 }
