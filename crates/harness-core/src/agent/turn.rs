@@ -614,6 +614,7 @@ struct TurnState {
     /// Provider-internal transport retries below this loop are not counted.
     model_retries: u32,
     loop_rounds: usize,
+    doom_loop: super::doom_loop::DoomLoopDetector,
     /// The newest fold this turn starts from. A fold that lands while the turn runs rewrites the
     /// stored transcript, and the checks use this to tell "still over the bar" from "over the bar
     /// a fold has already answered".
@@ -842,6 +843,7 @@ where
                 model_calls: 0,
                 model_retries: 0,
                 loop_rounds: 0,
+                doom_loop: super::doom_loop::DoomLoopDetector::default(),
                 fold_watermark,
                 fold_policy,
                 handoff: None,
@@ -1064,6 +1066,30 @@ where
         if state.handoff.is_none() {
             state.handoff =
                 successful_handoff(&round_calls, &state.executed_tools[executed_before..]);
+        }
+
+        // Progress-based doom-loop guard: catch repeated identical calls + outputs
+        // across the sliding window before they burn the context window.
+        if state.handoff.is_none() {
+            match state
+                .doom_loop
+                .observe_round(&state.executed_tools[executed_before..])
+            {
+                super::doom_loop::LoopVerdict::Ok => {}
+                super::doom_loop::LoopVerdict::Nudge(calls) => {
+                    warn!(calls = %calls, "Doom-loop Strike 1: injecting system nudge");
+                    let nudge = Message::system(format!(
+                        "[doom-loop warning] You already ran {calls} with the same output. \
+                         Change approach, edit, or report what is blocking you."
+                    ));
+                    self.append(&nudge, false).await?;
+                    state.messages.push(nudge);
+                }
+                super::doom_loop::LoopVerdict::Stop { repeats, calls } => {
+                    warn!(repeats, calls = %calls, "Doom-loop Strike 2: halting turn");
+                    return Err(HarnessError::DoomLoopDetected { repeats, calls });
+                }
+            }
         }
 
         // Check for mid-turn steering queued while tools were executing —
