@@ -672,7 +672,7 @@ pub(crate) async fn apply_settle_replay(env: &mut Env<'_>, st: &mut TuiState) ->
                 .collect();
             if kept
                 .front()
-                .is_some_and(|q| q == interrupted_message_resume_prompt())
+                .is_some_and(|q| *q == interrupted_message_resume_prompt())
             {
                 kept.pop_front();
             }
@@ -770,14 +770,9 @@ pub(crate) async fn apply_deferred_tabs_refresh(
     apply_session_tabs(env, st, sessions).await;
 }
 
-
 /// Queue a prompt for its owning session, parked or orphaned. Returns the
 /// receiver half; the caller spawns the daemon resolver for it.
-fn queue_pending_modal_for_session(
-    st: &mut TuiState,
-    session_id: &str,
-    pending: PendingModal,
-) {
+fn queue_pending_modal_for_session(st: &mut TuiState, session_id: &str, pending: PendingModal) {
     if let Some(slot) = st.background_sessions.get_mut(session_id) {
         slot.pending_modals.push_back(pending);
     } else {
@@ -823,7 +818,11 @@ fn handle_background_remote_event(env: &Env<'_>, st: &mut TuiState, evt: AppEven
         return;
     };
     match evt {
-        AppEvent::ApprovalRequested { request_id, request, .. } => {
+        AppEvent::ApprovalRequested {
+            request_id,
+            request,
+            ..
+        } => {
             let (tx, rx) = tokio::sync::oneshot::channel();
             queue_pending_modal_for_session(
                 st,
@@ -844,7 +843,11 @@ fn handle_background_remote_event(env: &Env<'_>, st: &mut TuiState, evt: AppEven
                 }
             });
         }
-        AppEvent::ClarifyRequested { request_id, request, .. } => {
+        AppEvent::ClarifyRequested {
+            request_id,
+            request,
+            ..
+        } => {
             let (tx, rx) = tokio::sync::oneshot::channel();
             queue_pending_modal_for_session(
                 st,
@@ -865,7 +868,11 @@ fn handle_background_remote_event(env: &Env<'_>, st: &mut TuiState, evt: AppEven
                 }
             });
         }
-        AppEvent::SudoRequested { request_id, command, .. } => {
+        AppEvent::SudoRequested {
+            request_id,
+            command,
+            ..
+        } => {
             let (tx, rx) = tokio::sync::oneshot::channel();
             queue_pending_modal_for_session(
                 st,

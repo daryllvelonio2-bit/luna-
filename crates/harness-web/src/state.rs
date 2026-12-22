@@ -1564,11 +1564,7 @@ async fn delivered_texts_already_stored(
         let rt = handle.runtime.lock().await;
         // Stored transcript rows, newest first is fine: a just-delivered steer
         // is at (or near) the tail.
-        match rt
-            .store
-            .replay_transcript(&rt.session_id, 64)
-            .await
-        {
+        match rt.store.replay_transcript(&rt.session_id, 64).await {
             Ok(outcome) => outcome
                 .history
                 .into_iter()

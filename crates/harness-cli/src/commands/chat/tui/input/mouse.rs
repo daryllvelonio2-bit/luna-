@@ -70,7 +70,8 @@ pub async fn handle_mouse(
                     *selected = next;
                 }
                 ActiveModal::Clarify {
-                    request_id,scroll,
+                    request_id: _,
+                    scroll,
                     follow_selection,
                     ..
                 } => {
@@ -78,7 +79,8 @@ pub async fn handle_mouse(
                     *follow_selection = false;
                 }
                 ActiveModal::Approval {
-                    request_id,reply,
+                    request_id: _,
+                    reply,
                     reply_scroll,
                     diff_scroll,
                     ..
@@ -176,7 +178,8 @@ pub async fn handle_mouse(
                     *scroll += 3;
                 }
                 ActiveModal::Clarify {
-                    request_id,scroll,
+                    request_id: _,
+                    scroll,
                     follow_selection,
                     ..
                 } => {
@@ -184,7 +187,8 @@ pub async fn handle_mouse(
                     *follow_selection = false;
                 }
                 ActiveModal::Approval {
-                    request_id,reply,
+                    request_id: _,
+                    reply,
                     reply_scroll,
                     diff_scroll,
                     ..

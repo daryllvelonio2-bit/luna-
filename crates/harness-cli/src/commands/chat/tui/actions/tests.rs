@@ -264,7 +264,8 @@ fn parking_with_a_stale_picker_does_not_block_promotion_on_the_next_session() {
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     st.pending_modals
-        .push_back(crate::commands::chat::tui::state::PendingModal::Clarify {request_id: "test-req".to_string(),
+        .push_back(crate::commands::chat::tui::state::PendingModal::Clarify {
+            request_id: "test-req".to_string(),
             req: harness_core::ClarifyRequest {
                 questions: vec![harness_core::ClarifyItem {
                     question: "Pick one".to_string(),
@@ -313,7 +314,8 @@ fn parking_an_open_clarify_requeues_it_at_the_front() {
     // in the queue; parking must put the Clarify ahead of it, not behind.
     let (tx2, rx2) = tokio::sync::oneshot::channel();
     st.pending_modals
-        .push_back(crate::commands::chat::tui::state::PendingModal::Approval {request_id: "test-req".to_string(),
+        .push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+            request_id: "test-req".to_string(),
             req: harness_core::ApprovalRequest::default(),
             resp_tx: tx2,
         });
@@ -322,7 +324,12 @@ fn parking_an_open_clarify_requeues_it_at_the_front() {
     let mut pending = std::mem::take(&mut st.pending_modals);
     let modal = std::mem::replace(&mut st.modal, ActiveModal::None);
     match modal {
-        ActiveModal::Clarify { request_id, req, resp_tx, .. } => {
+        ActiveModal::Clarify {
+            request_id,
+            req,
+            resp_tx,
+            ..
+        } => {
             pending.push_front(crate::commands::chat::tui::state::PendingModal::Clarify {
                 request_id,
                 req,
@@ -406,8 +413,16 @@ fn orphan_prompts_are_adopted_ahead_of_slot_prompts_on_restore() {
         adopted.append(&mut adopted_orphans);
         st.pending_modals = adopted;
     }
-    assert_eq!(st.pending_modals.front().map(|m| m.request_id()), Some("orphan-req"));
-    assert_eq!(st.pending_modals.back().map(|m| m.request_id()), Some("slot-req"));
+    assert_eq!(
+        st.pending_modals.front().map(|m| m.request_id()),
+        Some("orphan-req")
+    );
+    assert_eq!(
+        st.pending_modals.back().map(|m| m.request_id()),
+        Some("slot-req")
+    );
     assert!(st.promote_pending_modal());
-    assert!(matches!(st.modal, ActiveModal::Approval { request_id, .. } if request_id == "orphan-req"));
+    assert!(
+        matches!(st.modal, ActiveModal::Approval { request_id, .. } if request_id == "orphan-req")
+    );
 }

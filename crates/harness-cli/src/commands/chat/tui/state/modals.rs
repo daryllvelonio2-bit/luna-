@@ -57,7 +57,11 @@ impl PendingModal {
 
     pub fn into_active_modal(self) -> ActiveModal {
         match self {
-            Self::Approval { request_id, req, resp_tx } => ActiveModal::Approval {
+            Self::Approval {
+                request_id,
+                req,
+                resp_tx,
+            } => ActiveModal::Approval {
                 request_id,
                 req,
                 resp_tx,
@@ -70,7 +74,11 @@ impl PendingModal {
                 reply_scroll: 0,
                 error: None,
             },
-            Self::Clarify { request_id, req, resp_tx } => ActiveModal::Clarify {
+            Self::Clarify {
+                request_id,
+                req,
+                resp_tx,
+            } => ActiveModal::Clarify {
                 request_id,
                 req,
                 resp_tx,
