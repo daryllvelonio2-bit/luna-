@@ -963,9 +963,7 @@ fn luna_tool_lines(tool_name: &str) -> Option<&'static [&'static str]> {
         ]),
         "patch" | "edit" | "apply_patch" => Some(&["Luna is editing things"]),
         "write_file" | "write" => Some(&["Luna is writing things down"]),
-        "search_files" | "search" | "grep" | "find" => {
-            Some(&["Luna is hunting through the code"])
-        }
+        "search_files" | "search" | "grep" | "find" => Some(&["Luna is hunting through the code"]),
         "web_search" => Some(&["Luna is checking the outside world"]),
         "web_fetch" => Some(&["Luna is fetching pages"]),
         "memory_search" => Some(&["Luna is digging through memory"]),
@@ -1020,9 +1018,9 @@ pub(crate) fn luna_thinking_line(
             .activity_tool_name
             .as_deref()
             .is_some_and(luna_is_delegate_tool)
-        || in_flight_tools.iter().any(|item| {
-            luna_is_delegate_tool(&item.tool_name) && !item.is_user_message()
-        });
+        || in_flight_tools
+            .iter()
+            .any(|item| luna_is_delegate_tool(&item.tool_name) && !item.is_user_message());
     if delegate_active {
         return pick(LUNA_DELEGATE_LINES);
     }
@@ -2582,7 +2580,10 @@ mod tests {
         assert!(joined.contains("Luna is"), "status line shown: {joined}");
         assert!(!joined.contains("Thinking…"), "no timer word: {joined}");
         assert!(!joined.contains("12.3s"), "no turn timer: {joined}");
-        assert!(!joined.contains("Thought:"), "other branches untouched: {joined}");
+        assert!(
+            !joined.contains("Thought:"),
+            "other branches untouched: {joined}"
+        );
     }
 
     #[test]
@@ -2592,7 +2593,11 @@ mod tests {
         for bucket in 0..(LUNA_GENERIC_LINES.len() * 2) {
             let secs = bucket as f32 * LUNA_STATUS_BUCKET_SECS + 1.0;
             let line = luna_thinking_line(&snap, &[], 0, secs);
-            assert_ne!(Some(line), prev, "immediate repeat at bucket {bucket}: {line}");
+            assert_ne!(
+                Some(line),
+                prev,
+                "immediate repeat at bucket {bucket}: {line}"
+            );
             prev = Some(line);
         }
         // Same bucket, later fast ticks: line must stay put (no flicker).
@@ -2600,7 +2605,11 @@ mod tests {
         // bucket, so ticks 0..63 must all agree.
         let first = luna_thinking_line(&snap, &[], 0, 0.0);
         for tick in 1..63 {
-            assert_eq!(luna_thinking_line(&snap, &[], tick, 0.0), first, "tick {tick}");
+            assert_eq!(
+                luna_thinking_line(&snap, &[], tick, 0.0),
+                first,
+                "tick {tick}"
+            );
         }
     }
 
@@ -2617,12 +2626,7 @@ mod tests {
         assert!(LUNA_DELEGATE_LINES.contains(&luna_thinking_line(&snap2, &[], 0, 1.0)));
 
         let running = vec![tool_item("delegate_task", true)];
-        assert!(LUNA_DELEGATE_LINES.contains(&luna_thinking_line(
-            &idle_snap(),
-            &running,
-            0,
-            1.0
-        )));
+        assert!(LUNA_DELEGATE_LINES.contains(&luna_thinking_line(&idle_snap(), &running, 0, 1.0)));
     }
 
     #[test]
@@ -2638,7 +2642,10 @@ mod tests {
         snap.activity_tool_name = Some("terminal".to_string());
         let line = luna_thinking_line(&snap, &[], 0, 1.0);
         assert!(
-            matches!(line, "Luna is poking the terminal" | "Luna is running things"),
+            matches!(
+                line,
+                "Luna is poking the terminal" | "Luna is running things"
+            ),
             "{line}"
         );
 
@@ -2652,16 +2659,20 @@ mod tests {
     #[test]
     fn every_pool_line_is_short_and_starts_with_luna_is() {
         const MAX_W: usize = 44;
-        for line in LUNA_GENERIC_LINES
-            .iter()
-            .chain(LUNA_DELEGATE_LINES.iter())
-        {
+        for line in LUNA_GENERIC_LINES.iter().chain(LUNA_DELEGATE_LINES.iter()) {
             assert!(line.starts_with("Luna is"), "{line}");
             assert!(line.width() <= MAX_W, "{line} is {} wide", line.width());
         }
         for tool in [
-            "terminal", "read_file", "patch", "search_files", "list_files", "write_file",
-            "web_search", "web_fetch", "memory_search",
+            "terminal",
+            "read_file",
+            "patch",
+            "search_files",
+            "list_files",
+            "write_file",
+            "web_search",
+            "web_fetch",
+            "memory_search",
         ] {
             let pool = luna_tool_lines(tool).expect("mapped");
             for line in pool {
