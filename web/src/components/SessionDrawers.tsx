@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { api } from '../api';
+import type { SubagentProgressSnapshot } from '../api';
 import type {
   ArtifactInfo,
   GoalStatus,
@@ -89,6 +90,9 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   const [copiedArtifactId, setCopiedArtifactId] = useState<string | null>(null);
   const [subagentMessages, setSubagentMessages] = useState<Record<string, string>>({});
   const [busySubagents, setBusySubagents] = useState<Record<string, boolean>>({});
+  const [subagentSnapshots, setSubagentSnapshots] = useState<
+    Record<string, SubagentProgressSnapshot>
+  >({});
 
   const refreshCheckpoints = useCallback(async () => {
     if (!sessionId) return;
@@ -107,9 +111,26 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
     if (!sessionId) return;
     try {
       const res = await api.listTasks(sessionId);
-      setSubagents(res.subagents || []);
+      const subs = res.subagents || [];
+      setSubagents(subs);
       setJobs(res.jobs || []);
       onGoalChange(res.goal || null);
+      // Best-effort live snapshots (activity/tools/pending/paused). Finished
+      // agents retain controls, so this also answers after a leg ends; any
+      // per-task failure just leaves that row without the extra line.
+      const snaps = await Promise.all(
+        subs.map(async (s) => {
+          try {
+            const r = await api.controlTask(sessionId, s.id, 'progress');
+            return 'progress' in r && r.progress ? ([s.id, r.progress] as const) : null;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      setSubagentSnapshots(
+        Object.fromEntries(snaps.filter((x): x is readonly [string, SubagentProgressSnapshot] => x !== null)),
+      );
     } catch (e) {
       onError(String(e));
     }
@@ -643,6 +664,20 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                           <div className="hairline-row-title">{s.goal}</div>
                           <div className="hairline-row-meta">
                             {s.id} · {st}
+                            {(() => {
+                              const snap = subagentSnapshots[s.id];
+                              if (!snap) return null;
+                              const parts: string[] = [];
+                              if (snap.activity_label?.trim()) parts.push(snap.activity_label);
+                              if (snap.tools_started > 0 || snap.tools_finished > 0) {
+                                parts.push(`tools ${snap.tools_finished}/${snap.tools_started}`);
+                              }
+                              if (snap.pending_messages > 0) {
+                                parts.push(`+${snap.pending_messages} queued`);
+                              }
+                              if (snap.paused) parts.push('paused');
+                              return parts.length ? ` · ${parts.join(' · ')}` : null;
+                            })()}
                           </div>
                           {(isActive || isFinished) && sessionId && (
                             <div className="inline-row" style={{ marginTop: 6, gap: 6 }}>
