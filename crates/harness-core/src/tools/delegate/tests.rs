@@ -1098,6 +1098,16 @@ fn non_killed_finished_children_are_retained_and_only_excess_killed_are_pruned()
     assert!(tasks.contains_key("sub_running"), "running child is kept");
 
     // Mark the finished ones killed, past the cap: only the oldest killed are pruned.
+    // (`Paused` records are never prunable, so convert them to finished first —
+    // the killed set below then holds SUBAGENT_FINISHED_HISTORY + 8 finished ids.)
+    for record in tasks.values_mut() {
+        if matches!(record.status, SubagentStatus::Paused { .. }) {
+            record.status = SubagentStatus::Completed {
+                reply: "done".to_string(),
+                finished_at: start,
+            };
+        }
+    }
     let killed: HashSet<String> = tasks
         .keys()
         .filter(|id| *id != "sub_running")
