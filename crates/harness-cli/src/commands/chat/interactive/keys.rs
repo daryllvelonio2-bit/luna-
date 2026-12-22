@@ -54,8 +54,7 @@ async fn dispatch_key(
     match key {
         AppKey::Ctrl('o') => handle_ctrl_o(env, st),
         AppKey::CtrlShiftO | AppKey::Ctrl('t') => {
-            // Ctrl+T or Ctrl+Shift+O: fold or unfold the todo panel.
-            env.ui.toggle_todo_collapsed();
+            // Todos are conversation cards now; no panel to fold. Swallow.
             Ok(Flow::Continue)
         }
         AppKey::CtrlShiftB | AppKey::Ctrl('b') => {
@@ -228,8 +227,6 @@ fn handle_ctrl_o(env: &mut Env<'_>, st: &mut ReplState) -> Result<Flow, HarnessE
             }
             env.ui.draw_initial_box();
         }
-    } else if env.ui.has_todo_panel() {
-        env.ui.toggle_todo_collapsed();
     }
     Ok(Flow::Continue)
 }

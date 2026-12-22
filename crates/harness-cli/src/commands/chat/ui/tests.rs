@@ -274,19 +274,6 @@ fn todos_never_draw_a_pinned_panel() {
 }
 
 #[test]
-fn the_panel_folds_and_unfolds() {
-    let ui = ChatUi::new(true);
-    assert!(!ui.todo_collapsed(), "the panel starts open");
-    assert!(
-        ui.toggle_todo_collapsed(),
-        "folding says the panel is folded"
-    );
-    assert!(ui.todo_collapsed());
-    assert!(!ui.toggle_todo_collapsed(), "unfolding says it is open");
-    assert!(!ui.todo_collapsed());
-}
-
-#[test]
 fn queued_messages_get_a_line_and_lose_it_when_the_queue_drains() {
     let ui = ChatUi::new(true);
     assert!(

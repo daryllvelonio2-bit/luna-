@@ -174,11 +174,7 @@ pub async fn handle_key(
     // before plain Ctrl+O: on terminals without kitty enhancement both
     // collapse to Char('o')+CONTROL and this arm simply never fires.
     if is_ctrl_shift_o(&key) {
-        // No panel, nothing to fold — a silent no-op keeps the press cheap
-        // instead of flipping a flag the next `set_todo_panel` would surprise.
-        if env.ui.has_todo_panel() {
-            env.ui.toggle_todo_collapsed();
-        }
+        // Todos are conversation cards now; nothing to fold.
         return Ok(Flow::Continue);
     }
 
@@ -195,9 +191,8 @@ pub async fn handle_key(
         return Ok(Flow::Continue);
     }
 
-    // Ctrl+T toggles todo panel collapse.
+    // Ctrl+T: todos are conversation cards now; nothing to fold.
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('t') {
-        env.ui.toggle_todo_collapsed();
         return Ok(Flow::Continue);
     }
 

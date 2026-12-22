@@ -10,8 +10,8 @@ use colored::Colorize;
 
 use super::render::{
     bounded_tool_output_for, clean_user_query_for_transcript, extract_tool_diff,
-    format_live_tool_output, format_tool_call, format_tool_result_for,
-    has_verdict, is_diff_or_write_tool, is_non_tool_event, is_pty_tool, right_aligned_user_message,
+    format_live_tool_output, format_tool_call, format_tool_result_for, has_verdict,
+    is_diff_or_write_tool, is_non_tool_event, is_pty_tool, right_aligned_user_message,
     OutputBlockKind, TurnProcessItem, LUNA_LABEL,
 };
 use super::todo;
