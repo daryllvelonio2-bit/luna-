@@ -21,7 +21,7 @@ pub(super) fn tool_tail_limit(live: &LiveRegion) -> usize {
     if live.tool_output_expanded {
         TOOL_TAIL_BUFFER_LINES
     } else {
-        TOOL_TAIL_LINES
+        live.block_limit.unwrap_or(TOOL_TAIL_LINES)
     }
 }
 

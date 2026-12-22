@@ -4,6 +4,9 @@ use super::*;
 
 const COMMAND_HEADER_COLLAPSED_LINES: usize = 3;
 
+/// Rotating bar frames for the in-progress todo row, indexed by spinner tick.
+const TODO_ACTIVE_FRAMES: [&str; 4] = ["|", "/", "-", r"\"];
+
 pub(crate) fn build_chrome_lines(
     st: &TuiState,
     snap: &TuiLiveSnapshot,
@@ -754,15 +757,50 @@ pub(crate) fn render_completed_turn_process(
         } else if item.is_user_message() {
             let trimmed = item.output.trim();
             if !trimmed.is_empty() {
+                let explicitly_expanded = expanded_thinking.contains(&(turn_idx, thinking_idx));
+                let limit = if explicitly_expanded {
+                    None
+                } else {
+                    block_limit
+                };
                 let tag = user_message_card_tag(item);
-                match tag {
-                    Some(tag) => {
-                        push_user_card_tagged(out, trimmed, width, card_inner_w, Some(tag))
-                    }
-                    None => push_user_card(out, trimmed, width, card_inner_w),
-                }
+                push_user_card_capped(
+                    out,
+                    trimmed,
+                    width,
+                    card_inner_w,
+                    tag,
+                    limit,
+                    Some((
+                        hit_targets,
+                        TranscriptClickTarget::ToggleTurnThinking(turn_idx, thinking_idx),
+                    )),
+                );
                 out.push(Line::default());
+                thinking_idx += 1;
             }
+        } else if item.is_subagent_finished() || item.is_job_finished() {
+            let explicitly_expanded = expanded_thinking.contains(&(turn_idx, thinking_idx));
+            let limit = if explicitly_expanded {
+                None
+            } else {
+                block_limit
+            };
+            push_subagent_finished_card(
+                out,
+                item.is_error,
+                &item.call_formatted,
+                item.output.trim(),
+                width,
+                card_inner_w,
+                limit,
+                Some((
+                    hit_targets,
+                    TranscriptClickTarget::ToggleTurnThinking(turn_idx, thinking_idx),
+                )),
+            );
+            out.push(Line::default());
+            thinking_idx += 1;
         } else {
             let open = expanded_tools.contains(&(turn_idx, tool_group_idx));
             let click_target =
@@ -777,8 +815,10 @@ pub(crate) fn render_completed_turn_process(
                 item,
                 open,
                 click_target,
+                block_limit,
                 width,
                 card_inner_w,
+                None,
             );
             tool_group_idx += 1;
         }
@@ -1301,6 +1341,8 @@ pub(crate) fn render_active_turn_process(
         let cacheable = item.is_thinking()
             || item.is_assistant_text()
             || item.is_user_message()
+            || item.is_subagent_finished()
+            || item.is_job_finished()
             || !item.result_formatted.is_empty();
         if cacheable {
             let fingerprint = active_item_fingerprint(
@@ -1361,18 +1403,37 @@ pub(crate) fn render_active_turn_process(
                 let trimmed = item.output.trim();
                 if !trimmed.is_empty() {
                     let tag = user_message_card_tag(item);
-                    match tag {
-                        Some(tag) => push_user_card_tagged(
-                            &mut tmp_out,
-                            trimmed,
-                            width,
-                            card_inner_w,
-                            Some(tag),
-                        ),
-                        None => push_user_card(&mut tmp_out, trimmed, width, card_inner_w),
-                    }
+                    let limit = if open_thinking { None } else { block_limit };
+                    push_user_card_capped(
+                        &mut tmp_out,
+                        trimmed,
+                        width,
+                        card_inner_w,
+                        tag,
+                        limit,
+                        (!open_thinking).then_some((
+                            &mut tmp_hits,
+                            TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
+                        )),
+                    );
                     tmp_out.push(Line::default());
                 }
+            } else if item.is_subagent_finished() || item.is_job_finished() {
+                let limit = if open_thinking { None } else { block_limit };
+                push_subagent_finished_card(
+                    &mut tmp_out,
+                    item.is_error,
+                    &item.call_formatted,
+                    item.output.trim(),
+                    width,
+                    card_inner_w,
+                    limit,
+                    (!open_thinking).then_some((
+                        &mut tmp_hits,
+                        TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
+                    )),
+                );
+                tmp_out.push(Line::default());
             } else {
                 let click_target =
                     subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
@@ -1383,8 +1444,10 @@ pub(crate) fn render_active_turn_process(
                     item,
                     open_tool,
                     click_target,
+                    block_limit,
                     width,
                     card_inner_w,
+                    Some(spinner_tick),
                 );
             }
             let base = out.len();
@@ -1424,6 +1487,7 @@ pub(crate) fn render_active_turn_process(
                 hit_targets,
                 click_target,
                 open_tool,
+                block_limit,
                 &item.tool_name,
                 item.arguments.as_ref(),
                 Some(&item.call_formatted),
@@ -1472,6 +1536,7 @@ pub(crate) fn render_active_turn_process(
             hit_targets,
             click_target,
             open_running,
+            block_limit,
             tool_name,
             snap.activity_args.as_ref(),
             Some(call),
@@ -1962,25 +2027,82 @@ fn tool_duration_label(secs: f32) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_completed_tool_card(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
     item: &crate::commands::chat::render::TurnProcessItem,
     open: bool,
     click_target: TranscriptClickTarget,
+    block_limit: Option<usize>,
     width: usize,
     card_inner_w: usize,
+    spinner_tick: Option<usize>,
 ) {
     if item.is_user_message() {
         let trimmed = item.output.trim();
         if !trimmed.is_empty() {
             let tag = user_message_card_tag(item);
-            match tag {
-                Some(tag) => push_user_card_tagged(out, trimmed, width, card_inner_w, Some(tag)),
-                None => push_user_card(out, trimmed, width, card_inner_w),
-            }
+            let limit = if open { None } else { block_limit };
+            push_user_card_capped(
+                out,
+                trimmed,
+                width,
+                card_inner_w,
+                tag,
+                limit,
+                Some((hit_targets, click_target.clone())),
+            );
             out.push(Line::default());
         }
+        return;
+    }
+
+    if item.is_subagent_finished() || item.is_job_finished() {
+        let limit = if open { None } else { block_limit };
+        push_subagent_finished_card(
+            out,
+            item.is_error,
+            &item.call_formatted,
+            item.output.trim(),
+            width,
+            card_inner_w,
+            limit,
+            Some((hit_targets, click_target.clone())),
+        );
+        out.push(Line::default());
+        return;
+    }
+
+    // Spawn invocation: plain lines only (✓ + title, spawned status) —
+    // no boxed card, matching the running/finished subagent design.
+    if is_background_subagent_spawn_card(item) {
+        let body = fallback_title_for_subagent(item);
+        let start_rows = out.len();
+        out.push(Line::from(vec![
+            Span::styled("  ", Style::default().bg(bg_canvas())),
+            Span::styled("✓ ", Style::default().fg(green_ok()).bg(bg_canvas())),
+            Span::styled(
+                truncate_str(&clean_terminal_text(&body), card_inner_w),
+                Style::default().fg(text_primary()).bg(bg_canvas()),
+            ),
+        ]));
+        push_subagent_background_card_body(
+            out,
+            hit_targets,
+            &click_target,
+            item,
+            border_subtle(),
+            width,
+            card_inner_w,
+        );
+        push_hit_rows(
+            hit_targets,
+            start_rows,
+            out.len() - start_rows,
+            &click_target,
+        );
+        out.push(Line::default());
         return;
     }
 
@@ -2103,7 +2225,12 @@ pub(crate) fn push_completed_tool_card(
             border_color,
             width,
         );
-        let max_diff = if open { item.diff_lines.len() } else { 10 };
+        let collapsed_limit = block_limit.unwrap_or(10);
+        let max_diff = if open {
+            item.diff_lines.len()
+        } else {
+            collapsed_limit
+        };
         for diff in item.diff_lines.iter().take(max_diff) {
             let clean = clean_terminal_text(diff);
             let color = if clean.trim_start().starts_with('+') {
@@ -2140,6 +2267,7 @@ pub(crate) fn push_completed_tool_card(
             );
         }
     } else if item.tool_name == "todo_list" && !item.is_error {
+        let todo_limit = if open { None } else { block_limit };
         push_todo_card_body(
             out,
             hit_targets,
@@ -2148,6 +2276,8 @@ pub(crate) fn push_completed_tool_card(
             border_color,
             width,
             card_inner_w,
+            spinner_tick,
+            todo_limit,
         );
     } else if is_background_subagent_spawn_card(item) {
         push_subagent_background_card_body(
@@ -2160,9 +2290,11 @@ pub(crate) fn push_completed_tool_card(
             card_inner_w,
         );
     } else if !item.output.trim().is_empty() {
-        // A closed card shows 10 lines; count the rest without allocating a String per
-        // line of a potentially huge output. An open card collects everything, as before.
-        let collect_limit = if open { usize::MAX } else { 10 };
+        // A closed card shows `block_limit` lines (default 10); count the rest without
+        // allocating a String per line of a potentially huge output. An open card
+        // collects everything, as before.
+        let collapsed_limit = block_limit.unwrap_or(10);
+        let collect_limit = if open { usize::MAX } else { collapsed_limit };
         let mut raw_lines: Vec<String> = Vec::new();
         let mut total_lines = 0usize;
         let mut prev_empty = false;
@@ -2186,27 +2318,37 @@ pub(crate) fn push_completed_tool_card(
                 border_color,
                 width,
             );
-            let max_lines = if open { total_lines } else { 10 };
+            let max_lines = if open { total_lines } else { collapsed_limit };
             let body_color = if item.is_error && total_lines <= 6 {
                 red_err()
             } else {
                 text_muted()
             };
-            for line in raw_lines.iter().take(max_lines) {
-                let clean = clean_terminal_text(line);
-                for wrapped in wrap_plain_text(&clean, card_inner_w) {
-                    push_card_row(
-                        out,
-                        Some(hit_targets),
-                        Some(&click_target),
-                        border_color,
-                        width,
-                        vec![Span::styled(
-                            wrapped,
-                            Style::default().fg(body_color).bg(bg_surface()),
-                        )],
-                    );
-                }
+            let wrapped_rows: Vec<String> = raw_lines
+                .iter()
+                .take(max_lines)
+                .flat_map(|line| wrap_plain_text(&clean_terminal_text(line), card_inner_w))
+                .collect();
+            // `max_lines` counts logical lines; wrapped physical rows must stay
+            // within the same budget, so long lines wrap into the allowance
+            // instead of multiplying rows beyond it.
+            let visible_rows = if open {
+                wrapped_rows.len()
+            } else {
+                wrapped_rows.len().min(collapsed_limit)
+            };
+            for wrapped in wrapped_rows.into_iter().take(visible_rows) {
+                push_card_row(
+                    out,
+                    Some(hit_targets),
+                    Some(&click_target),
+                    border_color,
+                    width,
+                    vec![Span::styled(
+                        wrapped,
+                        Style::default().fg(body_color).bg(bg_surface()),
+                    )],
+                );
             }
             let more = (total_lines.saturating_sub(max_lines)) + item.output_dropped;
             if more > 0 {
@@ -2283,6 +2425,46 @@ fn parse_todo_result_line(
     Some((id, status, text))
 }
 
+/// Index of the row this `todo_list` call changed, for the collapsed
+/// window anchor + highlight: `update`/`remove` name an `id`; `add` names
+/// its texts (first matching row wins). `list`/`clear_done` change no
+/// single row, so nothing is anchored.
+fn todo_changed_row_index(
+    item: &crate::commands::chat::render::TurnProcessItem,
+    rows: &[(harness_core::tools::todo::TodoStatus, u64, String)],
+) -> Option<usize> {
+    let args = item.arguments.as_ref()?;
+    let action = args
+        .get("action")
+        .and_then(|a| a.as_str())
+        .unwrap_or("list");
+    match action {
+        "update" | "remove" => {
+            let id = args.get("id").and_then(|i| i.as_u64())?;
+            rows.iter().position(|(_, rid, _)| *rid == id)
+        }
+        "add" => {
+            let texts: Vec<&str> = args
+                .get("tasks")
+                .or_else(|| args.get("items"))
+                .and_then(|t| t.as_array())
+                .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
+                .or_else(|| {
+                    args.get("text")
+                        .and_then(|t| t.as_str())
+                        .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect())
+                })
+                .unwrap_or_default();
+            // Added rows are the tail (fresh ids, or reused 0.. after a
+            // finished-list reset); anchor the first added text's row.
+            let first = texts.first()?;
+            rows.iter()
+                .position(|(_, _, text)| text.trim() == first.trim())
+        }
+        _ => None,
+    }
+}
+
 /// Body of a settled `todo_list` call: the full list as it stands after the
 /// call, one check row per task — the conversation form of the old pinned
 /// panel. Done ticks green, in-progress triangles yellow, pending hollow.
@@ -2292,11 +2474,17 @@ pub(crate) fn push_todo_card_body(
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
     click_target: &TranscriptClickTarget,
     item: &crate::commands::chat::render::TurnProcessItem,
-    border_color: Color,
+    _border_color: Color,
     width: usize,
     card_inner_w: usize,
+    spinner_tick: Option<usize>,
+    block_limit: Option<usize>,
 ) {
     use harness_core::tools::todo::TodoStatus;
+    // To-Do cards are blue-bordered on purpose: the border is the instant
+    // "this is a todo"tell in a long transcript, distinct from every other
+    // tool card's subtle grey. Header text rides the same accent.
+    let border_color = accent_plan();
     let output = item.output.trim();
     if output.is_empty() {
         return;
@@ -2316,7 +2504,7 @@ pub(crate) fn push_todo_card_body(
             border_color,
             width,
             vec![Span::styled(
-                truncate_str("  ○ No tasks", card_inner_w),
+                truncate_str("  [ ] No tasks", card_inner_w),
                 Style::default().fg(text_muted()).bg(bg_surface()),
             )],
         );
@@ -2360,27 +2548,69 @@ pub(crate) fn push_todo_card_body(
         border_color,
         width,
         vec![Span::styled(
-            truncate_str(&format!("  Todos: {done}/{total} done"), card_inner_w),
+            truncate_str(
+                &format!("  To-Do Tasks - [ ] {done}/{total} done"),
+                card_inner_w,
+            ),
             Style::default()
                 .fg(text_muted())
                 .bg(bg_surface())
                 .add_modifier(Modifier::BOLD),
         )],
     );
-    for (status, id, text) in rows {
+    let total_rows = rows.len();
+    // Collapsed window anchored at the row this call changed, so the user
+    // sees *what* updated without expanding: `update` names its id, `add`
+    // names its texts (matched by row text). The changed row renders bold
+    // in the blue accent; rows above the window fold into the footer count.
+    let changed_at: Option<usize> = todo_changed_row_index(item, &rows);
+    let window_start = match (block_limit, changed_at) {
+        (Some(l), Some(ci)) if l > 0 && ci >= l => ci + 1 - l,
+        _ => 0,
+    };
+    let window_end = match block_limit {
+        Some(l) if l > 0 => (window_start + l).min(total_rows),
+        _ => total_rows,
+    };
+    let above = window_start;
+    let below = total_rows.saturating_sub(window_end);
+    for (idx, (status, id, text)) in rows
+        .into_iter()
+        .enumerate()
+        .skip(window_start)
+        .take(window_end - window_start)
+    {
+        let changed = changed_at == Some(idx);
         let (glyph, glyph_color, text_color) = match status {
-            TodoStatus::Done => ("✔", green_ok(), text_muted()),
-            TodoStatus::InProgress => ("▸", yellow_warn(), text_primary()),
-            TodoStatus::Pending => ("○", text_muted(), text_primary()),
+            TodoStatus::Done => ("[✓]", green_ok(), text_muted()),
+            TodoStatus::InProgress => {
+                let frame = spinner_tick
+                    .map(|t| TODO_ACTIVE_FRAMES[t % TODO_ACTIVE_FRAMES.len()])
+                    .unwrap_or("|");
+                (frame, yellow_warn(), text_primary())
+            }
+            TodoStatus::Pending => ("[ ]", text_muted(), text_primary()),
         };
-        let bold = if status == TodoStatus::InProgress {
+        let bold = if status == TodoStatus::InProgress || changed {
             Modifier::BOLD
         } else {
             Modifier::empty()
         };
+        let row_text_color = if changed { accent_plan() } else { text_color };
         let id_label = format!("#{id}");
         let prefix_w = 2 + glyph.width() + 1 + id_label.width() + 1;
         let shown_text = truncate_str(&text, card_inner_w.saturating_sub(prefix_w));
+        // In-progress rows carry the rotating bar in a fixed 3-cell box so
+        // the text column stays aligned with the [ ]/[✓] rows; settled
+        // replay (spinner_tick None) holds the first frame.
+        let glyph_cell = if status == TodoStatus::InProgress {
+            let inner = glyph;
+            let pad = 3usize.saturating_sub(inner.width());
+            let left = pad / 2;
+            format!("{}{}{}", " ".repeat(left), inner, " ".repeat(pad - left))
+        } else {
+            glyph.to_string()
+        };
         push_card_row(
             out,
             Some(hit_targets),
@@ -2390,10 +2620,10 @@ pub(crate) fn push_todo_card_body(
             vec![
                 Span::styled(
                     "  ".to_string(),
-                    Style::default().fg(text_color).bg(bg_surface()),
+                    Style::default().fg(row_text_color).bg(bg_surface()),
                 ),
                 Span::styled(
-                    glyph.to_string(),
+                    glyph_cell,
                     Style::default()
                         .fg(glyph_color)
                         .bg(bg_surface())
@@ -2402,11 +2632,26 @@ pub(crate) fn push_todo_card_body(
                 Span::styled(
                     format!(" {id_label} {shown_text}"),
                     Style::default()
-                        .fg(text_color)
+                        .fg(row_text_color)
                         .bg(bg_surface())
                         .add_modifier(bold),
                 ),
             ],
+        );
+    }
+    let hidden_total = above + below;
+    if hidden_total > 0 {
+        let noun = if hidden_total == 1 { "line" } else { "lines" };
+        push_card_row(
+            out,
+            Some(hit_targets),
+            Some(click_target),
+            border_color,
+            width,
+            vec![Span::styled(
+                truncate_str(&format!("… ({hidden_total} more {noun})"), card_inner_w),
+                Style::default().fg(text_dim()).bg(bg_surface()),
+            )],
         );
     }
 }
@@ -2417,6 +2662,7 @@ pub(crate) fn push_running_tool_card(
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
     click_target: Option<TranscriptClickTarget>,
     open: bool,
+    block_limit: Option<usize>,
     tool_name: &str,
     arguments: Option<&serde_json::Value>,
     fallback_call: Option<&str>,
@@ -2429,10 +2675,15 @@ pub(crate) fn push_running_tool_card(
     card_inner_w: usize,
 ) {
     let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
+    let is_subagent = matches!(tool_name, "delegate_task" | "subagent");
     let (prefix, header_body) = format_opencode_tool_header(tool_name, arguments, fallback_call);
-    let suffix = match detail {
-        Some(d) => format!(" {d} ({secs:.1}s)"),
-        None => format!(" ({secs:.1}s)"),
+    let suffix = if is_subagent {
+        String::new()
+    } else {
+        match detail {
+            Some(d) => format!(" {d} ({secs:.1}s)"),
+            None => format!(" ({secs:.1}s)"),
+        }
     };
     let full_header = format!("{header_body}{suffix}");
     let prefix_w = format!("{spinner} {prefix}").width();
@@ -2447,46 +2698,76 @@ pub(crate) fn push_running_tool_card(
         };
     let hidden_header_lines = total_header_lines.saturating_sub(visible_header_lines);
 
-    push_card_blank_row(
-        out,
-        Some(hit_targets),
-        click_target.as_ref(),
-        accent_coral(),
-        width,
-    );
+    if !is_subagent {
+        push_card_blank_row(
+            out,
+            Some(hit_targets),
+            click_target.as_ref(),
+            accent_coral(),
+            width,
+        );
+    }
     for (i, hline) in header_lines
         .into_iter()
         .take(visible_header_lines)
         .enumerate()
     {
         if i == 0 {
-            push_card_row(
-                out,
-                Some(hit_targets),
-                click_target.as_ref(),
-                accent_coral(),
-                width,
-                vec![
+            if is_subagent {
+                out.push(Line::from(vec![
+                    Span::styled("  ", Style::default().bg(bg_canvas())),
                     Span::styled(
                         format!("{spinner} "),
-                        Style::default().fg(accent_coral()).bg(bg_surface()),
+                        Style::default().fg(accent_coral()).bg(bg_canvas()),
                     ),
                     Span::styled(
-                        prefix.to_string(),
+                        truncate_str(&clean_terminal_text(&hline), card_inner_w),
                         Style::default()
                             .fg(text_primary())
-                            .bg(bg_surface())
+                            .bg(bg_canvas())
                             .add_modifier(Modifier::BOLD),
                     ),
-                    Span::styled(
-                        hline,
-                        Style::default()
-                            .fg(text_primary())
-                            .bg(bg_surface())
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ],
-            );
+                ]));
+            } else {
+                push_card_row(
+                    out,
+                    Some(hit_targets),
+                    click_target.as_ref(),
+                    accent_coral(),
+                    width,
+                    vec![
+                        Span::styled(
+                            format!("{spinner} "),
+                            Style::default().fg(accent_coral()).bg(bg_surface()),
+                        ),
+                        Span::styled(
+                            prefix.to_string(),
+                            Style::default()
+                                .fg(text_primary())
+                                .bg(bg_surface())
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            hline,
+                            Style::default()
+                                .fg(text_primary())
+                                .bg(bg_surface())
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ],
+                );
+            }
+        } else if is_subagent {
+            out.push(Line::from(vec![
+                Span::styled("    ", Style::default().bg(bg_canvas())),
+                Span::styled(
+                    truncate_str(&clean_terminal_text(&hline), card_inner_w),
+                    Style::default()
+                        .fg(text_primary())
+                        .bg(bg_canvas())
+                        .add_modifier(Modifier::BOLD),
+                ),
+            ]));
         } else {
             push_card_row(
                 out,
@@ -2513,31 +2794,15 @@ pub(crate) fn push_running_tool_card(
         } else {
             "lines"
         };
-        push_card_row(
-            out,
-            Some(hit_targets),
-            click_target.as_ref(),
-            accent_coral(),
-            width,
-            vec![Span::styled(
-                format!(
-                    "{}… ({hidden_header_lines} more {noun}){suffix}",
-                    " ".repeat(prefix_w)
+        if is_subagent {
+            out.push(Line::from(vec![
+                Span::styled("    ", Style::default().bg(bg_canvas())),
+                Span::styled(
+                    format!("… ({hidden_header_lines} more {noun})"),
+                    Style::default().fg(text_dim()).bg(bg_canvas()),
                 ),
-                Style::default().fg(text_dim()).bg(bg_surface()),
-            )],
-        );
-    }
-
-    if !raw_tail.is_empty() || hidden_lines > 0 {
-        push_card_blank_row(
-            out,
-            Some(hit_targets),
-            click_target.as_ref(),
-            accent_coral(),
-            width,
-        );
-        if hidden_lines > 0 {
+            ]));
+        } else {
             push_card_row(
                 out,
                 Some(hit_targets),
@@ -2545,14 +2810,68 @@ pub(crate) fn push_running_tool_card(
                 accent_coral(),
                 width,
                 vec![Span::styled(
-                    format!("({hidden_lines} earlier lines)"),
-                    Style::default().fg(text_muted()).bg(bg_surface()),
+                    format!(
+                        "{}… ({hidden_header_lines} more {noun}){suffix}",
+                        " ".repeat(prefix_w)
+                    ),
+                    Style::default().fg(text_dim()).bg(bg_surface()),
                 )],
             );
         }
-        for line in raw_tail {
-            let clean = clean_terminal_text(line);
-            for wrapped in wrap_plain_text(&clean, card_inner_w) {
+    }
+
+    if !raw_tail.is_empty() || hidden_lines > 0 {
+        if !is_subagent {
+            push_card_blank_row(
+                out,
+                Some(hit_targets),
+                click_target.as_ref(),
+                accent_coral(),
+                width,
+            );
+        }
+        if hidden_lines > 0 {
+            if is_subagent {
+                out.push(Line::from(vec![
+                    Span::styled("  ", Style::default().bg(bg_canvas())),
+                    Span::styled(
+                        format!("({hidden_lines} earlier lines)"),
+                        Style::default().fg(text_muted()).bg(bg_canvas()),
+                    ),
+                ]));
+            } else {
+                push_card_row(
+                    out,
+                    Some(hit_targets),
+                    click_target.as_ref(),
+                    accent_coral(),
+                    width,
+                    vec![Span::styled(
+                        format!("({hidden_lines} earlier lines)"),
+                        Style::default().fg(text_muted()).bg(bg_surface()),
+                    )],
+                );
+            }
+        }
+        // Collapsed running tail shows `block_limit` lines (default 7, the
+        // snapshot's previous cap); expanded shows the whole buffered tail.
+        let collapsed_tail = block_limit.unwrap_or(7);
+        let wrapped_rows: Vec<String> = raw_tail
+            .iter()
+            .flat_map(|line| wrap_plain_text(&clean_terminal_text(line), card_inner_w))
+            .collect();
+        let visible_tail = if open {
+            wrapped_rows.len()
+        } else {
+            wrapped_rows.len().min(collapsed_tail)
+        };
+        for wrapped in wrapped_rows.into_iter().take(visible_tail) {
+            if is_subagent {
+                out.push(Line::from(vec![
+                    Span::styled("  ", Style::default().bg(bg_canvas())),
+                    Span::styled(wrapped, Style::default().fg(text_muted()).bg(bg_canvas())),
+                ]));
+            } else {
                 push_card_row(
                     out,
                     Some(hit_targets),
@@ -2568,13 +2887,15 @@ pub(crate) fn push_running_tool_card(
         }
     }
 
-    push_card_blank_row(
-        out,
-        Some(hit_targets),
-        click_target.as_ref(),
-        accent_coral(),
-        width,
-    );
+    if !is_subagent {
+        push_card_blank_row(
+            out,
+            Some(hit_targets),
+            click_target.as_ref(),
+            accent_coral(),
+            width,
+        );
+    }
     out.push(Line::default());
 }
 
@@ -2680,6 +3001,94 @@ pub(crate) fn push_user_card(
     push_user_card_tagged(out, query, width, inner_w, None);
 }
 
+/// Finished-subagent notice, plain text (no box/background): `↳ <Agent>
+/// finished|failed` title directly over the first 4–5 output lines
+/// inline in the transcript. `title` comes from the item's
+/// `call_formatted` so replay keeps the same heading.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_subagent_finished_card(
+    out: &mut Vec<Line<'static>>,
+    failed: bool,
+    title: &str,
+    body: &str,
+    width: usize,
+    card_inner_w: usize,
+    limit: Option<usize>,
+    hit_targets: Option<(
+        &mut Vec<(usize, TranscriptClickTarget)>,
+        TranscriptClickTarget,
+    )>,
+) {
+    let _ = width;
+    let start_rows = out.len();
+    let title_color = if failed { red_err() } else { cyan_link() };
+    let title_owned: String = if title.trim().is_empty() {
+        (if failed {
+            "↳ General failed"
+        } else {
+            "↳ General finished"
+        })
+        .to_string()
+    } else {
+        title.trim().to_string()
+    };
+    out.push(Line::from(vec![
+        Span::styled("  ", Style::default().bg(bg_canvas())),
+        Span::styled(
+            title_owned,
+            Style::default()
+                .fg(title_color)
+                .bg(bg_canvas())
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]));
+    let show_limit = match limit {
+        Some(l) => l.clamp(4, 5),
+        None => usize::MAX,
+    };
+    let body_lines: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).collect();
+    let total = body_lines.len();
+    let show = total.min(show_limit);
+    for line in &body_lines[..show] {
+        out.push(Line::from(vec![
+            Span::styled("  ", Style::default().bg(bg_canvas())),
+            Span::styled(
+                truncate_str(&clean_terminal_text(line), card_inner_w),
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            ),
+        ]));
+    }
+    let hidden = total.saturating_sub(show);
+    if hidden > 0 {
+        let noun = if hidden == 1 { "line" } else { "lines" };
+        out.push(Line::from(vec![
+            Span::styled("  ", Style::default().bg(bg_canvas())),
+            Span::styled(
+                format!("… ({hidden} more {noun})"),
+                Style::default().fg(text_dim()).bg(bg_canvas()),
+            ),
+        ]));
+    }
+    if let Some((hits, target)) = hit_targets {
+        push_hit_rows(hits, start_rows, out.len() - start_rows, &target);
+    }
+}
+
+/// A steer's own hit table for one rendered card, mirroring the thinking
+/// blocks: every rendered row toggles the same step, so the collapsed card
+/// expands on click and the expanded card collapses back. `base` is the row
+/// index of the card's first line in `out` before rendering.
+fn push_hit_rows(
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    base: usize,
+    rows: usize,
+    target: &TranscriptClickTarget,
+) {
+    for i in 0..rows {
+        hit_targets.push((base + i, target.clone()));
+    }
+}
+
 /// [`push_user_card`] with a delivery-status tag row under the message.
 ///
 /// Mid-turn messages (redirects via Enter, `/steer` guidance) used to render as
@@ -2694,6 +3103,27 @@ pub(crate) fn push_user_card_tagged(
     inner_w: usize,
     tag: Option<(&str, Color)>,
 ) {
+    push_user_card_capped(out, query, width, inner_w, tag, None, None);
+}
+
+/// [`push_user_card_tagged`] with the display block limit applied to the
+/// body: collapsed steer cards show only the first `limit` wrapped lines
+/// (plus a `… (N more lines)` footer) instead of the full message, exactly
+/// like thinking and tool blocks. `None` (expanded, or unset) shows all.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_user_card_capped(
+    out: &mut Vec<Line<'static>>,
+    query: &str,
+    width: usize,
+    inner_w: usize,
+    tag: Option<(&str, Color)>,
+    limit: Option<usize>,
+    hit_targets: Option<(
+        &mut Vec<(usize, TranscriptClickTarget)>,
+        TranscriptClickTarget,
+    )>,
+) {
+    let start_rows = out.len();
     let blank_fill = " ".repeat(width.saturating_sub(1));
     out.push(Line::from(vec![
         Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
@@ -2701,7 +3131,11 @@ pub(crate) fn push_user_card_tagged(
     ]));
 
     let max_inner = width.saturating_sub(3);
-    for line in wrap_plain_text(query.trim(), inner_w.min(max_inner)) {
+    let wrapped = wrap_plain_text(query.trim(), inner_w.min(max_inner));
+    let total = wrapped.len();
+    let show = limit.map(|l| total.min(l)).unwrap_or(total);
+    let hidden = total.saturating_sub(show);
+    for line in wrapped.into_iter().take(show) {
         let pad = width.saturating_sub(3 + line.width());
         let mut spans = vec![
             Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
@@ -2713,6 +3147,18 @@ pub(crate) fn push_user_card_tagged(
             Style::default().bg(bg_surface()),
         ));
         out.push(Line::from(spans));
+    }
+
+    if hidden > 0 {
+        let noun = if hidden == 1 { "line" } else { "lines" };
+        let note = format!("… ({hidden} more {noun})");
+        let pad = width.saturating_sub(3 + note.width());
+        out.push(Line::from(vec![
+            Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
+            Span::styled("  ", Style::default().bg(bg_surface())),
+            Span::styled(note, Style::default().fg(text_dim()).bg(bg_surface())),
+            Span::styled(" ".repeat(pad), Style::default().bg(bg_surface())),
+        ]));
     }
 
     if let Some((tag_text, tag_color)) = tag {
@@ -2744,6 +3190,10 @@ pub(crate) fn push_user_card_tagged(
         Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
         Span::styled(blank_fill, Style::default().bg(bg_surface())),
     ]));
+
+    if let Some((hits, target)) = hit_targets {
+        push_hit_rows(hits, start_rows, out.len() - start_rows, &target);
+    }
 }
 
 /// Delivery-status tag for a mid-turn user card, read off the card itself.
@@ -2763,6 +3213,8 @@ fn user_message_card_tag(
     }
     if status.contains("redirect") {
         Some(("↳ redirecting now", cyan_link()))
+    } else if status.contains("held until the subagent finishes") {
+        Some(("⏸ held until the subagent finishes", yellow_warn()))
     } else if status.contains("held") {
         Some(("⏸ held until the running tool finishes", yellow_warn()))
     } else if item.output.trim_start().starts_with("Steer:") {

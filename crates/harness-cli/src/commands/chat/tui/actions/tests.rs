@@ -265,6 +265,7 @@ fn parking_with_a_stale_picker_does_not_block_promotion_on_the_next_session() {
     let (tx, rx) = tokio::sync::oneshot::channel();
     st.pending_modals
         .push_back(crate::commands::chat::tui::state::PendingModal::Clarify {
+            request_id: "test-req".to_string(),
             req: harness_core::ClarifyRequest {
                 questions: vec![harness_core::ClarifyItem {
                     question: "Pick one".to_string(),
@@ -292,6 +293,7 @@ fn parking_an_open_clarify_requeues_it_at_the_front() {
     let mut st = crate::commands::chat::tui::render::tests::test_dummy_tui_state();
     let (tx, rx) = tokio::sync::oneshot::channel();
     st.modal = ActiveModal::Clarify {
+        request_id: "test-clarify".to_string(),
         req: harness_core::ClarifyRequest {
             questions: vec![harness_core::ClarifyItem {
                 question: "Pick one".to_string(),
@@ -313,6 +315,7 @@ fn parking_an_open_clarify_requeues_it_at_the_front() {
     let (tx2, rx2) = tokio::sync::oneshot::channel();
     st.pending_modals
         .push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+            request_id: "test-req".to_string(),
             req: harness_core::ApprovalRequest::default(),
             resp_tx: tx2,
         });
@@ -321,8 +324,14 @@ fn parking_an_open_clarify_requeues_it_at_the_front() {
     let mut pending = std::mem::take(&mut st.pending_modals);
     let modal = std::mem::replace(&mut st.modal, ActiveModal::None);
     match modal {
-        ActiveModal::Clarify { req, resp_tx, .. } => {
+        ActiveModal::Clarify {
+            request_id,
+            req,
+            resp_tx,
+            ..
+        } => {
             pending.push_front(crate::commands::chat::tui::state::PendingModal::Clarify {
+                request_id,
                 req,
                 resp_tx,
             });
@@ -373,5 +382,47 @@ fn deferred_commands_park_with_their_session() {
     assert_eq!(
         slot_deferred.front().map(String::as_str),
         Some("/goal ship it")
+    );
+}
+
+#[test]
+fn orphan_prompts_are_adopted_ahead_of_slot_prompts_on_restore() {
+    // A prompt that arrived while its session was neither displayed nor
+    // parked must not be dropped: restore adopts orphans ahead of the
+    // slot queue (arrival order), then promotion shows the orphan first.
+    let mut st = crate::commands::chat::tui::render::tests::test_dummy_tui_state();
+    let (_tx1, _rx1) = tokio::sync::oneshot::channel::<harness_core::ApprovalDecision>();
+    let (_tx2, _rx2) = tokio::sync::oneshot::channel::<harness_core::ApprovalDecision>();
+    let mut slot_queue = std::collections::VecDeque::new();
+    slot_queue.push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+        request_id: "slot-req".to_string(),
+        req: harness_core::ApprovalRequest::default(),
+        resp_tx: _tx2,
+    });
+    st.pending_modals = slot_queue;
+    let mut orphans = std::collections::VecDeque::new();
+    orphans.push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+        request_id: "orphan-req".to_string(),
+        req: harness_core::ApprovalRequest::default(),
+        resp_tx: _tx1,
+    });
+    st.orphan_pending_modals.insert("s1".to_string(), orphans);
+    // Same adoption move restore performs.
+    if let Some(mut adopted_orphans) = st.orphan_pending_modals.remove("s1") {
+        let mut adopted = std::mem::take(&mut st.pending_modals);
+        adopted_orphans.append(&mut adopted);
+        st.pending_modals = adopted_orphans;
+    }
+    assert_eq!(
+        st.pending_modals.front().map(|m| m.request_id()),
+        Some("orphan-req")
+    );
+    assert_eq!(
+        st.pending_modals.back().map(|m| m.request_id()),
+        Some("slot-req")
+    );
+    assert!(st.promote_pending_modal());
+    assert!(
+        matches!(st.modal, ActiveModal::Approval { request_id, .. } if request_id == "orphan-req")
     );
 }

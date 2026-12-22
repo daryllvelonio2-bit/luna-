@@ -25,6 +25,13 @@ pub async fn handle_mouse(
     st: &mut TuiState,
     mouse: MouseEvent,
 ) -> Result<Flow, HarnessError> {
+    // A blocking modal owns the pointer: drop any in-flight drag selection
+    // so its highlight never survives behind the modal.
+    if !matches!(st.modal, ActiveModal::None) {
+        st.composer_selection = None;
+        st.selection = None;
+        st.pending_transcript_click = None;
+    }
     st.pointer = Some((mouse.column, mouse.row));
     if !matches!(st.modal, ActiveModal::None) {
         match mouse.kind {
@@ -70,6 +77,7 @@ pub async fn handle_mouse(
                     *selected = next;
                 }
                 ActiveModal::Clarify {
+                    request_id: _,
                     scroll,
                     follow_selection,
                     ..
@@ -78,6 +86,7 @@ pub async fn handle_mouse(
                     *follow_selection = false;
                 }
                 ActiveModal::Approval {
+                    request_id: _,
                     reply,
                     reply_scroll,
                     diff_scroll,
@@ -176,6 +185,7 @@ pub async fn handle_mouse(
                     *scroll += 3;
                 }
                 ActiveModal::Clarify {
+                    request_id: _,
                     scroll,
                     follow_selection,
                     ..
@@ -184,6 +194,7 @@ pub async fn handle_mouse(
                     *follow_selection = false;
                 }
                 ActiveModal::Approval {
+                    request_id: _,
                     reply,
                     reply_scroll,
                     diff_scroll,
@@ -204,7 +215,18 @@ pub async fn handle_mouse(
                         || mouse.row < r.y
                         || mouse.row >= r.y + r.height
                     {
-                        close_modal_with_cancel(st);
+                        // Approval/Clarify/Sudo block a daemon turn on a
+                        // oneshot: an outside click is not a decision, so
+                        // it must never synthesize Deny/cancel. Dismissive
+                        // pickers keep their outside-click close.
+                        if !matches!(
+                            st.modal,
+                            ActiveModal::Approval { .. }
+                                | ActiveModal::Clarify { .. }
+                                | ActiveModal::Sudo { .. }
+                        ) {
+                            close_modal_with_cancel(st);
+                        }
                     } else if matches!(st.modal, ActiveModal::SubagentsModal { .. }) {
                         // Drawer clicks: tab bar row switches tab; list rows move the cursor.
                         let rel_row = mouse.row - r.y;
@@ -296,6 +318,21 @@ pub async fn handle_mouse(
             }
         }
         MouseEventKind::Down(MouseButton::Left) => {
+            // Hint-row badge (subagent count): same action as Ctrl+B,
+            // fired on mouse-up via the pending-transcript-click slot so a
+            // drag starting on the badge still ends as a click, not a toggle.
+            if let Some(hb) = st
+                .hint_hit_boxes
+                .iter()
+                .find(|hb| {
+                    mouse.row == hb.y && mouse.column >= hb.x_start && mouse.column < hb.x_end
+                })
+                .map(|hb| hb.target.clone())
+            {
+                st.pending_transcript_click = Some(hb);
+                st.composer_selection = None;
+                return Ok(Flow::Continue);
+            }
             let attachment = st
                 .composer_hit_boxes
                 .iter()
@@ -305,13 +342,19 @@ pub async fn handle_mouse(
                 .map(|hit| hit.token.clone());
             if let Some(token) = attachment {
                 st.composer.remove_attachment(&token);
+                st.composer_selection = None;
                 clear_selection(st);
             } else {
                 begin_left_down(env, st, mouse);
             }
         }
         MouseEventKind::Drag(MouseButton::Left) => {
+            extend_composer_selection(st, mouse);
             extend_selection(st, mouse);
+        }
+        MouseEventKind::Moved => {
+            // Pointer-only move: `st.pointer` was updated at handler entry;
+            // the event loop redraws so hover washes follow the cursor.
         }
         MouseEventKind::Up(MouseButton::Left) => {
             finish_left_up(env, st).await;
@@ -325,6 +368,7 @@ pub async fn handle_mouse(
                 && mouse.row >= cy
                 && mouse.row < cy + ch
             {
+                st.composer_selection = None;
                 if let Some(text) = crate::commands::clipboard_image::read_primary_text()
                     .or_else(crate::commands::clipboard_image::read_clipboard_text)
                 {
@@ -355,6 +399,7 @@ fn drawer_visible_count(
 pub fn clear_selection(st: &mut TuiState) {
     st.selection = None;
     st.pending_transcript_click = None;
+    st.composer_selection = None;
 }
 
 fn begin_left_down(env: &Env<'_>, st: &mut TuiState, mouse: MouseEvent) {
@@ -384,9 +429,37 @@ fn begin_left_down(env: &Env<'_>, st: &mut TuiState, mouse: MouseEvent) {
         let target_line = (mouse.row - cy) as usize + st.composer_scroll_off;
         let target_col = (mouse.column - cx) as usize;
         let max_w = (st.composer_area.2 as usize).saturating_sub(4).max(12);
-        st.composer.cursor =
-            cursor_byte_from_coords(&st.composer.text, target_line, target_col, max_w);
-        clear_selection(st);
+        let byte = cursor_byte_from_coords(&st.composer.text, target_line, target_col, max_w);
+        st.composer.cursor = byte;
+        st.selection = None;
+        st.pending_transcript_click = None;
+        if st.click_count == 2 {
+            // Double-click: select the word under the pointer and copy it.
+            let line_bounds = composer_line_bounds(&st.composer.text, byte);
+            let (ws, we) = find_word_bounds(
+                &st.composer.text[line_bounds.0..line_bounds.1],
+                byte_col_in_line(&st.composer.text, line_bounds.0, byte),
+            );
+            if we > ws {
+                let b0 = line_bounds.0
+                    + byte_at_col(&st.composer.text[line_bounds.0..line_bounds.1], ws);
+                let b1 = line_bounds.0
+                    + byte_at_col(&st.composer.text[line_bounds.0..line_bounds.1], we);
+                st.composer_selection = Some((b0, b1, true));
+                copy_composer_selection_to_clipboard(env, st);
+            } else {
+                st.composer_selection = Some((byte, byte, true));
+            }
+        } else if st.click_count == 3 {
+            let line_bounds = composer_line_bounds(&st.composer.text, byte);
+            st.composer_selection = Some((line_bounds.0, line_bounds.1, true));
+            copy_composer_selection_to_clipboard(env, st);
+        } else {
+            // Single click: place the cursor and arm a potential drag
+            // (anchor at the click byte; Drag extends it, Up with no
+            // movement just leaves the cursor placed).
+            st.composer_selection = Some((byte, byte, true));
+        }
         return;
     }
 
@@ -446,6 +519,94 @@ fn begin_left_down(env: &Env<'_>, st: &mut TuiState, mouse: MouseEvent) {
     }
 }
 
+/// Byte range `(start, end)` of the logical (`\n`-separated) line holding `byte`.
+pub fn composer_line_bounds(text: &str, byte: usize) -> (usize, usize) {
+    let byte = byte.min(text.len());
+    let start = text[..byte].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let end = text[byte..]
+        .find('\n')
+        .map(|off| byte + off)
+        .unwrap_or(text.len());
+    (start, end)
+}
+
+/// Byte offset (relative to `line`) of the first char starting at or after cell `col`.
+pub fn byte_at_col(line: &str, col: usize) -> usize {
+    let mut cell = 0usize;
+    for (off, ch) in line.char_indices() {
+        if cell >= col {
+            return off;
+        }
+        cell += ch.width().unwrap_or(0);
+    }
+    line.len()
+}
+
+/// Cell column of `byte` within its logical line.
+pub fn byte_col_in_line(text: &str, line_start: usize, byte: usize) -> usize {
+    text[line_start..byte.min(text.len())].width()
+}
+
+/// Ordered `(start, end)` byte range of the composer selection, if any.
+pub fn composer_selection_range(st: &TuiState) -> Option<(usize, usize)> {
+    let (a, b, _) = st.composer_selection?;
+    let start = a.min(b).min(st.composer.text.len());
+    let end = a.max(b).min(st.composer.text.len());
+    Some((start, end))
+}
+
+pub fn copy_composer_selection_to_clipboard(env: &Env<'_>, st: &mut TuiState) {
+    let Some((start, end)) = composer_selection_range(st) else {
+        return;
+    };
+    if start >= end {
+        return;
+    }
+    let selected = st.composer.text[start..end].to_string();
+    if selected.is_empty() {
+        return;
+    }
+    match crate::commands::clipboard_image::write_clipboard_text(&selected) {
+        Ok(()) => {
+            let chars = selected.chars().count();
+            let noun = if chars == 1 {
+                "character"
+            } else {
+                "characters"
+            };
+            st.selection_notice = Some((
+                format!("Copied {chars} {noun} to clipboard"),
+                std::time::Instant::now(),
+            ));
+        }
+        Err(e) => env
+            .ui
+            .set_transient_error(Some(format!("Copy failed: {e}"))),
+    }
+}
+
+fn extend_composer_selection(st: &mut TuiState, mouse: MouseEvent) {
+    let Some((anchor, _, dragging)) = st.composer_selection else {
+        return;
+    };
+    if !dragging {
+        return;
+    }
+    let (cx, cy, cw, ch) = st.composer_input_area;
+    if cw == 0 || ch == 0 {
+        return;
+    }
+    let row = mouse.row.clamp(cy, cy + ch - 1);
+    let col = (mouse.column.saturating_sub(cx)) as usize;
+    let target_line = (row - cy) as usize + st.composer_scroll_off;
+    let max_w = (st.composer_area.2 as usize).saturating_sub(4).max(12);
+    let byte = cursor_byte_from_coords(&st.composer.text, target_line, col, max_w);
+    st.composer_selection = Some((anchor, byte, true));
+    if anchor != byte {
+        st.pending_transcript_click = None;
+    }
+}
+
 fn extend_selection(st: &mut TuiState, mouse: MouseEvent) {
     let (tx, ty, tw, th) = st.transcript_area;
     if tw == 0 || th == 0 {
@@ -481,6 +642,33 @@ fn extend_selection(st: &mut TuiState, mouse: MouseEvent) {
 }
 
 pub async fn finish_left_up(env: &mut Env<'_>, st: &mut TuiState) {
+    // Composer drag: copy a non-empty range on release and keep it
+    // highlighted (dragging=false); a zero-length click just placed the
+    // cursor, so drop the armed anchor.
+    if let Some((a, b, dragging)) = st.composer_selection {
+        if dragging {
+            if a != b {
+                copy_composer_selection_to_clipboard(env, st);
+                st.composer_selection = Some((a.min(b), a.max(b), false));
+                st.pending_transcript_click = None;
+            } else if st.click_count < 2 {
+                st.composer_selection = None;
+            }
+            // click_count >= 2 already copied in begin_left_down; keep the
+            // selection visible with dragging cleared.
+            if let Some((a2, b2, _)) = st.composer_selection {
+                if a2 != b2 {
+                    st.composer_selection = Some((a2.min(b2), a2.max(b2), false));
+                }
+            }
+            if st.pending_transcript_click.is_some() && a == b {
+                // Fall through: a plain composer click never arms a
+                // transcript target, so nothing to dispatch.
+            }
+            return;
+        }
+        return;
+    }
     let Some(selection) = st.selection else {
         if let Some(target) = st.pending_transcript_click.take() {
             apply_transcript_click(env, st, target).await;
@@ -732,6 +920,13 @@ pub fn find_word_bounds(text: &str, target_col: usize) -> (usize, usize) {
     }
 
     (chars_with_cols[left].1, chars_with_cols[right].2)
+}
+
+/// Clear the composer drag selection (typing/cursor moves/submit like a
+/// normal text field). Byte offsets are re-clamped on render, so an empty
+/// or out-of-range selection simply highlights nothing.
+pub fn clear_composer_selection(st: &mut TuiState) {
+    st.composer_selection = None;
 }
 
 pub fn cursor_byte_from_coords(

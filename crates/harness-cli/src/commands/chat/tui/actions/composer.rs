@@ -60,6 +60,7 @@ pub async fn submit_composer(
     st: &mut TuiState,
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
 ) -> Result<Flow, HarnessError> {
+    st.composer_selection = None;
     let submitted = st.composer.take_for_submit();
     sync_slash_popup(env, st);
 

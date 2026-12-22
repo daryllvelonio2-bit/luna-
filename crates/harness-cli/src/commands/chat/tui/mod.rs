@@ -286,6 +286,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     // in the daemon, so the TUI-local flag would be invisible in web-only mode.
     let mut cached_bypass: Option<BypassIndicator> = None;
     let mut last_bypass_refresh: Option<std::time::Instant> = None;
+    // Footer `↓ N shell ·` hint: refreshed on the same cadence as the bypass
+    // indicator so detached jobs appear/disappear without opening the drawer.
+    let mut last_bg_jobs_refresh: Option<std::time::Instant> = None;
     // `sync_worker_turns` clones every subagent record; at the 80ms animation tick that
     // is pure waste while a delegate runs (its elapsed text changes once a second).
     let mut last_worker_sync: Option<std::time::Instant> = None;
@@ -488,6 +491,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             || env.ui.is_memory_distilling()
             || snap.compacting.is_some()
             || snap.memory_distilling.is_some()
+            || snap.background_job_count > 0
             || actions::has_pending_worker_turns(&st)
             || matches!(
                 st.modal,
@@ -584,8 +588,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     Some(Ok(ev)) => {
                         let should_redraw = match &ev {
                             crossterm::event::Event::Mouse(m) => {
-                                m.kind != crossterm::event::MouseEventKind::Moved
-                                    || st.composer.image_count() > 0
+                                // Moved redraws now that hover washes track
+                                // the pointer; a move that lands on the same
+                                // cell as the last frame is still cheap and
+                                // keeps image-preview close buttons live.
+                                let _ = m;
+                                true
                             }
                             crossterm::event::Event::Key(k) => {
                                 k.kind != crossterm::event::KeyEventKind::Release
@@ -777,6 +785,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             maybe_approval_reply = st.approval_reply_rx.recv() => {
                 if let Some(msg) = maybe_approval_reply {
                     if let ActiveModal::Approval {
+                       request_id: _,
                         req,
                         asking,
                         reply,
@@ -866,6 +875,10 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                         env.cred_manager.clone(),
                         Some(env.session_id.clone()),
                     ));
+                }
+                if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                    last_bg_jobs_refresh = Some(now);
+                    actions::refresh_background_job_count(&env).await;
                 }
                 if maybe_wake_work(&env, &mut st) {
                     needs_redraw = true;
@@ -1081,6 +1094,8 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         hit_boxes: Vec::new(),
         transcript_hit_boxes: Vec::new(),
         composer_hit_boxes: Vec::new(),
+        hint_hit_boxes: Vec::new(),
+        hover_hit_boxes: Vec::new(),
         pointer: None,
         last_click: None,
         click_count: 0,
@@ -1088,6 +1103,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         composer_area: (0, 0, 0, 0),
         composer_input_area: (0, 0, 0, 0),
         composer_scroll_off: 0,
+        composer_selection: None,
         transcript_area: (0, 0, 0, 0),
         transcript_start: 0,
         transcript_visible_text: Vec::new(),
@@ -1163,6 +1179,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         template_agent,
         background_sessions: HashMap::new(),
         pending_modals: VecDeque::new(),
+        orphan_pending_modals: HashMap::new(),
         orchestrator_draft: None,
         model_runs: Default::default(),
         active_orchestrator: None,

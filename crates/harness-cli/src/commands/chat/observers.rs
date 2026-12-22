@@ -185,6 +185,24 @@ impl ObserverState {
             }
             harness_core::AgentEvent::SubagentFinished { id, ok, summary } => {
                 self.ui.finish_delegate_task_with_result(&id, ok, &summary);
+                if self.ui.is_tui_mode() {
+                    let mut tools = self
+                        .in_flight_tools
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if !tools.iter().any(|t| {
+                        t.is_subagent_finished()
+                            && t.call_formatted
+                                == if ok {
+                                    "↳ Subagent finished"
+                                } else {
+                                    "↳ Subagent failed"
+                                }
+                            && t.output == summary
+                    }) {
+                        tools.push(TurnProcessItem::subagent_finished(ok, summary));
+                    }
+                }
             }
         }
     }

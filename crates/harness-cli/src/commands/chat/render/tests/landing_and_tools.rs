@@ -1189,7 +1189,7 @@ fn todo_results_format_as_conversation_checklist_lines() {
     let lines = crate::commands::chat::todo::format_result_lines(
         "[0] pending write the parser\n[1] done test it",
     );
-    assert_eq!(lines[0], "Todos: 1/2 done");
-    assert_eq!(lines[1], "○ #0 write the parser");
-    assert_eq!(lines[2], "✔ #1 test it");
+    assert_eq!(lines[0], "To-Do Tasks - [ ] 1/2 done");
+    assert_eq!(lines[1], "[ ] #0 write the parser");
+    assert_eq!(lines[2], "[✓] #1 test it");
 }

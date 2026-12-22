@@ -1491,6 +1491,29 @@ pub(crate) async fn pop_next_turn_prompt(handle: &ActiveSessionHandle) -> Option
 /// whatever they hold. This is the web route's half of that contract — the local
 /// TUI requeues held lines in `cancel_running_turn` on the same cancel, and the
 /// web route clearing them instead is what made Esc drop the user's message.
+///
+/// Delivered steers are the exception: `deliver_pending_steers` already drained
+/// `steer_handle` and appended the out-of-band row to the transcript before the
+/// cancel landed, so anything a steer delivered is in the stored history and a
+/// `/continue` (or the next prompt's replay) already carries it. Re-sending the
+/// same steer text as a fresh prompt is the doubled user message users saw
+/// after Esc mid-steer. The transcript is the source of truth here: drop any
+/// *steer-channel* text that is already stored verbatim (or inside its
+/// out-of-band envelope) instead of re-queueing it.
+///
+/// The interrupt channel is different: a normal message typed mid-turn goes
+/// through it as a redirect, and `deliver_interrupted_reply` /
+/// `conclude_turn` store it and then loop back for another model call. If
+/// Esc lands in that gap — the message is stored, no model call has acted
+/// on it yet, and this function reports nothing waiting — the cancelled
+/// turn ends with the user's message unanswered. Dropping the held copy as
+/// a "duplicate" is exactly that loss. So held redirects are kept
+/// verbatim in the follow-up queue: when the text is already stored the
+/// loop relaunches it, and the replayed first request carries the stored
+/// row plus this prompt, so the model acts on the message instead of it
+/// sitting in history. (The steer channel never has that gap: a delivered
+/// steer is consumed only where the loop immediately asks the model again,
+/// and the cancel check runs before that delivery.)
 pub(crate) async fn preserve_pending_for_cancel(handle: &ActiveSessionHandle) {
     let held = {
         let rt = handle.runtime.lock().await;
@@ -1499,8 +1522,68 @@ pub(crate) async fn preserve_pending_for_cancel(handle: &ActiveSessionHandle) {
     if !held.is_empty() {
         handle.queued_messages.lock().await.extend(held);
     }
-    // Steers stay in `steer_handle`: `pop_next_turn_prompt` picks them up behind
-    // the queued messages, exactly as it does at a normal turn end.
+    // Delivered steers were drained from `steer_handle` by the turn loop and
+    // appended to the transcript; `pop_next_turn_prompt` would otherwise
+    // re-send any steer that raced the drain as a brand-new prompt. Drop
+    // steer entries already present in the stored transcript.
+    let delivered: Vec<String> = {
+        let mut sq = handle
+            .steer_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        sq.drain(..).collect()
+    };
+    if !delivered.is_empty() {
+        let stored = delivered_texts_already_stored(handle, &delivered).await;
+        let mut rest: Vec<String> = delivered
+            .into_iter()
+            .zip(stored)
+            .filter(|(_, already)| !*already)
+            .map(|(text, _)| text)
+            .collect();
+        if !rest.is_empty() {
+            let mut queue = handle.queued_messages.lock().await;
+            for text in rest.drain(..) {
+                queue.push_back(text);
+            }
+        }
+    }
+}
+
+/// Whether each candidate text already appears in the session transcript
+/// (verbatim, or wrapped in the out-of-band steer envelope the turn loop
+/// stores). Used to stop a delivered steer from being sent twice.
+async fn delivered_texts_already_stored(
+    handle: &ActiveSessionHandle,
+    candidates: &[String],
+) -> Vec<bool> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let texts: Vec<String> = {
+        let rt = handle.runtime.lock().await;
+        // Stored transcript rows, newest first is fine: a just-delivered steer
+        // is at (or near) the tail.
+        match rt.store.replay_transcript(&rt.session_id, 64).await {
+            Ok(outcome) => outcome
+                .history
+                .into_iter()
+                .rev()
+                .filter_map(|row| row.message.content)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    };
+    candidates
+        .iter()
+        .map(|candidate| {
+            let needle = candidate.trim();
+            if needle.is_empty() {
+                return false;
+            }
+            texts.iter().any(|stored| stored.contains(needle))
+        })
+        .collect()
 }
 
 /// Wake an idle session with `resume_prompt`, or steer an already-running turn

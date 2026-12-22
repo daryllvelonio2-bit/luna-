@@ -927,6 +927,26 @@ pub struct ComposerHitBox {
     pub token: String,
 }
 
+/// Clickable span in the composer hint row (currently the subagent badge).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HintHitBox {
+    pub y: u16,
+    pub x_start: u16,
+    pub x_end: u16,
+    pub target: TranscriptClickTarget,
+}
+
+/// Hoverable card region in the transcript. `y_start..y_end` is the same
+/// contiguous run of rows that shares one `TranscriptClickTarget`; the
+/// render loop paints it with the hover background when the pointer is over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverHitBox {
+    pub y_start: u16,
+    pub x_start: u16,
+    pub x_end: u16,
+    pub y_end: u16,
+}
+
 /// A text selection in the transcript.
 ///
 /// Positions are absolute transcript coordinates: `line` is the index into the full transcript
@@ -1094,6 +1114,19 @@ pub struct SettleReplayPending {
     pub pending_stats: Option<crate::commands::chat::render::TurnStats>,
     pub previous_turns_len: usize,
     pub handoff: Option<harness_core::TurnHandoff>,
+    /// The settle raced a local Esc (`cancel_pending` at settle time): a
+    /// steer the daemon already stored was delivered into a turn that died
+    /// before acting on it, so the settle must resume it instead of dropping
+    /// the queued copy as a duplicate.
+    pub settle_after_cancel: bool,
+    /// A `TurnStarted` the daemon emitted for the *next* turn while this
+    /// settle's replay was still out (the daemon relaunches a preserved
+    /// steer/queue prompt immediately after the settle). The handler's
+    /// `!remote_turn_active` guard drops it because the settle gate keeps
+    /// the flag up; stashing the query here lets `apply_settle_replay`
+    /// re-adopt the relaunched turn instead of dropping the gate and
+    /// showing the session ended while it is progressing.
+    pub relaunched_query: Option<String>,
 }
 
 pub struct TuiState {
@@ -1125,6 +1158,10 @@ pub struct TuiState {
     pub transcript_hit_boxes: Vec<TranscriptHitBox>,
     /// Close buttons on composer image previews, rebuilt each draw.
     pub composer_hit_boxes: Vec<ComposerHitBox>,
+    /// Clickable spans in the hint row below the composer, rebuilt each draw.
+    pub hint_hit_boxes: Vec<HintHitBox>,
+    /// Hoverable transcript card runs for the visible window, rebuilt each draw.
+    pub hover_hit_boxes: Vec<HoverHitBox>,
     /// Latest pointer position in screen cells, used for hover-only controls.
     pub pointer: Option<(u16, u16)>,
     /// Last click timestamp and position for double/triple click detection.
@@ -1139,6 +1176,10 @@ pub struct TuiState {
     pub composer_input_area: (u16, u16, u16, u16),
     /// Vertical scroll offset of composer lines.
     pub composer_scroll_off: usize,
+    /// Active drag selection inside the composer input, as byte offsets
+    /// `(start, end)` into `composer.text`; `dragging` mirrors
+    /// [`TextSelection`] (true while the button is held).
+    pub composer_selection: Option<(usize, usize, bool)>,
     /// Viewport of the transcript as `(x, y, width, height)` in screen cells, refreshed each draw.
     pub transcript_area: (u16, u16, u16, u16),
     /// Absolute index of the first transcript line visible in the viewport.
@@ -1269,6 +1310,13 @@ pub struct TuiState {
     pub background_sessions: HashMap<String, BackgroundSession>,
     /// Deferred approval/clarify/sudo prompts queued for the active session.
     pub pending_modals: VecDeque<PendingModal>,
+    /// Interactive prompts that arrived for sessions that are neither
+    /// displayed nor parked yet (for example a locally running turn on
+    /// another tab in the same terminal, or a cold session opened
+    /// elsewhere). They are adopted when that session becomes active or
+    /// is parked/restored, so a pending daemon decision is never dropped
+    /// merely because its session was not the displayed one.
+    pub orphan_pending_modals: HashMap<String, VecDeque<PendingModal>>,
     /// In-progress orchestrator editor draft while picking a provider/model.
     pub orchestrator_draft: Option<OrchestratorDraftState>,
     /// Counts for the preset editor, refreshed when the editor opens.
