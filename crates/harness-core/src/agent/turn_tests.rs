@@ -692,6 +692,7 @@ fn fresh_state() -> TurnState {
         model_calls: 0,
         model_retries: 0,
         loop_rounds: 0,
+        soft_cancel_continues: 0,
         fold_watermark: None,
         fold_policy: crate::agent::FoldPolicy {
             threshold: usize::MAX,
