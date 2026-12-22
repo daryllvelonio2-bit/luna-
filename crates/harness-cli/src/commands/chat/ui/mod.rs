@@ -28,7 +28,9 @@ pub(crate) mod test_support;
 // Re-exports that keep the module paths the rest of the crate uses. The last few are only reached
 // from the test module, which is why some are flagged as unused in a plain binary build.
 #[allow(unused_imports)]
-pub use consts::{ANIMATION_INTERVAL, LANDING_FRAME_INTERVAL, MIN_LIVE_REASONING_ROWS};
+pub use consts::{
+    ANIMATION_INTERVAL, LANDING_FRAME_INTERVAL, MIN_LIVE_REASONING_ROWS, QUOTA_CLOCK_INTERVAL,
+};
 #[allow(unused_imports)]
 pub use input::collapsed_paste_text;
 #[allow(unused_imports)]

@@ -72,7 +72,10 @@ pub(super) async fn run(runtime: &mut ChatRuntime) -> Result<(), HarnessError> {
                 });
             };
             if env.ui.has_quota_countdown() {
-                consider(st.quota_refreshed_at + QUOTA_REFRESH_INTERVAL);
+                consider(tick::quota_clock_deadline(
+                    st.quota_refreshed_at,
+                    std::time::Instant::now(),
+                ));
             }
             if !animating {
                 if let Some(at) = st

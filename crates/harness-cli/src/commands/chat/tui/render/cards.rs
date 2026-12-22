@@ -122,10 +122,57 @@ pub(crate) fn build_chrome_lines(
         }
     }
     if !st.queue.is_empty() {
-        lines.push(Line::from(Span::styled(
-            format!("⏸ {} queued — will run next", st.queue.len()),
-            Style::default().fg(yellow_warn()).bg(bg_canvas()),
-        )));
+        let n = st.queue.len();
+        // Name the state and show what is actually waiting: the first queued
+        // message (truncated to the row), plus a `+N more` tail when there are
+        // several. A bare count forced the user to guess which message waited.
+        let next = st.queue.front().map(|s| s.trim()).unwrap_or("");
+        let n_word = if n == 1 {
+            "1 queued".to_string()
+        } else {
+            format!("{n} queued")
+        };
+        let mut spans = vec![
+            Span::styled("⏸ ", Style::default().fg(yellow_warn()).bg(bg_canvas())),
+            Span::styled(
+                n_word,
+                Style::default()
+                    .fg(yellow_warn())
+                    .bg(bg_canvas())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                " — will run next",
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            ),
+        ];
+        if !next.is_empty() {
+            let used = spans.iter().map(|s| s.content.width()).sum::<usize>();
+            // Room for ": first-line" plus the "+N more" tail.
+            let tail_w = if n > 1 {
+                format!(" (+{} more)", n - 1).width()
+            } else {
+                0
+            };
+            let avail = width.saturating_sub(used + 2 + tail_w).saturating_sub(1);
+            if avail >= 4 {
+                spans.push(Span::styled(
+                    ": ".to_string(),
+                    Style::default().fg(text_dim()).bg(bg_canvas()),
+                ));
+                spans.push(Span::styled(
+                    truncate_str(next, avail),
+                    Style::default().fg(text_muted()).bg(bg_canvas()),
+                ));
+                if n > 1 {
+                    spans.push(Span::styled(
+                        format!(" (+{} more)", n - 1),
+                        Style::default().fg(text_dim()).bg(bg_canvas()),
+                    ));
+                }
+            }
+        }
+        lines.push(Line::from(spans));
     }
     if let Some(armed_at) = st.ctrl_c_armed {
         if armed_at.elapsed().as_secs() < 2 {
@@ -704,7 +751,13 @@ pub(crate) fn render_completed_turn_process(
         } else if item.is_user_message() {
             let trimmed = item.output.trim();
             if !trimmed.is_empty() {
-                push_user_card(out, trimmed, width, card_inner_w);
+                let tag = user_message_card_tag(item);
+                match tag {
+                    Some(tag) => {
+                        push_user_card_tagged(out, trimmed, width, card_inner_w, Some(tag))
+                    }
+                    None => push_user_card(out, trimmed, width, card_inner_w),
+                }
                 out.push(Line::default());
             }
         } else {
@@ -961,7 +1014,17 @@ pub(crate) fn render_active_turn_process(
             } else if item.is_user_message() {
                 let trimmed = item.output.trim();
                 if !trimmed.is_empty() {
-                    push_user_card(&mut tmp_out, trimmed, width, card_inner_w);
+                    let tag = user_message_card_tag(item);
+                    match tag {
+                        Some(tag) => push_user_card_tagged(
+                            &mut tmp_out,
+                            trimmed,
+                            width,
+                            card_inner_w,
+                            Some(tag),
+                        ),
+                        None => push_user_card(&mut tmp_out, trimmed, width, card_inner_w),
+                    }
                     tmp_out.push(Line::default());
                 }
             } else {
@@ -1564,7 +1627,11 @@ pub(crate) fn push_completed_tool_card(
     if item.is_user_message() {
         let trimmed = item.output.trim();
         if !trimmed.is_empty() {
-            push_user_card(out, trimmed, width, card_inner_w);
+            let tag = user_message_card_tag(item);
+            match tag {
+                Some(tag) => push_user_card_tagged(out, trimmed, width, card_inner_w, Some(tag)),
+                None => push_user_card(out, trimmed, width, card_inner_w),
+            }
             out.push(Line::default());
         }
         return;
@@ -2097,6 +2164,23 @@ pub(crate) fn push_user_card(
     width: usize,
     inner_w: usize,
 ) {
+    push_user_card_tagged(out, query, width, inner_w, None);
+}
+
+/// [`push_user_card`] with a delivery-status tag row under the message.
+///
+/// Mid-turn messages (redirects via Enter, `/steer` guidance) used to render as
+/// plain cards indistinguishable from the opening prompt, so a steer that had
+/// only been *accepted* looked exactly like one already delivered. The tag
+/// (`↳ redirecting now`, `⏸ held until …`, `Steer · …`) names the state; the
+/// card body stays the message text untouched, because observers dedupe on it.
+pub(crate) fn push_user_card_tagged(
+    out: &mut Vec<Line<'static>>,
+    query: &str,
+    width: usize,
+    inner_w: usize,
+    tag: Option<(&str, Color)>,
+) {
     let blank_fill = " ".repeat(width.saturating_sub(1));
     out.push(Line::from(vec![
         Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
@@ -2118,10 +2202,61 @@ pub(crate) fn push_user_card(
         out.push(Line::from(spans));
     }
 
+    if let Some((tag_text, tag_color)) = tag {
+        let tag_text = tag_text.trim();
+        if !tag_text.is_empty() {
+            // The tag gets whatever width the caution keeps for the body text;
+            // at really narrow widths the message wins and the tag drops.
+            let avail = inner_w.min(max_inner);
+            if avail >= 12 {
+                let clipped = truncate_str(tag_text, avail);
+                let pad = width.saturating_sub(3 + clipped.width());
+                out.push(Line::from(vec![
+                    Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
+                    Span::styled("  ", Style::default().bg(bg_surface())),
+                    Span::styled(
+                        clipped,
+                        Style::default()
+                            .fg(tag_color)
+                            .bg(bg_surface())
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(" ".repeat(pad), Style::default().bg(bg_surface())),
+                ]));
+            }
+        }
+    }
+
     out.push(Line::from(vec![
         Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
         Span::styled(blank_fill, Style::default().bg(bg_surface())),
     ]));
+}
+
+/// Delivery-status tag for a mid-turn user card, read off the card itself.
+///
+/// `result_formatted` carries it (see `TurnProcessItem::user_message`):
+/// the submit path stamps `↳ redirecting now` / `⏸ held …` after the interrupt
+/// outcome is known, `/steer` cards carry `Steer: …` in their text, and
+/// observer-delivered cards keep the constructor's `✓ delivered`. Anything
+/// unrecognised (including `None` for an older saved item) renders untagged,
+/// so replayed and settled cards are unchanged.
+fn user_message_card_tag(
+    item: &crate::commands::chat::render::TurnProcessItem,
+) -> Option<(&'static str, Color)> {
+    let status = item.result_formatted.trim();
+    if status.is_empty() {
+        return None;
+    }
+    if status.contains("redirect") {
+        Some(("↳ redirecting now", cyan_link()))
+    } else if status.contains("held") {
+        Some(("⏸ held until the running tool finishes", yellow_warn()))
+    } else if item.output.trim_start().starts_with("Steer:") {
+        Some(("⏩ steer · delivered into this turn", cyan_link()))
+    } else {
+        None
+    }
 }
 
 pub(crate) fn render_slash_popup(

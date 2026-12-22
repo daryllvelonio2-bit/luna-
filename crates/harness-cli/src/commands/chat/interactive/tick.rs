@@ -14,9 +14,33 @@ use super::super::render::{
 };
 use super::super::status::{refresh_antigravity_quota_owned, QUOTA_REFRESH_INTERVAL};
 use super::super::turn::{can_auto_resume, drain_queue, launch_internal_turn};
-use super::super::ui::get_terminal_width;
+use super::super::ui::{get_terminal_width, ChatUi, QUOTA_CLOCK_INTERVAL};
 use super::state::{Env, KeyRx, ReplState};
 use crate::commands::approval::ApprovalChoice;
+
+/// Next idle wake for the quota countdown: one clock interval from `now`, but never
+/// past the next timed quota fetch.
+///
+/// Idle loops sleep until their earliest deadline. A countdown shown in the status line
+/// must be re-rendered every [`QUOTA_CLOCK_INTERVAL`] (its text turns over on a minute), so
+/// this returns the earlier of the two rather than letting the fetch deadline hide the clock.
+pub(super) fn quota_clock_deadline(
+    quota_refreshed_at: std::time::Instant,
+    now: std::time::Instant,
+) -> std::time::Instant {
+    (now + QUOTA_CLOCK_INTERVAL).min(quota_refreshed_at + QUOTA_REFRESH_INTERVAL)
+}
+
+/// Whether an animation tick must refresh the cached TUI snapshot.
+///
+/// `tui_snapshot` reads [`std::time::Instant::elapsed`] for every live timer (tool,
+/// reasoning, compaction, distillation), but the TUI loop serves those from its cache
+/// unless the snapshot version moved. A waiting tool produces no `notify_tui`, so without
+/// a bump on every animation tick the elapsed readout freezes at its first paint while the
+/// spinner (driven by the loop's own tick) keeps turning.
+pub(super) fn animation_refreshes_snapshot(ui: &ChatUi) -> bool {
+    ui.is_tui_mode()
+}
 
 /// Repaint every row at the new width: transcript, live turn rows, transient error, composer.
 pub(super) fn reflow(env: &Env<'_>, st: &ReplState) {
@@ -97,6 +121,12 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
         ..
     } = st;
     ui.animate_tick();
+    // In TUI mode `animate_tick` early-returns and nothing else bumps the snapshot
+    // version while a tool merely waits, so the cached elapsed readouts would freeze.
+    // Bump it here: the next frame re-reads every `started.elapsed()`.
+    if animation_refreshes_snapshot(ui) {
+        ui.notify_tui();
+    }
     // The countdown is rendered from the bucket's reset time, so an idle composer — one
     // with no live rows to animate — paints nothing and would show a frozen clock.
     ui.refresh_quota_clock();
@@ -597,5 +627,69 @@ pub(super) async fn subagent(
     } else {
         pending_delegate_turn
             .get_or_insert_with(|| (session_id.clone(), std::time::Instant::now()));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The countdown wakes every clock interval; only a fetch that is due sooner
+    /// (or already overdue) pulls the wake earlier — never the reverse.
+    #[test]
+    fn quota_clock_deadline_tracks_the_countdown_not_just_the_fetch() {
+        let now = std::time::Instant::now();
+        let fresh = now - std::time::Duration::from_secs(1);
+        assert_eq!(
+            quota_clock_deadline(fresh, now),
+            now + QUOTA_CLOCK_INTERVAL,
+            "a fresh snapshot still wakes to repaint the countdown"
+        );
+
+        let stale = now - QUOTA_REFRESH_INTERVAL - std::time::Duration::from_secs(5);
+        assert_eq!(
+            quota_clock_deadline(stale, now),
+            stale + QUOTA_REFRESH_INTERVAL,
+            "an overdue fetch is due now, ahead of the next countdown repaint"
+        );
+
+        let almost = now - QUOTA_REFRESH_INTERVAL + std::time::Duration::from_millis(400);
+        assert_eq!(
+            quota_clock_deadline(almost, now),
+            almost + QUOTA_REFRESH_INTERVAL,
+            "a fetch due within the interval wins over the interval"
+        );
+    }
+
+    /// Every animation tick in TUI mode must dirty the snapshot: the elapsed
+    /// readouts are derived at snapshot time, so a waiting tool (no `notify_tui`
+    /// from anywhere else) would otherwise freeze at its first paint.
+    #[test]
+    fn an_animation_tick_in_tui_mode_refreshes_the_snapshot() {
+        let ui = ChatUi::new(true);
+        assert!(
+            !animation_refreshes_snapshot(&ui),
+            "classic mode paints the live region directly; no snapshot to refresh"
+        );
+
+        ui.set_tui_mode(true);
+        assert!(animation_refreshes_snapshot(&ui));
+
+        let before = ui.snapshot_version();
+        ui.notify_tui();
+        assert_eq!(
+            ui.snapshot_version(),
+            before + 1,
+            "the tick's bump is what makes the TUI loop re-read elapsed times"
+        );
+    }
+
+    /// The clock interval is the smooth path: sub-minute, so a minute-boundary
+    /// turnover is picked up within a second, and far below the fetch interval.
+    #[test]
+    fn quota_clock_interval_is_smooth_and_below_the_fetch_interval() {
+        assert_eq!(QUOTA_CLOCK_INTERVAL, std::time::Duration::from_secs(1));
+        assert!(QUOTA_CLOCK_INTERVAL < QUOTA_REFRESH_INTERVAL);
+        assert!(QUOTA_CLOCK_INTERVAL < std::time::Duration::from_secs(60));
     }
 }

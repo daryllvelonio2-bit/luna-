@@ -368,7 +368,7 @@ fn history_down(env: &mut Env<'_>, st: &mut ReplState) {
 }
 
 async fn handle_ctrl_c(env: &mut Env<'_>, st: &mut ReplState) -> Result<Flow, HarnessError> {
-    let cancelled = cancel_turn(env, st).await;
+    let cancelled = cancel_turn(env, st);
     if !cancelled {
         env.ui.clear_box_on_exit();
         clear_on_exit();
@@ -378,7 +378,7 @@ async fn handle_ctrl_c(env: &mut Env<'_>, st: &mut ReplState) -> Result<Flow, Ha
 }
 
 async fn handle_escape(env: &mut Env<'_>, st: &mut ReplState) {
-    let cancelled = cancel_turn(env, st).await;
+    let cancelled = cancel_turn(env, st);
     if !cancelled {
         // Nothing was running, so Esc is cancelling the draft. Attachments
         // belong to the draft; drop them and their markers together.
@@ -399,7 +399,12 @@ async fn handle_escape(env: &mut Env<'_>, st: &mut ReplState) {
     }
 }
 
-async fn cancel_turn(env: &mut Env<'_>, st: &mut ReplState) -> bool {
+fn cancel_turn(env: &mut Env<'_>, st: &mut ReplState) -> bool {
+    // Synchronous by design: Esc must return to the event loop without
+    // waiting on the daemon (whose interrupt handler waits on the runtime
+    // lock the running turn holds). `cancel_running_turn` fires the local
+    // token, spawns the remote interrupt, requeues held lines and stops the
+    // spinner before returning.
     let cancelled = cancel_running_turn(
         &mut st.active_turn,
         &st.current_cancel,
@@ -422,8 +427,7 @@ async fn cancel_turn(env: &mut Env<'_>, st: &mut ReplState) -> bool {
             env.current_model,
         ),
         true,
-    )
-    .await;
+    );
     if cancelled && st.active_goal.take().is_some() {
         env.ui.set_goal_status(None);
         env.ui
