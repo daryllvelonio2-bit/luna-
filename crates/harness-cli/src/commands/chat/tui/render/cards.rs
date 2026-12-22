@@ -562,12 +562,17 @@ pub(crate) fn render_completed_turn_process(
         tool_items.len()
     };
 
+    let glyph = if is_turn_expanded { "▼" } else { "▶" };
+    let hint = if is_turn_expanded {
+        " · Ctrl+O to collapse"
+    } else {
+        " · Ctrl+O to expand"
+    };
+
     // Shared with the classic REPL header (`format_process_header_for_width`):
     // full meta when it fits the card, else compact count-only meta, else
     // glyph/label/hint — never an over-wide line at narrow widths.
-    let plain_header = |meta: &str| -> String {
-        format!("{glyph} Process{meta}{hint}")
-    };
+    let plain_header = |meta: &str| -> String { format!("{glyph} Process{meta}{hint}") };
     let full_meta = crate::commands::chat::render::process_header_parts(
         tools_count,
         &tool_names,
@@ -575,7 +580,8 @@ pub(crate) fn render_completed_turn_process(
         has_reasoning,
     );
     let max_header_w = card_inner_w.saturating_sub(2);
-    let meta = if dialoguer::console::measure_text_width(&plain_header(&full_meta)) <= max_header_w {
+    let meta = if dialoguer::console::measure_text_width(&plain_header(&full_meta)) <= max_header_w
+    {
         full_meta
     } else {
         let mut compact_parts = Vec::new();
@@ -596,13 +602,6 @@ pub(crate) fn render_completed_turn_process(
         } else {
             String::new()
         }
-    };
-
-    let glyph = if is_turn_expanded { "▼" } else { "▶" };
-    let hint = if is_turn_expanded {
-        " · Ctrl+O to collapse"
-    } else {
-        " · Ctrl+O to expand"
     };
 
     let header_idx = out.len();
