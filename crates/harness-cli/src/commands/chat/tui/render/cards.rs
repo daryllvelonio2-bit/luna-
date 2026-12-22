@@ -94,34 +94,6 @@ pub(crate) fn build_chrome_lines(
         }
         lines.push(Line::from(spans));
     }
-    if let Some(ref todos) = snap.todo_snapshot {
-        let total = todos.items.len();
-        let done = todos
-            .items
-            .iter()
-            .filter(|i| i.status == harness_core::tools::todo::TodoStatus::Done)
-            .count();
-        if total > 0 {
-            let active_task = todos
-                .items
-                .iter()
-                .find(|i| i.status == harness_core::tools::todo::TodoStatus::InProgress)
-                .map(|i| i.text.as_str())
-                .unwrap_or("");
-            let summary = if snap.todo_collapsed || active_task.is_empty() {
-                format!("☑ Todos: {done}/{total} done (ctrl+t toggle)")
-            } else {
-                format!(
-                    "☑ Todos: {done}/{total} · {}",
-                    truncate_str(active_task, width.saturating_sub(24))
-                )
-            };
-            lines.push(Line::from(Span::styled(
-                summary,
-                Style::default().fg(text_muted()).bg(bg_canvas()),
-            )));
-        }
-    }
     if !st.queue.is_empty() {
         let n = st.queue.len();
         // Name the state and show what is actually waiting: the first queued
@@ -1862,6 +1834,14 @@ pub(crate) fn format_opencode_tool_header(
                 return res;
             }
         }
+        "todo_list" => {
+            // The call line already names the task (`todo::format_call`); the
+            // card body carries the full checklist with checks.
+            let body = fallback_call
+                .map(strip_ansi)
+                .unwrap_or_else(|| "Todos".to_string());
+            return ("☑ ", body.trim().to_string());
+        }
         "memory_search" => {
             if let Some(q) = arg_str("query") {
                 return ("🔍 ", format!("Memory search: \"{q}\""));
@@ -2159,6 +2139,16 @@ pub(crate) fn push_completed_tool_card(
                 )],
             );
         }
+    } else if item.tool_name == "todo_list" && !item.is_error {
+        push_todo_card_body(
+            out,
+            hit_targets,
+            &click_target,
+            item,
+            border_color,
+            width,
+            card_inner_w,
+        );
     } else if is_background_subagent_spawn_card(item) {
         push_subagent_background_card_body(
             out,
@@ -2266,6 +2256,148 @@ pub(crate) fn push_completed_tool_card(
 }
 
 #[allow(clippy::too_many_arguments)]
+
+/// One parsed todo row from a `todo_list` tool result (`[id] status text`,
+/// the core tool's `render` shape). Unparseable lines fall back to plain text.
+fn parse_todo_result_line(line: &str) -> Option<(u64, harness_core::tools::todo::TodoStatus, &str)> {
+    use harness_core::tools::todo::TodoStatus;
+    let rest = line.trim().strip_prefix('[')?;
+    let (id_str, rest) = rest.split_once(']')?;
+    let id: u64 = id_str.trim().parse().ok()?;
+    let rest = rest.trim_start();
+    let (status, text) = if let Some(t) = rest.strip_prefix("in_progress") {
+        (TodoStatus::InProgress, t.trim_start())
+    } else if let Some(t) = rest.strip_prefix("pending") {
+        (TodoStatus::Pending, t.trim_start())
+    } else if let Some(t) = rest.strip_prefix("done") {
+        (TodoStatus::Done, t.trim_start())
+    } else {
+        return None;
+    };
+    Some((id, status, text))
+}
+
+/// Body of a settled `todo_list` call: the full list as it stands after the
+/// call, one check row per task — the conversation form of the old pinned
+/// panel. Done ticks green, in-progress triangles yellow, pending hollow.
+pub(crate) fn push_todo_card_body(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    click_target: &TranscriptClickTarget,
+    item: &crate::commands::chat::render::TurnProcessItem,
+    border_color: Color,
+    width: usize,
+    card_inner_w: usize,
+) {
+    use harness_core::tools::todo::TodoStatus;
+    let output = item.output.trim();
+    if output.is_empty() {
+        return;
+    }
+    push_card_blank_row(out, Some(hit_targets), Some(click_target), border_color, width);
+    if output == "[todo list is empty]" {
+        push_card_row(
+            out,
+            Some(hit_targets),
+            Some(click_target),
+            border_color,
+            width,
+            vec![Span::styled(
+                truncate_str("  ○ No tasks", card_inner_w),
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            )],
+        );
+        return;
+    }
+    let mut done = 0usize;
+    let mut total = 0usize;
+    // First pass only counts, for the header line under the card title.
+    let mut rows: Vec<(TodoStatus, u64, String)> = Vec::new();
+    for line in output.lines() {
+        if let Some((id, status, text)) = parse_todo_result_line(line) {
+            total += 1;
+            if status == TodoStatus::Done {
+                done += 1;
+            }
+            rows.push((status, id, text.to_string()));
+        }
+    }
+    if rows.is_empty() {
+        // Not a list-shaped result (one-off `added [0] …` confirmations and
+        // friends): show it verbatim like any other tool card.
+        for line in output.lines() {
+            push_card_row(
+                out,
+                Some(hit_targets),
+                Some(click_target),
+                border_color,
+                width,
+                vec![Span::styled(
+                    truncate_str(line, card_inner_w),
+                    Style::default().fg(text_primary()).bg(bg_surface()),
+                )],
+            );
+        }
+        return;
+    }
+    push_card_row(
+        out,
+        Some(hit_targets),
+        Some(click_target),
+        border_color,
+        width,
+        vec![Span::styled(
+            truncate_str(&format!("  Todos: {done}/{total} done"), card_inner_w),
+            Style::default()
+                .fg(text_muted())
+                .bg(bg_surface())
+                .add_modifier(Modifier::BOLD),
+        )],
+    );
+    for (status, id, text) in rows {
+        let (glyph, glyph_color, text_color) = match status {
+            TodoStatus::Done => ("✔", green_ok(), text_muted()),
+            TodoStatus::InProgress => ("▸", yellow_warn(), text_primary()),
+            TodoStatus::Pending => ("○", text_muted(), text_primary()),
+        };
+        let bold = if status == TodoStatus::InProgress {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        };
+        let id_label = format!("#{id}");
+        let prefix_w = 2 + glyph.width() + 1 + id_label.width() + 1;
+        let shown_text = truncate_str(&text, card_inner_w.saturating_sub(prefix_w));
+        push_card_row(
+            out,
+            Some(hit_targets),
+            Some(click_target),
+            border_color,
+            width,
+            vec![
+                Span::styled(
+                    "  ".to_string(),
+                    Style::default().fg(text_color).bg(bg_surface()),
+                ),
+                Span::styled(
+                    glyph.to_string(),
+                    Style::default()
+                        .fg(glyph_color)
+                        .bg(bg_surface())
+                        .add_modifier(bold),
+                ),
+                Span::styled(
+                    format!(" {id_label} {shown_text}"),
+                    Style::default()
+                        .fg(text_color)
+                        .bg(bg_surface())
+                        .add_modifier(bold),
+                ),
+            ],
+        );
+    }
+}
+
 pub(crate) fn push_running_tool_card(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
