@@ -429,9 +429,12 @@ fn fit_status_row(left: &str, center: &str, right: &str, width: usize) -> String
     let center_len = dialoguer::console::measure_text_width(center);
 
     // If right is already wider than available width, shorten it so it never wraps.
-    let (right_str, right_len) = if right_len > width {
+    // Reserve one cell when a left part will also be printed, so the joined
+    // row cannot exceed `width` (the ellipsis itself costs a cell).
+    let right_budget = if left_len > 0 { width.saturating_sub(1) } else { width };
+    let (right_str, right_len) = if right_len > right_budget {
         let truncated =
-            crate::commands::chat::render::truncate_to_cells(&right_visible, width.max(1));
+            crate::commands::chat::render::truncate_to_cells(&right_visible, right_budget.max(1));
         let t_len = dialoguer::console::measure_text_width(&truncated);
         (truncated.dimmed().to_string(), t_len)
     } else {

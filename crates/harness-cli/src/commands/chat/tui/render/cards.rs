@@ -562,14 +562,41 @@ pub(crate) fn render_completed_turn_process(
         tool_items.len()
     };
 
-    // Shared with the classic REPL header (`render::process_header_parts`):
-    // identical dedup/label/duration logic, styled here as spans.
-    let meta = crate::commands::chat::render::process_header_parts(
+    // Shared with the classic REPL header (`format_process_header_for_width`):
+    // full meta when it fits the card, else compact count-only meta, else
+    // glyph/label/hint — never an over-wide line at narrow widths.
+    let plain_header = |meta: &str| -> String {
+        format!("{glyph} Process{meta}{hint}")
+    };
+    let full_meta = crate::commands::chat::render::process_header_parts(
         tools_count,
         &tool_names,
         Some(turn.duration),
         has_reasoning,
     );
+    let max_header_w = card_inner_w.saturating_sub(2);
+    let meta = if dialoguer::console::measure_text_width(&plain_header(&full_meta)) <= max_header_w {
+        full_meta
+    } else {
+        let mut compact_parts = Vec::new();
+        if tools_count > 0 {
+            compact_parts.push(if tools_count == 1 {
+                "1 tool".to_string()
+            } else {
+                format!("{tools_count} tools")
+            });
+        }
+        let compact_meta = if compact_parts.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", compact_parts.join(" · "))
+        };
+        if dialoguer::console::measure_text_width(&plain_header(&compact_meta)) <= max_header_w {
+            compact_meta
+        } else {
+            String::new()
+        }
+    };
 
     let glyph = if is_turn_expanded { "▼" } else { "▶" };
     let hint = if is_turn_expanded {

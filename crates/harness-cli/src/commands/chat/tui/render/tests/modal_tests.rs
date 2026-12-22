@@ -661,12 +661,12 @@ async fn full_rebuild_remaps_scroll_anchor_without_resize() {
     };
     let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
 
-    // Draw collapsed (process sections folded) and pin the viewport at a
-    // turn boundary (the start of the last settled turn's user card), so the
-    // rebuild remap lands on exactly the same text.
+    // Draw collapsed (process sections folded) and pin the viewport one turn
+    // before the end (the start of turn 6's user card), so the rebuild remap
+    // lands on exactly the same text without tripping the at-bottom clamp.
     term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
     assert!(st.transcript_start > 0);
-    let last_turn_start = st.settled_cache.turn_starts[7];
+    let last_turn_start = st.settled_cache.turn_starts[6];
     st.scroll_anchor_top = Some(last_turn_start);
     st.scroll_from_bottom = st.max_scroll.saturating_sub(last_turn_start).max(1);
     term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
@@ -686,7 +686,7 @@ async fn full_rebuild_remaps_scroll_anchor_without_resize() {
     term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
     assert_eq!(
         st.scroll_anchor_top,
-        st.settled_cache.turn_starts.get(7).copied(),
+        st.settled_cache.turn_starts.get(6).copied(),
         "anchor must remap to the same turn after the full rebuild"
     );
     assert_ne!(

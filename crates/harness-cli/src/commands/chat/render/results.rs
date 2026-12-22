@@ -272,9 +272,6 @@ pub fn format_process_header_for_width(
             format!("{tools_count} tools")
         });
     }
-    if has_reasoning {
-        compact_parts.push("thinking".to_string());
-    }
     let compact_meta = if compact_parts.is_empty() {
         String::new()
     } else {
@@ -284,7 +281,12 @@ pub fn format_process_header_for_width(
     if dialoguer::console::measure_text_width(&strip_ansi_codes_clone(&compact)) <= width {
         return compact;
     }
-    super::blocks::truncate_to_cells(&strip_ansi_codes_clone(&compact), width)
+    // Still too wide: drop the count meta too, keeping glyph/label/hint.
+    let bare = format!("{} {}{}", glyph, "Process".bold(), hint);
+    if dialoguer::console::measure_text_width(&strip_ansi_codes_clone(&bare)) <= width {
+        return bare;
+    }
+    super::blocks::truncate_to_cells(&strip_ansi_codes_clone(&bare), width)
 }
 
 fn strip_ansi_codes_clone(text: &str) -> String {
