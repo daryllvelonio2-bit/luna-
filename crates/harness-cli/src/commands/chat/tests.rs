@@ -22,7 +22,7 @@ fn the_composer_commands_are_parsed_from_the_typed_line() {
     );
     assert_eq!(
         composer_command("/interrupt"),
-        Some(ComposerCommand::Interrupt)
+        Some(ComposerCommand::Interrupt(String::new()))
     );
     // No argument: the answer is how to use it, not a silent no-op.
     assert_eq!(
@@ -56,12 +56,13 @@ fn anything_else_stays_a_prompt() {
     }
 }
 
-/// `/interrupt` takes no argument: words after it are not guidance for it to carry.
+/// `/interrupt <message>` carries the message: soft-cancel with text (bare
+/// `/interrupt` is the hard stop with an empty payload).
 #[test]
-fn interrupt_ignores_anything_after_it() {
+fn interrupt_carries_its_message() {
     assert_eq!(
         composer_command("/interrupt now please"),
-        Some(ComposerCommand::Interrupt)
+        Some(ComposerCommand::Interrupt("now please".to_string()))
     );
 }
 
