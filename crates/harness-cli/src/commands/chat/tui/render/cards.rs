@@ -2941,14 +2941,16 @@ pub(crate) fn push_subagent_finished_card(
     let _ = width;
     let start_rows = out.len();
     let title_color = if failed { red_err() } else { cyan_link() };
-    let title = if title.trim().is_empty() {
+    let title_owned: String;
+    let title: &str = if title.trim().is_empty() {
         if failed {
             "↳ General failed"
         } else {
             "↳ General finished"
         }
     } else {
-        title.trim()
+        title_owned = title.trim().to_string();
+        &title_owned
     };
     out.push(Line::from(vec![
         Span::styled("  ", Style::default().bg(bg_canvas())),

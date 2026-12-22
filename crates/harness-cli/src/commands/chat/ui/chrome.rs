@@ -8,6 +8,15 @@ use super::terminal::get_terminal_width;
 use super::view::ChatUi;
 
 impl ChatUi {
+    /// Record how many background shell jobs are running for this session.
+    /// Called by the TUI loop's throttled daemon sync; a changed count
+    /// repaints so the footer's `↓ N shell ·` hint appears/disappears live.
+    pub fn set_background_job_count(&self, count: usize) {
+        if self.background_jobs.swap(count, Ordering::SeqCst) != count {
+            self.notify_tui();
+        }
+    }
+
     /// The rows the todo panel is drawn from.
     ///
     /// Todos are conversation entries now (`todo_list` tool cards), not a

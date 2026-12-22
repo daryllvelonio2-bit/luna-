@@ -372,6 +372,30 @@ pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) 
     refresh_tabs(env, st).await;
 }
 
+/// Refresh the footer's running-background-jobs count: daemon jobs when
+/// attached (web-only execution host), the local queue otherwise. Only
+/// non-daemon shell jobs count — PTY terminal panes have their own chrome.
+pub(crate) async fn refresh_background_job_count(env: &Env<'_>) {
+    let count = match &env.web_bridge {
+        Some(bridge) => match bridge.fetch_job_summaries(env.session_id.as_str()).await {
+            Some(jobs) => jobs
+                .iter()
+                .filter(|j| !j.is_daemon && is_job_active_status(&j.status))
+                .count(),
+            None => env.bg_queue.list_active_shell_count(),
+        },
+        None => env.bg_queue.list_active_shell_count(),
+    };
+    env.ui.set_background_job_count(count);
+}
+
+fn is_job_active_status(status: &str) -> bool {
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "running" | "pending" | "queued" | "in_progress"
+    )
+}
+
 /// Submit a user turn through `luna web`, the single execution host.
 ///
 /// Web-only: there is no local fallback. A missing bridge (daemon died) is a

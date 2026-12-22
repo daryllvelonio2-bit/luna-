@@ -536,6 +536,26 @@ impl BackgroundTaskQueue {
         })
     }
 
+    /// How many non-daemon shell jobs owned by this session are still active.
+    pub fn list_active_shell_count(&self) -> usize {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.values()
+            .filter(|j| {
+                let matches_session = match (&self.session_id, &j.session_id) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                };
+                matches_session
+                    && !j.is_daemon
+                    && matches!(
+                        j.status.lock().unwrap_or_else(|e| e.into_inner()).as_str(),
+                        "running" | "pending" | "queued" | "in_progress"
+                    )
+            })
+            .count()
+    }
+
     /// Atomically claim exactly-once delivery of a finished job's output for
     /// the completion notifier. Returns `true` when the caller won the claim
     /// (notifier should deliver its notice); `false` when the output was
