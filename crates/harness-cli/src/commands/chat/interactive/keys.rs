@@ -63,6 +63,23 @@ async fn dispatch_key(
             handle_task_viewer(env, st, key_rx).await;
             Ok(Flow::Continue)
         }
+        AppKey::Ctrl('d') => {
+            // Ctrl+D moves a blocking foreground command to the background
+            // (see the TUI arm); idle it is a no-op with a hint.
+            if st.active_turn {
+                env.bg_queue.request_detach();
+                env.ui.set_transient_error(Some(
+                    "Detaching the running command to the background…".to_string(),
+                ));
+            } else {
+                env.ui.set_transient_error(Some(
+                    "Ctrl+D: nothing to detach — no command is running. \
+                     (Ctrl+B opens background work; Esc×2 stops a turn.)"
+                        .to_string(),
+                ));
+            }
+            Ok(Flow::Continue)
+        }
         AppKey::Ctrl('v') => {
             // Ctrl+V: attach a screenshot from the clipboard to the next prompt
             paste_clipboard(env, st);
