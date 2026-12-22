@@ -1220,4 +1220,41 @@ mod tests {
         assert!(!finished.contains("Running"), "{finished}");
         assert!(!finished.contains("⠋"), "{finished}");
     }
+
+    #[test]
+    fn drawer_snapshot_after_bare_failure_stays_visible_without_spinner() {
+        // A locally finished delegate records bare `failed` (no `: error`
+        // suffix, unlike the remote record path above) via
+        // `finish_delegate_task_with_result`, and the refresh copies it
+        // verbatim. The drawer must read it "Failed" (the empty-rest
+        // `strip_prefix("failed")` branch), stay visible when inactive rows
+        // are shown, and never spin: only `running` gets the spinner prefix.
+        let entry = SubagentUiEntry {
+            id: "sub_bare_failed_1".to_string(),
+            agent: "explore".to_string(),
+            title: "Audit drawer".to_string(),
+            status: "failed".to_string(),
+            activity: "failed".to_string(),
+            elapsed_secs: 3,
+            turns: Vec::new(),
+            log_tail: Vec::new(),
+        };
+
+        let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].1, "Failed");
+        assert_eq!(
+            drawer_visible_subs(std::slice::from_ref(&entry), true).len(),
+            0
+        );
+
+        let finished = render_drawer_snapshot(&[entry], false);
+        assert!(finished.contains("Failed"), "{finished}");
+        assert!(!finished.contains("Failed:"), "{finished}");
+        assert!(finished.contains("Audit drawer"), "{finished}");
+        assert!(!finished.contains("Running"), "{finished}");
+        for frame in SPINNER_FRAMES {
+            assert!(!finished.contains(frame), "{finished}");
+        }
+    }
 }
