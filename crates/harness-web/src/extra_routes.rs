@@ -1050,8 +1050,13 @@ async fn set_session_reasoning(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let rt = handle.runtime.lock().await;
-    let mut ag = rt.agent.lock().await;
-    ag.set_reasoning_effort(parsed);
+    {
+        let mut ag = rt.agent.lock().await;
+        ag.set_reasoning_effort(parsed);
+    }
+    // Persist per session like the model choice, so a reopen restores this
+    // level instead of silently returning to off. Best-effort.
+    let _ = rt.store.set_reasoning_effort(&session_id, parsed).await;
     Ok(Json(serde_json::json!({
         "reasoning_effort": parsed.map(|e| e.to_string()),
     })))

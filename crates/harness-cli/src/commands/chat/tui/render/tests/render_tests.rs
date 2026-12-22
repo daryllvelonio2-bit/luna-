@@ -939,6 +939,50 @@ fn subagent_finished_card_shows_arrow_title_and_four_line_preview() {
 }
 
 #[test]
+fn finished_todo_update_shows_full_list_and_anchors_changed_row() {
+    // A single `update id=N done` result must render the FULL checklist
+    // (every row), with only that row's mark changed — never a lone row.
+    let output = "[0] pending write the parser\n[1] done test it\n[2] pending ship it\n\
+                  [1] done test it (1/3 tasks completed)\n\n\
+                  [0] pending write the parser\n[1] done test it\n[2] pending ship it";
+    let item = TurnProcessItem {
+        tool_name: "todo_list".to_string(),
+        call_formatted: "todo_list".to_string(),
+        result_formatted: "✔ ok".to_string(),
+        diff_lines: Vec::new(),
+        output: output.to_string(),
+        output_dropped: 0,
+        arguments: Some(serde_json::json!({"action": "update", "id": 1, "status": "done"})),
+        duration_secs: Some(0.1),
+        is_error: false,
+        diff_counts: None,
+    };
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    push_todo_card_body(
+        &mut out,
+        &mut hits,
+        &TranscriptClickTarget::ToggleTurnTools(0, 0),
+        &item,
+        border_subtle(),
+        90,
+        86,
+        None,
+        Some(2),
+    );
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    // Full list present (the confirmation line repeats ids, so dedupe by
+    // requiring every distinct task text and the header count).
+    assert!(joined.contains("To-Do Tasks - [ ]"), "{joined}");
+    assert!(joined.contains("write the parser"), "{joined}");
+    assert!(joined.contains("ship it"), "{joined}");
+    // Collapsed at 2 rows: the changed row (index 1) is inside the window
+    // starting at 0, so both it and row 0 show; row 2 folds to the footer.
+    assert!(joined.contains("[✓]"), "{joined}");
+    assert!(joined.contains("more lines"), "{joined}");
+}
+
+#[test]
 fn composer_line_highlights_image_and_pasted_tokens() {
     let spans = styled_composer_line_spans("fix [Image 1] and [Pasted ~12 lines] now");
     assert_eq!(spans.len(), 5);

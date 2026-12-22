@@ -827,7 +827,7 @@ pub(crate) fn fallback_title_for_subagent(
 
 pub(crate) fn push_subagent_background_card_body(
     out: &mut Vec<Line<'static>>,
-    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    _hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
     click_target: &TranscriptClickTarget,
     item: &crate::commands::chat::render::TurnProcessItem,
     _border_color: Color,

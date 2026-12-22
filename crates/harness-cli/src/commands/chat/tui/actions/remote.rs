@@ -1176,7 +1176,31 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
         AppEvent::SudoResolved { request_id, .. } => {
             remove_pending_modal_by_id(st, &request_id);
         }
-        AppEvent::JobCompleted { .. } => {}
+        AppEvent::JobCompleted {
+            job_id,
+            command,
+            status,
+            ..
+        } => {
+            // Plain arrow notice, same design as subagent finishes: the
+            // stored system message + resume turn already carry the data;
+            // this is only the visible transcript line. Output tail is not
+            // on the event — the turn's own replay/log holds the rest.
+            let mut tools = env
+                .in_flight_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !tools
+                .iter()
+                .any(|t| t.is_job_finished() && t.call_formatted.contains(&job_id))
+            {
+                tools.push(
+                    crate::commands::chat::render::TurnProcessItem::job_finished(
+                        &job_id, &status, &command, "",
+                    ),
+                );
+            }
+        }
         AppEvent::SubagentStarted { id, goal, .. } => {
             env.ui.start_delegate_task(&id, &goal);
         }

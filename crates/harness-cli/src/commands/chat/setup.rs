@@ -44,6 +44,8 @@ pub(super) struct ChatRuntime {
     pub(super) todo_scope: TodoScope,
     pub(super) current_provider: String,
     pub(super) current_model: String,
+    /// Thinking level restored from the session row (see `SessionSetup`).
+    pub(super) reasoning_effort: Option<harness_core::ReasoningEffort>,
     pub(super) compact_provider: Option<String>,
     pub(super) compact_model: Option<String>,
     pub(super) feature_toggles: FeatureToggles,
@@ -108,6 +110,9 @@ struct SessionSetup {
     todo_scope: TodoScope,
     current_provider: String,
     current_model: String,
+    /// Thinking level the session last ran with, so a reopen restores it
+    /// instead of defaulting to off.
+    reasoning_effort: Option<harness_core::ReasoningEffort>,
     #[allow(dead_code)]
     record_compact_model: Option<(String, String)>,
     compact_provider: Option<String>,
@@ -197,6 +202,7 @@ async fn prepare_session(
         todo_scope,
         current_provider,
         current_model,
+        reasoning_effort: record.reasoning_effort,
         record_compact_model: record.compact_model,
         compact_provider,
         compact_model,
@@ -316,7 +322,7 @@ pub(super) async fn web_only(
         Some(config.paths.notes_db.clone()),
     )?);
     let stub_registry = Arc::new(DefaultToolRegistry::new());
-    let stub_agent = Agent::new(
+    let mut stub_agent = Agent::new(
         stub_provider,
         stub_memory,
         stub_notes,
@@ -324,6 +330,9 @@ pub(super) async fn web_only(
         config.agent.clone(),
     )
     .with_approval(Arc::new(harness_core::DenyAll), ApprovalSettings::default());
+    // Restore the session's last thinking level so the footer shows what the
+    // user actually set last time, not a blanket `off`.
+    stub_agent.set_reasoning_effort(session.reasoning_effort);
     let steer_handle = stub_agent.steer_handle();
     let interrupt_handle = stub_agent.interrupt_handle();
 
@@ -419,6 +428,7 @@ pub(super) async fn web_only(
         todo_scope: session.todo_scope,
         current_provider: session.current_provider,
         current_model: session.current_model,
+        reasoning_effort: session.reasoning_effort,
         compact_provider: session.compact_provider,
         compact_model: session.compact_model,
         feature_toggles,

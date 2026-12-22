@@ -1206,7 +1206,7 @@ pub(crate) fn render_conversation(
             st.hover_hit_boxes
                 .iter()
                 .find(|hb| py >= hb.y_start && py <= hb.y_end && px >= hb.x_start && px < hb.x_end)
-                .map(|hb| py)
+                .map(|_hb| py)
         })
     } else {
         None
