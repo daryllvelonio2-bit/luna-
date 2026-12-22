@@ -79,6 +79,8 @@ fn drawer_status_word(status: &str) -> String {
         "Running".to_string()
     } else if status.eq_ignore_ascii_case("completed") {
         "Completed".to_string()
+    } else if status.eq_ignore_ascii_case("paused") {
+        "Paused".to_string()
     } else if status.eq_ignore_ascii_case("cancelled") {
         "Cancelled".to_string()
     } else if let Some(rest) = status.strip_prefix("failed") {
@@ -350,6 +352,10 @@ pub(crate) fn render_subagent_inspector(
         (spinner, cyan_link())
     } else if item.status == "completed" {
         ("●", green_ok())
+    } else if item.status == "paused" {
+        ("◐", yellow_warn())
+    } else if item.status == "cancelled" {
+        ("○", text_muted())
     } else if item.status.starts_with("failed") {
         ("◍", red_err())
     } else {
@@ -1142,6 +1148,39 @@ mod tests {
 
         let finished = render_drawer_snapshot(&[entry], false);
         assert!(finished.contains("Cancelled"), "{finished}");
+        assert!(finished.contains("Audit drawer"), "{finished}");
+        assert!(!finished.contains("Running"), "{finished}");
+        assert!(!finished.contains("⠋"), "{finished}");
+    }
+
+    #[test]
+    fn drawer_snapshot_after_pause_stays_visible_title_cased_without_spinner() {
+        // `paused` is produced by `subagent_record_to_summary` and by the
+        // refresh rewrite, and is a resumable mid-flight state (not finished).
+        // It must read "Paused" like the other human status words, stay
+        // visible when inactive rows are shown, and never spin: only
+        // `running` gets the spinner prefix in `drawer_row`.
+        let entry = SubagentUiEntry {
+            id: "sub_paused_1".to_string(),
+            agent: "explore".to_string(),
+            title: "Audit drawer".to_string(),
+            status: "paused".to_string(),
+            activity: "paused".to_string(),
+            elapsed_secs: 3,
+            turns: Vec::new(),
+            log_tail: Vec::new(),
+        };
+
+        let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].1, "Paused");
+        assert_eq!(
+            drawer_visible_subs(std::slice::from_ref(&entry), true).len(),
+            0
+        );
+
+        let finished = render_drawer_snapshot(&[entry], false);
+        assert!(finished.contains("Paused"), "{finished}");
         assert!(finished.contains("Audit drawer"), "{finished}");
         assert!(!finished.contains("Running"), "{finished}");
         assert!(!finished.contains("⠋"), "{finished}");
