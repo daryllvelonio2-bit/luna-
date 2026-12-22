@@ -629,6 +629,10 @@ fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessErr
         String,
         String,
         String,
+        String,
+        String,
+        String,
+        String,
     ) = conn
         .query_row(
             "SELECT created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy, reasoning_effort FROM sessions WHERE id = ?1",
