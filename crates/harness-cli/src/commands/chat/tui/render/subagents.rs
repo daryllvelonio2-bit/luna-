@@ -75,24 +75,28 @@ pub(crate) fn drawer_click_index(
 
 /// Human status word for a drawer row, right-aligned like the screenshot's "Running".
 fn drawer_status_word(status: &str) -> String {
-    if status.eq_ignore_ascii_case("running") {
+    // Producers match on a trimmed, lowercased status but clone it verbatim
+    // (`finish_stale_running`), so compare the trimmed word — otherwise a
+    // padded `  cancelled` renders verbatim instead of title-cased.
+    let word = status.trim();
+    if word.eq_ignore_ascii_case("running") {
         "Running".to_string()
-    } else if status.eq_ignore_ascii_case("completed") {
+    } else if word.eq_ignore_ascii_case("completed") {
         "Completed".to_string()
-    } else if status.eq_ignore_ascii_case("paused") {
+    } else if word.eq_ignore_ascii_case("paused") {
         "Paused".to_string()
-    } else if status.eq_ignore_ascii_case("cancelled") {
+    } else if word.eq_ignore_ascii_case("cancelled") {
         "Cancelled".to_string()
-    } else if status.eq_ignore_ascii_case("stopped") {
+    } else if word.eq_ignore_ascii_case("stopped") {
         "Stopped".to_string()
-    } else if status.trim().get(..6).map_or(false, |p| p.eq_ignore_ascii_case("failed")) {
-        let rest = status.trim()[6..].trim_start_matches([':', ' ']);
+    } else if word.get(..6).map_or(false, |p| p.eq_ignore_ascii_case("failed")) {
+        let rest = word[6..].trim_start_matches([':', ' ']);
         if rest.is_empty() {
             "Failed".to_string()
         } else {
             format!("Failed: {rest}")
         }
-    } else if status.is_empty() {
+    } else if word.is_empty() {
         "—".to_string()
     } else {
         status.to_string()
@@ -1343,6 +1347,41 @@ mod tests {
             assert_eq!(visible[0].1, "Failed: boom", "{status}");
             let finished = render_drawer_snapshot(&[entry], false);
             assert!(finished.contains("Failed: boom"), "{finished}");
+            assert!(finished.contains("Audit drawer"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+        }
+    }
+
+    #[test]
+    fn drawer_snapshot_after_padded_terminal_status_stays_visible_without_spinner() {
+        // `finish_stale_running` matches on a trimmed, lowercased activity
+        // but clones it verbatim into `status`, so a finished row can carry
+        // a padded `  cancelled` / `  stopped` (or a padded empty rest on a
+        // case-variant `failed`). The drawer must title-case those like
+        // every other status word, not render them verbatim.
+        for (status, word) in [
+            ("  cancelled", "Cancelled"),
+            ("\tstopped ", "Stopped"),
+            ("  FAILED  ", "Failed"),
+        ] {
+            let entry = SubagentUiEntry {
+                id: "sub_padded_terminal".to_string(),
+                agent: "explore".to_string(),
+                title: "Audit drawer".to_string(),
+                status: status.to_string(),
+                activity: status.to_string(),
+                elapsed_secs: 3,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            };
+            let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+            assert_eq!(visible.len(), 1, "{status:?}");
+            assert_eq!(visible[0].1, word, "{status:?}");
+            let finished = render_drawer_snapshot(&[entry], false);
+            assert!(finished.contains(word), "{status:?} {finished}");
             assert!(finished.contains("Audit drawer"), "{finished}");
             assert!(!finished.contains("Running"), "{finished}");
             for frame in SPINNER_FRAMES {
