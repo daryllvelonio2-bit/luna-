@@ -670,6 +670,26 @@ impl WebBridge {
         Ok(())
     }
 
+    /// POST the bypass toggle to the daemon (where recovery actually runs in web-only
+    /// mode — the TUI process's own flag would be invisible to it).
+    pub async fn toggle_opencode_free_bypass(&self) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
     pub async fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/mode");
