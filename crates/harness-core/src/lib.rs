@@ -38,8 +38,12 @@ pub use approval::{
     AllowAll, ApprovalDecision, ApprovalLevel, ApprovalMode, ApprovalOutcome, ApprovalPolicyCell,
     ApprovalRequest, ApprovalSettings, ApprovalStats, Approver, DecisionVerdict, DenyAll,
     FnApprover, NonInteractive, SessionApprovalPolicy, ToolPreview, APPROVAL_DECISION_TIMEOUT_SECS,
-    DECIDER_SYSTEM_PROMPT, DEFAULT_APPROVAL_TIMEOUT_SECS,
+    DECIDER_CONTEXT_BUDGET_TOKENS, DECIDER_SYSTEM_PROMPT, DEFAULT_APPROVAL_TIMEOUT_SECS,
 };
+
+/// Recent-conversation excerpt builder for the `auto` decider (see
+/// [`approval::recent_conversation_context`]).
+pub use approval::recent_conversation_context;
 pub use capability::ModelCapabilities;
 pub use checkpoint::{
     Checkpoint, CheckpointController, CheckpointMiddleware, CheckpointStore, RestoreReport,

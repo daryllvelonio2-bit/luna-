@@ -73,11 +73,15 @@ where
     /// call no rule matched is put through the tool-mutability default — which is why the rules
     /// can quiet the forty `cargo test` prompts without being able to approve a `write_file` the
     /// gate would have asked about.
-    pub(super) async fn gate_decision(&self, call: &ToolCall) -> GateOutcome {
+    pub(super) async fn gate_decision(
+        &self,
+        call: &ToolCall,
+        messages: &[crate::types::Message],
+    ) -> GateOutcome {
         match self.gate_verdict(call).await {
             GateVerdict::Run => GateOutcome::Run(None),
             GateVerdict::Denied(reason) => GateOutcome::Denied(reason),
-            GateVerdict::NeedsHuman => self.ask_the_human(call).await,
+            GateVerdict::NeedsHuman => self.ask_the_human(call, messages).await,
         }
     }
 
@@ -123,7 +127,11 @@ where
     }
 
     /// Put one call to the human and turn the answer into a decision.
-    async fn ask_the_human(&self, call: &ToolCall) -> GateOutcome {
+    async fn ask_the_human(
+        &self,
+        call: &ToolCall,
+        messages: &[crate::types::Message],
+    ) -> GateOutcome {
         let preview = self.registry.preview(call).await.unwrap_or_default();
         let request = ApprovalRequest {
             tool: call.name.clone(),
@@ -132,6 +140,7 @@ where
             diff: preview.diff,
             arguments: call.arguments.clone(),
             fallback_reason: None,
+            context: crate::approval::recent_conversation_context(messages),
         };
 
         // Tool name and target only: never file contents, never the argument blob.

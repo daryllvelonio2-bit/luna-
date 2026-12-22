@@ -51,6 +51,14 @@ pub struct ApprovalRequest {
     /// device notification) so a fallback never looks like a routine prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<String>,
+    /// Recent-conversation excerpt for the `auto` decider (see
+    /// [`recent_conversation_context`]): what the user asked and what has
+    /// already run this turn/session, so the judge can tell `git branch`
+    /// (reading) from a build it was told to avoid. Populated by the agent
+    /// gate from the live transcript; empty for non-agent approvers.
+    /// Never shows reasoning text or image payloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
 }
 
 /// The human's answer.
@@ -502,6 +510,113 @@ pub fn is_read_only_call(tool: &str, arguments: &serde_json::Value, target: Opti
     }
 }
 
+/// Token budget for the decider's recent-conversation excerpt (≈ 40k chars at
+/// the harness's rough 4-chars-per-token estimate).
+pub const DECIDER_CONTEXT_BUDGET_TOKENS: usize = 10_000;
+
+/// Build the decider's recent-conversation excerpt from the live transcript.
+///
+/// Walks newest-first and backfills older steps into whatever budget the
+/// newest messages left, so a long session still shows the user turn that
+/// started it rather than only the last few tool results. Each message is
+/// rendered on one line (`user:` / `assistant:` / `tool <name>:`), capped
+/// per message so one huge tool result cannot eat the whole budget; the
+/// rendered block is truncated to the budget (head elided, tail kept — the
+/// newest steps matter most). Reasoning text and image data URLs never
+/// enter the excerpt. Returns `None` when nothing usable remains.
+pub fn recent_conversation_context(messages: &[crate::types::Message]) -> Option<String> {
+    const PER_MESSAGE_CHARS: usize = 1_200;
+    const MAX_FLOOR_CHARS: usize = 4_096;
+    let budget_chars = DECIDER_CONTEXT_BUDGET_TOKENS.saturating_mul(4);
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for message in messages.iter().rev() {
+        let label = match message.role {
+            crate::types::Role::System => continue,
+            crate::types::Role::User => "user",
+            crate::types::Role::Assistant => {
+                if !message.tool_calls.is_empty() {
+                    // The pending call is judged on its own below; earlier
+                    // calls in this excerpt just show their tools.
+                    let names: Vec<&str> =
+                        message.tool_calls.iter().map(|c| c.name.as_str()).collect();
+                    format!("assistant called {}", names.join("+"))
+                } else {
+                    "assistant".to_string()
+                }
+            }
+            crate::types::Role::Tool => "tool".to_string(),
+        };
+        let body = message
+            .content
+            .as_deref()
+            .or_else(|| message.tool_result.as_ref().map(|r| r.content.as_str()))
+            .unwrap_or("");
+        let body = strip_image_payloads(body);
+        let body = body.trim();
+        if body.is_empty() && matches!(message.role, crate::types::Role::Assistant) {
+            continue;
+        }
+        let mut text: String = body.chars().take(PER_MESSAGE_CHARS).collect();
+        if body.chars().count() > PER_MESSAGE_CHARS {
+            text.push_str(" …[truncated]");
+        }
+        let line = format!("{label}: {text}");
+        let cost = line.chars().count() + 1;
+        if used + cost > budget_chars {
+            if lines.len() < 3 || used + cost <= budget_chars {
+                // Keep at least the newest few steps even when over budget;
+                // the final head-elision below enforces the hard cap.
+            } else {
+                break;
+            }
+        }
+        used += cost;
+        lines.push(line);
+        if used >= budget_chars && lines.len() >= 3 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    lines.reverse();
+    let joined = lines.join("\n");
+    let out = if joined.chars().count() > budget_chars {
+        // Head elision: keep the newest tail within budget.
+        let keep = budget_chars.saturating_sub(MAX_FLOOR_CHARS.min(64));
+        let tail_start = joined
+            .char_indices()
+            .nth(joined.chars().count().saturating_sub(keep))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let tail = &joined[tail_start..];
+        format!(
+            "…[earlier conversation elided]\n{}",
+            tail.trim_start_matches('\n')
+        )
+    } else {
+        joined
+    };
+    let out = out.trim();
+    (!out.is_empty()).then(|| out.to_string())
+}
+
+/// Drop data-URL image payloads from a message body before it enters any
+/// excerpt: they are tens of thousands of base64 chars of noise here.
+fn strip_image_payloads(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            if line.contains("data:image") {
+                "[image attachment omitted]"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn is_destructive_request(request: &ApprovalRequest) -> bool {
     if is_destructive_call(&request.tool, &request.arguments) {
         return true;
@@ -890,6 +1005,16 @@ pub fn build_decision_prompt(request: &ApprovalRequest, instructions: &[String])
     for (index, body) in instructions.iter().enumerate() {
         prompt.push_str(&format!("{}. {}\n", index + 1, body.trim()));
     }
+    // Recent conversation first: it explains *why* this call exists this turn
+    // (usually a read/inspection request), which is what stops a builds
+    // instruction from being parroted at a `git branch` call.
+    if let Some(context) = request.context.as_deref().map(str::trim) {
+        if !context.is_empty() {
+            prompt.push_str("\nRecent conversation (oldest first, newest last):\n");
+            prompt.push_str(context);
+            prompt.push('\n');
+        }
+    }
     prompt.push_str("\nPending mutating tool call:\n");
     prompt.push_str(&format!("Tool: {}\n", request.tool));
     match request.target.as_deref().map(str::trim) {
@@ -914,7 +1039,9 @@ pub fn build_decision_prompt(request: &ApprovalRequest, instructions: &[String])
         prompt.push_str(&format!("Argument keys: {}\n", keys.join(", ")));
     }
     prompt.push_str(
-        "\nRemember: exactly one line back — RUN, or DENY: <reason>. When in doubt, DENY.",
+        "\nRemember: exactly one line back — RUN, or DENY: <reason>. DENY only \
+         when a specific listed instruction clearly applies to this exact \
+         command; if none clearly applies, RUN.",
     );
     prompt.push('\n');
     prompt
@@ -985,7 +1112,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decider_prompt_carries_instructions_and_the_exact_command() {
+    fn decider_prompt_carries_instructions_conversation_context_and_command() {
+        let messages = vec![
+            crate::types::Message::user("check the branches please"),
+            crate::types::Message::user("and run the tests after"),
+        ];
+        let context = recent_conversation_context(&messages).expect("excerpt from two user turns");
         let request = ApprovalRequest {
             tool: "terminal".to_string(),
             call_id: "c1".to_string(),
@@ -993,6 +1125,7 @@ mod tests {
             diff: None,
             arguments: serde_json::json!({"command": "cargo build --release", "workdir": "app"}),
             fallback_reason: None,
+            context: Some(context),
         };
         let prompt = build_decision_prompt(
             &request,
@@ -1003,9 +1136,51 @@ mod tests {
             prompt.contains("1. Deny local builds"),
             "numbered: {prompt}"
         );
+        assert!(
+            prompt.contains("Recent conversation"),
+            "context block present: {prompt}"
+        );
+        assert!(prompt.contains("check the branches"), "{prompt}");
         assert!(prompt.contains("cargo build --release"), "{prompt}");
         assert!(prompt.contains("workdir"), "argument keys: {prompt}");
         assert!(prompt.contains("DENY: <reason>"), "{prompt}");
+    }
+
+    #[test]
+    fn recent_conversation_context_backfills_older_steps_within_budget() {
+        // 40 small user turns: all must fit (well under the 10k-token
+        // budget) and stay oldest-first, newest last.
+        let messages: Vec<_> = (0..40)
+            .map(|i| crate::types::Message::user(format!("step {i} do the thing")))
+            .collect();
+        let excerpt = recent_conversation_context(&messages).expect("excerpt");
+        assert!(excerpt.contains("step 0"), "{excerpt}");
+        assert!(excerpt.contains("step 39"), "{excerpt}");
+        let first = excerpt.find("step 0").unwrap();
+        let last = excerpt.find("step 39").unwrap();
+        assert!(first < last, "oldest first, newest last: {excerpt}");
+        assert!(
+            excerpt.chars().count() <= DECIDER_CONTEXT_BUDGET_TOKENS * 4,
+            "excerpt within the 10k-token budget"
+        );
+    }
+
+    #[test]
+    fn recent_conversation_context_truncates_and_keeps_newest_steps() {
+        // One huge newest message must not push the user request out: the
+        // excerpt stays within budget and keeps the newest content.
+        let mut messages = vec![crate::types::Message::user("original request: investigate")];
+        messages.push(crate::types::Message::user("w".repeat(50_000)));
+        let excerpt = recent_conversation_context(&messages).expect("excerpt");
+        assert!(
+            excerpt.chars().count() <= DECIDER_CONTEXT_BUDGET_TOKENS * 4,
+            "excerpt within the 10k-token budget: {} chars",
+            excerpt.chars().count()
+        );
+        assert!(
+            excerpt.contains("wwww") || excerpt.contains("original request"),
+            "newest steps are kept after elision: {excerpt}"
+        );
     }
 
     #[test]
