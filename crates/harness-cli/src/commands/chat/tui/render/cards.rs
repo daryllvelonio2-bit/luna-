@@ -4,6 +4,9 @@ use super::*;
 
 const COMMAND_HEADER_COLLAPSED_LINES: usize = 3;
 
+/// Rotating bar frames for the in-progress todo row, indexed by spinner tick.
+const TODO_ACTIVE_FRAMES: [&str; 4] = ["|", "/", "-", r"\"];
+
 pub(crate) fn build_chrome_lines(
     st: &TuiState,
     snap: &TuiLiveSnapshot,
@@ -754,14 +757,27 @@ pub(crate) fn render_completed_turn_process(
         } else if item.is_user_message() {
             let trimmed = item.output.trim();
             if !trimmed.is_empty() {
+                let explicitly_expanded = expanded_thinking.contains(&(turn_idx, thinking_idx));
+                let limit = if explicitly_expanded {
+                    None
+                } else {
+                    block_limit
+                };
                 let tag = user_message_card_tag(item);
-                match tag {
-                    Some(tag) => {
-                        push_user_card_tagged(out, trimmed, width, card_inner_w, Some(tag))
-                    }
-                    None => push_user_card(out, trimmed, width, card_inner_w),
-                }
+                push_user_card_capped(
+                    out,
+                    trimmed,
+                    width,
+                    card_inner_w,
+                    tag,
+                    limit,
+                    Some((
+                        hit_targets,
+                        TranscriptClickTarget::ToggleTurnThinking(turn_idx, thinking_idx),
+                    )),
+                );
                 out.push(Line::default());
+                thinking_idx += 1;
             }
         } else {
             let open = expanded_tools.contains(&(turn_idx, tool_group_idx));
@@ -780,6 +796,7 @@ pub(crate) fn render_completed_turn_process(
                 block_limit,
                 width,
                 card_inner_w,
+                None,
             );
             tool_group_idx += 1;
         }
@@ -1362,16 +1379,21 @@ pub(crate) fn render_active_turn_process(
                 let trimmed = item.output.trim();
                 if !trimmed.is_empty() {
                     let tag = user_message_card_tag(item);
-                    match tag {
-                        Some(tag) => push_user_card_tagged(
-                            &mut tmp_out,
-                            trimmed,
-                            width,
-                            card_inner_w,
-                            Some(tag),
-                        ),
-                        None => push_user_card(&mut tmp_out, trimmed, width, card_inner_w),
-                    }
+                    let limit = if open_thinking { None } else { block_limit };
+                    push_user_card_capped(
+                        &mut tmp_out,
+                        trimmed,
+                        width,
+                        card_inner_w,
+                        tag,
+                        limit,
+                        (!open_thinking).then(|| {
+                            (
+                                &mut tmp_hits,
+                                TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
+                            )
+                        }),
+                    );
                     tmp_out.push(Line::default());
                 }
             } else {
@@ -1387,6 +1409,7 @@ pub(crate) fn render_active_turn_process(
                     block_limit,
                     width,
                     card_inner_w,
+                    Some(spinner_tick),
                 );
             }
             let base = out.len();
@@ -1976,15 +1999,22 @@ pub(crate) fn push_completed_tool_card(
     block_limit: Option<usize>,
     width: usize,
     card_inner_w: usize,
+    spinner_tick: Option<usize>,
 ) {
     if item.is_user_message() {
         let trimmed = item.output.trim();
         if !trimmed.is_empty() {
             let tag = user_message_card_tag(item);
-            match tag {
-                Some(tag) => push_user_card_tagged(out, trimmed, width, card_inner_w, Some(tag)),
-                None => push_user_card(out, trimmed, width, card_inner_w),
-            }
+            let limit = if open { None } else { block_limit };
+            push_user_card_capped(
+                out,
+                trimmed,
+                width,
+                card_inner_w,
+                tag,
+                limit,
+                Some((hit_targets, click_target.clone())),
+            );
             out.push(Line::default());
         }
         return;
@@ -2159,6 +2189,7 @@ pub(crate) fn push_completed_tool_card(
             border_color,
             width,
             card_inner_w,
+            spinner_tick,
         );
     } else if is_background_subagent_spawn_card(item) {
         push_subagent_background_card_body(
@@ -2310,6 +2341,7 @@ fn parse_todo_result_line(
 /// call, one check row per task — the conversation form of the old pinned
 /// panel. Done ticks green, in-progress triangles yellow, pending hollow.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_todo_card_body(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
@@ -2318,6 +2350,7 @@ pub(crate) fn push_todo_card_body(
     border_color: Color,
     width: usize,
     card_inner_w: usize,
+    spinner_tick: Option<usize>,
 ) {
     use harness_core::tools::todo::TodoStatus;
     let output = item.output.trim();
@@ -2339,7 +2372,7 @@ pub(crate) fn push_todo_card_body(
             border_color,
             width,
             vec![Span::styled(
-                truncate_str("  ○ No tasks", card_inner_w),
+                truncate_str("  [ ] No tasks", card_inner_w),
                 Style::default().fg(text_muted()).bg(bg_surface()),
             )],
         );
@@ -2383,7 +2416,10 @@ pub(crate) fn push_todo_card_body(
         border_color,
         width,
         vec![Span::styled(
-            truncate_str(&format!("  Todos: {done}/{total} done"), card_inner_w),
+            truncate_str(
+                &format!("  To-Do Tasks - [ ] {done}/{total} done"),
+                card_inner_w,
+            ),
             Style::default()
                 .fg(text_muted())
                 .bg(bg_surface())
@@ -2392,9 +2428,14 @@ pub(crate) fn push_todo_card_body(
     );
     for (status, id, text) in rows {
         let (glyph, glyph_color, text_color) = match status {
-            TodoStatus::Done => ("✔", green_ok(), text_muted()),
-            TodoStatus::InProgress => ("▸", yellow_warn(), text_primary()),
-            TodoStatus::Pending => ("○", text_muted(), text_primary()),
+            TodoStatus::Done => ("[✓]", green_ok(), text_muted()),
+            TodoStatus::InProgress => {
+                let frame = spinner_tick
+                    .map(|t| TODO_ACTIVE_FRAMES[t % TODO_ACTIVE_FRAMES.len()])
+                    .unwrap_or("|");
+                (frame, yellow_warn(), text_primary())
+            }
+            TodoStatus::Pending => ("[ ]", text_muted(), text_primary()),
         };
         let bold = if status == TodoStatus::InProgress {
             Modifier::BOLD
@@ -2404,6 +2445,17 @@ pub(crate) fn push_todo_card_body(
         let id_label = format!("#{id}");
         let prefix_w = 2 + glyph.width() + 1 + id_label.width() + 1;
         let shown_text = truncate_str(&text, card_inner_w.saturating_sub(prefix_w));
+        // In-progress rows carry the rotating bar in a fixed 3-cell box so
+        // the text column stays aligned with the [ ]/[✓] rows; settled
+        // replay (spinner_tick None) holds the first frame.
+        let glyph_cell = if status == TodoStatus::InProgress {
+            let inner = glyph;
+            let pad = 3usize.saturating_sub(inner.width());
+            let left = pad / 2;
+            format!("{}{}{}", " ".repeat(left), inner, " ".repeat(pad - left))
+        } else {
+            glyph.to_string()
+        };
         push_card_row(
             out,
             Some(hit_targets),
@@ -2416,7 +2468,7 @@ pub(crate) fn push_todo_card_body(
                     Style::default().fg(text_color).bg(bg_surface()),
                 ),
                 Span::styled(
-                    glyph.to_string(),
+                    glyph_cell,
                     Style::default()
                         .fg(glyph_color)
                         .bg(bg_surface())
@@ -2713,6 +2765,21 @@ pub(crate) fn push_user_card(
     push_user_card_tagged(out, query, width, inner_w, None);
 }
 
+/// A steer's own hit table for one rendered card, mirroring the thinking
+/// blocks: every rendered row toggles the same step, so the collapsed card
+/// expands on click and the expanded card collapses back. `base` is the row
+/// index of the card's first line in `out` before rendering.
+fn push_hit_rows(
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    base: usize,
+    rows: usize,
+    target: &TranscriptClickTarget,
+) {
+    for i in 0..rows {
+        hit_targets.push((base + i, target.clone()));
+    }
+}
+
 /// [`push_user_card`] with a delivery-status tag row under the message.
 ///
 /// Mid-turn messages (redirects via Enter, `/steer` guidance) used to render as
@@ -2727,6 +2794,27 @@ pub(crate) fn push_user_card_tagged(
     inner_w: usize,
     tag: Option<(&str, Color)>,
 ) {
+    push_user_card_capped(out, query, width, inner_w, tag, None, None);
+}
+
+/// [`push_user_card_tagged`] with the display block limit applied to the
+/// body: collapsed steer cards show only the first `limit` wrapped lines
+/// (plus a `… (N more lines)` footer) instead of the full message, exactly
+/// like thinking and tool blocks. `None` (expanded, or unset) shows all.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_user_card_capped(
+    out: &mut Vec<Line<'static>>,
+    query: &str,
+    width: usize,
+    inner_w: usize,
+    tag: Option<(&str, Color)>,
+    limit: Option<usize>,
+    hit_targets: Option<(
+        &mut Vec<(usize, TranscriptClickTarget)>,
+        TranscriptClickTarget,
+    )>,
+) {
+    let start_rows = out.len();
     let blank_fill = " ".repeat(width.saturating_sub(1));
     out.push(Line::from(vec![
         Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
@@ -2734,7 +2822,11 @@ pub(crate) fn push_user_card_tagged(
     ]));
 
     let max_inner = width.saturating_sub(3);
-    for line in wrap_plain_text(query.trim(), inner_w.min(max_inner)) {
+    let wrapped = wrap_plain_text(query.trim(), inner_w.min(max_inner));
+    let total = wrapped.len();
+    let show = limit.map(|l| total.min(l)).unwrap_or(total);
+    let hidden = total.saturating_sub(show);
+    for line in wrapped.into_iter().take(show) {
         let pad = width.saturating_sub(3 + line.width());
         let mut spans = vec![
             Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
@@ -2746,6 +2838,18 @@ pub(crate) fn push_user_card_tagged(
             Style::default().bg(bg_surface()),
         ));
         out.push(Line::from(spans));
+    }
+
+    if hidden > 0 {
+        let noun = if hidden == 1 { "line" } else { "lines" };
+        let note = format!("… ({hidden} more {noun})");
+        let pad = width.saturating_sub(3 + note.width());
+        out.push(Line::from(vec![
+            Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
+            Span::styled("  ", Style::default().bg(bg_surface())),
+            Span::styled(note, Style::default().fg(text_dim()).bg(bg_surface())),
+            Span::styled(" ".repeat(pad), Style::default().bg(bg_surface())),
+        ]));
     }
 
     if let Some((tag_text, tag_color)) = tag {
@@ -2777,6 +2881,10 @@ pub(crate) fn push_user_card_tagged(
         Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
         Span::styled(blank_fill, Style::default().bg(bg_surface())),
     ]));
+
+    if let Some((hits, target)) = hit_targets {
+        push_hit_rows(hits, start_rows, out.len() - start_rows, &target);
+    }
 }
 
 /// Delivery-status tag for a mid-turn user card, read off the card itself.

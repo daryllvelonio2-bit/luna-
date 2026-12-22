@@ -809,6 +809,86 @@ fn block_limit_caps_thinking_and_tool_cards_at_the_setting() {
     let live_capped = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(!live_capped.contains("thought line 1\n"), "{live_capped}");
     assert!(live_capped.contains("thought line 15"), "{live_capped}");
+
+    // Steer blocks follow the same setting: a long delivered steer shows
+    // only `block_limit` lines collapsed, with a more-lines footer, and
+    // the full text when explicitly expanded (thinking toggle set).
+    let steer_text = (1..=12)
+        .map(|i| format!("steer line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let steer_turn = TurnRecord {
+        user_query: "inspect".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: vec![
+            TurnProcessItem::user_message(format!("Steer: {steer_text}")),
+            TurnProcessItem {
+                tool_name: "read_file".to_string(),
+                call_formatted: "read_file(path: \"src/lib.rs\")".to_string(),
+                result_formatted: "✔ ok".to_string(),
+                diff_lines: Vec::new(),
+                output: "ok".to_string(),
+                output_dropped: 0,
+                arguments: Some(serde_json::json!({ "path": "src/lib.rs" })),
+                duration_secs: None,
+                is_error: false,
+                diff_counts: None,
+            },
+        ],
+        duration: Duration::from_secs(2),
+        reply: "Done.".to_string(),
+        command_output: false,
+        stats: None,
+    };
+    out.clear();
+    hits.clear();
+    render_completed_turn_process(
+        &mut out,
+        &mut hits,
+        0,
+        &steer_turn,
+        true,
+        false,
+        Some(4),
+        &empty,
+        &empty,
+        &empty_turns,
+        &empty_turns,
+        84,
+        80,
+    );
+    let steer_capped = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(steer_capped.contains("steer line 4"), "{steer_capped}");
+    assert!(!steer_capped.contains("steer line 5"), "{steer_capped}");
+    assert!(steer_capped.contains("more lines)"), "{steer_capped}");
+    assert!(hits
+        .iter()
+        .any(|(_, t)| matches!(t, TranscriptClickTarget::ToggleTurnThinking(0, 0))));
+
+    // Expanded via the thinking toggle: the full steer shows.
+    let mut expanded_steer = HashSet::new();
+    expanded_steer.insert((0, 0));
+    out.clear();
+    hits.clear();
+    render_completed_turn_process(
+        &mut out,
+        &mut hits,
+        0,
+        &steer_turn,
+        true,
+        false,
+        Some(4),
+        &expanded_steer,
+        &empty,
+        &empty_turns,
+        &empty_turns,
+        84,
+        80,
+    );
+    let steer_open = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(steer_open.contains("steer line 12"), "{steer_open}");
+    assert!(!steer_open.contains("steer line 5\n") || steer_open.contains("steer line 12"));
 }
 
 #[test]
@@ -1262,6 +1342,7 @@ fn tool_cards_in_box_truncate_to_ten_lines_and_expand_on_click() {
         None,
         80,
         76,
+        None,
     );
     let joined_closed = out_closed
         .iter()
@@ -1288,6 +1369,7 @@ fn tool_cards_in_box_truncate_to_ten_lines_and_expand_on_click() {
         None,
         80,
         76,
+        None,
     );
     let joined_opened = out_opened
         .iter()
@@ -1372,6 +1454,7 @@ fn tool_output_with_tabs_and_diffs_never_exceeds_width() {
         None,
         60,
         56,
+        None,
     );
 
     for line in &out {
