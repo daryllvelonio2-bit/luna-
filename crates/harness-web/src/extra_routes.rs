@@ -2247,6 +2247,7 @@ async fn get_bypass_state(
         "device_serial": cfg.usage.ip_reset.device_serial,
         "off_seconds": cfg.usage.ip_reset.off_seconds,
         "reset_count": reset_count,
+        "stage": harness_core::quota_recovery::recovery_stage(),
     })))
 }
 
