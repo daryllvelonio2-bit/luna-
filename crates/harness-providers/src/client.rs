@@ -1214,20 +1214,19 @@ impl GenericProviderClient {
                     let recovered =
                         is_zen_free_route(&self.provider_id) && self.note_quota_hit().await;
                     if recovered {
-                        // Soft-cancel + resend (the manual continue ritual,
-                        // automated): the toggle minted a fresh IP bucket, so
-                        // drop this spent attempt series entirely — rotate the
-                        // Zen affinity and restart the send loop with a fresh
-                        // attempt budget instead of burning the remaining
-                        // rotations against the spent bucket and erroring out.
-                        failover_attempts = 0;
+                        // IP actually changed and the persistent reset count
+                        // incremented. Flush the Bun sidecar so no pre-toggle
+                        // HTTP/2 socket survives, rotate the Zen affinity id,
+                        // and return immediately so the agent layer runs the
+                        // one-shot stop-session -> resend -> /continue sequence.
+                        crate::opencode::reset_zen_transport().await;
                         let fresh = crate::opencode::rotate_opencode_session_id();
                         warn!(
                             provider = %self.provider_id,
                             session = %fresh,
-                            "Zen free limit recovered (IP changed); soft-cancelled spent attempt and resending original request"
+                            "Zen free limit recovered (IP count changed); flushed transport and handing off to stop -> resend -> /continue"
                         );
-                        continue;
+                        return Err(free_usage_limit_error(&self.provider_id, retry_after));
                     }
                     // Same rotation as the streaming path: a spent Zen session bucket
                     // strands this session while fresh ones work. This path's headers
@@ -1368,23 +1367,22 @@ impl GenericProviderClient {
                     // the original request immediately on the fresh bucket.
                     let recovered = is_zen_free && self.note_quota_hit().await;
                     if recovered {
-                        // Soft-cancel + resend (the manual continue ritual,
-                        // automated): recovery toggled data and the public IP
-                        // changed, so drop this spent attempt series — rotate
-                        // this session's Zen affinity, refresh the attempt
-                        // budget, and re-send the original request on the
-                        // fresh bucket instead of erroring after the capped
-                        // rotations against the spent one.
-                        failover_attempts = 0;
+                        // IP actually changed and the persistent reset count
+                        // incremented. Kill/flush the persistent Bun sidecar so
+                        // no stale pre-toggle HTTP/2 connection survives, rotate
+                        // this session's Zen affinity id, and hand control back
+                        // immediately so the agent layer runs the one-shot
+                        // stop-session -> resend -> /continue sequence.
+                        crate::opencode::reset_zen_transport().await;
                         let fresh = crate::opencode::rotate_session_id_for(
                             self.session_id.as_deref().unwrap_or_default(),
                         );
                         warn!(
                             provider = %self.provider_id,
                             session = %fresh,
-                            "Zen free limit recovered (IP changed); soft-cancelled spent attempt and resending original request"
+                            "Zen free limit recovered (IP count changed); flushed transport and handing off to stop -> resend -> /continue"
                         );
-                        continue;
+                        return Err(free_usage_limit_error(&self.provider_id, retry_after));
                     }
                     // A spent Zen session bucket strands this Luna session while fresh
                     // sessions work (probed: identical bodies pass with a fresh session
