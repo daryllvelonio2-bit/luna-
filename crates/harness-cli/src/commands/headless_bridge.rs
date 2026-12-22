@@ -12,7 +12,7 @@
 use std::sync::Arc;
 
 use harness_app::events::AppEvent;
-use harness_core::{ApprovalDecision, Config, HarnessError};
+use harness_core::{ApprovalDecision, Config, HarnessError, SessionStore};
 use tokio::sync::{mpsc, Notify};
 
 use super::chat::tui::web_bridge::WebBridge;
