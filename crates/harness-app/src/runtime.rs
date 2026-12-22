@@ -701,6 +701,9 @@ impl AppRuntime {
 
         delegate_tool.set_worker_approver(approver);
         agent.set_background_saver(memory_saver.map(|s| s as Arc<dyn BackgroundSaver>));
+        // Restore the session's remembered thinking level: the row is already
+        // loaded above (`record`), so this is a field read, not a query.
+        agent.set_reasoning_effort(record.reasoning_effort);
 
         let hooks = Arc::new(harness_core::HookRunner::load(
             &config.paths.workspace_root,

@@ -1020,6 +1020,10 @@ pub async fn apply_session_load(
                     }
                     *env.current_provider = target_provider.clone();
                     *env.current_model = target_model.clone();
+                    // `record` is already loaded for this switch; hydrating
+                    // the thinking readout from it is a field copy, not a
+                    // query or fetch, so it adds nothing to load time.
+                    st.reasoning_effort = record.reasoning_effort;
                     env.todo_scope.set_session(&target_id);
                     todo::refresh_panel(&env.ui, &env.todo_scope);
                     apply_agent_mode(env, st, st.mode);

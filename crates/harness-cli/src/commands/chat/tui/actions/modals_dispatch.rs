@@ -1990,6 +1990,17 @@ pub async fn apply_thinking_selection(
         .store
         .set_reasoning_effort(env.session_id.as_str(), effort)
         .await;
+    // Web-only mode serves turns from the daemon agent, not the local stub
+    // above: push the new level there too so the live session follows the
+    // picker immediately (the daemon persists it as well). Best-effort.
+    if let Some(bridge) = &env.web_bridge {
+        let _ = bridge
+            .set_session_reasoning(
+                env.session_id.as_str(),
+                effort.map(|e| e.to_string()),
+            )
+            .await;
+    }
 }
 
 pub fn set_all_process_expanded(st: &mut TuiState, expanded: bool) {
