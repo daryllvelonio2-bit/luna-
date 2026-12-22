@@ -1651,30 +1651,64 @@ pub async fn run_input_action(
         InputAction::DrawerSendSubagent { id, mode } => {
             let text = value.trim().to_string();
             if !text.is_empty() {
+                // Waiting-message card, same design as a main-turn redirect:
+                // push the message into the live turn with the cyan
+                // `↳ redirecting now` tag (`result_formatted` -> tag), so it
+                // shows capped at block_limit instead of a transient box.
+                // Card text stays the raw message; the tag carries status.
+                env.in_flight_tools
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(crate::commands::chat::render::TurnProcessItem::user_message(&text));
+                st.jump_to_latest();
                 let outcome = match mode.as_str() {
                     "queue" => env.delegate_tool.queue_message(&id, &text).await,
                     "interrupt" => env.delegate_tool.interrupt(&id, &text).await,
                     _ => env.delegate_tool.steer(&id, &text).await,
                 };
+                let stamp = |status: &str| {
+                    let mut tools = env
+                        .in_flight_tools
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(item) = tools
+                        .iter_mut()
+                        .rev()
+                        .find(|it| it.is_user_message() && it.output == text)
+                    {
+                        item.result_formatted = status.to_string();
+                    }
+                };
                 match outcome {
                     Some(harness_core::tools::delegate::SubagentControlOutcome::SteeredNow) => {
+                        stamp("↳ redirecting now");
                         env.ui.emit_above(&format!("Subagent [{id}]: steered now"))
                     }
                     Some(harness_core::tools::delegate::SubagentControlOutcome::Interrupted) => {
+                        stamp("↳ interrupting with message");
                         env.ui.emit_above(&format!("Subagent [{id}]: interrupted"))
                     }
                     Some(
                         harness_core::tools::delegate::SubagentControlOutcome::ResumedWithMessage,
-                    ) => env
-                        .ui
-                        .emit_above(&format!("Subagent [{id}]: woke with your message")),
+                    ) => {
+                        stamp("↳ redirecting now");
+                        env.ui
+                            .emit_above(&format!("Subagent [{id}]: woke with your message"))
+                    }
                     Some(harness_core::tools::delegate::SubagentControlOutcome::Queued) => {
+                        stamp("⏸ held until the running tool finishes");
                         env.ui.emit_above(&format!("Subagent [{id}]: queued"))
                     }
-                    Some(_) => env.ui.emit_above(&format!("Subagent [{id}]: updated")),
-                    None => env.ui.set_transient_error(Some(format!(
-                        "Subagent [{id}] could not be reached (killed or missing channel)"
-                    ))),
+                    Some(_) => {
+                        stamp("↳ redirecting now");
+                        env.ui.emit_above(&format!("Subagent [{id}]: updated"))
+                    }
+                    None => {
+                        stamp("↳ redirecting now");
+                        env.ui.set_transient_error(Some(format!(
+                            "Subagent [{id}] could not be reached (killed or missing channel)"
+                        )))
+                    }
                 }
             }
         }
