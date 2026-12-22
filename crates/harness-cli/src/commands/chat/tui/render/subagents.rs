@@ -457,7 +457,7 @@ pub(crate) fn push_subagent_log_lines(
         let clean = clean_terminal_text(raw);
         let trimmed = clean.trim_start();
         let color = if trimmed.starts_with("▶ Tool Call:") {
-            cyan_link()
+            text_primary()
         } else if trimmed.starts_with("✔ Tool Result") && trimmed.contains("FAILED") {
             red_err()
         } else if trimmed.starts_with("✔ Tool Result") {
@@ -467,7 +467,7 @@ pub(crate) fn push_subagent_log_lines(
         } else {
             text_primary()
         };
-        let mut style = Style::default().fg(color);
+        let mut style = Style::default().fg(color).bg(bg_elevated());
         if trimmed.starts_with("▶ Tool Call:") || trimmed.starts_with("✔ Tool Result") {
             style = style.add_modifier(Modifier::BOLD);
         }
@@ -491,21 +491,21 @@ pub(crate) fn build_subagent_inspector_lines(
     if item.turns.is_empty() {
         if !item.title.trim().is_empty() {
             lines.push(Line::from(vec![
-                Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_surface())),
+                Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_elevated())),
                 Span::styled(
                     "Task Goal: ",
                     Style::default()
                         .fg(accent_coral())
                         .add_modifier(Modifier::BOLD)
-                        .bg(bg_surface()),
+                        .bg(bg_elevated()),
                 ),
             ]));
             for qline in wrap_plain_text(&item.title, card_inner_w) {
                 let pad = card_inner_w.saturating_sub(qline.width());
                 lines.push(Line::from(vec![
-                    Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_surface())),
-                    Span::styled(qline, Style::default().fg(text_primary()).bg(bg_surface())),
-                    Span::styled(" ".repeat(pad), Style::default().bg(bg_surface())),
+                    Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_elevated())),
+                    Span::styled(qline, Style::default().fg(text_primary()).bg(bg_elevated())),
+                    Span::styled(" ".repeat(pad), Style::default().bg(bg_elevated())),
                 ]));
             }
             lines.push(Line::default());
@@ -517,12 +517,12 @@ pub(crate) fn build_subagent_inspector_lines(
         } else if item.status == "running" {
             lines.push(Line::from(Span::styled(
                 "  Tools and responses will appear here live.",
-                Style::default().fg(text_muted()),
+                Style::default().fg(text_muted()).bg(bg_elevated()),
             )));
         } else {
             lines.push(Line::from(Span::styled(
                 format!("  No transcript recorded. (Status: {})", item.status),
-                Style::default().fg(text_muted()),
+                Style::default().fg(text_muted()).bg(bg_elevated()),
             )));
         }
 
@@ -537,32 +537,37 @@ pub(crate) fn build_subagent_inspector_lines(
                 "Follow-up"
             };
             lines.push(Line::from(vec![
-                Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_surface())),
+                Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_elevated())),
                 Span::styled(
                     format!("{label}: "),
                     Style::default()
                         .fg(accent_coral())
                         .add_modifier(Modifier::BOLD)
-                        .bg(bg_surface()),
+                        .bg(bg_elevated()),
                 ),
             ]));
             for qline in wrap_plain_text(&turn.user_query, card_inner_w) {
                 let pad = card_inner_w.saturating_sub(qline.width());
                 lines.push(Line::from(vec![
-                    Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_surface())),
-                    Span::styled(qline, Style::default().fg(text_primary()).bg(bg_surface())),
-                    Span::styled(" ".repeat(pad), Style::default().bg(bg_surface())),
+                    Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_elevated())),
+                    Span::styled(qline, Style::default().fg(text_primary()).bg(bg_elevated())),
+                    Span::styled(" ".repeat(pad), Style::default().bg(bg_elevated())),
                 ]));
             }
             lines.push(Line::default());
         }
 
+        let (turn_glyph, turn_color) = subagent_status_glyph(&item.status, 0);
         let mut header_spans = vec![
-            Span::styled("● ", Style::default().fg(cyan_link())),
+            Span::styled(
+                format!("{turn_glyph} "),
+                Style::default().fg(turn_color).bg(bg_elevated()),
+            ),
             Span::styled(
                 format!("Subagent [{}]", item.agent),
                 Style::default()
-                    .fg(cyan_link())
+                    .fg(text_primary())
+                    .bg(bg_elevated())
                     .add_modifier(Modifier::BOLD),
             ),
         ];
@@ -570,7 +575,7 @@ pub(crate) fn build_subagent_inspector_lines(
         if !turn.duration.is_zero() {
             header_spans.push(Span::styled(
                 format!(" · {:.1}s", turn.duration.as_secs_f64()),
-                Style::default().fg(text_muted()),
+                Style::default().fg(text_muted()).bg(bg_elevated()),
             ));
         }
         lines.push(Line::from(header_spans));
@@ -580,12 +585,13 @@ pub(crate) fn build_subagent_inspector_lines(
                 "  ◈ Thinking",
                 Style::default()
                     .fg(text_muted())
+                    .bg(bg_elevated())
                     .add_modifier(Modifier::ITALIC),
             )));
             for rline in wrap_plain_text(reasoning, card_inner_w) {
                 lines.push(Line::from(Span::styled(
                     format!("    {rline}"),
-                    Style::default().fg(text_muted()),
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
                 )));
             }
             lines.push(Line::default());
@@ -610,11 +616,12 @@ pub(crate) fn build_subagent_inspector_lines(
                         glyph,
                         Style::default()
                             .fg(glyph_color)
+                            .bg(bg_elevated())
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         truncate_str(desc, card_inner_w.saturating_sub(4)),
-                        Style::default().fg(text_primary()),
+                        Style::default().fg(text_primary()).bg(bg_elevated()),
                     ),
                 ]));
                 for diff in t_item.diff_lines.iter().take(6) {
@@ -628,7 +635,7 @@ pub(crate) fn build_subagent_inspector_lines(
                     };
                     lines.push(Line::from(Span::styled(
                         format!("      {}", truncate_str(&clean, card_inner_w)),
-                        Style::default().fg(c),
+                        Style::default().fg(c).bg(bg_elevated()),
                     )));
                 }
             }
@@ -638,17 +645,19 @@ pub(crate) fn build_subagent_inspector_lines(
                 let glyph = if tool.is_error { "✖ " } else { "✓ " };
                 let glyph_color = if tool.is_error { red_err() } else { green_ok() };
                 lines.push(Line::from(vec![
-                    Span::styled("  ", Style::default()),
+                    Span::styled("  ", Style::default().bg(bg_elevated())),
                     Span::styled(
                         glyph,
                         Style::default()
                             .fg(glyph_color)
+                            .bg(bg_elevated())
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
                         truncate_str(&tool.name, 24),
                         Style::default()
                             .fg(text_primary())
+                            .bg(bg_elevated())
                             .add_modifier(Modifier::BOLD),
                     ),
                     Span::styled(
@@ -656,7 +665,7 @@ pub(crate) fn build_subagent_inspector_lines(
                             " {}",
                             truncate_str(&tool.output, card_inner_w.saturating_sub(28))
                         ),
-                        Style::default().fg(text_muted()),
+                        Style::default().fg(text_muted()).bg(bg_elevated()),
                     ),
                 ]));
             }
@@ -1556,6 +1565,62 @@ mod tests {
                 assert!(!finished.contains(status), "{status} {finished}");
             }
         }
+    }
+
+    #[test]
+    fn inspector_body_uses_canonical_modal_surface_and_status_glyph() {
+        // The inspector body renders inside `draw_modal_frame` (bg_elevated):
+        // every span must sit on that surface (not the transcript-card
+        // bg_surface), and the per-turn header must use the shared
+        // status glyph/color (like the inspector header), not a bespoke
+        // cyan dot+label.
+        let entry = SubagentUiEntry {
+            id: "sub_canon_1".to_string(),
+            agent: "Explore".to_string(),
+            title: "Map the system".to_string(),
+            status: "completed".to_string(),
+            activity: "completed".to_string(),
+            elapsed_secs: 2,
+            turns: vec![crate::commands::chat::render::TurnRecord {
+                user_query: "Map it".to_string(),
+                reasoning: None,
+                tools: Vec::new(),
+                tool_items: Vec::new(),
+                duration: std::time::Duration::from_secs(2),
+                reply: "Done.".to_string(),
+                command_output: false,
+                stats: None,
+            }],
+            log_tail: Vec::new(),
+        };
+        let lines = build_subagent_inspector_lines(&entry, 80);
+        for line in &lines {
+            for span in &line.spans {
+                assert_ne!(
+                    span.style.bg,
+                    Some(bg_surface()),
+                    "inspector body span on card surface: {:?}",
+                    span.content
+                );
+                assert_ne!(
+                    span.style.fg,
+                    Some(cyan_link()),
+                    "inspector body span uses bespoke cyan: {:?}",
+                    span.content
+                );
+            }
+        }
+        let text: String = lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|sp| sp.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("\u{2713} Subagent [Explore]"), "{text}");
     }
 
     #[test]
