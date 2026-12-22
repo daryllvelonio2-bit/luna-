@@ -91,7 +91,7 @@ fn drawer_status_word(status: &str) -> String {
         "Stopped".to_string()
     } else if word
         .get(..6)
-        .map_or(false, |p| p.eq_ignore_ascii_case("failed"))
+        .is_some_and(|p| p.eq_ignore_ascii_case("failed"))
     {
         let rest = word[6..].trim_start_matches([':', ' ']);
         if rest.is_empty() {
