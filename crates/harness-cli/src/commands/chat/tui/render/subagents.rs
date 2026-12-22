@@ -1107,7 +1107,10 @@ mod tests {
         let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].1, "Failed: boom");
-        assert_eq!(drawer_visible_subs(std::slice::from_ref(&entry), true).len(), 0);
+        assert_eq!(
+            drawer_visible_subs(std::slice::from_ref(&entry), true).len(),
+            0
+        );
 
         let finished = render_drawer_snapshot(&[entry], false);
         assert!(finished.contains("Failed: boom"), "{finished}");
@@ -1132,7 +1135,10 @@ mod tests {
         let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].1, "Cancelled");
-        assert_eq!(drawer_visible_subs(std::slice::from_ref(&entry), true).len(), 0);
+        assert_eq!(
+            drawer_visible_subs(std::slice::from_ref(&entry), true).len(),
+            0
+        );
 
         let finished = render_drawer_snapshot(&[entry], false);
         assert!(finished.contains("Cancelled"), "{finished}");
