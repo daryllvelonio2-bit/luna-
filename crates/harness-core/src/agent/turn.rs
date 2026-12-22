@@ -83,28 +83,6 @@ impl Streamed {
 }
 
 /// How a streamed model call stopped.
-/// Cross-turn bound for the hard-stop escalation: at most 3 session
-/// stop+`/continue` respawns per 60s window (process-wide, like the data
-/// toggle itself). Prevents a persistently silent route from respawning
-/// `/continue` turns forever; beyond the bound the buffered fallback runs.
-static SOFT_CANCEL_ESCALATIONS: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, u32)>> =
-    std::sync::OnceLock::new();
-
-fn claim_soft_cancel_escalation() -> bool {
-    let lock = SOFT_CANCEL_ESCALATIONS
-        .get_or_init(|| std::sync::Mutex::new((std::time::Instant::now(), 0)));
-    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-    let now = std::time::Instant::now();
-    if now.duration_since(guard.0) >= std::time::Duration::from_secs(60) {
-        *guard = (now, 0);
-    }
-    if guard.1 >= 3 {
-        return false;
-    }
-    guard.1 += 1;
-    true
-}
-
 enum StreamEnd {
     /// The stream ended on its own.
     Ended,
@@ -636,11 +614,6 @@ struct TurnState {
     /// Provider-internal transport retries below this loop are not counted.
     model_retries: u32,
     loop_rounds: usize,
-    /// Times this turn has rescued a dead free-route send by stopping the
-    /// call fast and continuing with nothing new sent (stop → 1s →
-    /// /continue resend; second stall → interrupt with "continue").
-    /// Bounded per turn so a persistently silent route cannot loop.
-    soft_cancel_continues: usize,
     /// The newest fold this turn starts from. A fold that lands while the turn runs rewrites the
     /// stored transcript, and the checks use this to tell "still over the bar" from "over the bar
     /// a fold has already answered".
@@ -869,7 +842,6 @@ where
                 model_calls: 0,
                 model_retries: 0,
                 loop_rounds: 0,
-                soft_cancel_continues: 0,
                 fold_watermark,
                 fold_policy,
                 handoff: None,
@@ -1451,7 +1423,6 @@ where
                     &mut state.executed_tools,
                     cancel_token,
                     attempt == max_retries,
-                    &mut state.soft_cancel_continues,
                 )
                 .await
             {
@@ -1467,22 +1438,7 @@ where
                         && state.executed_tools.len() == tools_before_call =>
                 {
                     state.model_retries = state.model_retries.saturating_add(1);
-                    // Soft-cancel + immediate resend for the free route: a
-                    // free-limit error retries with NO clock delay. The
-                    // recovery toggle (client-side, on the 429) is what
-                    // changes the bucket; sleeping on a fixed backoff only
-                    // parks the turn. The next attempt is a fresh call —
-                    // the automated continue → soft-cancel → resend.
-                    let is_free_limit = self
-                        .provider
-                        .provider_id()
-                        .eq_ignore_ascii_case("opencode-free")
-                        && matches!(e, HarnessError::RateLimited { .. });
-                    let delay = if is_free_limit {
-                        std::time::Duration::ZERO
-                    } else {
-                        retry_delay_with_jitter(&e, attempt)
-                    };
+                    let delay = retry_delay_with_jitter(&e, attempt);
                     let delay_secs = (delay.as_secs_f64()).ceil() as u64;
                     warn!(
                         "Model request failed ({}), retrying attempt {}/{} in {:.2}s...",
@@ -1992,51 +1948,27 @@ where
         Ok(())
     }
 
-    /// One model call, taken through the provider's streaming API so reasoning reaches the
-    /// observer while the model is still producing it. The stream is assembled into the same
-    /// `Message` the buffered call returns, so tool execution and persistence are unchanged.
-    ///
-    /// A provider that cannot stream (or fails before producing anything) falls back to the
-    /// buffered call — the turn is worth more than the live view of it.
-    /// Stall rescue for a dead free-route send (no first event, or stream
-    /// never opened): stop the call fast, 1s pause, then continue with
-    /// nothing new sent — first stall via the retry loop's fresh call with
-    /// the same messages, second stall by stopping the session (turn token
-    /// cancelled, host `/continue` respawn armed). Bounded per turn by
-    /// `soft_cancel_continues`, globally by the escalation claim window.
-    /// No buffered fallback: this route relies on its own logic only.
-    async fn stall_rescue(
+    /// One-shot recovery when the `opencode-free` bypass actually changed the
+    /// public IP and incremented the persistent reset count: immediately stop
+    /// this session turn (`STAGE_STOPPED`, cancel both tokens) and arm the
+    /// one-shot host `/continue` respawn so the daemon flushes/pre-warms the
+    /// fresh transport and resumes inside 1 second with nothing new written to
+    /// the transcript. Never repeats and never triggers unless the IP count
+    /// actually changed.
+    fn ip_reset_stop_and_continue(
         &self,
-        soft_cancel_continues: &mut usize,
         cancel_token: &CancellationToken,
         call_token: &CancellationToken,
     ) -> Result<Streamed, HarnessError> {
-        *soft_cancel_continues += 1;
-        if *soft_cancel_continues == 1 {
-            call_token.cancel();
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            return Err(HarnessError::RateLimited {
-                provider: self.provider.provider_id().to_string(),
-                retry_after_secs: None,
-            });
-        }
-        let claimed_escalation = claim_soft_cancel_escalation();
         warn!(
             provider = %self.provider.provider_id(),
-            claimed_escalation,
-            "Free-route send stalled; treating it as a dead send and applying stop -> continue rescue"
+            "Free-route IP count changed; stopping session for one-shot resend -> /continue"
         );
-        if claimed_escalation {
-            crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_STOPPED);
-            self.request_resume_after_stop();
-            cancel_token.cancel();
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-            return Err(HarnessError::Cancelled);
-        }
-        Err(HarnessError::RateLimited {
-            provider: self.provider.provider_id().to_string(),
-            retry_after_secs: None,
-        })
+        crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_STOPPED);
+        call_token.cancel();
+        self.request_resume_after_stop();
+        cancel_token.cancel();
+        Err(HarnessError::Cancelled)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2048,7 +1980,6 @@ where
         executed_tools: &mut Vec<TurnToolCall>,
         cancel_token: &CancellationToken,
         final_attempt: bool,
-        soft_cancel_continues: &mut usize,
     ) -> Result<Streamed, HarnessError> {
         // Count only the tools this call reports. `executed_tools` accumulates across the whole
         // turn, so testing it for emptiness would make every round after the first look as if it
@@ -2060,46 +1991,34 @@ where
             .provider
             .provider_id()
             .eq_ignore_ascii_case("opencode-free");
+        let ip_reset_gen_before = if is_free_route {
+            crate::quota_recovery::ip_reset_generation()
+        } else {
+            0
+        };
         let call = self.interrupt.begin_call();
         let call_token = call.token();
-        // Bound the stream OPEN on the free route: a post-toggle resend can
-        // hang awaiting response headers (dead pooled connection inside the
-        // forwarder), before consume_stream's first-event deadline ever
-        // starts. Timeout takes the same stall rescue as a silent stream.
-        enum Open {
-            Stream(futures_util::stream::BoxStream<'static, Result<StreamEvent, HarnessError>>),
-            Error(HarnessError),
-            TimedOut,
-        }
-        let open_timeout = std::time::Duration::from_secs(if is_free_route { 5 } else { 3600 });
+        // Do not wrap `provider.stream` in a short timeout on the free route:
+        // a 429 FreeUsageLimitError runs `QuotaRecovery::recover` (mobile-data
+        // toggle + up to 5s IP poll) inline inside `stream()`, and killing it
+        // mid-flight prevented `reset_count` from incrementing.
         let mut stream = tokio::select! {
             biased;
             _ = cancel_token.cancelled() => return Err(HarnessError::Cancelled),
             _ = call_token.cancelled() => return Ok(Streamed::cut()),
-            open = async {
-                match tokio::time::timeout(
-                    open_timeout,
-                    self.provider.stream(messages, tools, options),
-                )
-                .await
-                {
-                    Ok(Ok(stream)) => Open::Stream(stream),
-                    Ok(Err(error)) => Open::Error(error),
-                    Err(_) => Open::TimedOut,
-                }
-            } => match open {
-                Open::Stream(stream) => stream,
-                Open::TimedOut if is_free_route => {
-                    return self
-                        .stall_rescue(soft_cancel_continues, cancel_token, &call_token)
-                        .await;
-                }
-                Open::TimedOut => {
-                    return self
-                        .buffered_completion(messages, tools, options, cancel_token, &call_token)
-                        .await;
-                }
-                Open::Error(error) => {
+            open = self.provider.stream(messages, tools, options) => match open {
+                Ok(stream) => stream,
+                Err(error) => {
+                    let ip_count_changed = is_free_route
+                        && crate::quota_recovery::ip_reset_generation() != ip_reset_gen_before;
+                    if ip_count_changed {
+                        return self.ip_reset_stop_and_continue(cancel_token, &call_token);
+                    }
+                    if is_free_route {
+                        // Free route never falls back to buffered (which hangs silently
+                        // for minutes); surface the error directly.
+                        return Err(error);
+                    }
                     debug!("Provider stream unavailable ({}), falling back to a buffered call", error);
                     return self
                         .buffered_completion(messages, tools, options, cancel_token, &call_token)
@@ -2162,21 +2081,13 @@ where
             // A tool call is only usable once its arguments are complete; fragments collected so
             // far describe a request the provider never finished. Drop them and keep the prose.
             StreamEnd::Interrupted => return Ok(acc.into_interrupted()),
-            StreamEnd::FirstEventTimeout if is_free_route && *soft_cancel_continues < 2 => {
-                // Stall rescue (see `stall_rescue`): stop fast → 1s →
-                // /continue resend; second stall escalates to a session
-                // stop + host /continue respawn. No buffered fallback.
-                return self
-                    .stall_rescue(soft_cancel_continues, cancel_token, &call_token)
-                    .await;
-            }
             StreamEnd::Fallback | StreamEnd::FirstEventTimeout if is_free_route => {
-                // Free route never falls back to buffered: its own
-                // stop -> /continue logic above is the recovery. Surface a
-                // retryable error so the loop re-attempts through it.
-                return Err(HarnessError::RateLimited {
+                // Free route never falls back to buffered (which hangs silently
+                // for minutes), and never triggers stop/continue unless the IP
+                // reset count actually changed. Surface a retryable stream error.
+                return Err(HarnessError::ProviderError {
                     provider: self.provider.provider_id().to_string(),
-                    retry_after_secs: None,
+                    message: "stream error: free route produced no response".to_string(),
                 });
             }
             StreamEnd::Fallback | StreamEnd::FirstEventTimeout => {
@@ -2215,25 +2126,10 @@ where
         call_token: &CancellationToken,
     ) -> Result<StreamEnd, HarnessError> {
         // First-event deadline: a stream that produces nothing at all hangs
-        // here until the HTTP client's 600s timeout. The known case is the
-        // bypass IP switch: the resend's connection was accepted (headers)
-        // but rides a dead pre-toggle route, so no chunk ever arrives — and
-        // the send that works is the *next* one (the manual ritual is
-        // send → soft-cancel → resend; a single post-toggle send hangs).
-        // The caller performs the soft-cancel + resend on FirstEventTimeout.
-        // The free route bounds the first-event wait to 3s (its first
-        // reasoning chunk is normally ~1–2s; the post-toggle dead send is
-        // the common hang), other providers keep 30s. Only the wait for the
-        // *first* event is bounded — long generations are untouched after.
-        let first_event_timeout_secs = if self
-            .provider
-            .provider_id()
-            .eq_ignore_ascii_case("opencode-free")
-        {
-            3
-        } else {
-            30
-        };
+        // here until the HTTP client's 600s timeout. Only the wait for the
+        // *first* event is bounded (30s) — long generations are untouched once
+        // the first chunk arrives.
+        let first_event_timeout_secs = 30;
         enum FirstEvent {
             Event(Result<StreamEvent, HarnessError>),
             Ended,
@@ -2346,6 +2242,13 @@ where
                 },
                 context_usage,
             ));
+        }
+        if self
+            .provider
+            .provider_id()
+            .eq_ignore_ascii_case("opencode-free")
+        {
+            return Err(empty_answer_error(self.provider.provider_id()));
         }
         debug!(
             "Stream produced empty content and no tool calls, falling back to buffered completion"

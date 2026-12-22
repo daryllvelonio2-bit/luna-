@@ -667,6 +667,7 @@ pub(crate) async fn apply_settle_replay(env: &mut Env<'_>, st: &mut TuiState) ->
         st.remote_turn_active = true;
         st.current_query = query.clone();
         st.turn_start = std::time::Instant::now();
+        env.ui.set_transient_error(None);
         env.ui.set_turn_active(true);
         if let Some(pos) = st.queue.iter().position(|q| q.trim() == query.trim()) {
             st.queue.remove(pos);
@@ -995,6 +996,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 st.remote_turn_active = true;
                 st.current_query = query;
                 st.turn_start = std::time::Instant::now();
+                env.ui.set_transient_error(None);
                 env.ui.clear_memory_notices();
                 env.ui.clear_live_state();
                 env.in_flight_tools

@@ -1031,6 +1031,12 @@ fn spawn_session_turn(
                 }
                 Err(err) => {
                     let cancelled = cancel.is_cancelled();
+                    let resume = if cancelled {
+                        let ag = agent.lock().await;
+                        ag.take_resume_after_stop()
+                    } else {
+                        false
+                    };
                     state.emit_event(AppEvent::TurnFailed {
                         session_id: session_id.clone(),
                         error: err.to_string(),
@@ -1055,26 +1061,32 @@ fn spawn_session_turn(
                         state.sync_plugins_after_change().await;
                     }
                     if cancelled {
-                        // Free-route stall escalation arms a /continue respawn
-                        // before the prompt drains below: if the user already
-                        // typed a follow-up while the stalled turn was dying,
-                        // that prompt is the resend — it must neither be lost
-                        // nor double-sent as both Prompt and Continue. Replay
-                        // of the stored transcript (Continue) already carries
-                        // every delivered row, so a queued prompt that is still
-                        // waiting wins only when the agent did NOT ask to
-                        // resume; when it did, the queued prompt is held for
-                        // the turn after the resumed one.
-                        let resume = {
-                            let ag = agent.lock().await;
-                            ag.take_resume_after_stop()
-                        };
+                        // IP count changed on the free route: the turn just stopped
+                        // hard above (`STAGE_STOPPED`). Pre-warm the fresh Bun
+                        // transport and pace the resend handoff inside 1 second,
+                        // then launch exactly one `/continue` turn (nothing new
+                        // written to the transcript; no repeating). Any prompt the
+                        // user queued during the stop stays queued for the turn
+                        // after the resumed one.
                         if resume {
+                            let stopped_at = std::time::Instant::now();
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_millis(750),
+                                harness_providers::opencode::get_or_start_zen_transport(),
+                            )
+                            .await;
+                            let pace = std::time::Duration::from_millis(250);
+                            if let Some(remaining) = pace.checked_sub(stopped_at.elapsed()) {
+                                tokio::time::sleep(remaining).await;
+                            }
                             if handle
                                 .turn_running
                                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                                 .is_ok()
                             {
+                                harness_core::quota_recovery::set_recovery_stage(
+                                    harness_core::quota_recovery::STAGE_RESUMED,
+                                );
                                 next_msg = Some(SessionTurnInput::Continue);
                                 continue;
                             }
@@ -1091,31 +1103,6 @@ fn spawn_session_turn(
                             }
                             // Another runner claimed the turn and will drain it.
                             handle.queued_messages.lock().await.push_front(next);
-                        } else {
-                            // Free-route stall escalation: the agent stopped
-                            // the session and armed a /continue respawn
-                            // (nothing new sent) — relaunch as Continue turn.
-                            let resume = {
-                                let ag = agent.lock().await;
-                                ag.take_resume_after_stop()
-                            };
-                            if resume
-                                && handle
-                                    .turn_running
-                                    .compare_exchange(
-                                        false,
-                                        true,
-                                        Ordering::SeqCst,
-                                        Ordering::SeqCst,
-                                    )
-                                    .is_ok()
-                            {
-                                harness_core::quota_recovery::set_recovery_stage(
-                                    harness_core::quota_recovery::STAGE_RESUMED,
-                                );
-                                next_msg = Some(SessionTurnInput::Continue);
-                                continue;
-                            }
                         }
                     }
                     break;
@@ -1812,7 +1799,19 @@ async fn set_default_model(
                         state.discovery.clone(),
                         cfg_snap.providers.get(&payload.provider),
                     ) {
-                        let client = Arc::new(client.with_session_id(sid));
+                        let (quota_recovery, quota_hit_callback) =
+                            harness_app::runtime::build_zen_free_recovery(
+                                &cfg_snap,
+                                &rt.usage,
+                                &payload.provider,
+                            );
+                        rt.quota_recovery = quota_recovery;
+                        let client = Arc::new(
+                            client
+                                .with_session_id(sid)
+                                .with_ip_segment_store(rt.usage.ip_segment_store())
+                                .with_quota_hit_callback(quota_hit_callback),
+                        );
                         let window = harness_app::context_window::context_window(
                             &cfg_snap,
                             &state.discovery,

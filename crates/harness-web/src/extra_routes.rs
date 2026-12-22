@@ -1316,8 +1316,9 @@ async fn set_session_config(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let cfg_snap = state.config.read().await.clone();
-    let rt = handle.runtime.lock().await;
-    let mut ag = rt.agent.lock().await;
+    let mut rt = handle.runtime.lock().await;
+    let agent = rt.agent.clone();
+    let mut ag = agent.lock().await;
 
     fn build_pool_entries(
         pool: Vec<SubagentPoolReq>,
@@ -1439,6 +1440,8 @@ async fn set_session_config(
         ag.set_orchestrator_plain_prompt(Some(prompt));
     }
     if let (Some(provider), Some(model)) = (payload.provider.as_deref(), payload.model.as_deref()) {
+        let (quota_recovery, quota_hit_callback) =
+            harness_app::runtime::build_zen_free_recovery(&cfg_snap, &rt.usage, provider);
         let client = GenericProviderClient::new(
             provider.to_string(),
             model.to_string(),
@@ -1447,8 +1450,11 @@ async fn set_session_config(
             cfg_snap.providers.get(provider),
         )
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .with_session_id(&session_id);
+        .with_session_id(&session_id)
+        .with_ip_segment_store(rt.usage.ip_segment_store())
+        .with_quota_hit_callback(quota_hit_callback);
         ag.set_provider(Arc::new(client));
+        rt.quota_recovery = quota_recovery;
         if let Some(effort_str) = payload.reasoning_effort.as_deref() {
             ag.set_reasoning_effort(parse_reasoning_effort(Some(effort_str))?);
         }
