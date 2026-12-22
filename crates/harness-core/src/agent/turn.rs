@@ -1998,6 +1998,47 @@ where
     ///
     /// A provider that cannot stream (or fails before producing anything) falls back to the
     /// buffered call — the turn is worth more than the live view of it.
+    /// Stall rescue for a dead free-route send (no first event, or stream
+    /// never opened): stop the call fast, 1s pause, then continue with
+    /// nothing new sent — first stall via the retry loop's fresh call with
+    /// the same messages, second stall by stopping the session (turn token
+    /// cancelled, host `/continue` respawn armed). Bounded per turn by
+    /// `soft_cancel_continues`, globally by the escalation claim window.
+    /// No buffered fallback: this route relies on its own logic only.
+    async fn stall_rescue(
+        &self,
+        soft_cancel_continues: &mut usize,
+        cancel_token: &CancellationToken,
+        call_token: &CancellationToken,
+    ) -> Result<Streamed, HarnessError> {
+        *soft_cancel_continues += 1;
+        if *soft_cancel_continues == 1 {
+            call_token.cancel();
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            return Err(HarnessError::RateLimited {
+                provider: self.provider.provider_id().to_string(),
+                retry_after_secs: None,
+            });
+        }
+        let claimed_escalation = claim_soft_cancel_escalation();
+        warn!(
+            provider = %self.provider.provider_id(),
+            claimed_escalation,
+            "Free-route send stalled; treating it as a dead send and applying stop -> continue rescue"
+        );
+        if claimed_escalation {
+            crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_STOPPED);
+            self.request_resume_after_stop();
+            cancel_token.cancel();
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            return Err(HarnessError::Cancelled);
+        }
+        Err(HarnessError::RateLimited {
+            provider: self.provider.provider_id().to_string(),
+            retry_after_secs: None,
+        })
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn stream_completion(
         &self,
@@ -2021,13 +2062,44 @@ where
             .eq_ignore_ascii_case("opencode-free");
         let call = self.interrupt.begin_call();
         let call_token = call.token();
+        // Bound the stream OPEN on the free route: a post-toggle resend can
+        // hang awaiting response headers (dead pooled connection inside the
+        // forwarder), before consume_stream's first-event deadline ever
+        // starts. Timeout takes the same stall rescue as a silent stream.
+        enum Open {
+            Stream(futures_util::stream::BoxStream<'static, Result<StreamEvent, HarnessError>>),
+            Error(HarnessError),
+            TimedOut,
+        }
+        let open_timeout = std::time::Duration::from_secs(if is_free_route { 5 } else { 3600 });
         let mut stream = tokio::select! {
             biased;
             _ = cancel_token.cancelled() => return Err(HarnessError::Cancelled),
             _ = call_token.cancelled() => return Ok(Streamed::cut()),
-            res = self.provider.stream(messages, tools, options) => match res {
-                Ok(stream) => stream,
-                Err(error) => {
+            open = async {
+                match tokio::time::timeout(
+                    open_timeout,
+                    self.provider.stream(messages, tools, options),
+                )
+                .await
+                {
+                    Ok(Ok(stream)) => Open::Stream(stream),
+                    Ok(Err(error)) => Open::Error(error),
+                    Err(_) => Open::TimedOut,
+                }
+            } => match open {
+                Open::Stream(stream) => stream,
+                Open::TimedOut if is_free_route => {
+                    return self
+                        .stall_rescue(soft_cancel_continues, cancel_token, &call_token)
+                        .await;
+                }
+                Open::TimedOut => {
+                    return self
+                        .buffered_completion(messages, tools, options, cancel_token, &call_token)
+                        .await;
+                }
+                Open::Error(error) => {
                     debug!("Provider stream unavailable ({}), falling back to a buffered call", error);
                     return self
                         .buffered_completion(messages, tools, options, cancel_token, &call_token)
@@ -2091,51 +2163,12 @@ where
             // far describe a request the provider never finished. Drop them and keep the prose.
             StreamEnd::Interrupted => return Ok(acc.into_interrupted()),
             StreamEnd::FirstEventTimeout if is_free_route && *soft_cancel_continues < 2 => {
-                // The 3-step ritual, 1s beats, no more:
-                //   1. stop fast (cancel this call's token; returning drops
-                //      the stream + guard)
-                //   2. 1s pause
-                //   3. /continue: retry loop resends the SAME messages on a
-                //      fresh call (nothing new sent, no deposited row)
-                // If that continue-send also stalls, escalate within this
-                // turn only: retry through the normal retry loop instead of
-                // cancelling the turn token. Cancelling `cancel_token` here
-                // made the host report a cooperative cancel (and, for a
-                // `view_image` round, killed a healthy turn whose only fault
-                // was a slow first token on a multi-megabyte image payload).
-                // The escalation latch still arms the host's /continue
-                // respawn as a backstop, but this turn itself is never
-                // self-cancelled; `complete_with_retry` resends the SAME
-                // messages on a fresh call.
-                *soft_cancel_continues += 1;
-                if *soft_cancel_continues == 1 {
-                    call_token.cancel();
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    return Err(HarnessError::RateLimited {
-                        provider: self.provider.provider_id().to_string(),
-                        retry_after_secs: None,
-                    });
-                }
-                let claimed_escalation = claim_soft_cancel_escalation();
-                warn!(
-                    provider = %self.provider.provider_id(),
-                    claimed_escalation,
-                    "Free-route stream produced no first event; treating it as a stalled send"
-                );
-                if claimed_escalation {
-                    crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_STOPPED);
-                    self.request_resume_after_stop();
-                    cancel_token.cancel();
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    return Err(HarnessError::Cancelled);
-                }
-                // No fallback on this route: rely on its own logic only.
-                // The retry loop re-attempts (toggle+send again); the
-                // buffered path is what hung silently for minutes.
-                return Err(HarnessError::RateLimited {
-                    provider: self.provider.provider_id().to_string(),
-                    retry_after_secs: None,
-                });
+                // Stall rescue (see `stall_rescue`): stop fast → 1s →
+                // /continue resend; second stall escalates to a session
+                // stop + host /continue respawn. No buffered fallback.
+                return self
+                    .stall_rescue(soft_cancel_continues, cancel_token, &call_token)
+                    .await;
             }
             StreamEnd::Fallback | StreamEnd::FirstEventTimeout if is_free_route => {
                 // Free route never falls back to buffered: its own
