@@ -67,10 +67,24 @@ async fn dispatch_key(
             // Ctrl+D moves a blocking foreground command to the background
             // (see the TUI arm); idle it is a no-op with a hint.
             if st.active_turn {
-                env.bg_queue.request_detach();
-                env.ui.set_transient_error(Some(
-                    "Detaching the running command to the background…".to_string(),
-                ));
+                // Same cross-process rule as the TUI arm: when a web bridge is
+                // present the running tool lives in the daemon, so forward
+                // Ctrl+D there instead of signalling this process's queue.
+                if let Some(bridge) = &env.web_bridge {
+                    match bridge.request_job_detach(env.session_id.as_str()).await {
+                        Ok(_) => env.ui.set_transient_error(Some(
+                            "Detaching the running command to the background…".to_string(),
+                        )),
+                        Err(error) => env
+                            .ui
+                            .set_transient_error(Some(format!("Ctrl+D detach failed: {error}"))),
+                    }
+                } else {
+                    env.bg_queue.request_detach();
+                    env.ui.set_transient_error(Some(
+                        "Detaching the running command to the background…".to_string(),
+                    ));
+                }
             } else {
                 env.ui.set_transient_error(Some(
                     "Ctrl+D: nothing to detach — no command is running. \

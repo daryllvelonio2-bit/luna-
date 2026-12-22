@@ -832,6 +832,26 @@ impl WebBridge {
         resp.json().await.map_err(|e| e.to_string())
     }
 
+    /// POST a Ctrl+D detach request to the daemon session: its running
+    /// terminal tool (same process as the daemon) detaches to the background.
+    pub async fn request_job_detach(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/jobs/detach");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("detach failed ({status}): {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
     pub async fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/mode");
