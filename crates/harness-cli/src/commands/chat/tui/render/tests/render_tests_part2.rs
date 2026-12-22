@@ -1635,6 +1635,7 @@ fn composer_card_footer_shows_bypass_badge_only_for_opencode_free_state() {
             Some(BypassIndicator {
                 armed: true,
                 resets: 3,
+                stage: 2,
             }),
             Some("bypass ON · 3 resets"),
         ),
@@ -1642,6 +1643,7 @@ fn composer_card_footer_shows_bypass_badge_only_for_opencode_free_state() {
             Some(BypassIndicator {
                 armed: false,
                 resets: 1,
+                stage: 0,
             }),
             Some("bypass OFF · 1 reset"),
         ),
