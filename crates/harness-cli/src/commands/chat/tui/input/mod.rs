@@ -67,6 +67,7 @@ pub fn handle_paste(env: &Env<'_>, st: &mut TuiState, text: &str) {
     let cleaned = text.replace("\r\n", "\n").replace('\r', "\n");
     match &mut st.modal {
         ActiveModal::None => {
+            st.composer_selection = None;
             if cleaned.is_empty() {
                 let screenshots_dir = crate::commands::clipboard_image::screenshot_dir(env.config);
                 if let Ok(Some(img)) =
@@ -104,6 +105,7 @@ pub fn handle_paste(env: &Env<'_>, st: &mut TuiState, text: &str) {
             *selected = 0;
         }
         ActiveModal::Approval {
+            request_id,
             input,
             editing_input,
             ..
@@ -112,6 +114,7 @@ pub fn handle_paste(env: &Env<'_>, st: &mut TuiState, text: &str) {
             env.approval_activity.notify_one();
         }
         ActiveModal::Clarify {
+            request_id,
             custom,
             editing_custom,
             follow_selection,

@@ -452,11 +452,12 @@ pub fn from_subagent_event(session_id: &str, event: SubagentTaskEvent) -> AppEve
             }
         }
         SubagentTaskEvent::Finished { record } => {
+            // Carry the full (bounded) result so the transcript card can
+            // preview its first 4–5 lines; the log keeps the rest.
             let (success, summary) = match &record.status {
-                SubagentStatus::Completed { reply, .. } => (
-                    true,
-                    reply.lines().next().unwrap_or("completed").to_string(),
-                ),
+                SubagentStatus::Completed { reply, .. } => {
+                    (true, reply.chars().take(4_000).collect::<String>())
+                }
                 SubagentStatus::Failed { error, .. } => (false, error.clone()),
                 SubagentStatus::Paused { .. } => (true, "paused".to_string()),
                 SubagentStatus::Running => (true, "finished".to_string()),

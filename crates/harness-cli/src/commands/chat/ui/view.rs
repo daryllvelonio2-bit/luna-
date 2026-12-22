@@ -40,6 +40,9 @@ pub struct ChatUi {
     /// Whether a turn is in flight. Only the composer's hint reads it: the empty line says
     /// something different depending on whether Luna is idle or working.
     pub(super) turn_active: Arc<AtomicBool>,
+    /// Running background shell jobs for this session, refreshed by the TUI
+    /// loop's throttled daemon sync (see `set_background_job_count`).
+    pub(super) background_jobs: Arc<AtomicUsize>,
     pub(super) box_drawn: Arc<AtomicBool>,
     /// The fresh-session mark while its shower is running. `None` once the transcript starts or
     /// the screen is cleared: the mark then stays in the scrollback as the last frame drawn.
@@ -148,6 +151,11 @@ pub struct TuiLiveSnapshot {
     pub todo_snapshot: Option<TodoSnapshot>,
     pub todo_collapsed: bool,
     pub delegate_count: usize,
+    /// Running background shell jobs owned by this session (daemon queue
+    /// list, refreshed on the loop's throttled sync). Drives the footer's
+    /// `↓ N shell ·` hint even after the foreground turn that spawned them
+    /// has ended — detached jobs outlive their turn.
+    pub background_job_count: usize,
     pub memory_notices: Vec<(String, String, Option<String>, String)>,
     pub memory_distilling: Option<(String, f32)>,
 }
@@ -171,6 +179,7 @@ impl ChatUi {
             delegate_history: Arc::new(Mutex::new(Vec::new())),
             memory_notices: Arc::new(Mutex::new(Vec::new())),
             turn_active: Arc::new(AtomicBool::new(false)),
+            background_jobs: Arc::new(AtomicUsize::new(0)),
             box_drawn: Arc::new(AtomicBool::new(false)),
             landing: Arc::new(Mutex::new(None)),
             drawn_metrics: Arc::new(Mutex::new(None)),
@@ -373,7 +382,13 @@ impl ChatUi {
                     .iter()
                     .map(|a| (a.call.clone(), a.started.elapsed().as_secs_f32()))
                     .collect();
-                let limit = if live.tool_output_expanded { 40 } else { 7 };
+                let limit = if live.tool_output_expanded {
+                    40
+                } else {
+                    // Honor the display block limit when set; the running
+                    // card caps physical rows again at render time.
+                    live.block_limit.unwrap_or(7)
+                };
                 let (hidden, raw_lines) = live.tool_output.raw_tail(limit);
                 snap.activity_tool_output_hidden = hidden;
                 snap.activity_tool_output_raw = raw_lines;
@@ -421,6 +436,7 @@ impl ChatUi {
         }
         snap.queue_depth = self.queue_depth.load(Ordering::SeqCst);
         snap.transient_error = self.transient_error();
+        snap.background_job_count = self.background_jobs.load(Ordering::SeqCst);
         snap.todo_snapshot = self
             .todo_snapshot
             .lock()

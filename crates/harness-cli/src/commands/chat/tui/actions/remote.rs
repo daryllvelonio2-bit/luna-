@@ -9,7 +9,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::super::super::interactive::state::Env;
 use super::super::super::observers::agent_observer;
-use super::super::super::render::TurnProcessItem;
+use super::super::super::render::{interrupted_message_resume_prompt, TurnProcessItem};
 use super::super::state::{ActiveModal, AgentMode, PendingModal, SettleReplayPending, TuiState};
 use super::{apply_session_tabs, refresh_tabs, sync_turn_meta_len};
 use crate::commands::context_window::context_window;
@@ -372,6 +372,30 @@ pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) 
     refresh_tabs(env, st).await;
 }
 
+/// Refresh the footer's running-background-jobs count: daemon jobs when
+/// attached (web-only execution host), the local queue otherwise. Only
+/// non-daemon shell jobs count — PTY terminal panes have their own chrome.
+pub(crate) async fn refresh_background_job_count(env: &Env<'_>) {
+    let count = match &env.web_bridge {
+        Some(bridge) => match bridge.fetch_job_summaries(env.session_id.as_str()).await {
+            Some(jobs) => jobs
+                .iter()
+                .filter(|j| !j.is_daemon && is_job_active_status(&j.status))
+                .count(),
+            None => env.bg_queue.list_active_shell_count(),
+        },
+        None => env.bg_queue.list_active_shell_count(),
+    };
+    env.ui.set_background_job_count(count);
+}
+
+fn is_job_active_status(status: &str) -> bool {
+    matches!(
+        status.to_ascii_lowercase().as_str(),
+        "running" | "pending" | "queued" | "in_progress"
+    )
+}
+
 /// Submit a user turn through `luna web`, the single execution host.
 ///
 /// Web-only: there is no local fallback. A missing bridge (daemon died) is a
@@ -574,7 +598,14 @@ pub(crate) async fn apply_settle_replay(env: &mut Env<'_>, st: &mut TuiState) ->
         Ok(Err(_)) | Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
             // Replay failed or the task died: drop the gate so the composer
             // unblocks; the on-screen turns stay as they were (a later resync
-            // rebuilds them from the store).
+            // rebuilds them from the store). A relaunched turn that started
+            // during the replay keeps the gate up instead.
+            if let Some(query) = pending.relaunched_query.take() {
+                st.current_query = query;
+                st.turn_start = std::time::Instant::now();
+                env.ui.set_turn_active(true);
+                return true;
+            }
             st.remote_turn_active = false;
             drain_active_queue(env, st);
             return true;
@@ -624,7 +655,82 @@ pub(crate) async fn apply_settle_replay(env: &mut Env<'_>, st: &mut TuiState) ->
         }
     }
     st.jump_to_latest();
+    // A relaunched turn started during this replay (daemon drained the
+    // preserved steer/queue prompt right after the settle). Re-adopt it:
+    // keep the settle gate up and restore the UI turn bit, and drop any
+    // local queue copy of that same prompt — the daemon already owns it,
+    // and re-launching it from `drain_active_queue` below would send it
+    // twice. Without this the session settles to idle while the daemon
+    // progresses, matching the reported "ended, but working on reopen".
+    let relaunched_query = pending.relaunched_query.take();
+    if let Some(query) = relaunched_query {
+        st.remote_turn_active = true;
+        st.current_query = query.clone();
+        st.turn_start = std::time::Instant::now();
+        env.ui.set_turn_active(true);
+        if let Some(pos) = st.queue.iter().position(|q| q.trim() == query.trim()) {
+            st.queue.remove(pos);
+            env.ui.set_queue_depth(st.queue.len());
+        }
+        return true;
+    }
     st.remote_turn_active = false;
+
+    // When the settle arrived via a local Esc (`cancel_pending` was true
+    // before the gate dropped), a steer/redirect the daemon already stored
+    // in the transcript was delivered into a turn that then died before any
+    // model call acted on it. Dropping the local queued copy alone leaves
+    // that message unanswered while the session looks stopped. Resume it:
+    // the replay above already carries the delivered row, so a single
+    // continue-style prompt (the local TUI's
+    // `interrupted_message_resume_prompt`) makes the next turn take the
+    // message up without re-sending its text. A duplicate is also dropped
+    // when the daemon's own cancel drain relaunched — `settled` in that
+    // case is a fresh turn, not this settle — but the queue here is the
+    // foreground copy the daemon does not own, so resuming it is the only
+    // launch that covers it.
+    let settle_after_cancel = pending.settle_after_cancel;
+    if settle_after_cancel && !st.queue.is_empty() {
+        let delivered: Vec<String> = st
+            .turns
+            .iter()
+            .rev()
+            .take(4)
+            .flat_map(|turn| {
+                let mut texts = vec![turn.user_query.clone()];
+                texts.extend(
+                    turn.tool_items
+                        .iter()
+                        .filter(|item| item.is_user_message())
+                        .map(|item| item.output.clone()),
+                );
+                texts
+            })
+            .collect();
+        let needle_hit = |queued: &str| {
+            let needle = queued.trim();
+            !needle.is_empty() && delivered.iter().any(|stored| stored.contains(needle))
+        };
+        if st.queue.front().is_some_and(|q| needle_hit(q)) {
+            // Stored-but-unanswered: keep the copy out of the queue (it is
+            // already in the transcript) and resume once, ahead of anything
+            // genuinely new that is still waiting.
+            let mut kept: std::collections::VecDeque<String> = st
+                .queue
+                .drain(..)
+                .filter(|queued| !needle_hit(queued))
+                .collect();
+            if kept
+                .front()
+                .is_some_and(|q| *q == interrupted_message_resume_prompt())
+            {
+                kept.pop_front();
+            }
+            kept.push_front(interrupted_message_resume_prompt());
+            st.queue.append(&mut kept);
+            env.ui.set_queue_depth(st.queue.len());
+        }
+    }
 
     // Orchestrator hand-off: switch phase on the daemon and continue the same
     // session there (web-only equivalent of the old local `enter_phase`).
@@ -714,9 +820,157 @@ pub(crate) async fn apply_deferred_tabs_refresh(
     apply_session_tabs(env, st, sessions).await;
 }
 
+/// Queue a prompt for its owning session, parked or orphaned. Returns the
+/// receiver half; the caller spawns the daemon resolver for it.
+fn queue_pending_modal_for_session(st: &mut TuiState, session_id: &str, pending: PendingModal) {
+    if let Some(slot) = st.background_sessions.get_mut(session_id) {
+        slot.pending_modals.push_back(pending);
+    } else {
+        st.orphan_pending_modals
+            .entry(session_id.to_string())
+            .or_default()
+            .push_back(pending);
+    }
+}
+
+/// Remove exactly one prompt by daemon request id from the active modal or
+/// queue. A resolved event for a different request leaves this session's
+/// waiting prompt untouched.
+fn remove_pending_modal_by_id(st: &mut TuiState, request_id: &str) {
+    let active_matches = match &st.modal {
+        ActiveModal::Approval { request_id: id, .. }
+        | ActiveModal::Clarify { request_id: id, .. }
+        | ActiveModal::Sudo { request_id: id, .. } => id == request_id,
+        _ => false,
+    };
+    if active_matches {
+        st.modal = ActiveModal::None;
+        st.promote_pending_modal();
+        return;
+    }
+    if let Some(pos) = st
+        .pending_modals
+        .iter()
+        .position(|m| m.request_id() == request_id)
+    {
+        st.pending_modals.remove(pos);
+    }
+}
+
+/// Route an event for a session that is not displayed. Interactive prompts
+/// survive with their owning session (parked slot or orphan queue adopted
+/// on switch); resolved events remove only that exact request. Other
+/// lifecycle events need no mutation here: bridge busy badges track them
+/// and transcript/active-turn state hydrates on return.
+fn handle_background_remote_event(env: &Env<'_>, st: &mut TuiState, evt: AppEvent) {
+    let session_id = evt.session_id().to_string();
+    let Some(bridge) = env.web_bridge.clone() else {
+        return;
+    };
+    match evt {
+        AppEvent::ApprovalRequested {
+            request_id,
+            request,
+            ..
+        } => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            queue_pending_modal_for_session(
+                st,
+                &session_id,
+                PendingModal::Approval {
+                    request_id: request_id.clone(),
+                    req: request,
+                    resp_tx: tx,
+                },
+            );
+            let sid = session_id.clone();
+            let ui = env.ui.clone();
+            tokio::spawn(async move {
+                if let Ok(decision) = rx.await {
+                    if let Err(err) = bridge.resolve_approval(&sid, &request_id, decision).await {
+                        ui.set_transient_error(Some(err));
+                    }
+                }
+            });
+        }
+        AppEvent::ClarifyRequested {
+            request_id,
+            request,
+            ..
+        } => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            queue_pending_modal_for_session(
+                st,
+                &session_id,
+                PendingModal::Clarify {
+                    request_id: request_id.clone(),
+                    req: request,
+                    resp_tx: tx,
+                },
+            );
+            let sid = session_id.clone();
+            let ui = env.ui.clone();
+            tokio::spawn(async move {
+                if let Ok(resp) = rx.await {
+                    if let Err(err) = bridge.resolve_clarify(&sid, &request_id, resp).await {
+                        ui.set_transient_error(Some(err));
+                    }
+                }
+            });
+        }
+        AppEvent::SudoRequested {
+            request_id,
+            command,
+            ..
+        } => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            queue_pending_modal_for_session(
+                st,
+                &session_id,
+                PendingModal::Sudo {
+                    request_id: request_id.clone(),
+                    prompt: format!("sudo password for: {command}"),
+                    resp_tx: tx,
+                },
+            );
+            let sid = session_id.clone();
+            let ui = env.ui.clone();
+            tokio::spawn(async move {
+                if let Ok(pwd) = rx.await {
+                    if let Err(err) = bridge.resolve_sudo(&sid, &request_id, pwd).await {
+                        ui.set_transient_error(Some(err));
+                    }
+                }
+            });
+        }
+        AppEvent::ApprovalResolved { request_id, .. }
+        | AppEvent::ClarifyResolved { request_id, .. }
+        | AppEvent::SudoResolved { request_id, .. } => {
+            remove_background_pending_modal_by_id(st, &session_id, &request_id);
+        }
+        _ => {}
+    }
+}
+
+fn remove_background_pending_modal_by_id(st: &mut TuiState, session_id: &str, request_id: &str) {
+    if let Some(slot) = st.background_sessions.get_mut(session_id) {
+        slot.remove_pending_by_request_id(request_id);
+        return;
+    }
+    if let Some(queue) = st.orphan_pending_modals.get_mut(session_id) {
+        if let Some(pos) = queue.iter().position(|m| m.request_id() == request_id) {
+            queue.remove(pos);
+        }
+        if queue.is_empty() {
+            st.orphan_pending_modals.remove(session_id);
+        }
+    }
+}
+
 /// Apply one `AppEvent` received from `luna web`'s `/api/ws` stream.
 pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState, evt: AppEvent) {
     if evt.session_id() != env.session_id.as_str() {
+        handle_background_remote_event(env, st, evt);
         return;
     }
 
@@ -749,6 +1003,16 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                     .clear();
                 env.ui.set_turn_active(true);
                 st.jump_to_latest();
+            } else if let Some(pending) = st.settle_replay.as_mut() {
+                // Relaunch during settle replay: the daemon already drained
+                // the preserved steer/queue prompt into a fresh turn, but
+                // the settle gate keeps `remote_turn_active` up, so the
+                // guard above would drop this start. Stash the query;
+                // `apply_settle_replay` re-adopts it (gate stays up, UI bit
+                // restored) instead of settling to idle while the daemon
+                // progresses. Latest start wins (at most one relaunch can
+                // be in flight behind one settle).
+                pending.relaunched_query = Some(query);
             }
         }
         AppEvent::TurnFinished { .. } | AppEvent::TurnFailed { .. } => {
@@ -804,6 +1068,8 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 pending_stats,
                 previous_turns_len,
                 handoff,
+                settle_after_cancel,
+                relaunched_query: None,
             });
             // Tabs refresh is deferred off-loop (see
             // `refresh_tabs_after_settle`): the settled transcript must not
@@ -836,6 +1102,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             if let Some(bridge) = env.web_bridge.clone() {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 st.pending_modals.push_back(PendingModal::Approval {
+                    request_id: request_id.clone(),
                     req: request,
                     resp_tx: tx,
                 });
@@ -852,17 +1119,8 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 });
             }
         }
-        AppEvent::ApprovalResolved { .. } => {
-            if matches!(st.modal, ActiveModal::Approval { .. }) {
-                st.modal = ActiveModal::None;
-                st.promote_pending_modal();
-            } else if let Some(pos) = st
-                .pending_modals
-                .iter()
-                .position(|m| matches!(m, PendingModal::Approval { .. }))
-            {
-                st.pending_modals.remove(pos);
-            }
+        AppEvent::ApprovalResolved { request_id, .. } => {
+            remove_pending_modal_by_id(st, &request_id);
         }
         AppEvent::ClarifyRequested {
             request_id,
@@ -872,6 +1130,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             if let Some(bridge) = env.web_bridge.clone() {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 st.pending_modals.push_back(PendingModal::Clarify {
+                    request_id: request_id.clone(),
                     req: request,
                     resp_tx: tx,
                 });
@@ -887,17 +1146,8 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 });
             }
         }
-        AppEvent::ClarifyResolved { .. } => {
-            if matches!(st.modal, ActiveModal::Clarify { .. }) {
-                st.modal = ActiveModal::None;
-                st.promote_pending_modal();
-            } else if let Some(pos) = st
-                .pending_modals
-                .iter()
-                .position(|m| matches!(m, PendingModal::Clarify { .. }))
-            {
-                st.pending_modals.remove(pos);
-            }
+        AppEvent::ClarifyResolved { request_id, .. } => {
+            remove_pending_modal_by_id(st, &request_id);
         }
         AppEvent::SudoRequested {
             request_id,
@@ -907,6 +1157,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             if let Some(bridge) = env.web_bridge.clone() {
                 let (tx, rx) = tokio::sync::oneshot::channel();
                 st.pending_modals.push_back(PendingModal::Sudo {
+                    request_id: request_id.clone(),
                     prompt: format!("sudo password for: {command}"),
                     resp_tx: tx,
                 });
@@ -922,27 +1173,68 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 });
             }
         }
-        AppEvent::SudoResolved { .. } => {
-            if matches!(st.modal, ActiveModal::Sudo { .. }) {
-                st.modal = ActiveModal::None;
-                st.promote_pending_modal();
-            } else if let Some(pos) = st
-                .pending_modals
+        AppEvent::SudoResolved { request_id, .. } => {
+            remove_pending_modal_by_id(st, &request_id);
+        }
+        AppEvent::JobCompleted {
+            job_id,
+            command,
+            status,
+            ..
+        } => {
+            // Plain arrow notice, same design as subagent finishes: the
+            // stored system message + resume turn already carry the data;
+            // this is only the visible transcript line. Output tail is not
+            // on the event — the turn's own replay/log holds the rest.
+            let mut tools = env
+                .in_flight_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !tools
                 .iter()
-                .position(|m| matches!(m, PendingModal::Sudo { .. }))
+                .any(|t| t.is_job_finished() && t.call_formatted.contains(&job_id))
             {
-                st.pending_modals.remove(pos);
+                tools.push(
+                    crate::commands::chat::render::TurnProcessItem::job_finished(
+                        &job_id, &status, &command, "",
+                    ),
+                );
             }
         }
-        AppEvent::JobCompleted { .. } => {}
         AppEvent::SubagentStarted { id, goal, .. } => {
             env.ui.start_delegate_task(&id, &goal);
         }
         AppEvent::SubagentProgress { id, activity, .. } => {
             env.ui.update_delegate_task(&id, &activity);
         }
-        AppEvent::SubagentFinished { id, .. } => {
-            env.ui.finish_delegate_task(&id);
+        AppEvent::SubagentFinished {
+            id,
+            success,
+            summary,
+            ..
+        } => {
+            env.ui
+                .finish_delegate_task_with_result(&id, success, &summary);
+            let mut tools = env
+                .in_flight_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !tools.iter().any(|t| {
+                t.is_subagent_finished()
+                    && t.call_formatted
+                        == if success {
+                            "↳ Subagent finished"
+                        } else {
+                            "↳ Subagent failed"
+                        }
+                    && t.output == summary
+            }) {
+                tools.push(
+                    crate::commands::chat::render::TurnProcessItem::subagent_finished(
+                        success, summary,
+                    ),
+                );
+            }
         }
         _ => {}
     }

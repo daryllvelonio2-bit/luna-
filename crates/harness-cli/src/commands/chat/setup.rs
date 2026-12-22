@@ -108,6 +108,9 @@ struct SessionSetup {
     todo_scope: TodoScope,
     current_provider: String,
     current_model: String,
+    /// Thinking level the session last ran with, so a reopen restores it
+    /// instead of defaulting to off.
+    reasoning_effort: Option<harness_core::ReasoningEffort>,
     #[allow(dead_code)]
     record_compact_model: Option<(String, String)>,
     compact_provider: Option<String>,
@@ -197,6 +200,7 @@ async fn prepare_session(
         todo_scope,
         current_provider,
         current_model,
+        reasoning_effort: record.reasoning_effort,
         record_compact_model: record.compact_model,
         compact_provider,
         compact_model,
@@ -316,7 +320,7 @@ pub(super) async fn web_only(
         Some(config.paths.notes_db.clone()),
     )?);
     let stub_registry = Arc::new(DefaultToolRegistry::new());
-    let stub_agent = Agent::new(
+    let mut stub_agent = Agent::new(
         stub_provider,
         stub_memory,
         stub_notes,
@@ -324,6 +328,9 @@ pub(super) async fn web_only(
         config.agent.clone(),
     )
     .with_approval(Arc::new(harness_core::DenyAll), ApprovalSettings::default());
+    // Restore the session's last thinking level so the footer shows what the
+    // user actually set last time, not a blanket `off`.
+    stub_agent.set_reasoning_effort(session.reasoning_effort);
     let steer_handle = stub_agent.steer_handle();
     let interrupt_handle = stub_agent.interrupt_handle();
 
