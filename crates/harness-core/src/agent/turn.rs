@@ -83,6 +83,28 @@ impl Streamed {
 }
 
 /// How a streamed model call stopped.
+/// Cross-turn bound for the hard-stop escalation: at most 3 session
+/// stop+`/continue` respawns per 60s window (process-wide, like the data
+/// toggle itself). Prevents a persistently silent route from respawning
+/// `/continue` turns forever; beyond the bound the buffered fallback runs.
+static SOFT_CANCEL_ESCALATIONS: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, u32)>> =
+    std::sync::OnceLock::new();
+
+fn claim_soft_cancel_escalation() -> bool {
+    let lock = SOFT_CANCEL_ESCALATIONS
+        .get_or_init(|| std::sync::Mutex::new((std::time::Instant::now(), 0)));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if now.duration_since(guard.0) >= std::time::Duration::from_secs(60) {
+        *guard = (now, 0);
+    }
+    if guard.1 >= 3 {
+        return false;
+    }
+    guard.1 += 1;
+    true
+}
+
 enum StreamEnd {
     /// The stream ended on its own.
     Ended,
@@ -2070,14 +2092,16 @@ where
             StreamEnd::Interrupted => return Ok(acc.into_interrupted()),
             StreamEnd::FirstEventTimeout if is_free_route && *soft_cancel_continues < 2 => {
                 // The 3-step ritual, 1s beats, no more:
-                //   1. stop the call fast (cancel token; returning drops
-                //      the stream + guard — stopped, not deleted the turn)
+                //   1. stop fast (cancel this call's token; returning drops
+                //      the stream + guard)
                 //   2. 1s pause
                 //   3. /continue: retry loop resends the SAME messages on a
                 //      fresh call (nothing new sent, no deposited row)
-                // If that continue-send also stalls, the next timeout takes
-                // the /interrupt step: deposit "continue" through the
-                // interrupt handle (soft-cancel + fresh round), after 1s.
+                // If that continue-send also stalls, escalate: stop the
+                // SESSION (cancel the turn token) first, 1s, then arm the
+                // host's /continue respawn (daemon spawns a Continue turn —
+                // again nothing new sent) — the /interrupt step with the
+                // session actually stopped before the resend.
                 *soft_cancel_continues += 1;
                 if *soft_cancel_continues == 1 {
                     call_token.cancel();
@@ -2087,9 +2111,15 @@ where
                         retry_after_secs: None,
                     });
                 }
-                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                self.interrupt.interrupt("continue");
-                return Ok(acc.into_interrupted());
+                if claim_soft_cancel_escalation() {
+                    self.request_resume_after_stop();
+                    cancel_token.cancel();
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    return Err(HarnessError::Cancelled);
+                }
+                return self
+                    .buffered_completion(messages, tools, options, cancel_token, &call_token)
+                    .await;
             }
             StreamEnd::Fallback | StreamEnd::FirstEventTimeout => {
                 return self
