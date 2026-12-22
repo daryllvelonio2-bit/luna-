@@ -140,6 +140,9 @@ pub enum SelectAction {
     SubagentMoveTarget {
         index: usize,
     },
+    /// `/opencode-free-bypass` setup step 1: "Are you using mobile data?"
+    /// (Yes → ADB connect popup; No → data-required popup, abort).
+    BypassUsesMobileData,
 }
 
 /// Text a generic TUI input modal hands back to the action layer.
@@ -188,6 +191,8 @@ pub enum InputAction {
     DrawerSendJob {
         id: String,
     },
+    /// `/opencode-free-bypass` setup step 2: the ADB-over-TCP address to connect.
+    BypassAdbAddress,
 }
 
 /// The three working principles (loop behaviour only — approvals are a

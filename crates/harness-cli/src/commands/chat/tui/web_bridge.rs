@@ -690,6 +690,46 @@ impl WebBridge {
         resp.json().await.map_err(|e| e.to_string())
     }
 
+    /// POST the bypass device connect+verify to the daemon (setup flow step 3).
+    pub async fn connect_bypass_device(&self, serial: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/connect");
+        let body = serde_json::json!({ "serial": serial });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// GET whether mobile data is on, per the daemon's configured device.
+    pub async fn bypass_mobile_data(&self) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/mobile-data");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
     pub async fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/mode");

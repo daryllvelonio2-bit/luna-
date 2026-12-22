@@ -56,6 +56,12 @@ pub(crate) enum SlashOutcome {
     },
     /// A `/<worker> <task>` invocation: spawned as a background subagent in `delegate_tool`.
     WorkerSpawned(worker::WorkerSpawnInfo),
+    /// `/opencode-free-bypass` arming started in the daemon: the TUI loop opens the
+    /// guided setup popups (mobile-data question, then ADB connect).
+    OpenBypassSetup,
+    /// The bypass setup found mobile data off: the TUI loop shows the
+    /// "You need data to use this feature" popup.
+    BypassNeedsData,
 }
 
 #[allow(clippy::too_many_arguments)]

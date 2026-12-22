@@ -64,14 +64,29 @@ impl ObserverState {
                     .map(|ip| format!(" ({ip})"))
                     .unwrap_or_default();
                 self.ui.emit_above(&format!(
-                    "{} Zen free limit hit{} — recovery starting.",
-                    "•".cyan(),
+                    "{} Zen free limit reached{} — {}.",
+                    "•".cyan().bold(),
                     label,
+                    if segment_key.is_empty() {
+                        "retrying shortly"
+                    } else {
+                        "retrying shortly; /opencode-free shows this IP's usage"
+                    },
                 ));
                 tracing::warn!(
                     segment = %segment_key,
                     "Zen free limit hit reported to the chat observer"
                 );
+            }
+            harness_core::AgentEvent::QuotaRetryNotice {
+                attempt,
+                max_retries,
+                wait_secs,
+            } => {
+                self.ui.emit_above(&format!(
+                    "{} opencode-free retry {attempt}/{max_retries} in {wait_secs}s — free limit for this IP, resending the same request.",
+                    "•".cyan().bold(),
+                ));
             }
             harness_core::AgentEvent::ContentDelta(text) => {
                 self.ui.push_content(&text);

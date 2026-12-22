@@ -145,6 +145,96 @@ pub struct AdbDataToggle {
     pub http: reqwest::Client,
 }
 
+/// Outcome of one `adb connect` attempt for the bypass setup flow.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdbConnectOutcome {
+    pub connected: bool,
+    pub detail: String,
+}
+
+/// Connect to a device over TCP (`adb connect <serial>`), then verify it answers
+/// (`adb devices` contains it) and its mobile data state is readable. Free functions
+/// (not on [`AdbDataToggle`]) so the daemon setup route needs no toggle instance.
+pub async fn adb_connect_and_verify(adb_path: &str, serial: &str) -> AdbConnectOutcome {
+    let adb = if adb_path.trim().is_empty() {
+        "adb".to_string()
+    } else {
+        adb_path.to_string()
+    };
+    let serial = serial.trim();
+    if serial.is_empty() {
+        return AdbConnectOutcome {
+            connected: false,
+            detail: "no device address given".to_string(),
+        };
+    }
+    let connect = tokio::process::Command::new(&adb)
+        .args(["connect", serial])
+        .output()
+        .await;
+    let connect_out = match connect {
+        Ok(out) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+        Err(e) => {
+            return AdbConnectOutcome {
+                connected: false,
+                detail: format!("could not run adb: {e}"),
+            }
+        }
+    };
+    let devices = tokio::process::Command::new(&adb)
+        .args(["devices"])
+        .output()
+        .await
+        .map(|out| String::from_utf8_lossy(&out.stdout).to_string())
+        .unwrap_or_default();
+    if !devices.lines().any(|l| l.starts_with(serial)) {
+        return AdbConnectOutcome {
+            connected: false,
+            detail: format!("{serial} did not appear in `adb devices` ({connect_out})"),
+        };
+    }
+    // One read-only probe proves the shell path the toggle will use.
+    let probe = tokio::process::Command::new(&adb)
+        .args(["-s", serial, "shell", "settings get global mobile_data"])
+        .output()
+        .await;
+    match probe {
+        Ok(out) if out.status.success() => AdbConnectOutcome {
+            connected: true,
+            detail: format!(
+                "connected to {serial}; mobile_data={}",
+                String::from_utf8_lossy(&out.stdout).trim()
+            ),
+        },
+        Ok(out) => AdbConnectOutcome {
+            connected: false,
+            detail: format!(
+                "{serial} listed but shell probe failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ),
+        },
+        Err(e) => AdbConnectOutcome {
+            connected: false,
+            detail: format!("shell probe failed: {e}"),
+        },
+    }
+}
+
+/// Whether mobile data is currently on, read from the device (`settings get global
+/// mobile_data` == "1"). `None` when it cannot be read.
+pub async fn adb_mobile_data_on(adb_path: &str, serial: &str) -> Option<bool> {
+    let toggle = AdbDataToggle {
+        adb_path: adb_path.to_string(),
+        device_serial: serial.to_string(),
+        http: reqwest::Client::new(),
+    };
+    toggle
+        .adb_shell("settings get global mobile_data")
+        .await
+        .ok()
+        .map(|v| v.trim() == "1")
+}
+
 impl AdbDataToggle {
     async fn adb_shell(&self, command: &str) -> Result<String, String> {
         let adb = if self.adb_path.trim().is_empty() {

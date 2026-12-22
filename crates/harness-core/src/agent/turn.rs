@@ -1365,13 +1365,28 @@ where
                         delay.as_secs_f64()
                     );
                     if let Some(ref observer) = self.observer {
-                        observer(AgentEvent::ReasoningDelta(format!(
-                            "\n[Model busy/overloaded: {}. Retrying in {}s (attempt {}/{})]…\n",
-                            e,
-                            delay_secs,
-                            attempt + 1,
-                            max_retries
-                        )));
+                        if self
+                            .provider
+                            .provider_id()
+                            .eq_ignore_ascii_case("opencode-free")
+                        {
+                            // Dedicated exact-state notice for the free route — the
+                            // generic busy/overloaded line (and its Retry-After dump)
+                            // tells the user nothing true about this provider.
+                            observer(AgentEvent::QuotaRetryNotice {
+                                attempt: attempt + 1,
+                                max_retries,
+                                wait_secs: delay_secs,
+                            });
+                        } else {
+                            observer(AgentEvent::ReasoningDelta(format!(
+                                "\n[Model busy/overloaded: {}. Retrying in {}s (attempt {}/{})]…\n",
+                                e,
+                                delay_secs,
+                                attempt + 1,
+                                max_retries
+                            )));
+                        }
                     }
                     tokio::select! {
                         _ = tokio::time::sleep(delay) => {},

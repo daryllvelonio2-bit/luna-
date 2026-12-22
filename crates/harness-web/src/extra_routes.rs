@@ -136,6 +136,14 @@ pub fn extra_router() -> Router<Arc<WebState>> {
             get(get_bypass_state).post(toggle_bypass),
         )
         .route(
+            "/api/opencode-free/bypass/connect",
+            post(connect_bypass_device),
+        )
+        .route(
+            "/api/opencode-free/bypass/mobile-data",
+            get(get_bypass_mobile_data),
+        )
+        .route(
             "/api/providers/tokenharbor/usage",
             get(get_tokenharbor_usage),
         )
@@ -2211,6 +2219,52 @@ async fn toggle_bypass(
         "armed": armed,
         "device_serial": cfg.usage.ip_reset.device_serial,
         "off_seconds": cfg.usage.ip_reset.off_seconds,
+    })))
+}
+
+#[derive(Deserialize)]
+struct BypassConnectReq {
+    serial: Option<String>,
+}
+
+/// Connect the bypass device over ADB/TCP and verify the shell path. The serial comes
+/// from the request (the setup popup's editable field) or falls back to the configured
+/// `usage.ip_reset.device_serial`.
+async fn connect_bypass_device(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<BypassConnectReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let serial = req
+        .serial
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.usage.ip_reset.device_serial.clone());
+    let outcome = harness_providers::ip_segment::adb_connect_and_verify(
+        &cfg.usage.ip_reset.adb_path,
+        &serial,
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "connected": outcome.connected,
+        "detail": outcome.detail,
+        "device_serial": serial,
+    })))
+}
+
+/// Whether mobile data is on, read from the configured bypass device. Drives the
+/// setup flow's "are you using mobile data?" gate without trusting a manual answer.
+async fn get_bypass_mobile_data(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let on = harness_providers::ip_segment::adb_mobile_data_on(
+        &cfg.usage.ip_reset.adb_path,
+        &cfg.usage.ip_reset.device_serial,
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "mobile_data_on": on,
+        "device_serial": cfg.usage.ip_reset.device_serial,
     })))
 }
 

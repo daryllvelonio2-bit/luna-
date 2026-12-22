@@ -50,6 +50,86 @@ pub(crate) async fn apply_update_from_popup(
     }
 }
 
+/// Step 2 of the bypass setup: ask for the device's ADB-over-TCP address (pre-filled
+/// hint from config; Enter accepts the configured serial).
+fn open_bypass_adb_input(env: &Env<'_>, st: &mut TuiState) {
+    let configured = env.config.usage.ip_reset.device_serial.clone();
+    st.modal = ActiveModal::InputModal {
+        title: "OpenCode Free Bypass — ADB connect".to_string(),
+        prompt: "Device address for `adb connect` (IP:port)".to_string(),
+        value: String::new(),
+        placeholder: Some(if configured.is_empty() {
+            "192.168.43.1:5555".to_string()
+        } else {
+            configured
+        }),
+        secret: false,
+        action: InputAction::BypassAdbAddress,
+    };
+}
+
+/// Step 3: connect + verify against the daemon, then report exactly one of the two
+/// outcomes — "Bypass setup working" or "Bypass not configured/working" — and arm the
+/// daemon flag only on success.
+async fn run_bypass_connect(env: &mut Env<'_>, st: &mut TuiState, serial: &str) {
+    st.modal = ActiveModal::None;
+    let outcome = match &env.web_bridge {
+        Some(bridge) => bridge.connect_bypass_device(serial).await,
+        None => Err("no luna web daemon connected (web-only mode required)".to_string()),
+    };
+    match outcome {
+        Ok(state) if state.get("connected").and_then(|v| v.as_bool()) == Some(true) => {
+            let detail = state
+                .get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            env.ui.emit_above(&format!(
+                "{} Bypass setup working — {detail}. Arming now.",
+                "✔".green().bold()
+            ));
+            // Arm in the daemon (where recovery runs).
+            if let Some(bridge) = &env.web_bridge {
+                match bridge.toggle_opencode_free_bypass().await {
+                    Ok(state) if state.get("armed").and_then(|v| v.as_bool()) == Some(true) => {
+                        env.ui.emit_above(&format!(
+                            "{} /opencode-free-bypass armed in luna web daemon — the next Zen free-limit hit will toggle data and continue automatically.",
+                            "•".cyan()
+                        ));
+                    }
+                    Ok(_) => {
+                        env.ui.emit_above(&format!(
+                            "{} Bypass connected but the daemon reports it disarmed — run /opencode-free-bypass again to arm.",
+                            "•".yellow().bold()
+                        ));
+                    }
+                    Err(error) => {
+                        env.ui.emit_above(&format!(
+                            "{} Bypass setup working, but arming in the daemon failed: {error}",
+                            "✖".red().bold()
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(state) => {
+            let detail = state
+                .get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or("device did not answer");
+            env.ui.emit_above(&format!(
+                "{} Bypass not configured/working — {detail}. Check the phone is on the same network with wireless debugging on, then run /opencode-free-bypass again.",
+                "✖".red().bold()
+            ));
+        }
+        Err(error) => {
+            env.ui.emit_above(&format!(
+                "{} Bypass not configured/working — {error}.",
+                "✖".red().bold()
+            ));
+        }
+    }
+}
+
 pub async fn run_select_action(
     env: &mut Env<'_>,
     st: &mut TuiState,
@@ -329,6 +409,23 @@ pub async fn run_select_action(
                     .set_transient_error(Some(format!("Model switch failed: {error}")));
             }
         }
+        SelectAction::BypassUsesMobileData => match choice {
+            // 0 = Yes: proceed to the ADB connect popup.
+            0 => open_bypass_adb_input(env, st),
+            // 1 = No: the feature needs mobile data to mint a fresh IP — stop here.
+            _ => {
+                st.modal = ActiveModal::TextModal {
+                    title: "OpenCode Free Bypass".to_string(),
+                    lines: vec![
+                        "You need data to use this feature.".to_string(),
+                        String::new(),
+                        "The bypass works by toggling mobile data off for 0.5s and back on, which mints a fresh public IP and a fresh free-tier bucket.".to_string(),
+                        "Turn mobile data on, then run /opencode-free-bypass again.".to_string(),
+                    ],
+                    scroll: 0,
+                };
+            }
+        },
         SelectAction::DecisionGate => {
             // Rows are built from what is missing, so resolve them against the same gate.
             let (needs_model, needs_instructions) = super::decision_gate::gate_needs(st);
@@ -938,6 +1035,32 @@ pub async fn run_input_action(
     value: String,
 ) {
     match action {
+        InputAction::BypassAdbAddress => {
+            let serial = value.trim().to_string();
+            let serial = if serial.is_empty() {
+                env.config.usage.ip_reset.device_serial.clone()
+            } else {
+                serial
+            };
+            if serial.is_empty() {
+                env.ui.emit_above(&format!(
+                    "{} Bypass not configured/working — no device address given.",
+                    "✖".red().bold()
+                ));
+                return;
+            }
+            // Persist the confirmed address so the daemon (and later sessions) use it.
+            if serial != env.config.usage.ip_reset.device_serial {
+                env.config.usage.ip_reset.device_serial = serial.clone();
+                let layers = harness_core::config::config_layers();
+                let _ = harness_core::config::set_in_file(
+                    &layers,
+                    "usage.ip_reset.device_serial",
+                    serial.as_str(),
+                );
+            }
+            run_bypass_connect(env, st, &serial).await;
+        }
         InputAction::DirPath { scope } => {
             let path = value.trim();
             if path.is_empty() {

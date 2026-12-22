@@ -565,6 +565,14 @@ pub enum AgentEvent {
     /// work remained, so the harness kept it open with a hint instead. The
     /// UI can show why the turn is still running.
     PersistentHint { text: String },
+    /// The turn loop is about to retry a rate-limited Zen free-route call: exact state
+    /// for the dedicated opencode-free notice (attempt k of n, wait s). Emitted instead
+    /// of the generic "Model busy/overloaded" reasoning line for this provider only.
+    QuotaRetryNotice {
+        attempt: u32,
+        max_retries: u32,
+        wait_secs: u64,
+    },
     /// Zen's free route answered its free-limit shape for this turn's segment.
     /// Emitted by the provider client (via a registered quota callback) at the moment
     /// the limit is hit, so the recovery loop can toggle data and continue the turn.

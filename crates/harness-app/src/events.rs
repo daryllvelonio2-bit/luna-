@@ -52,6 +52,13 @@ pub enum AppEvent {
     ThinkingEncrypted {
         session_id: String,
     },
+    /// The turn loop is retrying a rate-limited opencode-free call (exact state).
+    QuotaRetryNotice {
+        session_id: String,
+        attempt: u32,
+        max_retries: u32,
+        wait_secs: u64,
+    },
     /// Zen's free route hit its per-IP limit on this session.
     QuotaLimitHit {
         session_id: String,
@@ -215,6 +222,7 @@ impl AppEvent {
             | Self::TurnFailed { session_id, .. }
             | Self::ReasoningDelta { session_id, .. }
             | Self::ThinkingEncrypted { session_id, .. }
+            | Self::QuotaRetryNotice { session_id, .. }
             | Self::QuotaLimitHit { session_id, .. }
             | Self::ContentDelta { session_id, .. }
             | Self::ToolExecuting { session_id, .. }
@@ -258,6 +266,16 @@ pub fn from_agent_event(session_id: &str, event: AgentEvent) -> AppEvent {
             delta,
         },
         AgentEvent::ThinkingEncrypted => AppEvent::ThinkingEncrypted { session_id: sid },
+        AgentEvent::QuotaRetryNotice {
+            attempt,
+            max_retries,
+            wait_secs,
+        } => AppEvent::QuotaRetryNotice {
+            session_id: sid,
+            attempt,
+            max_retries,
+            wait_secs,
+        },
         AgentEvent::QuotaLimitHit { segment_key, ip } => AppEvent::QuotaLimitHit {
             session_id: sid,
             segment_key,

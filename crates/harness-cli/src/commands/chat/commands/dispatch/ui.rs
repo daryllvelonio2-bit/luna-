@@ -88,72 +88,86 @@ impl<'a> SlashContext<'a> {
 
     pub(super) async fn cmd_opencode_free_bypass(&mut self) -> Result<SlashOutcome, HarnessError> {
         // Web-only mode: turns (and recovery) run in the `luna web` daemon process, so
-        // the arm flag must flip *there* — this process's flag is invisible to it.
-        // Forward to the daemon when a bridge is connected; fall back to the local
-        // flag for direct/CLI modes.
-        let (armed, device_serial, source) = match self.web_bridge {
-            Some(bridge) => match bridge.toggle_opencode_free_bypass().await {
-                Ok(state) => (
-                    state
-                        .get("armed")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false),
-                    state
-                        .get("device_serial")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string),
-                    "luna web daemon",
-                ),
-                Err(error) => {
+        // arming must happen *there* — this process's flag is invisible to it. When
+        // already armed, the command disarms directly in the daemon. When arming, run
+        // the guided setup: mobile-data question → ADB connect popup → verified result.
+        if let Some(bridge) = self.web_bridge {
+            // Already armed in the daemon? Then this invocation disarms.
+            if let Ok(state) = bridge.toggle_opencode_free_bypass().await {
+                let armed = state
+                    .get("armed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                if !armed {
                     self.ui.emit_above(&format!(
-                        "{} Could not reach the luna web daemon ({error}); toggling locally instead.",
-                        "✖".red().bold()
+                        "{} {} disarmed in luna web daemon — free-limit hits fail the turn as before.",
+                        "•".cyan(),
+                        "/opencode-free-bypass".bold(),
                     ));
-                    (
-                        harness_core::quota_recovery::global_bypass().toggle(),
-                        Some(self.config.usage.ip_reset.device_serial.clone()),
-                        "this process",
-                    )
+                    return Ok(SlashOutcome::Continue);
                 }
-            },
-            None => (
-                harness_core::quota_recovery::global_bypass().toggle(),
-                Some(self.config.usage.ip_reset.device_serial.clone()),
-                "this process",
-            ),
-        };
-        let device_serial = device_serial.unwrap_or_default();
-        if armed {
-            if device_serial.trim().is_empty() {
-                let msg = format!(
-                    "{} {} armed in {}, but no device is configured — set {} in config.yaml (e.g. {}) and it will toggle data on the next limit hit. Until then the cycle cannot run.",
+                // It just armed via the toggle probe above — but arming lightly
+                // verified nothing; fall through to the guided verification below
+                // WITHOUT toggling a second time. (The probe toggle armed it; the
+                // setup flow verifies the device and leaves it armed on success.)
+                self.ui.emit_above(&format!(
+                    "{} {} — verifying bypass setup in the luna web daemon…",
                     "•".cyan(),
                     "/opencode-free-bypass".bold(),
-                    source,
-                    "usage.ip_reset.device_serial".bold(),
-                    "192.168.43.1:5555".bold(),
-                );
-                self.ui.emit_above(&msg);
-            } else {
-                let msg = format!(
-                    "{} {} armed in {} — on the next Zen free-limit hit Luna will toggle mobile data for {}s on {} to mint a fresh IP, then continue automatically.",
-                    "•".cyan(),
-                    "/opencode-free-bypass".bold(),
-                    source,
-                    harness_core::quota_recovery::DATA_OFF_MS as f64 / 1000.0,
-                    device_serial.bold(),
-                );
-                self.ui.emit_above(&msg);
+                ));
+                // Mobile-data gate, verified against the device when readable: a
+                // definite "off" stops with the data-required popup; unreadable falls
+                // back to asking the user.
+                match bridge.bypass_mobile_data().await {
+                    Ok(state)
+                        if state.get("mobile_data_on").and_then(|v| v.as_bool()) == Some(false) =>
+                    {
+                        return Ok(SlashOutcome::BypassNeedsData);
+                    }
+                    _ => {}
+                }
+                return Ok(SlashOutcome::OpenBypassSetup);
             }
-        } else {
             self.ui.emit_above(&format!(
-                "{} {} disarmed in {} — free-limit hits fail the turn as before.",
-                "•".cyan(),
-                "/opencode-free-bypass".bold(),
-                source,
+                "{} Could not reach the luna web daemon; falling back to local setup.",
+                "!".yellow().bold()
             ));
         }
-        Ok(SlashOutcome::Continue)
+
+        // No bridge (direct/CLI mode): local flag + the same guided questions, verified
+        // via the local adb path when a serial is configured.
+        let bypass = harness_core::quota_recovery::global_bypass();
+        if bypass.is_armed() {
+            bypass.toggle();
+            self.ui.emit_above(&format!(
+                "{} {} disarmed in this process — free-limit hits fail the turn as before.",
+                "•".cyan(),
+                "/opencode-free-bypass".bold(),
+            ));
+            return Ok(SlashOutcome::Continue);
+        }
+        bypass.toggle();
+        if self.config.usage.ip_reset.device_serial.trim().is_empty() {
+            self.ui.emit_above(&format!(
+                "{} {} armed in this process, but no device is configured — set {} in config.yaml (e.g. {}).",
+                "•".cyan(),
+                "/opencode-free-bypass".bold(),
+                "usage.ip_reset.device_serial".bold(),
+                "192.168.43.1:5555".bold(),
+            ));
+            return Ok(SlashOutcome::Continue);
+        }
+        // Local (non-bridge) arming continues into the same guided popups; the TUI
+        // loop opens them from the outcome. The connect step then verifies+arms via
+        // the daemon when a bridge exists, or reports locally otherwise.
+        let serial = self.config.usage.ip_reset.device_serial.clone();
+        self.ui.emit_above(&format!(
+            "{} Bypass (local process): on limit hit, toggle mobile data for {}s on {} to mint a fresh IP, then continue automatically.",
+            "•".cyan(),
+            harness_core::quota_recovery::DATA_OFF_MS as f64 / 1000.0,
+            serial.bold(),
+        ));
+        Ok(SlashOutcome::OpenBypassSetup)
     }
 
     pub(super) async fn cmd_usage(&mut self) -> Result<SlashOutcome, HarnessError> {
