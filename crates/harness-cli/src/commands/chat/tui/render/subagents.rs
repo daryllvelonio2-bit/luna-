@@ -1088,4 +1088,29 @@ mod tests {
         assert!(!stale.contains("Audit drawer"), "{stale}");
         assert!(!stale.contains("⠋"), "{stale}");
     }
+
+    #[test]
+    fn drawer_snapshot_after_failure_stays_visible_without_spinner() {
+        let entry = SubagentUiEntry {
+            id: "sub_failed_1".to_string(),
+            agent: "explore".to_string(),
+            title: "Audit drawer".to_string(),
+            status: "failed: boom".to_string(),
+            activity: "failed: boom".to_string(),
+            elapsed_secs: 3,
+            turns: Vec::new(),
+            log_tail: Vec::new(),
+        };
+
+        let visible = drawer_visible_subs(&[entry.clone()], false);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].1, "Failed: boom");
+        assert_eq!(drawer_visible_subs(&[entry.clone()], true).len(), 0);
+
+        let finished = render_drawer_snapshot(&[entry], false);
+        assert!(finished.contains("Failed: boom"), "{finished}");
+        assert!(finished.contains("Audit drawer"), "{finished}");
+        assert!(!finished.contains("Running"), "{finished}");
+        assert!(!finished.contains("⠋"), "{finished}");
+    }
 }
