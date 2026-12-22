@@ -1894,6 +1894,57 @@ pub(crate) fn picker_range_badge(
     )))
 }
 
+/// One selectable list row in the canonical modal style: padded label on the
+/// left, right-aligned muted status on the right, `bg_selected` wash when
+/// selected. Shared by the command palette, session picker, and the
+/// background-work drawer so every list surface looks identical.
+pub(crate) fn modal_list_row(
+    left: &str,
+    right: &str,
+    selected: bool,
+    width: usize,
+) -> Line<'static> {
+    let bg = if selected {
+        bg_selected()
+    } else {
+        bg_elevated()
+    };
+    let raw_right = format!(" {right} ");
+    let max_right = (width / 2).min(20);
+    let right_disp = if width < 18 {
+        String::new()
+    } else {
+        truncate_str(&raw_right, max_right)
+    };
+    let max_left = width.saturating_sub(right_disp.width() + 2);
+    let left_disp = format!(" {} ", truncate_str(left, max_left));
+    let pad = width.saturating_sub(left_disp.width() + right_disp.width());
+    Line::from(vec![
+        Span::styled(
+            left_disp,
+            Style::default()
+                .fg(text_primary())
+                .bg(bg)
+                .add_modifier(if selected {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        ),
+        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+        Span::styled(
+            right_disp,
+            Style::default()
+                .fg(if selected {
+                    accent_coral()
+                } else {
+                    text_muted()
+                })
+                .bg(bg),
+        ),
+    ])
+}
+
 pub(crate) fn draw_modal_frame(frame: &mut Frame, rect: Rect, title: &str, hint: &str) -> Rect {
     frame.render_widget(Clear, rect);
     let border_text_w = rect.width.saturating_sub(4) as usize;
