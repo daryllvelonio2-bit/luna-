@@ -1055,7 +1055,9 @@ fn spawn_session_turn(
             }
 
             if !cancel.is_cancelled() {
-                next_msg = crate::state::pop_next_turn_prompt(&handle).await;
+                next_msg = crate::state::pop_next_turn_prompt(&handle)
+                    .await
+                    .map(SessionTurnInput::Prompt);
             } else {
                 // Cancelled just as the turn ended: keep whatever was still waiting
                 // and let the late-arrival drain below relaunch it, exactly as the
