@@ -150,41 +150,37 @@ fn a_command_capture_keeps_what_the_command_printed() {
 }
 
 #[test]
-fn the_todo_panel_is_drawn_above_the_composer() {
+fn todos_are_not_pinned_above_the_composer() {
+    // Todos render as conversation cards now; the composer carries no panel.
     let ui = ChatUi::new(true);
     ui.set_todo_panel(Some(a_snapshot()));
+    assert!(ui.todo_panel_rows(80).is_empty());
 
     let rows = ui.composer_rows(80, "hello");
-    let panel_at = rows
-        .iter()
-        .position(|r| r.contains("Todo"))
-        .expect("the panel is drawn");
-    let prompt_at = rows
-        .iter()
-        .position(|r| r.contains("hello"))
-        .expect("the composer is drawn");
     assert!(
-        panel_at < prompt_at,
-        "the panel belongs above the composer: {:?}",
+        !rows.iter().any(|r| r.contains("Todo")),
+        "no pinned todo panel in the composer: {:?}",
         rows
     );
-    // The panel is the first thing in the composer: nothing is drawn over the
-    // top of the terminal, so the list stays in front of the user.
-    assert_eq!(panel_at, 0, "the panel is at the top: {:?}", rows);
+    assert!(
+        rows.iter().any(|r| r.contains("hello")),
+        "the composer is still drawn: {:?}",
+        rows
+    );
 }
 
 #[test]
 fn the_panel_rows_are_counted_with_the_box() {
+    // No panel rows are counted: the box is just the base rows.
     let ui = ChatUi::new(true);
     ui.set_todo_panel(Some(a_snapshot()));
-    // A header, one task and a footer.
-    assert_eq!(ui.box_row_count(), 4 + 3);
+    assert_eq!(ui.box_row_count(), 4);
 
     let boxed = ui.clone();
     capture_stdout(move || boxed.draw_box(80, ""));
     let metrics = ui.drawn_metrics.lock().unwrap();
     let drawn = metrics.as_ref().expect("the box was drawn");
-    assert_eq!(drawn.panel_rows_lens.len(), 3);
+    assert!(drawn.panel_rows_lens.is_empty());
 }
 
 /// A notice emitted mid-turn used to erase the parent's live rows and leave them erased, so the
@@ -267,37 +263,14 @@ fn a_growing_composer_does_not_settle_the_landing() {
 }
 
 #[test]
-fn a_fresh_list_replaces_the_old_one() {
+fn todos_never_draw_a_pinned_panel() {
     let ui = ChatUi::new(true);
     ui.set_todo_panel(Some(a_snapshot()));
-    assert_eq!(ui.todo_panel_rows(80).len(), 3);
-
-    let mut second = a_snapshot();
-    second.items.push(harness_core::tools::todo::TodoItem {
-        id: 1,
-        text: "another task".to_string(),
-        status: harness_core::tools::todo::TodoStatus::Done,
-    });
-    ui.set_todo_panel(Some(second));
-    assert_eq!(ui.todo_panel_rows(80).len(), 4);
-
-    // An empty list has no panel at all.
+    // Todos are conversation cards now; the pinned panel always draws nothing.
+    assert!(ui.todo_panel_rows(80).is_empty());
     ui.set_todo_panel(None);
     assert!(ui.todo_panel_rows(80).is_empty());
     assert_eq!(ui.box_row_count(), 4);
-}
-
-#[test]
-fn the_panel_folds_and_unfolds() {
-    let ui = ChatUi::new(true);
-    assert!(!ui.todo_collapsed(), "the panel starts open");
-    assert!(
-        ui.toggle_todo_collapsed(),
-        "folding says the panel is folded"
-    );
-    assert!(ui.todo_collapsed());
-    assert!(!ui.toggle_todo_collapsed(), "unfolding says it is open");
-    assert!(!ui.todo_collapsed());
 }
 
 #[test]

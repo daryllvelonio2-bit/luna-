@@ -54,7 +54,7 @@ const BUILTIN_SLASH_COMMANDS: SlashItem[] = [
   { cmd: '/continue', desc: 'Resume the agent from its last turn', category: 'command' },
   { cmd: '/summarize', desc: 'Summarize and start a fresh chat', category: 'command' },
   { cmd: '/usage', desc: 'View session and global token/cost usage', category: 'command' },
-  { cmd: '/todo', desc: 'Open session todo checklist', category: 'command' },
+  { cmd: '/todo', desc: 'Todos appear as cards in the conversation', category: 'command' },
   { cmd: '/diff', desc: 'Review file changes per turn', category: 'command' },
   { cmd: '/rewind', desc: 'Restore workspace to a checkpoint', category: 'command' },
   { cmd: '/goal', desc: 'Start or stop autonomous goal loop', category: 'command', hasArg: true },

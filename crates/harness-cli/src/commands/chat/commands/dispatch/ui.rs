@@ -24,10 +24,11 @@ impl<'a> SlashContext<'a> {
     }
 
     pub(super) async fn cmd_todo(&mut self) -> Result<SlashOutcome, HarnessError> {
-        // The same fold Ctrl+Shift+O does, for the terminals that cannot tell the
-        // two apart. The panel is chrome, so it is redrawn in place.
-        self.ui.toggle_todo_collapsed();
+        // Todos live in the conversation as tool cards now; there is no panel
+        // to fold. Say so instead of silently flipping a dead flag.
         todo::refresh_panel(self.ui, self.todo_scope);
+        self.ui
+            .emit_above("Todos appear as cards in the conversation when the agent updates them.");
         Ok(SlashOutcome::Continue)
     }
 

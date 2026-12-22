@@ -296,6 +296,7 @@ fn strip_ansi_codes_clone(text: &str) -> String {
 
 /// Render a tool result as the line that closes a tool call: an error's first line, a short
 /// result in full, or a first line plus a count for a long one.
+#[allow(dead_code)] // kept for the landing/test formatter suite
 pub fn format_tool_result(is_error: bool, output: &str) -> String {
     format_tool_result_for(None, is_error, output)
 }
