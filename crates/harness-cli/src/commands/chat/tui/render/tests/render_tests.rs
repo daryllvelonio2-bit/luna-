@@ -892,6 +892,53 @@ fn block_limit_caps_thinking_and_tool_cards_at_the_setting() {
 }
 
 #[test]
+fn subagent_finished_card_shows_arrow_title_and_four_line_preview() {
+    let body = (1..=12)
+        .map(|i| format!("output line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let turn = TurnRecord {
+        user_query: "run subagent".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: vec![
+            TurnProcessItem::subagent_finished(true, body),
+            TurnProcessItem::subagent_finished(false, "boom\nsecond"),
+        ],
+        duration: Duration::from_secs(2),
+        reply: "Done.".to_string(),
+        command_output: false,
+        stats: None,
+    };
+    let empty: HashSet<(usize, usize)> = HashSet::new();
+    let empty_turns: HashSet<usize> = HashSet::new();
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_completed_turn_process(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        true,
+        false,
+        Some(4),
+        &empty,
+        &empty,
+        &empty_turns,
+        &empty_turns,
+        84,
+        80,
+    );
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(joined.contains("↳ Subagent finished"), "{joined}");
+    assert!(joined.contains("output line 4"), "{joined}");
+    assert!(!joined.contains("output line 5"), "{joined}");
+    assert!(joined.contains("(8 more lines)"), "{joined}");
+    assert!(joined.contains("↳ Subagent failed"), "{joined}");
+    assert!(joined.contains("boom"), "{joined}");
+}
+
+#[test]
 fn composer_line_highlights_image_and_pasted_tokens() {
     let spans = styled_composer_line_spans("fix [Image 1] and [Pasted ~12 lines] now");
     assert_eq!(spans.len(), 5);

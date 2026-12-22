@@ -1159,8 +1159,34 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
         AppEvent::SubagentProgress { id, activity, .. } => {
             env.ui.update_delegate_task(&id, &activity);
         }
-        AppEvent::SubagentFinished { id, .. } => {
-            env.ui.finish_delegate_task(&id);
+        AppEvent::SubagentFinished {
+            id,
+            success,
+            summary,
+            ..
+        } => {
+            env.ui
+                .finish_delegate_task_with_result(&id, success, &summary);
+            let mut tools = env
+                .in_flight_tools
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !tools.iter().any(|t| {
+                t.is_subagent_finished()
+                    && t.call_formatted
+                        == if success {
+                            "↳ Subagent finished"
+                        } else {
+                            "↳ Subagent failed"
+                        }
+                    && t.output == summary
+            }) {
+                tools.push(
+                    crate::commands::chat::render::TurnProcessItem::subagent_finished(
+                        success, summary,
+                    ),
+                );
+            }
         }
         _ => {}
     }

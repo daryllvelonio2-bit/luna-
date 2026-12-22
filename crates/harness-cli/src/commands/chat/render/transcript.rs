@@ -18,6 +18,9 @@ pub const ASSISTANT_TEXT_TOOL_NAME: &str = "__assistant_text__";
 /// Synthetic `tool_name` for user messages injected/steered into an active turn.
 pub const USER_MESSAGE_TOOL_NAME: &str = "__user_message__";
 
+/// Synthetic `tool_name` for a subagent finish notice shown in the transcript.
+pub const SUBAGENT_FINISHED_TOOL_NAME: &str = "__subagent_finished__";
+
 /// Formatted tool execution lines for a single tool call (or chronological process event) within a turn's process.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnProcessItem {
@@ -112,6 +115,34 @@ impl TurnProcessItem {
     /// Whether this item represents an injected/steered user message rather than a tool call.
     pub fn is_user_message(&self) -> bool {
         self.tool_name == USER_MESSAGE_TOOL_NAME
+    }
+
+    /// Construct the finished-subagent notice card: `↳ Subagent finished` /
+    /// `↳ Subagent failed` title over the child's bounded output. The title
+    /// lives in `call_formatted`, the preview body in `output`.
+    pub fn subagent_finished(ok: bool, summary: impl Into<String>) -> Self {
+        let title = if ok {
+            "↳ Subagent finished"
+        } else {
+            "↳ Subagent failed"
+        };
+        Self {
+            tool_name: SUBAGENT_FINISHED_TOOL_NAME.to_string(),
+            call_formatted: title.to_string(),
+            result_formatted: String::new(),
+            diff_lines: Vec::new(),
+            output: summary.into(),
+            output_dropped: 0,
+            arguments: None,
+            duration_secs: None,
+            is_error: !ok,
+            diff_counts: None,
+        }
+    }
+
+    /// Whether this item is a finished-subagent notice.
+    pub fn is_subagent_finished(&self) -> bool {
+        self.tool_name == SUBAGENT_FINISHED_TOOL_NAME
     }
 }
 
@@ -1082,6 +1113,11 @@ fn push_expanded_process(lines: &mut Vec<String>, turn: &TurnRecord, width: usiz
         } else if item.is_user_message() {
             if !item.output.trim().is_empty() {
                 push_rows(lines, &right_aligned_user_message(&item.output, width));
+            }
+        } else if item.is_subagent_finished() {
+            push_rows(lines, item.call_formatted.trim());
+            if !item.output.trim().is_empty() {
+                push_rows(lines, item.output.trim());
             }
         } else {
             push_tool_item(lines, item, width);
