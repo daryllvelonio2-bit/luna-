@@ -256,6 +256,19 @@ const HTTP_KEEPALIVE_SECS: u64 = 15;
 const HTTP_POOL_IDLE_SECS: u64 = 15;
 
 pub fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, HarnessError> {
+    build_http_client_pool(timeout_secs, HTTP_POOL_IDLE_SECS)
+}
+
+/// HTTP client with a configurable idle-pool timeout. The Zen free route uses
+/// `pool_idle_secs = 0` (no connection reuse): after a bypass data toggle the
+/// public IP changes, and a pooled connection opened before the toggle rides
+/// a dead NAT mapping — the resend reuses it, writes into the void, and hangs
+/// until the 600s client timeout. Fresh connection per request costs one
+/// TLS handshake (~100–300ms) against multi-second model calls.
+pub fn build_http_client_pool(
+    timeout_secs: u64,
+    pool_idle_secs: u64,
+) -> Result<reqwest::Client, HarnessError> {
     reqwest::Client::builder()
         .user_agent("luna-harness/0.1.0")
         // Honour `providers.<id>.timeout_secs` as configured. Anything below 600 used to be raised
@@ -269,7 +282,8 @@ pub fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, HarnessEr
         }))
         .connect_timeout(std::time::Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .tcp_keepalive(Some(std::time::Duration::from_secs(HTTP_KEEPALIVE_SECS)))
-        .pool_idle_timeout(Some(std::time::Duration::from_secs(HTTP_POOL_IDLE_SECS)))
+        .pool_idle_timeout(Some(std::time::Duration::from_secs(pool_idle_secs)))
+        .pool_max_idle_per_host(if pool_idle_secs == 0 { 0 } else { usize::MAX })
         .build()
         .map_err(|error| {
             HarnessError::ConfigurationError(format!("failed to build the HTTP client: {}", error))
@@ -549,6 +563,14 @@ impl GenericProviderClient {
         let fallback = discovery.get_override(&p_id);
         let effective_override = overrides.or(fallback.as_ref());
         let descriptor = resolve_descriptor(&p_id, effective_override)?;
+        // The free route's public IP changes under it whenever bypass toggles
+        // mobile data; pooled connections ride the dead pre-toggle NAT mapping
+        // and hang the resend. No reuse on this route (see build_http_client_pool).
+        let http_client = if is_zen_free_route(&p_id) {
+            build_http_client_pool(descriptor.timeout_secs, 0)?
+        } else {
+            build_http_client(descriptor.timeout_secs)?
+        };
 
         Ok(Self {
             provider_id: p_id,
@@ -556,7 +578,7 @@ impl GenericProviderClient {
             auth_format: descriptor.auth_header_format,
             cred_manager,
             discovery,
-            http_client: build_http_client(descriptor.timeout_secs)?,
+            http_client,
             default_model: default_model.into(),
             session_id: None,
             ip_store: None,
