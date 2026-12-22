@@ -479,11 +479,16 @@ export interface SubagentTaskRecord {
   id: string;
   goal: string;
   context?: string | null;
+  parent_session?: string | null;
+  // Serde externally-tagged enum: "Running" | { Paused: { since } } |
+  // { Completed: { reply, finished_at } } | { Failed: { error, finished_at } }.
+  // Legacy/internal `{ status }` objects are still tolerated at runtime by
+  // SessionDrawers' formatter, but the daemon shape is canonical here.
   status:
-    | { status: 'running' }
-    | { status: 'paused'; since: string }
-    | { status: 'completed'; reply: string; finished_at: string }
-    | { status: 'failed'; error: string; finished_at: string }
+    | 'Running'
+    | { Paused: { since: string } }
+    | { Completed: { reply: string; finished_at: string } }
+    | { Failed: { error: string; finished_at: string } }
     | string;
   started_at: string;
   log_path?: string;

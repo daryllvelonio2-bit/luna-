@@ -289,8 +289,13 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   };
 
   const formatSubagentStatus = (status: SubagentTaskRecord['status']): string => {
-    if (typeof status === 'string') return status;
-    if (status && typeof status === 'object') return status.status;
+    if (typeof status === 'string') return status.toLowerCase();
+    if (status && typeof status === 'object') {
+      const raw = status as Record<string, unknown>;
+      if (typeof raw.status === 'string') return raw.status.toLowerCase();
+      const keys = Object.keys(raw);
+      if (keys.length === 1) return keys[0].toLowerCase();
+    }
     return 'unknown';
   };
 
