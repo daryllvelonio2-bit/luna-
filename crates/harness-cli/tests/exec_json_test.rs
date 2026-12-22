@@ -13,6 +13,24 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+static PORT_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+fn test_port() -> String {
+    let n = PORT_COUNTER.fetch_add(1, Ordering::SeqCst);
+    // Unique-ish ephemeral-range port per test process+invocation (state dirs differ per test).
+    (20000 + ((std::process::id() as usize * 7 + n * 131) % 20000)).to_string()
+}
+
+fn stop_test_daemon(dir: &Path, config: &Path) {
+    let _ = Command::new(env!("CARGO_BIN_EXE_luna"))
+        .current_dir(dir.join("ws"))
+        .env("LUNA_CONFIG", config)
+        .env("HOME", dir.join("home"))
+        .env("USERPROFILE", dir.join("home"))
+        .args(["web", "--stop"])
+        .output();
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("luna-exec-test-{}-{}", std::process::id(), name));
     if dir.exists() {
@@ -158,13 +176,16 @@ fn run_exec(dir: &Path, config: &Path, args: &[&str]) -> Output {
     command
         .current_dir(dir.join("ws"))
         .env("LUNA_CONFIG", config)
+        .env("LUNA_WEB_PORT", test_port())
         // A scratch `$HOME`, so the host's `~/.luna/hooks.json` and credentials can never decide
         // what a test does. `USERPROFILE` is the same directory because Windows prefers it.
         .env("HOME", dir.join("home"))
         .env("USERPROFILE", dir.join("home"))
         .env_remove("OPENAI_API_KEY")
         .args(args);
-    command.output().expect("luna exec runs")
+    let out = command.output().expect("luna exec runs");
+    stop_test_daemon(dir, config);
+    out
 }
 
 /// Run any `luna` subcommand against `dir`'s config and a scratch `$HOME`.
