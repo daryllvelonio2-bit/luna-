@@ -669,6 +669,12 @@ where
     /// without this an unchanged tail is sent to the saver model twice. `/remember` ignores it:
     /// an explicit request always runs.
     saver_fingerprint: Arc<Mutex<Option<u64>>>,
+    /// Set by the free-route stall rescue: stop this turn hard, then have
+    /// the host respawn it as a `/continue` turn (nothing new sent). The
+    /// daemon's turn-finally path consumes it via
+    /// [`Self::take_resume_after_stop`]; direct/classic hosts ignore it
+    /// (the turn simply ends cancelled, as a hard stop would).
+    resume_after_stop: Arc<AtomicBool>,
     /// `true` while an automatic fold is in flight.
     ///
     /// The fold runs off the turn's path, so a later turn can arrive while the summary call is
@@ -772,6 +778,7 @@ where
             saver: None,
             turns_completed: AtomicUsize::new(0),
             saver_fingerprint: Arc::new(Mutex::new(None)),
+            resume_after_stop: Arc::new(AtomicBool::new(false)),
             fold_in_flight: Arc::new(AtomicBool::new(false)),
             fold_disabled_this_turn: Arc::new(AtomicBool::new(false)),
             fold_failure_latch: Arc::new(Mutex::new(None)),
@@ -945,6 +952,19 @@ where
     /// continues the same turn, keeping whatever the model had already produced.
     pub fn interrupt_handle(&self) -> Arc<InterruptHandle> {
         self.interrupt.clone()
+    }
+
+    /// Arm the host respawn: after this turn stops, the daemon should
+    /// continue the session with a `/continue` turn (nothing new sent).
+    pub fn request_resume_after_stop(&self) {
+        self.resume_after_stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Consume the resume-after-stop request (one-shot).
+    pub fn take_resume_after_stop(&self) -> bool {
+        self.resume_after_stop
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Update the active model provider dynamically during a session.
@@ -1281,6 +1301,7 @@ where
             saver: self.saver.clone(),
             turns_completed: AtomicUsize::new(0),
             saver_fingerprint: Arc::new(Mutex::new(None)),
+            resume_after_stop: Arc::new(AtomicBool::new(false)),
             fold_in_flight: Arc::new(AtomicBool::new(false)),
             fold_disabled_this_turn: Arc::new(AtomicBool::new(false)),
             fold_failure_latch: Arc::new(Mutex::new(None)),
