@@ -1243,3 +1243,129 @@ async fn test_terminal_allowlist_enforcement_and_operator_chaining() {
         .content
         .contains("Command chaining and substitution operators"));
 }
+
+
+/// Ctrl+D detach: a foreground command moved to the background returns the
+/// detached result (telling the agent it may reply now) while the command
+/// keeps running to completion in the queue.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_terminal_detach_moves_running_command_to_background() {
+    let tmp = tempfile::tempdir().unwrap();
+    let jobs_dir = tmp.path().join("jobs");
+    let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
+    let term =
+        TerminalTool::new(tmp.path().to_path_buf(), 30, 50_000).with_background_queue(queue.clone());
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let signal = queue.detach_signal();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        signal.request();
+    });
+
+    let res = term
+        .execute(
+            "c_detach",
+            &json!({ "command": "echo 'detached hello'; sleep 1; echo 'detached done'" }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error, "detach result: {}", res.content);
+    assert!(
+        res.content.contains("moved to the background"),
+        "agent must be told it was detached, got: {}",
+        res.content
+    );
+    assert!(
+        res.content.contains("reply to the user and end your turn"),
+        "agent must be told it may reply now, got: {}",
+        res.content
+    );
+    let job_id = queue
+        .list()
+        .iter()
+        .find(|j| j.command.contains("detached hello"))
+        .map(|j| j.id.clone())
+        .expect("detached job registered in queue");
+
+    // The command keeps running and completes in the background.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let polled = queue.poll(&job_id, 50).unwrap();
+        if polled.status != "running" {
+            assert!(
+                polled.output_tail.contains("detached done"),
+                "tail: {}",
+                polled.output_tail
+            );
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "job never finished");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Detach also wins the `wait_ms_before_async` race: the caller told the
+/// command moved to the background instead of waiting for its window.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_terminal_detach_wins_wait_ms_before_async() {
+    let tmp = tempfile::tempdir().unwrap();
+    let jobs_dir = tmp.path().join("jobs");
+    let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
+    let term =
+        TerminalTool::new(tmp.path().to_path_buf(), 30, 50_000).with_background_queue(queue.clone());
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let signal = queue.detach_signal();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        signal.request();
+    });
+
+    let res = term
+        .execute(
+            "c_detach_waitms",
+            &json!({ "command": "sleep 2; echo 'waitms done'", "wait_ms_before_async": 30000 }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error, "detach result: {}", res.content);
+    assert!(
+        res.content.contains("moved to the background"),
+        "got: {}",
+        res.content
+    );
+}
+
+/// An idle detach request (no tool running) must not leak into the next
+/// foreground command: it is consumed and ignored at run start.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_idle_detach_request_does_not_leak_into_next_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let jobs_dir = tmp.path().join("jobs");
+    let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
+    let term =
+        TerminalTool::new(tmp.path().to_path_buf(), 10, 50_000).with_background_queue(queue.clone());
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    queue.request_detach();
+    let res = term
+        .execute("c_idle", &json!({ "command": "echo 'ran inline'" }), &cancel)
+        .await
+        .unwrap();
+
+    assert!(!res.is_error, "{}", res.content);
+    assert!(res.content.contains("ran inline"), "got: {}", res.content);
+    assert!(
+        !res.content.contains("moved to the background"),
+        "idle request must not detach: {}",
+        res.content
+    );
+}

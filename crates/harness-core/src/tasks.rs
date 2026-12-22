@@ -53,6 +53,59 @@ pub struct SpawnOptions {
     pub is_daemon: bool,
 }
 
+/// A one-shot "move the running tool to the background" signal shared between
+/// the host (the TUI key handler) and the tools it registered.
+///
+/// The host owns one signal per session and hands a clone to every terminal
+/// tool; the tool races it against cancel/commit. `request` is edge-triggered:
+/// a request that lands while no tool is running is dropped (`take` clears the
+/// flag), so a stray keypress can never detach the *next* command.
+#[derive(Clone, Default)]
+pub struct DetachSignal {
+    pending: Arc<tokio::sync::Notify>,
+    requested: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl DetachSignal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ask the currently-running terminal tool to detach to the background.
+    /// Returns `true` when a request was recorded (the caller cannot know
+    /// whether a tool is actually running — the tool decides on consume).
+    pub fn request(&self) -> bool {
+        self.requested
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.pending.notify_waiters();
+        true
+    }
+
+    /// Whether a detach has been requested and not yet consumed.
+    pub fn is_requested(&self) -> bool {
+        self.requested.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Clear a recorded request without acting on it (idle-key no-op).
+    pub fn take(&self) -> bool {
+        self.requested
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Resolves when a detach is requested. Race-safe: the flag is checked
+    /// against the notified future registration, so a request between the
+    /// check and the await is never lost.
+    pub async fn requested(&self) {
+        loop {
+            let notified = self.pending.notified();
+            if self.is_requested() {
+                return;
+            }
+            notified.await;
+        }
+    }
+}
+
 /// A background job that has stopped, pushed to the host instead of waiting to be polled.
 ///
 /// The tail is read once, at completion, so the host can hand the model the end of the log
@@ -236,6 +289,9 @@ pub struct BackgroundTaskQueue {
     /// the same boundary rather than escaping it by adding `&`.
     network: crate::tools::netguard::NetworkPolicy,
     session_id: Option<String>,
+    /// Shared with every terminal tool built on this queue: the host requests
+    /// a detach here (Ctrl+D) and the running tool consumes it.
+    detach_signal: DetachSignal,
 }
 
 impl BackgroundTaskQueue {
@@ -251,6 +307,7 @@ impl BackgroundTaskQueue {
             any_done_notify: Arc::new(Notify::new()),
             network: crate::tools::netguard::NetworkPolicy::Allow,
             session_id: None,
+            detach_signal: DetachSignal::new(),
         }
     }
 
@@ -411,6 +468,19 @@ impl BackgroundTaskQueue {
 
         info!(id = %id, command = %command, is_daemon = options.is_daemon, "Spawned background task");
         Ok(id)
+    }
+
+    /// The detach signal associated with this queue: terminal tools built on
+    /// this queue watch it, the host requests a detach through it (Ctrl+D).
+    pub fn detach_signal(&self) -> DetachSignal {
+        self.detach_signal.clone()
+    }
+
+    /// Ask the currently-running terminal tool to detach to the background.
+    /// Edge-triggered: with nothing running, the request is consumed by the
+    /// next tool start check and has no effect.
+    pub fn request_detach(&self) {
+        self.detach_signal.request();
     }
 
     pub fn list(&self) -> Vec<JobSummary> {

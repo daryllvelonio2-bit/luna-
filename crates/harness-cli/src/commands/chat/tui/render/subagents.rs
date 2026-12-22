@@ -33,26 +33,28 @@ pub(crate) fn drawer_window_start(sel: usize, list_h: usize) -> usize {
     sel.saturating_sub(list_h.saturating_sub(1).max(1))
 }
 
-/// The number of data rows `render_drawer` fits in a drawer of `height`: tab bar,
-/// blank separator, and footer take three inner rows.
+/// The number of data rows `render_drawer` fits in a drawer of `height`.
+/// The canonical modal frame carries the tab title and key hint on its
+/// borders, so the whole inner rect is list rows.
 pub(crate) fn drawer_list_height(height: u16) -> usize {
-    (height as usize).saturating_sub(3).max(1)
+    (height as usize).max(1)
 }
 
-/// Map a drawer click to a visible-list index, or `None` when the row is the tab
-/// bar (inner row 0), the blank separator (inner row 1), or past the last row.
+/// Map a drawer click to a visible-list index, or `None` when past the last row.
 ///
 /// `rel_row` is relative to the drawer rect's top edge: rect row 0 is the border,
+/// row 1 is the first data row (the frame carries tabs/hints on its borders).
 /// so data starts at rect row 3 (`rect.y + 3`). The visible row offset is added to
 /// the same window start `render_drawer` uses, so scrolled windows still map the
 /// row under the pointer instead of an absolute row.
 pub(crate) fn drawer_visible_index(rel_row: usize, window_start: usize) -> Option<usize> {
-    rel_row.checked_sub(3).map(|row| window_start + row)
+    // Rect row 0 is the top border; row 1 is the first data row.
+    rel_row.checked_sub(1).map(|row| window_start + row)
 }
 
 /// The visible-list index a drawer click selects, or `None` for rows outside
-/// the rendered window (tab bar, blank separator, fill/footer) or past the
-/// last visible row.
+/// the rendered window (top border, rows below the window) or past the last
+/// visible row.
 pub(crate) fn drawer_click_index(
     rel_row: usize,
     selected: usize,
@@ -221,67 +223,24 @@ fn capitalize_first(s: &str) -> String {
 }
 
 /// The tab bar: active tab bright/bold, the others muted, `esc` muted far right.
-fn tab_bar_line(width: usize, active: DrawerTab) -> Line<'static> {
-    let bg = bg_elevated();
-    let mut spans: Vec<Span<'static>> = vec![Span::styled(" ", Style::default().bg(bg))];
-    for (idx, tab) in [DrawerTab::Subagents, DrawerTab::Shell, DrawerTab::Terminals]
-        .iter()
-        .enumerate()
-    {
-        if idx > 0 {
-            spans.push(Span::styled("  ", Style::default().bg(bg)));
-        }
-        let style = if *tab == active {
-            Style::default()
-                .fg(text_primary())
-                .bg(bg)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(text_muted()).bg(bg)
-        };
-        spans.push(Span::styled(tab.label().to_string(), style));
+/// Title for the drawer frame: the active tab plus the other two, in the
+/// canonical modal-title style (the frame renders it bold primary).
+fn drawer_title(tab: DrawerTab) -> String {
+    match tab {
+        DrawerTab::Subagents => "Subagents · Shell · Terminals".to_string(),
+        DrawerTab::Shell => "Shell · Subagents · Terminals".to_string(),
+        DrawerTab::Terminals => "Terminals · Subagents · Shell".to_string(),
     }
-    let used: usize = spans.iter().map(|s| s.content.width()).sum();
-    let pad = width.saturating_sub(used + 4);
-    spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
-    spans.push(Span::styled(
-        "esc",
-        Style::default().fg(text_muted()).bg(bg),
-    ));
-    spans.push(Span::styled(" ", Style::default().bg(bg)));
-    Line::from(spans)
 }
 
-/// The bottom hint row: muted labels, primary-tone keys, like the reference footer.
-/// On narrow drawers the lowest-value hints (pause/queue/steer) drop so the
-/// always-useful interrupt/show-inactive/tabs hints survive and nothing clips.
-fn drawer_footer_line(width: usize) -> Line<'static> {
-    let bg = bg_elevated();
-    let mut spans = vec![
-        Span::styled(" interrupt ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("ctrl+d", Style::default().fg(text_primary()).bg(bg)),
-        Span::styled("  show inactive ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("ctrl+a", Style::default().fg(text_primary()).bg(bg)),
-        Span::styled("  tabs ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("←/→", Style::default().fg(text_primary()).bg(bg)),
-        Span::styled("  steer ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("s", Style::default().fg(text_primary()).bg(bg)),
-        Span::styled("  queue ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("q", Style::default().fg(text_primary()).bg(bg)),
-        Span::styled("  pause ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("p", Style::default().fg(text_primary()).bg(bg)),
-    ];
-    // Drop lowest-value hints from the tail (pause, then queue, then steer)
-    // until the row fits, so narrow widths never clip mid-hint.
-    let total_width =
-        |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
-    while spans.len() >= 2 && total_width(&spans) > width {
-        spans.truncate(spans.len() - 2);
-    }
-    Line::from(spans)
+/// Hint for the drawer frame bottom border (same slot every modal uses).
+fn drawer_hint(tab: DrawerTab) -> &'static str {
+    let _ = tab;
+    "←/→ tabs · enter open · ctrl+d stop · ctrl+a inactive · esc"
 }
 
-/// The drawer itself: tab bar, rows (or an empty-state line), blank fill, footer hint.
+/// The drawer itself: canonical modal frame (title = tabs, bottom hint =
+/// keys) + canonical selectable list rows. No bespoke tab bar or footer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_drawer(
     frame: &mut Frame,
@@ -293,7 +252,7 @@ pub(crate) fn render_drawer(
     active_only: bool,
     spinner_tick: usize,
 ) {
-    let inner = draw_modal_frame(frame, rect, "", "");
+    let inner = draw_modal_frame(frame, rect, &drawer_title(tab), drawer_hint(tab));
     if inner.height < 3 || inner.width < 10 {
         return;
     }
@@ -305,8 +264,6 @@ pub(crate) fn render_drawer(
     let list_h = drawer_list_height(inner.height);
 
     let mut rows: Vec<Line<'static>> = Vec::new();
-    rows.push(tab_bar_line(inner.width as usize, tab));
-    rows.push(Line::default());
 
     if visible.is_empty() {
         let msg = match (tab, active_only) {
@@ -318,83 +275,63 @@ pub(crate) fn render_drawer(
             (DrawerTab::Terminals, false) => "No terminals recorded.",
         };
         rows.push(Line::from(Span::styled(
-            format!(" {msg}"),
+            truncate_str(&format!(" {msg}"), inner.width as usize),
             Style::default().fg(text_muted()).bg(bg_elevated()),
         )));
     } else {
         let scroll = drawer_window_start(sel, list_h);
         for (vi, (label, status, _)) in visible.iter().enumerate().skip(scroll).take(list_h) {
-            rows.push(drawer_row(
-                label,
+            let is_sel = vi == sel;
+            let running = status.eq_ignore_ascii_case("running");
+            let left = if running {
+                format!(
+                    "{} {label}",
+                    SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()]
+                )
+            } else {
+                label.clone()
+            };
+            rows.push(super::modals::modal_list_row(
+                &left,
                 status,
-                vi == sel,
+                is_sel,
                 inner.width as usize,
-                spinner_tick,
             ));
         }
+        if let Some(badge) = picker_range_badge(
+            drawer_window_start(sel, list_h),
+            list_h,
+            visible.len(),
+            inner.width as usize,
+        ) {
+            rows.push(badge);
+        }
     }
-
-    while rows.len() + 1 < inner.height as usize {
-        rows.push(Line::default());
-    }
-    rows.push(drawer_footer_line(inner.width as usize));
 
     frame.render_widget(Paragraph::new(rows), inner);
 }
 
-/// One drawer row: a plain left label and a right-aligned status, on the selection
-/// wash when selected. Running rows lead with an animated spinner so live work
-/// is visible at a glance; finished/failed rows keep the plain label.
-fn drawer_row(
-    label: &str,
-    status: &str,
-    selected: bool,
-    width: usize,
-    spinner_tick: usize,
-) -> Line<'static> {
-    let bg = if selected {
-        bg_selected()
+/// Canonical status glyph + color for a subagent, shared with the settled
+/// transcript cards (`✓`/`✖`/`⏸` family + green/yellow/red helpers).
+fn subagent_status_glyph(status: &str, spinner_tick: usize) -> (&'static str, Color) {
+    if status == "running" {
+        let frames: &[&str] = &SPINNER_FRAMES;
+        let glyph: &'static str = match frames.get(spinner_tick % frames.len()) {
+            Some(g) => g,
+            None => "⠋",
+        };
+        (glyph, accent_coral())
+    } else if status == "completed" {
+        ("✓", green_ok())
+    } else if status == "paused" {
+        ("⏸", yellow_warn())
+    } else if status == "cancelled" {
+        ("○", text_muted())
+    } else if status.starts_with("failed") {
+        ("✖", red_err())
     } else {
-        bg_elevated()
-    };
-    let running = status.eq_ignore_ascii_case("running");
-    let status_color = if running {
-        text_primary()
-    } else {
-        text_muted()
-    };
-    let prefix = if running {
-        format!(" {} ", SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()])
-    } else {
-        " ".to_string()
-    };
-    let prefix_w = prefix.width();
-    let avail = width.saturating_sub(status.width() + 4 + prefix_w);
-    let label_t = truncate_str(label, avail);
-    let pad = width.saturating_sub(prefix_w + label_t.width() + status.width() + 2);
-    let mut spans = Vec::with_capacity(4);
-    if running {
-        spans.push(Span::styled(
-            prefix,
-            Style::default().fg(accent_coral()).bg(bg),
-        ));
-    } else {
-        spans.push(Span::styled(prefix, Style::default().bg(bg)));
+        ("○", text_muted())
     }
-    spans.push(Span::styled(
-        label_t,
-        Style::default().fg(text_primary()).bg(bg),
-    ));
-    spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
-    spans.push(Span::styled(
-        status.to_string(),
-        Style::default()
-            .fg(status_color)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD),
-    ));
-    spans.push(Span::styled(" ", Style::default().bg(bg)));
-    Line::from(spans)
 }
 
 pub(crate) fn render_subagent_inspector(
@@ -420,35 +357,26 @@ pub(crate) fn render_subagent_inspector(
         return;
     }
 
-    let (status_icon, _) = if item.status == "running" {
-        let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
-        (spinner, cyan_link())
-    } else if item.status == "completed" {
-        ("●", green_ok())
-    } else if item.status == "paused" {
-        ("◐", yellow_warn())
-    } else if item.status == "cancelled" {
-        ("○", text_muted())
-    } else if item.status.starts_with("failed") {
-        ("◍", red_err())
-    } else {
-        ("○", text_muted())
-    };
+    // Status glyph/color through the same helpers the settled cards use.
+    let (status_icon, status_color) = subagent_status_glyph(&item.status, spinner_tick);
 
+    let mut header_rows = Vec::new();
+    let title_line = format!("{status_icon} {} — {}", item.agent, item.title);
     let cycle_badge = if items.len() > 1 {
         format!("Tab: {} of {} ›", current_idx + 1, items.len())
     } else {
         String::new()
     };
-
-    let mut header_rows = Vec::new();
-    let title_line = format!("{status_icon} {} — {}", item.agent, item.title);
     let avail_title = (inner.width as usize).saturating_sub(cycle_badge.len() + 3);
     let title_trunc = truncate_str(&title_line, avail_title);
     let hpad = (inner.width as usize).saturating_sub(title_trunc.width() + cycle_badge.len() + 2);
 
     header_rows.push(Line::from(vec![
         Span::styled(" ", Style::default().bg(bg_elevated())),
+        Span::styled(
+            status_icon.to_string(),
+            Style::default().fg(status_color).bg(bg_elevated()),
+        ),
         Span::styled(
             title_trunc,
             Style::default()
@@ -1232,7 +1160,7 @@ mod tests {
         // activity word is "stopped", and by the jobs store. It must read
         // "Stopped" like the other human status words (not verbatim
         // lowercase), stay visible when inactive rows are shown, and never
-        // spin: only `running` gets the spinner prefix in `drawer_row`.
+        // spin: only `running` gets the spinner prefix in the drawer list row.
         let entry = SubagentUiEntry {
             id: "sub_stopped_1".to_string(),
             agent: "explore".to_string(),
@@ -1265,7 +1193,7 @@ mod tests {
         // refresh rewrite, and is a resumable mid-flight state (not finished).
         // It must read "Paused" like the other human status words, stay
         // visible when inactive rows are shown, and never spin: only
-        // `running` gets the spinner prefix in `drawer_row`.
+        // `running` gets the spinner prefix in the drawer list row.
         let entry = SubagentUiEntry {
             id: "sub_paused_1".to_string(),
             agent: "explore".to_string(),
@@ -1537,7 +1465,7 @@ mod tests {
         // detail verbatim after it (`Cancelled: by user`, `Paused:
         // waiting`, `Stopped (stale)`, `Killed (SIGKILL)`), stay visible
         // when inactive rows are shown, and never spin: only `running`
-        // gets the spinner prefix in `drawer_row`. Tick is fixed at 0,
+        // gets the spinner prefix in the drawer list row. Tick is fixed at 0,
         // so the snapshot checks are deterministic with no timing.
         for (status, word) in [
             ("cancelled by user", "Cancelled: by user"),
@@ -1587,7 +1515,7 @@ mod tests {
         // visible when inactive rows are shown, title-case its head word
         // (`Completed (exit 0)`, `Failed (exit 1)`, `Killed`,
         // `Failed: to spawn: …`), and never spin: only `running` gets
-        // the spinner prefix in `drawer_row`. Tick is fixed at 0, so
+        // the spinner prefix in the drawer list row. Tick is fixed at 0, so
         // the snapshot checks are deterministic with no timing.
         for (status, is_daemon, word) in [
             ("completed (exit 0)", false, "Completed (exit 0)"),
@@ -1632,7 +1560,7 @@ mod tests {
         // last shell-job finish form. After finish the Shell-tab row must
         // stay visible when inactive rows are shown, title-case its head
         // word (`Error: …`), and never spin: only `running` gets the spinner
-        // prefix in `drawer_row`. Tick is fixed at 0, so the snapshot checks
+        // prefix in the drawer list row. Tick is fixed at 0, so the snapshot checks
         // are deterministic with no timing.
         for (status, word) in [("error: no child processes", "Error: no child processes")] {
             let job = job_summary(status, false);

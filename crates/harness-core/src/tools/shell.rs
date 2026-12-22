@@ -737,15 +737,44 @@ impl Tool for TerminalTool {
                         ))
                     }
                 };
-                match queue
-                    .wait(
+                // Race the wait against a user detach (Ctrl+D): whichever
+                // happens first, the job keeps running in the background
+                // and the agent is told the same thing either way.
+                let signal = queue.detach_signal();
+                if signal.is_requested() {
+                    signal.take();
+                }
+                enum WaitDone {
+                    Waited(Result<crate::tasks::JobWaitResult, HarnessError>),
+                    Detached,
+                }
+                let wait_done = {
+                    let fut = queue.wait(
                         Some(&job_id),
                         Some(Duration::from_millis(clamped_ms)),
                         400,
                         cancel_token,
-                    )
-                    .await
-                {
+                    );
+                    tokio::pin!(fut);
+                    tokio::select! {
+                        () = signal.requested() => WaitDone::Detached,
+                        res = &mut fut => WaitDone::Waited(res),
+                    }
+                };
+                match wait_done {
+                    WaitDone::Detached => {
+                        signal.take();
+                        let job = queue.poll(&job_id, 40);
+                        let (log_path, tail) = match job {
+                            Ok(j) => (j.log_path, j.output_tail),
+                            Err(_) => (String::new(), String::new()),
+                        };
+                        return Ok(ToolResult::success(
+                            call_id,
+                            self.detach_result_text(&job_id, &effective_command, &log_path, &tail),
+                        ));
+                    }
+                    WaitDone::Waited(wait_res) => match wait_res {
                     Ok(wait_res) if wait_res.completed => {
                         let out = serde_json::to_string_pretty(&wait_res.job).unwrap_or_default();
                         let is_err = !wait_res.job.status.starts_with("completed");
@@ -780,6 +809,7 @@ impl Tool for TerminalTool {
                     Err(e) => {
                         return Ok(ToolResult::error(call_id, e.to_string()));
                     }
+                    }
                 }
             }
         }
@@ -795,6 +825,30 @@ impl Tool for TerminalTool {
             .await;
 
         let final_exec_command = Self::detached_command(&exec_command, sudo_stdin.as_ref());
+
+        // With a queue attached, the command runs as a queue job and this
+        // call merely waits on it. That is what makes a user detach
+        // possible: the job's output already flows into its log, so ending
+        // the wait (Ctrl+D) leaves a fully-tracked background job behind
+        // instead of an orphaned child with nobody reading its pipes. The
+        // inline drain below remains for queue-less hosts (tests, exec).
+        if let Some(queue) = self.queue.as_ref() {
+            // Sudo cannot be fed to a queue job (no interactive stdin); keep
+            // the inline path for sudo runs so the password still works.
+            if sudo_stdin.is_none() {
+                return self
+                    .run_via_queue(
+                        call_id,
+                        queue,
+                        &effective_command,
+                        &resolved_workdir,
+                        cancel_token,
+                        progress,
+                        timeout_secs,
+                    )
+                    .await;
+            }
+        }
 
         let mut child = match self.spawn_child(
             call_id,
@@ -993,6 +1047,176 @@ impl TerminalTool {
             }
             _ => None,
         }
+    }
+
+
+    /// Run a command as a queue job, waiting on it in the foreground.
+    ///
+    /// This is the detachable path: output flows into the job log from the
+    /// start, so a Ctrl+D detach (or a `wait` timeout) is just "stop waiting
+    /// and tell the agent it moved to the background" — the job is already
+    /// tracked, pollable, killable, and will notify on completion. Cancel
+    /// still kills the job; detach never does.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_via_queue(
+        &self,
+        call_id: &str,
+        queue: &Arc<crate::tasks::BackgroundTaskQueue>,
+        effective_command: &str,
+        resolved_workdir: &Path,
+        cancel_token: &CancellationToken,
+        progress: Option<&ToolProgress>,
+        timeout_secs: u64,
+    ) -> Result<ToolResult, HarnessError> {
+        // A detach requested while no tool was running belongs to nobody;
+        // consume and ignore it so it can never detach this command.
+        let signal = queue.detach_signal();
+        if signal.is_requested() {
+            signal.take();
+        }
+
+        let job_id = match queue.spawn_with_options(
+            effective_command,
+            resolved_workdir,
+            crate::tasks::SpawnOptions { is_daemon: false },
+        ) {
+            Ok(id) => id,
+            Err(e) => {
+                return Ok(ToolResult::error(
+                    call_id,
+                    format!("Failed to queue background task: {e}"),
+                ));
+            }
+        };
+
+        // Feed the live tail to the progress observer while waiting, the
+        // same way the inline drain does, by polling the job log.
+        let progress = progress.cloned();
+        let log_progress = progress.clone();
+        let log_job = job_id.clone();
+        let feed = async move {
+            let mut last_len = 0usize;
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if let Some(p) = log_progress.as_ref() {
+                    let job = queue.poll(&log_job, 400);
+                    if let Ok(job) = job {
+                        let tail = job.output_tail;
+                        if tail.len() > last_len {
+                            let fresh = &tail[last_len.min(tail.len())..];
+                            if !fresh.is_empty() {
+                                p(fresh);
+                            }
+                            last_len = tail.len();
+                        }
+                    }
+                }
+            }
+        };
+        tokio::pin!(feed);
+
+        let outcome = queue.wait(
+            Some(&job_id),
+            Some(Duration::from_secs(timeout_secs)),
+            400,
+            cancel_token,
+        );
+        tokio::pin!(outcome);
+
+        enum Done {
+            Finished(Result<crate::tasks::JobWaitResult, HarnessError>),
+            Detached,
+            Cancelled,
+        }
+        let done = tokio::select! {
+            _ = cancel_token.cancelled() => Done::Cancelled,
+            () = signal.requested() => Done::Detached,
+            res = &mut outcome => Done::Finished(res),
+            _ = &mut feed => Done::Finished(Err(HarnessError::ToolExecutionFailed {
+                tool: "terminal".to_string(),
+                reason: "progress feed ended unexpectedly".to_string(),
+            })),
+        };
+
+        match done {
+            Done::Cancelled => {
+                let _ = queue.kill(&job_id);
+                Ok(ToolResult::error(call_id, "Command cancelled"))
+            }
+            Done::Detached => {
+                signal.take();
+                let job = queue.poll(&job_id, 40).unwrap_or(crate::tasks::JobPollResult {
+                    id: job_id.clone(),
+                    command: effective_command.to_string(),
+                    status: "running".to_string(),
+                    elapsed_secs: 0,
+                    log_path: String::new(),
+                    output_tail: String::new(),
+                });
+                Ok(ToolResult::success(
+                    call_id,
+                    self.detach_result_text(&job_id, &job.command, &job.log_path, &job.output_tail),
+                ))
+            }
+            Done::Finished(Ok(wait_res)) if wait_res.completed => {
+                let out = serde_json::to_string_pretty(&wait_res.job).unwrap_or_default();
+                let is_err = !wait_res.job.status.starts_with("completed");
+                Ok(if is_err {
+                    ToolResult::error(call_id, out)
+                } else {
+                    ToolResult::success(call_id, out)
+                })
+            }
+            Done::Finished(Ok(_)) => {
+                // Timed out still running: same agent-facing shape as a
+                // detach — the job keeps going in the background.
+                let job = queue.poll(&job_id, 40);
+                let (log_path, tail) = match job {
+                    Ok(j) => (j.log_path, j.output_tail),
+                    Err(_) => (String::new(), String::new()),
+                };
+                Ok(ToolResult::success(
+                    call_id,
+                    self.detach_result_text(&job_id, &effective_command, &log_path, &tail),
+                ))
+            }
+            Done::Finished(Err(HarnessError::Cancelled)) => {
+                let _ = queue.kill(&job_id);
+                Ok(ToolResult::error(call_id, "Command cancelled"))
+            }
+            Done::Finished(Err(e)) => Ok(ToolResult::error(call_id, e.to_string())),
+        }
+    }
+
+    /// The agent-facing result for a command the user moved to the
+    /// background. Wording is load-bearing: "detached / moved to background"
+    /// (not cancelled, not failed), plus the job id and an explicit "you may
+    /// reply and end your turn; you will be notified on completion" — so the
+    /// agent answers the user instead of polling, re-running, or treating the
+    /// command as dead.
+    fn detach_result_text(
+        &self,
+        job_id: &str,
+        command: &str,
+        log_path: &str,
+        output_tail: &str,
+    ) -> String {
+        let mut msg = json!({
+            "job_id": job_id,
+            "command": command,
+            "status": "running in background",
+            "backgrounded": true,
+            "detached": true,
+            "log_path": log_path,
+            "output_tail": output_tail,
+            "message": format!(
+                "The user moved this command to the background (Ctrl+D); it was NOT cancelled and is still running as job {job_id}. \
+                 You may reply to the user and end your turn now — do not wait on it, poll it in a loop, or re-run it. \
+                 You will be notified automatically when it finishes. To check on it meanwhile use process(action='poll'|'wait'|'kill', job_id='{job_id}')."
+            ),
+        });
+        let _ = &mut msg;
+        serde_json::to_string_pretty(&msg).unwrap_or_default()
     }
 
     /// Turn the finished (or timed-out) child into the tool result.
