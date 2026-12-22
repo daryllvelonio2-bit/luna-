@@ -921,6 +921,64 @@ mod tests {
         assert!(polled.output_tail.contains("luna-job-done"));
     }
 
+    /// Regression: a foreground `terminal` run delivered through the queue's
+    /// claiming `wait`/`poll` must lose the notifier's exactly-once claim, so
+    /// the host forwarder stays silent (no `[background job finished]` card,
+    /// no notice, no wake). A job the model never waited on still claims.
+    #[tokio::test]
+    async fn foreground_wait_claims_delivery_detached_job_still_claims() {
+        let (_dir, queue) = test_queue();
+
+        // Foreground shape: spawn then claiming wait (what `run_via_queue`
+        // and the `wait_ms_before_async` completed path already do).
+        let fg_id = queue.spawn("echo fg-done", Path::new(".")).expect("spawn");
+        let waited = queue
+            .wait(
+                Some(&fg_id),
+                Some(Duration::from_secs(10)),
+                40,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("wait");
+        assert!(waited.completed, "foreground wait must complete");
+        assert!(
+            waited.job.output_tail.contains("fg-done"),
+            "foreground wait must deliver the output: {:?}",
+            waited.job.output_tail
+        );
+        assert!(
+            !queue.claim_completion_delivery(&fg_id),
+            "foreground-delivered job must lose the notifier claim"
+        );
+        assert!(queue.completion_already_delivered(&fg_id));
+
+        // Repeat poll is `already_delivered` with an empty tail — the output
+        // must never be delivered a second time.
+        let repeat = queue.poll(&fg_id, 40).expect("repeat poll");
+        assert!(repeat.already_delivered);
+        assert!(repeat.output_tail.is_empty());
+
+        // Detached/background shape: nobody waited, so the notifier wins.
+        let bg_id = queue.spawn("echo bg-done", Path::new(".")).expect("spawn");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let peeked = queue.poll_peek(&bg_id, 40).expect("peek");
+            if peeked.status.starts_with("completed") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "job never completed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            queue.claim_completion_delivery(&bg_id),
+            "undelivered background job must still claim — detach/background notifications stay"
+        );
+    }
+
     /// The job belongs to the session that started it: a completion handed to another session
     /// wakes the wrong conversation, so the session travels with the job.
     #[tokio::test]
