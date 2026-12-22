@@ -117,18 +117,36 @@ impl TurnProcessItem {
         self.tool_name == USER_MESSAGE_TOOL_NAME
     }
 
-    /// Construct the finished-subagent notice card: `↳ Subagent finished` /
-    /// `↳ Subagent failed` title over the child's bounded output. The title
-    /// lives in `call_formatted`, the preview body in `output`.
+    /// Construct the finished-subagent notice card: `↳ General finished · <goal>`
+    /// title over the child's bounded output. The title lives in
+    /// `call_formatted`, the preview body in `output`.
     pub fn subagent_finished(ok: bool, summary: impl Into<String>) -> Self {
+        Self::subagent_finished_titled(ok, None, summary)
+    }
+
+    pub fn subagent_finished_titled(
+        ok: bool,
+        agent: Option<String>,
+        summary: impl Into<String>,
+    ) -> Self {
+        let agent = agent
+            .map(|a| {
+                let a = a.trim();
+                if a.is_empty() {
+                    "General".to_string()
+                } else {
+                    a.to_string()
+                }
+            })
+            .unwrap_or_else(|| "General".to_string());
         let title = if ok {
-            "↳ Subagent finished"
+            format!("↳ {agent} finished")
         } else {
-            "↳ Subagent failed"
+            format!("↳ {agent} failed")
         };
         Self {
             tool_name: SUBAGENT_FINISHED_TOOL_NAME.to_string(),
-            call_formatted: title.to_string(),
+            call_formatted: title,
             result_formatted: String::new(),
             diff_lines: Vec::new(),
             output: summary.into(),
