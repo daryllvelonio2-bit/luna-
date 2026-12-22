@@ -7,6 +7,7 @@ const COMMAND_HEADER_COLLAPSED_LINES: usize = 3;
 pub(crate) fn build_chrome_lines(
     st: &TuiState,
     snap: &TuiLiveSnapshot,
+    in_flight_tools: &[crate::commands::chat::render::TurnProcessItem],
     width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
@@ -200,6 +201,36 @@ pub(crate) fn build_chrome_lines(
                 ),
             ]));
         }
+    }
+    // The live "Luna: …" status is the LAST chrome row, pinned directly above
+    // the composer. It used to be the last line of the scrollable active-turn
+    // transcript, so every tool card / thinking block / prose item appended
+    // above it pushed it down the screen (the transcript is top-aligned until
+    // it fills the viewport). As the final chrome row it sits at a fixed
+    // offset from the composer — the transcript + chrome heights sum to a
+    // constant — so appends above it never move it, and the `MAX_CHROME_ROWS`
+    // tail-slice keeps it visible even when other notices crowd the strip.
+    // Shown only in the idle gaps of a turn: no reasoning, no streaming
+    // content, and no running tool call (those render in the transcript).
+    if st.is_turn_active()
+        && snap.content.trim().is_empty()
+        && snap.reasoning.trim().is_empty()
+        && snap.activity_call.is_none()
+    {
+        let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
+        let status = luna_thinking_line(
+            snap,
+            in_flight_tools,
+            st.spinner_tick,
+            st.turn_start.elapsed().as_secs_f32(),
+        );
+        lines.push(Line::from(vec![
+            Span::styled("  │ ", Style::default().fg(border_subtle()).bg(bg_canvas())),
+            Span::styled(
+                format!("{spinner} {status}"),
+                Style::default().fg(accent_coral()).bg(bg_canvas()),
+            ),
+        ]));
     }
     lines
 }
@@ -1651,17 +1682,9 @@ pub(crate) fn render_active_turn_process(
         live_content_cache.lines.clear();
         live_content_cache.code_regions.clear();
         live_content_cache.rendered_at = None;
-        if snap.reasoning.trim().is_empty() && snap.activity_call.is_none() {
-            let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
-            let status = luna_thinking_line(snap, in_flight_tools, spinner_tick, turn_secs);
-            out.push(Line::from(vec![
-                Span::styled("  │ ", Style::default().fg(border_subtle()).bg(bg_canvas())),
-                Span::styled(
-                    format!("{spinner} {status}"),
-                    Style::default().fg(accent_coral()).bg(bg_canvas()),
-                ),
-            ]));
-        }
+        // No idle-status line here: the "Luna: …" phrase lives in the fixed
+        // chrome strip above the composer (`build_chrome_lines`), so tool
+        // cards and output appended above it cannot push it around.
     }
 }
 
