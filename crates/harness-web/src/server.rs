@@ -218,7 +218,7 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         });
     }
 
-    let router = create_router(state);
+    let router = create_router(state.clone());
 
     // Signal readiness after bind, state initialization, and router setup are complete.
     write_ready_file(
@@ -246,7 +246,34 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         });
     }
 
+    let serve_state = state.clone();
+    let shutdown_signal = async move {
+        let _ = tokio::signal::ctrl_c().await;
+        // SessionEnd hooks run on the daemon agents (web-only): every live
+        // session gets its teardown event before the server exits, mirroring
+        // the old local driver's session_end bracket.
+        let sessions: Vec<_> = serve_state
+            .sessions
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect();
+        for handle in sessions {
+            let rt = handle.runtime.lock().await;
+            let ag = rt.agent.lock().await;
+            if let Err(error) = ag
+                .emit_hook_event(harness_core::HookEvent::SessionEnd, None)
+                .await
+            {
+                tracing::warn!("session_end hook refused: {}", error);
+            }
+        }
+        serve_state.shutdown_token.cancel();
+    };
+
     axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal)
         .await
         .map_err(|e| HarnessError::Io(format!("web server error: {}", e)))?;
 

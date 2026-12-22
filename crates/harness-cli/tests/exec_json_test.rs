@@ -176,7 +176,7 @@ fn run_exec(dir: &Path, config: &Path, args: &[&str]) -> Output {
     command
         .current_dir(dir.join("ws"))
         .env("LUNA_CONFIG", config)
-        .env("LUNA_WEB_PORT", test_port())
+        .env("LUNA_WEB_PORT", "0")
         // A scratch `$HOME`, so the host's `~/.luna/hooks.json` and credentials can never decide
         // what a test does. `USERPROFILE` is the same directory because Windows prefers it.
         .env("HOME", dir.join("home"))

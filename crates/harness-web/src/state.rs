@@ -1369,6 +1369,7 @@ impl WebState {
                     model_calls: turn_outcome.model_calls,
                     model_retries: turn_outcome.model_retries,
                     handoff,
+                    replayed: turn_outcome.replayed.as_ref().map(|r| r.replayed as u64),
                 });
                 Ok(DeliveryReceipt {
                     delivered_at: Utc::now(),
@@ -1620,6 +1621,7 @@ fn spawn_wakeup_turn(
                             model_calls: turn_outcome.model_calls,
                             model_retries: turn_outcome.model_retries,
                             handoff,
+                            replayed: turn_outcome.replayed.as_ref().map(|r| r.replayed as u64),
                         },
                     );
                 }
@@ -1722,6 +1724,7 @@ mod tests {
                 model_calls: 1,
                 model_retries: 0,
                 handoff: None,
+                replayed: None,
             },
         );
         assert!(!state.active_turn_snapshot("s_wake").active);
@@ -1919,6 +1922,7 @@ mod tests {
             model_calls: 1,
             model_retries: 0,
             handoff: None,
+            replayed: None,
         });
         assert!(!state.active_turn_snapshot("s_prog").active);
     }
@@ -1937,6 +1941,7 @@ mod tests {
             model_calls: 1,
             model_retries: 0,
             handoff: None,
+            replayed: None,
         }
     }
 

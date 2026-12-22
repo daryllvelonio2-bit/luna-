@@ -141,6 +141,7 @@ pub(crate) async fn connect_headless(
 
 /// One completed headless turn, assembled from daemon events.
 pub(crate) struct HeadlessTurn {
+    pub replayed: Option<u64>,
     pub reply: String,
     pub duration_ms: u64,
     pub prompt_tokens: u32,
@@ -182,7 +183,7 @@ pub(crate) async fn run_headless_turn(
     let inlined = crate::commands::prompt_images::inline_image_paths(prompt);
     session
         .bridge
-        .send_message(&sid, inlined, Vec::new(), "build")
+        .send_message(&sid, inlined, Vec::new(), "exec")
         .await
         .map_err(|e| HarnessError::ConfigurationError(format!("luna exec: send failed: {e}")))?;
 
@@ -202,14 +203,15 @@ pub(crate) async fn run_headless_turn(
                     ));
                 };
                 match event {
-                    AppEvent::TurnFinished { session_id, reply, duration_ms, prompt_tokens, completion_tokens, .. } if session_id == sid => {
-                        // Fill denied flags from the transcript (is_error alone cannot tell a denial from a failure).
-                        let outcomes = session.bridge.fetch_last_turn_tool_outcomes(&sid).await;
-                        let denied = outcomes.iter().filter(|(_, err, out)| *err && is_denial_output(out)).count();
-                        if tool_calls.is_empty() && !outcomes.is_empty() {
-                            tool_calls = outcomes;
-                        }
+                    AppEvent::TurnFinished { session_id, reply, duration_ms, prompt_tokens, completion_tokens, replayed, .. } if session_id == sid => {
+                        // Denials arrive as errored tool results; the live event
+                        // output distinguishes them without a transcript race.
+                        let denied = tool_calls
+                            .iter()
+                            .filter(|(_, err, out)| *err && is_denial_output(out))
+                            .count();
                         return Ok(HeadlessTurn {
+                            replayed,
                             reply,
                             duration_ms,
                             prompt_tokens,
