@@ -313,10 +313,8 @@ pub fn decode(buf: &[u8]) -> Option<(AppKey, usize)> {
     // terminator, so a partial paste reads as "more bytes needed" here and the
     // reader keeps accumulating — never an Enter per newline.
     if buf.starts_with(b"\x1b[200~") {
-        return match super::ui::decode_bracketed_paste(buf) {
-            Some((text, consumed)) => Some((AppKey::Paste(text), consumed)),
-            None => None,
-        };
+        return super::ui::decode_bracketed_paste(buf)
+            .map(|(text, consumed)| (AppKey::Paste(text), consumed));
     }
     let first = *buf.first()?;
     match first {

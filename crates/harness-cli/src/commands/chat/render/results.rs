@@ -216,6 +216,7 @@ pub fn process_header_parts(
 /// Formats the single summary header for intermediate processes (reasoning + tools).
 /// Collapsed by default: "▶ Process (N tools: ..., thought for X.Xs) · Ctrl+O to expand"
 /// Expanded when toggled: "▼ Process (N tools: ..., thought for X.Xs) · Ctrl+O to collapse"
+#[allow(dead_code)]
 pub fn format_process_header(
     expanded: bool,
     tools_count: usize,

@@ -700,10 +700,9 @@ async fn full_rebuild_remaps_scroll_anchor_without_resize() {
         lines
             .iter()
             .map(|l| {
-                l.replace('▶', "▶")
-                    .replace('▼', "▶")
-                    .replace("Ctrl+O to expand", "Ctrl+O")
-                    .replace("Ctrl+O to collapse", "Ctrl+O")
+                let l = l.replace('▼', "▶");
+                let l = l.replace("Ctrl+O to collapse", "Ctrl+O");
+                l.replace("Ctrl+O to expand", "Ctrl+O")
             })
             .collect()
     };

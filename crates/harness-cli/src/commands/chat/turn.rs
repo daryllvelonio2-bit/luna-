@@ -787,6 +787,7 @@ pub(super) fn drain_leftover_steers(
 
 /// Build a `TurnOutcome` from a `TurnFinished` event. Tool rows are rebuilt
 /// by the observer from live events; usage comes straight from the daemon.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn outcome_from_turn_finished(
     reply: String,
     prompt_tokens: u32,

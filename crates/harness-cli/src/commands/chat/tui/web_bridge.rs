@@ -79,6 +79,7 @@ impl RemoteSessionStatuses {
 }
 
 #[derive(Clone)]
+#[allow(clippy::type_complexity)]
 pub(crate) struct WebBridge {
     client: reqwest::Client,
     runtime_dir: std::path::PathBuf,

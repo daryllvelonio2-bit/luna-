@@ -197,27 +197,6 @@ fn mode_change_notice(previous: AgentMode, next: AgentMode) -> Option<String> {
     }
 }
 
-#[cfg(test)]
-mod mode_notice_tests {
-    use super::*;
-
-    #[test]
-    fn mode_change_announces_exactly_once_and_reapply_is_silent() {
-        assert_eq!(
-            mode_change_notice(AgentMode::Default, AgentMode::Plan).as_deref(),
-            Some("Working mode changed to Plan")
-        );
-        assert_eq!(
-            mode_change_notice(AgentMode::Plan, AgentMode::Work).as_deref(),
-            Some("Working mode changed to Work")
-        );
-        // Restore/switch/new reapply paths pass the current mode: silent.
-        for mode in [AgentMode::Default, AgentMode::Work, AgentMode::Plan] {
-            assert_eq!(mode_change_notice(mode, mode), None, "{mode:?} reapply");
-        }
-    }
-}
-
 /// Build the [`harness_core::PersistentControls`] for a Work objective from
 /// config knobs. Token budget has no config knob today (unbounded); the
 /// deadline and stall/denial caps come from `work:` settings.
@@ -920,4 +899,25 @@ pub async fn open_session_picker(env: &Env<'_>, st: &mut TuiState) {
         sessions,
         selected,
     };
+}
+
+#[cfg(test)]
+mod mode_notice_tests {
+    use super::*;
+
+    #[test]
+    fn mode_change_announces_exactly_once_and_reapply_is_silent() {
+        assert_eq!(
+            mode_change_notice(AgentMode::Default, AgentMode::Plan).as_deref(),
+            Some("Working mode changed to Plan")
+        );
+        assert_eq!(
+            mode_change_notice(AgentMode::Plan, AgentMode::Work).as_deref(),
+            Some("Working mode changed to Work")
+        );
+        // Restore/switch/new reapply paths pass the current mode: silent.
+        for mode in [AgentMode::Default, AgentMode::Work, AgentMode::Plan] {
+            assert_eq!(mode_change_notice(mode, mode), None, "{mode:?} reapply");
+        }
+    }
 }

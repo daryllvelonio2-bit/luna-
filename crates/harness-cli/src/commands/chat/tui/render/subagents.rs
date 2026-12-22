@@ -205,6 +205,7 @@ fn drawer_footer_line(width: usize) -> Line<'static> {
 }
 
 /// The drawer itself: tab bar, rows (or an empty-state line), blank fill, footer hint.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_drawer(
     frame: &mut Frame,
     rect: Rect,

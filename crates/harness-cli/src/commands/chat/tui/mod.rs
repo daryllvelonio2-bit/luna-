@@ -406,7 +406,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 reasoning_effort,
                 approval_level: env.approval_level(),
                 session_id: env.session_id,
-                in_flight_tools: &tools_snapshot,
+                in_flight_tools: tools_snapshot,
                 features,
             };
             terminal.draw(|frame| draw(frame, &mut st, &snap, &info))?;

@@ -128,6 +128,7 @@ impl ChatUi {
     }
 
     /// Set the caret's char index, clamped to the live buffer's length.
+    #[allow(dead_code)]
     pub fn set_caret_index(&self, idx: usize) {
         let buf_len = self
             .input_buf
@@ -347,6 +348,7 @@ impl ChatUi {
 
     /// The visible slice of `buf` with the caret taken as given — the picker's
     /// form, where the caret is always at the end of the filtered line.
+    #[allow(dead_code)]
     pub fn visible_input_at(&self, buf: &str, cursor: usize) -> String {
         let room = get_terminal_width()
             .saturating_sub(PROMPT.chars().count())
@@ -358,6 +360,7 @@ impl ChatUi {
         format!("{}{}", PROMPT.bold().yellow(), self.visible_input(buf))
     }
 
+    #[allow(dead_code)]
     pub fn prompt_row_at(&self, buf: &str, cursor: usize) -> String {
         format!(
             "{}{}",
@@ -369,6 +372,7 @@ impl ChatUi {
     /// Columns from the start of the prompt row to the caret, for the window
     /// `buf` with the stored caret. `caret_back_from_end` is the seat the
     /// painters use; this is its complement for callers that measure absolute.
+    #[allow(dead_code)]
     pub(crate) fn caret_column(&self, buf: &str) -> usize {
         let prompt_w = visible_width(&PROMPT.bold().yellow().to_string());
         let caret = self.caret_index(buf.chars().count());
@@ -520,6 +524,7 @@ impl ChatUi {
     /// Seat the caret after printing a prompt row that already ends at the
     /// caret: walk back over the hint and any windowed text after the caret.
     /// `draw_box` in paint.rs uses the same arithmetic via `caret_back_from_end`.
+    #[allow(dead_code)]
     pub(crate) fn caret_back(&self, buf: &str, hint_width: usize) -> usize {
         self.caret_back_from_end(buf, hint_width)
     }

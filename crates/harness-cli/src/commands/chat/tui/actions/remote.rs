@@ -533,11 +533,8 @@ fn refresh_tabs_after_settle(env: &Env<'_>, st: &TuiState) {
     let store = env.store.clone();
     let tx = st.tabs_refresh_tx.clone();
     tokio::spawn(async move {
-        match store.list().await {
-            Ok(sessions) => {
-                let _ = tx.send(sessions);
-            }
-            Err(_) => {}
+        if let Ok(sessions) = store.list().await {
+            let _ = tx.send(sessions);
         }
     });
 }

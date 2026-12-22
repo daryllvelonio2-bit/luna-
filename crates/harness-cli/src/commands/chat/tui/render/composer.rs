@@ -943,14 +943,17 @@ pub(crate) struct TaggedComposerSpan {
 }
 
 impl TaggedComposerSpan {
+    #[allow(dead_code)]
     pub(crate) fn is_image_token(&self) -> bool {
         self.kind == ComposerSpanKind::ImageToken
     }
 
+    #[allow(dead_code)]
     pub(crate) fn is_pasted_token(&self) -> bool {
         self.kind == ComposerSpanKind::PastedToken
     }
 
+    #[allow(dead_code)]
     pub(crate) fn is_text(&self) -> bool {
         self.kind == ComposerSpanKind::Text
     }

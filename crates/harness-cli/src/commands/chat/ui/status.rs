@@ -396,7 +396,7 @@ fn status_right(s: &ChatStatus) -> String {
         } else {
             ctx_text
         };
-        format!("{ctx_text}")
+        ctx_text.to_string()
     } else {
         format!("ctx: {}/{}", s.context_used, s.context_max)
     };
