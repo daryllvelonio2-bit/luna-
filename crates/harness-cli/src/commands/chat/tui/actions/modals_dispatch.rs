@@ -171,7 +171,9 @@ async fn open_bypass_device_picker(env: &mut Env<'_>, st: &mut TuiState) {
 async fn persist_and_connect_bypass(env: &mut Env<'_>, st: &mut TuiState, serial: &str) {
     if serial != env.config.usage.ip_reset.device_serial {
         env.config.usage.ip_reset.device_serial = serial.to_string();
-        let layers = harness_core::config::config_layers();
+        let layers =
+            harness_core::config::process_layers(crate::commands::config::catalog_defaults())
+                .expect("process layers");
         let _ = harness_core::config::set_in_file(&layers, "usage.ip_reset.device_serial", serial);
     }
     run_bypass_connect(env, st, serial).await;
@@ -1190,7 +1192,10 @@ pub async fn run_input_action(
             // Persist the confirmed address so the daemon (and later sessions) use it.
             if serial != env.config.usage.ip_reset.device_serial {
                 env.config.usage.ip_reset.device_serial = serial.clone();
-                let layers = harness_core::config::config_layers();
+                let layers = harness_core::config::process_layers(
+                    crate::commands::config::catalog_defaults(),
+                )
+                .expect("process layers");
                 let _ = harness_core::config::set_in_file(
                     &layers,
                     "usage.ip_reset.device_serial",
