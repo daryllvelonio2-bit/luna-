@@ -694,9 +694,22 @@ async fn full_rebuild_remaps_scroll_anchor_without_resize() {
         Some(pinned_anchor),
         "anchor must move when earlier turns grow"
     );
+    // The process glyph/hint legitimately flips ▶↔▼ on expansion; normalize
+    // it so the comparison proves the same *turn text* stayed on top.
+    let normalize_process = |lines: &[String]| -> Vec<String> {
+        lines
+            .iter()
+            .map(|l| {
+                l.replace('▶', "▶")
+                    .replace('▼', "▶")
+                    .replace("Ctrl+O to expand", "Ctrl+O")
+                    .replace("Ctrl+O to collapse", "Ctrl+O")
+            })
+            .collect()
+    };
     assert_eq!(
-        st.transcript_visible_text[..5],
-        pinned_text[..5],
+        normalize_process(&st.transcript_visible_text[..5]),
+        normalize_process(&pinned_text[..5]),
         "same text must stay on top after process expansion rebuild"
     );
 
@@ -705,5 +718,8 @@ async fn full_rebuild_remaps_scroll_anchor_without_resize() {
     term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
     assert_eq!(st.scroll_anchor_top, Some(pinned_anchor));
     assert_eq!(st.transcript_start, pinned_start);
-    assert_eq!(st.transcript_visible_text[..5], pinned_text[..5]);
+    assert_eq!(
+        normalize_process(&st.transcript_visible_text[..5]),
+        normalize_process(&pinned_text[..5])
+    );
 }
