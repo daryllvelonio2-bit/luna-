@@ -59,6 +59,9 @@ class Monitor:
 
     # -- sources ----------------------------------------------------------
     def api(self, path: str):
+        # Re-read the token every call: the daemon rotates it on restart.
+        if TOKEN_FILE.exists():
+            self.token = TOKEN_FILE.read_text().strip()
         req = urllib.request.Request(
             self.base + path,
             headers={"x-luna-local-token": self.token, "Accept": "application/json"},
