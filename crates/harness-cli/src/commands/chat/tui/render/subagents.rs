@@ -1636,8 +1636,7 @@ mod tests {
         // are deterministic with no timing.
         for (status, word) in [("error: no child processes", "Error: no child processes")] {
             let job = job_summary(status, false);
-            let visible =
-                drawer_visible_jobs(std::slice::from_ref(&job), DrawerTab::Shell, false);
+            let visible = drawer_visible_jobs(std::slice::from_ref(&job), DrawerTab::Shell, false);
             assert_eq!(visible.len(), 1, "{status}");
             assert_eq!(visible[0].1, word, "{status}");
             assert_eq!(visible[0].2, 0, "{status}");
