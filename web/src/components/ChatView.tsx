@@ -89,7 +89,7 @@ interface ChatViewProps {
   onRememberSession: () => void;
   onForkSession: () => void;
   onNewSession: () => void;
-  onSendMessage: (text: string, images?: string[], sendMode?: 'steer' | 'queue') => void;
+  onSendMessage: (text: string, images?: string[], sendMode?: 'steer' | 'queue' | 'continue') => void;
   onSlashCommand: (raw: string, images?: string[]) => boolean;
   onInterrupt: () => void;
   onChangeMode: (mode: AgentMode) => void;

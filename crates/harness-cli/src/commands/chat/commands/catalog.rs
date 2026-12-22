@@ -295,6 +295,10 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         details: "Hold a message and send it when the turn in flight finishes (/queue <text>)",
     },
     SlashCommand {
+        name: "/continue",
+        details: "Resume the agent from its last turn without sending anything new",
+    },
+    SlashCommand {
         name: "/interrupt",
         details: "Abort the model request in flight and give the prompt back",
     },

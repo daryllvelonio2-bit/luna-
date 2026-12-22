@@ -336,6 +336,84 @@ pub(super) fn launch_internal_turn(
     });
 }
 
+/// Start a `/continue` wake: the agent resumes from the stored transcript
+/// without any new user text being sent or stored.
+///
+/// The daemon mode is `"continue"`; the core ignores the message body for it
+/// and replays the session as-is. The display line is only what the
+/// transcript echoes for the wake (`/continue`), never a stored prompt.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn launch_continue_turn(
+    display: Option<&str>,
+    ui: &ChatUi,
+    turns: &[TurnRecord],
+    process_expanded: bool,
+    pending_images: &Arc<Mutex<Vec<String>>>,
+    plan_mode: &std::sync::atomic::AtomicBool,
+    bridge: &WebBridge,
+    session_id: &str,
+    approval_level: harness_core::ApprovalLevel,
+    working_mode: &str,
+    in_flight_tools: &Arc<Mutex<Vec<TurnProcessItem>>>,
+    current_cancel: &mut CancellationToken,
+    current_query: &mut String,
+    turn_start: &mut std::time::Instant,
+    active_turn: &mut bool,
+) {
+    // Pending images belong to the next *typed* prompt, not to a wake that
+    // sends nothing new — leave them queued.
+    let _ = pending_images;
+    let _ = plan_mode;
+    ui.clear_memory_notices();
+    ui.set_turn_active(true);
+    let display_query = display.unwrap_or("/continue").to_string();
+    if !ui.is_tui_mode() {
+        if ui.is_attended {
+            crate::commands::clear_screen();
+            redraw_transcript(turns, process_expanded);
+            println!();
+            println!(
+                "{}",
+                right_aligned_user_message(&display_query, get_terminal_width())
+            );
+            ui.draw_initial_box();
+        } else {
+            ui.begin_block(OutputBlockKind::User);
+            ui.emit_above(&right_aligned_user_message(
+                &display_query,
+                get_terminal_width(),
+            ));
+        }
+    }
+    *current_cancel = CancellationToken::new();
+    *current_query = display_query;
+    *turn_start = std::time::Instant::now();
+    in_flight_tools
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    ui.clear_live_state();
+    let bridge = bridge.clone();
+    let session_id = session_id.to_string();
+    let working_mode_owned = working_mode.to_string();
+    *active_turn = true;
+    tokio::spawn(async move {
+        let _ = bridge
+            .set_session_approvals(&session_id, approval_level)
+            .await;
+        let _ = bridge
+            .set_session_mode(&session_id, &working_mode_owned)
+            .await;
+        bridge.mark_session_busy(&session_id);
+        if let Err(err) = bridge
+            .send_message(&session_id, String::new(), Vec::new(), "continue")
+            .await
+        {
+            bridge.emit_local_turn_failed(&session_id, err);
+        }
+    });
+}
+
 /// Whether the composer is quiet enough for the harness to start a turn nobody typed.
 ///
 /// Every input is a reason *not* to steal the turn: a running turn (the completion will be in the

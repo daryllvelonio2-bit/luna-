@@ -875,23 +875,48 @@ struct SendMessageReq {
     plugin_agent_id: Option<String>,
 }
 
+/// One turn for `spawn_session_turn`: either a fresh user prompt, or a
+/// `/continue` wake that replays the stored transcript without writing a new
+/// user row.
+#[derive(Clone)]
+enum SessionTurnInput {
+    Prompt(String),
+    Continue,
+}
+
+impl SessionTurnInput {
+    fn query(&self) -> &str {
+        match self {
+            SessionTurnInput::Prompt(text) => text,
+            SessionTurnInput::Continue => "/continue",
+        }
+    }
+}
+
 /// Caller must already have claimed `handle.turn_running` via `compare_exchange(false, true, ...)`.
 fn spawn_session_turn(
     state: Arc<WebState>,
     session_id: String,
     handle: Arc<crate::state::ActiveSessionHandle>,
-    initial_msg: String,
+    initial_msg: SessionTurnInput,
 ) {
     tokio::spawn(async move {
         let mut next_msg = Some(initial_msg);
-        while let Some(msg) = next_msg.take() {
+        while let Some(msg_input) = next_msg.take() {
+            let is_continue = matches!(msg_input, SessionTurnInput::Continue);
+            let msg = msg_input.query().to_string();
             let cancel = CancellationToken::new();
             *handle
                 .active_cancel
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
 
-            let full_msg = {
+            let full_msg = if is_continue {
+                // No new prompt is written for `/continue`; the core replays
+                // the stored transcript as-is (plan decoration belongs to the
+                // prompt that was already stored when it was sent).
+                String::new()
+            } else {
                 let rt = handle.runtime.lock().await;
                 if rt.plan_mode.load(Ordering::SeqCst) {
                     format!(
@@ -936,7 +961,11 @@ fn spawn_session_turn(
                 };
                 let res = {
                     let ag = agent.lock().await;
-                    ag.run_turn(&full_msg, cancel.clone()).await
+                    if is_continue {
+                        ag.continue_turn(cancel.clone()).await
+                    } else {
+                        ag.run_turn(&full_msg, cancel.clone()).await
+                    }
                 };
                 (res, provider, model)
             };
@@ -1014,7 +1043,7 @@ fn spawn_session_turn(
                                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                                 .is_ok()
                             {
-                                next_msg = Some(next);
+                                next_msg = Some(SessionTurnInput::Prompt(next));
                                 continue;
                             }
                             // Another runner claimed the turn and will drain it.
@@ -1041,7 +1070,7 @@ fn spawn_session_turn(
                         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_ok()
                     {
-                        next_msg = Some(late);
+                        next_msg = Some(SessionTurnInput::Prompt(late));
                     } else {
                         handle.queued_messages.lock().await.push_front(late);
                     }
@@ -1115,6 +1144,25 @@ async fn send_message(
         }
     }
 
+    if payload.mode.as_deref() == Some("continue") {
+        // `/continue`: wake the agent on the stored transcript. The message
+        // body is ignored — nothing new is sent or stored as a user row.
+        // This must claim the turn slot before the generic claim below,
+        // otherwise an idle `/continue` would conflict with itself.
+        if handle
+            .turn_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                "a turn is already running; stop it before continuing".into(),
+            ));
+        }
+        spawn_session_turn(state, session_id, handle, SessionTurnInput::Continue);
+        return Ok(StatusCode::OK);
+    }
+
     if handle
         .turn_running
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -1146,7 +1194,7 @@ async fn send_message(
             .is_ok()
         {
             if let Some(next) = crate::state::pop_next_turn_prompt(&handle).await {
-                spawn_session_turn(state, session_id, handle, next);
+                spawn_session_turn(state, session_id, handle, SessionTurnInput::Prompt(next));
             } else {
                 handle.turn_running.store(false, Ordering::SeqCst);
             }
@@ -1154,7 +1202,12 @@ async fn send_message(
         return Ok(StatusCode::OK);
     }
 
-    spawn_session_turn(state, session_id, handle, composed);
+    spawn_session_turn(
+        state,
+        session_id,
+        handle,
+        SessionTurnInput::Prompt(composed),
+    );
     Ok(StatusCode::OK)
 }
 
@@ -1665,7 +1718,12 @@ async fn set_default_model(
                             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                             .is_ok()
                         {
-                            spawn_session_turn(state.clone(), sid.to_string(), h.clone(), next);
+                            spawn_session_turn(
+                                state.clone(),
+                                sid.to_string(),
+                                h.clone(),
+                                SessionTurnInput::Prompt(next),
+                            );
                         }
                     }
                 }
@@ -2290,7 +2348,7 @@ async fn voice_companion_turn(
                                                     state.clone(),
                                                     session_id.clone(),
                                                     handle,
-                                                    next,
+                                                    SessionTurnInput::Prompt(next),
                                                 );
                                             } else {
                                                 handle.turn_running.store(false, Ordering::SeqCst);
@@ -2307,7 +2365,7 @@ async fn voice_companion_turn(
                                         state.clone(),
                                         session_id.clone(),
                                         handle,
-                                        prompt.clone(),
+                                        SessionTurnInput::Prompt(prompt.clone()),
                                     );
                                     dispatched_prompt = Some(prompt);
                                     ToolResult::success(
@@ -2778,5 +2836,11 @@ mod tests {
         assert_eq!(rx.try_recv(), Ok(None));
         assert!(pending.is_empty());
         assert!(take_pending_sudo(&mut pending, None).is_none());
+    }
+
+    #[test]
+    fn session_turn_input_query_for_continue_is_the_slash_word() {
+        assert_eq!(SessionTurnInput::Continue.query(), "/continue");
+        assert_eq!(SessionTurnInput::Prompt("hello".into()).query(), "hello");
     }
 }

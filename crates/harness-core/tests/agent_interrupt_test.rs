@@ -1088,6 +1088,139 @@ impl ModelProvider for DyingStreamProvider {
     }
 }
 
+/// Answers every call with `reply` and keeps each request, so a test can prove
+/// what the model was actually sent.
+struct ContinueRecordingProvider {
+    reply: &'static str,
+    received: Mutex<Vec<Vec<Message>>>,
+}
+
+#[async_trait]
+impl ModelProvider for ContinueRecordingProvider {
+    fn provider_id(&self) -> &str {
+        "continue-recording"
+    }
+
+    async fn fetch_models(&self) -> Result<Vec<String>, HarnessError> {
+        Ok(vec!["continue-model".to_string()])
+    }
+
+    async fn complete(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<Message, HarnessError> {
+        self.received.lock().unwrap().push(messages.to_vec());
+        Ok(Message::assistant(self.reply))
+    }
+
+    async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, HarnessError> {
+        Ok(vec![])
+    }
+}
+
+#[tokio::test]
+async fn continue_turn_replays_stored_history_without_appending_a_user_row() {
+    let provider = Arc::new(ContinueRecordingProvider {
+        reply: "continued answer",
+        received: Mutex::new(Vec::new()),
+    });
+    let store = Arc::new(SqliteSessionStore::in_memory().expect("in-memory store"));
+    let agent = Agent::new(
+        provider.clone(),
+        Arc::new(MockMemory),
+        Arc::new(MockNotes),
+        Arc::new(DefaultToolRegistry::new()),
+        AgentConfig::default(),
+    )
+    .with_session(SessionBinding {
+        store: store.clone(),
+        session_id: "s_continue".to_string(),
+        resume_max_messages: 200,
+    });
+
+    store
+        .append("s_continue", &Message::user("keep going"), false)
+        .await
+        .expect("the original prompt is stored");
+    store
+        .append("s_continue", &Message::assistant("half done"), false)
+        .await
+        .expect("the partial reply is stored");
+
+    let outcome = agent
+        .continue_turn(CancellationToken::new())
+        .await
+        .expect("the continued turn runs");
+    assert_eq!(outcome.reply, "continued answer");
+
+    let replay = store
+        .replay("s_continue", 100)
+        .await
+        .expect("the transcript replays");
+    let user_rows = replay
+        .history
+        .iter()
+        .filter(|stored| stored.message.role == Role::User)
+        .count();
+    assert_eq!(user_rows, 1, "continue must not write a new user row");
+
+    let requests = provider.received.lock().unwrap();
+    assert_eq!(requests.len(), 1, "continue makes one model call");
+    let request = &requests[0];
+    assert!(
+        request.iter().any(|message| message.role == Role::User
+            && message.content.as_deref() == Some("keep going")),
+        "the original prompt is in the request: {request:?}"
+    );
+    assert!(
+        request.iter().any(|message| message.role == Role::Assistant
+            && message.content.as_deref() == Some("half done")),
+        "the partial reply is in the request: {request:?}"
+    );
+    assert!(
+        !request.iter().any(|message| {
+            message
+                .content
+                .as_deref()
+                .is_some_and(|c| c.contains("[OUT-OF-BAND USER MESSAGE"))
+        }),
+        "continue sends no synthetic out-of-band prompt: {request:?}"
+    );
+}
+
+#[tokio::test]
+async fn continue_turn_on_an_empty_session_errors_without_calling_the_model() {
+    let provider = Arc::new(ContinueRecordingProvider {
+        reply: "never sent",
+        received: Mutex::new(Vec::new()),
+    });
+    let store = Arc::new(SqliteSessionStore::in_memory().expect("in-memory store"));
+    let agent = Agent::new(
+        provider.clone(),
+        Arc::new(MockMemory),
+        Arc::new(MockNotes),
+        Arc::new(DefaultToolRegistry::new()),
+        AgentConfig::default(),
+    )
+    .with_session(SessionBinding {
+        store: store.clone(),
+        session_id: "s_empty_continue".to_string(),
+        resume_max_messages: 200,
+    });
+
+    let err = agent
+        .continue_turn(CancellationToken::new())
+        .await
+        .expect_err("an empty session has nothing to continue");
+    assert!(matches!(err, HarnessError::SessionError(_)), "{err:?}");
+    assert!(
+        provider.received.lock().unwrap().is_empty(),
+        "the model must not be called on an empty conversation"
+    );
+}
+
 #[tokio::test]
 async fn failed_turn_still_persists_prompt_and_partial_reply() {
     let store = Arc::new(SqliteSessionStore::in_memory().expect("in-memory store"));

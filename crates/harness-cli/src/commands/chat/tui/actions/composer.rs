@@ -1209,6 +1209,18 @@ pub async fn run_slash_command(
             st.jump_to_latest();
             Ok(Flow::Continue)
         }
+        SlashOutcome::Resume { display } => {
+            let _ = env.ui.end_command_capture();
+            if env.compacting.load(Ordering::SeqCst) {
+                env.ui.set_transient_error(Some(
+                    "Wait for compaction to finish before continuing.".into(),
+                ));
+            } else {
+                st.jump_to_latest();
+                super::launch_continue_turn(Some(&display), env, st);
+            }
+            Ok(Flow::Continue)
+        }
         SlashOutcome::Turn { prompt, display } => {
             let _ = env.ui.end_command_capture();
             if env.compacting.load(Ordering::SeqCst) {
