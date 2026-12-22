@@ -73,6 +73,60 @@ async fn progress_resets_the_inactivity_watchdog() {
     );
 }
 
+/// Records every request's last user text, so a test can tell which turn
+/// saw which prompt (echo tests otherwise answer "done" blind).
+struct RecordingProvider {
+    seen: Arc<Mutex<Vec<String>>>,
+}
+
+#[async_trait]
+impl ModelProvider for RecordingProvider {
+    fn provider_id(&self) -> &str {
+        "mock"
+    }
+
+    async fn fetch_models(&self) -> Result<Vec<String>, HarnessError> {
+        Ok(Vec::new())
+    }
+
+    async fn complete(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<Message, HarnessError> {
+        if let Some(last) = messages.iter().rev().find(|m| m.role == crate::Role::User) {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(last.content.clone().unwrap_or_default());
+        }
+        Ok(Message::assistant("done"))
+    }
+
+    async fn stream(
+        &self,
+        messages: &[Message],
+        tools: &[ToolDefinition],
+        options: &CompletionOptions,
+    ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
+        let done = self.complete(messages, tools, options).await?;
+        let events: Vec<Result<StreamEvent, HarnessError>> = vec![
+            Ok(StreamEvent::ContentDelta("done".to_string())),
+            Ok(StreamEvent::Completed {
+                finish_reason: Some("stop".to_string()),
+                usage: None,
+            }),
+        ];
+        let _ = done;
+        Ok(futures_util::stream::iter(events).boxed())
+    }
+
+    async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, HarnessError> {
+        Ok(Vec::new())
+    }
+}
+
 struct EchoProvider;
 
 #[async_trait]
@@ -1629,6 +1683,80 @@ async fn snapshot_counts_tools_streaming_and_pending() {
     assert!(snap.activity_label.is_some()); // last note wins (tool output line)
 }
 
+/// Steer, interrupt and queue are three distinct channels: steer lands in
+/// `steer_queue` only (next model call, tool never cut), interrupt goes
+/// through the interrupt handle only (cuts the streaming call now), and
+/// queue lands in `held_queue` only (invisible until the turn finishes).
+#[tokio::test]
+async fn steer_interrupt_and_queue_use_separate_channels() {
+    let controls = Arc::new(SubagentControls::new());
+    let delegate = DelegateTaskTool::new(
+        Arc::new(EchoProvider),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        Config::default(),
+    );
+    let id = "sub_channels".to_string();
+    delegate
+        .controls
+        .write()
+        .await
+        .insert(id.clone(), controls.clone());
+    delegate.tasks_state.write().await.insert(
+        id.clone(),
+        SubagentTaskRecord {
+            id: id.clone(),
+            goal: "goal".to_string(),
+            context: None,
+            status: SubagentStatus::Running,
+            started_at: Utc::now(),
+            log_path: None,
+            parent_session: None,
+        },
+    );
+
+    // Queue: held only — steer queue and interrupt pending stay empty.
+    assert_eq!(
+        delegate.queue_message(&id, "after you finish").await,
+        Some(SubagentControlOutcome::Queued)
+    );
+    assert!(
+        controls.steer_queue.lock().unwrap().is_empty(),
+        "queue must not enter the steer channel"
+    );
+    assert!(controls.interrupt.drain().is_empty());
+    assert_eq!(controls.drain_held(), vec!["after you finish".to_string()]);
+
+    // Steer: steer queue only — no interrupt pending, held untouched.
+    assert_eq!(
+        delegate.steer(&id, "next call").await,
+        Some(SubagentControlOutcome::SteeredNow)
+    );
+    assert_eq!(
+        controls
+            .steer_queue
+            .lock()
+            .unwrap()
+            .drain(..)
+            .collect::<Vec<_>>(),
+        vec!["next call".to_string()]
+    );
+    assert!(
+        controls.interrupt.drain().is_empty(),
+        "steer must not cut the call"
+    );
+    assert!(controls.drain_held().is_empty());
+
+    // Interrupt with no turn streaming: Idle -> held (never steer_queue).
+    assert_eq!(
+        delegate.interrupt(&id, "stop now").await,
+        Some(SubagentControlOutcome::Queued)
+    );
+    assert!(controls.steer_queue.lock().unwrap().is_empty());
+    assert_eq!(controls.drain_held(), vec!["stop now".to_string()]);
+}
+
 #[tokio::test]
 async fn pause_gate_releases_on_resume() {
     let controls = Arc::new(SubagentControls::new());
@@ -1642,6 +1770,54 @@ async fn pause_gate_releases_on_resume() {
     let _ = tokio::time::timeout(Duration::from_secs(2), waiter)
         .await
         .expect("resume releases the gate");
+}
+
+/// A queued message reaches the child only after its running turn finishes:
+/// turn 1 must never see it, turn 2 (same session) runs with it as prompt.
+#[tokio::test]
+async fn queued_message_waits_for_turn_finish_then_runs() {
+    let tmp = tempfile::tempdir().expect("temporary directory");
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let delegate = DelegateTaskTool::new(
+        Arc::new(RecordingProvider { seen: seen.clone() }),
+        Arc::new(EmptyMemory),
+        Arc::new(EmptyNotes),
+        None,
+        delegate_test_config(&tmp),
+    );
+    let finished = capture_finished_records(&delegate);
+    let id = spawn_one_background_child(&delegate, "call_queue_waits", "first goal").await;
+
+    // Queue while the first turn may still be running (or just finished):
+    // either way turn 1's requests must never contain the held text.
+    let _ = delegate.queue_message(&id, "HELD-AFTER-FINISH").await;
+
+    let first = wait_for_finish(&delegate, &id).await;
+    assert!(
+        matches!(first.status, SubagentStatus::Completed { .. }),
+        "{first:?}"
+    );
+    // The held drain runs a second turn before the runner reports finish.
+    let events = wait_for_finished_events(&finished, 1).await;
+    assert_eq!(events.len(), 1, "one finish after the held follow-up turn");
+
+    let prompts = seen.lock().unwrap().clone();
+    assert!(!prompts.is_empty(), "the child saw at least one request");
+    assert!(
+        prompts[0].contains("first goal"),
+        "turn 1 runs the goal: {prompts:?}"
+    );
+    assert!(
+        prompts
+            .iter()
+            .skip(1)
+            .any(|p| p.contains("HELD-AFTER-FINISH")),
+        "held text arrives only in a later turn: {prompts:?}"
+    );
+    assert!(
+        !prompts[0].contains("HELD-AFTER-FINISH"),
+        "held text must not leak into turn 1: {prompts:?}"
+    );
 }
 
 /// Config for the persistent-child tests below: every path a spawn writes to (jobs, todos)

@@ -1696,7 +1696,14 @@ pub async fn run_input_action(
                             .emit_above(&format!("Subagent [{id}]: woke with your message"))
                     }
                     Some(harness_core::tools::delegate::SubagentControlOutcome::Queued) => {
-                        stamp("⏸ held until the running tool finishes");
+                        // Queue = held until the subagent turn finishes (its
+                        // own channel), unlike steer (next call) / interrupt
+                        // (cut now). Tag says so explicitly.
+                        if mode == "queue" {
+                            stamp("⏸ held until the subagent finishes");
+                        } else {
+                            stamp("⏸ held until the running tool finishes");
+                        }
                         env.ui.emit_above(&format!("Subagent [{id}]: queued"))
                     }
                     Some(_) => {

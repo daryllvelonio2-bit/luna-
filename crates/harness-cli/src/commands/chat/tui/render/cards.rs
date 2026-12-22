@@ -3131,6 +3131,8 @@ fn user_message_card_tag(
     }
     if status.contains("redirect") {
         Some(("↳ redirecting now", cyan_link()))
+    } else if status.contains("held until the subagent finishes") {
+        Some(("⏸ held until the subagent finishes", yellow_warn()))
     } else if status.contains("held") {
         Some(("⏸ held until the running tool finishes", yellow_warn()))
     } else if item.output.trim_start().starts_with("Steer:") {
