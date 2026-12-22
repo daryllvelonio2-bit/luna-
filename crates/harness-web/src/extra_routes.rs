@@ -125,6 +125,10 @@ pub fn extra_router() -> Router<Arc<WebState>> {
             post(kill_job),
         )
         .route(
+            "/api/sessions/{session_id}/jobs/detach",
+            post(detach_running_job),
+        )
+        .route(
             "/api/sessions/{session_id}/jobs/{job_id}/input",
             post(send_job_input),
         )
@@ -2055,6 +2059,23 @@ async fn kill_job(
         .kill(&job_id)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(serde_json::json!({ "killed": killed })))
+}
+
+/// Ctrl+D from the TUI: ask the session's currently-running terminal tool (in
+/// this daemon process) to detach its job to the background. The detach signal
+/// is process-local, so the TUI-posted keypress must be forwarded here — the
+/// TUI process's own queue signal would never reach the daemon's tools.
+async fn detach_running_job(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let handle = state
+        .get_or_open_session(&session_id, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rt = handle.runtime.lock().await;
+    rt.bg_queue.request_detach();
+    Ok(Json(serde_json::json!({ "detaching": true })))
 }
 
 #[derive(Deserialize)]

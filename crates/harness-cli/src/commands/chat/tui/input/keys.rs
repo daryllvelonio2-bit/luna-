@@ -126,10 +126,25 @@ pub async fn handle_key(
         && (key.code == KeyCode::Char('d') || key.code == KeyCode::Char('D'))
     {
         if st.active_turn.is_some() || st.remote_turn_active {
-            env.bg_queue.request_detach();
-            env.ui.set_transient_error(Some(
-                "Detaching the running command to the background…".to_string(),
-            ));
+            // The detach signal is process-local to the queue that owns the
+            // running tool. In web-only mode that tool runs in the daemon, so
+            // forward Ctrl+D there — signalling this process's queue would
+            // show "Detaching…" while nothing actually detaches.
+            if let Some(bridge) = &env.web_bridge {
+                match bridge.request_job_detach(env.session_id).await {
+                    Ok(_) => env.ui.set_transient_error(Some(
+                        "Detaching the running command to the background…".to_string(),
+                    )),
+                    Err(error) => env
+                        .ui
+                        .set_transient_error(Some(format!("Ctrl+D detach failed: {error}"))),
+                }
+            } else {
+                env.bg_queue.request_detach();
+                env.ui.set_transient_error(Some(
+                    "Detaching the running command to the background…".to_string(),
+                ));
+            }
         } else {
             env.ui.set_transient_error(Some(
                 "Ctrl+D: nothing to detach — no command is running. \
