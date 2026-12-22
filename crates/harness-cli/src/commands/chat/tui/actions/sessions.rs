@@ -542,7 +542,7 @@ pub(crate) async fn restore_background_session(
         // flag the caller set so the loading screen cannot stick.
         super::hydrate_remote_active_turn(env, st).await;
         let target = env.session_id.clone();
-        clear_switching_if_mine(st, &target);
+        clear_switching_if_mine(&mut st.session_switching, &target);
     }
 }
 
@@ -557,9 +557,12 @@ fn switching_is_mine(
 /// Clear the loading flag only when it belongs to `target_id`'s switch. A
 /// stale/duplicate load landing must never clear a newer switch's flag (the
 /// old `take()`-at-entry did exactly that).
-fn clear_switching_if_mine(st: &mut TuiState, target_id: &str) {
-    if switching_is_mine(st.session_switching.as_ref(), target_id) {
-        st.session_switching = None;
+fn clear_switching_if_mine(
+    pending: &mut Option<crate::commands::chat::tui::state::SessionSwitching>,
+    target_id: &str,
+) {
+    if switching_is_mine(pending.as_ref(), target_id) {
+        *pending = None;
     }
 }
 
@@ -752,6 +755,7 @@ fn spawn_cached_resync(env: &Env<'_>, st: &TuiState) {
 ///   refresh lands. The parked path previously skipped the flag entirely
 ///   and awaited the full resync inline — the "loading worked once, then
 ///   froze" bug (first visit = cold/spinner, revisits = parked/freeze).
+///
 /// Failure surfaces as a transient error and clears the flag; the picker the
 /// user came from is the caller's to restore (same contract as before).
 pub async fn switch_to_session(
@@ -771,7 +775,7 @@ pub async fn switch_to_session(
     if let Some(existing) = st.background_sessions.remove(target_id) {
         begin_session_switching(&mut st.session_switching, &st.tabs, target_id);
         park_or_discard_current_session(env, st).await;
-        restore_background_session(env, st, existing);
+        restore_background_session(env, st, existing).await;
         st.promote_pending_modal();
         spawn_delegate_sync(env);
         let ui_bg = env.ui.clone();
@@ -944,7 +948,7 @@ pub async fn apply_session_load(
                     env.ui.clear_live_state();
                     env.ui.clear_transient_error();
                     st.promote_pending_modal();
-                    clear_switching_if_mine(st, &target_id);
+                    clear_switching_if_mine(&mut st.session_switching, &target_id);
                 }
                 // Normal cold switch: park the outgoing session and swap.
                 PreparedAction::ApplyCold => {
@@ -955,7 +959,7 @@ pub async fn apply_session_load(
                         ) {
                             Ok(lock) => lock,
                             Err(e) => {
-                                clear_switching_if_mine(st, &target_id);
+                                clear_switching_if_mine(&mut st.session_switching, &target_id);
                                 env.ui.set_transient_error(Some(format!(
                                     "Session switch failed: {e}"
                                 )));
@@ -1049,7 +1053,7 @@ pub async fn apply_session_load(
                     }
                     // The swap is committed in state; only now may the flag
                     // drop — the loop's next draw follows this return.
-                    clear_switching_if_mine(st, &target_id);
+                    clear_switching_if_mine(&mut st.session_switching, &target_id);
                     // Restored-mode announcement: the switch itself is the user
                     // action, so say which mode the session came back in, once.
                     env.ui
@@ -1063,7 +1067,7 @@ pub async fn apply_session_load(
             let stale = !switching_is_mine(st.session_switching.as_ref(), &target_id)
                 && st.session_switching.is_some();
             if !stale {
-                clear_switching_if_mine(st, &target_id);
+                clear_switching_if_mine(&mut st.session_switching, &target_id);
                 env.ui
                     .set_transient_error(Some(format!("Session switch failed: {error}")));
             }
@@ -1259,27 +1263,11 @@ mod switch_loading_tests {
         // The old `take()`-at-entry cleared whatever flag was present.
         // `clear_switching_if_mine` only clears its own switch.
         let mut p = pending("s_new");
-        clear_switching_if_mine(
-            &mut FakeState {
-                session_switching: &mut p,
-            },
-            "s_old",
-        );
+        clear_switching_if_mine(&mut p, "s_old");
         assert!(switching_is_mine(p.as_ref(), "s_new"), "newer flag intact");
-        clear_switching_if_mine(
-            &mut FakeState {
-                session_switching: &mut p,
-            },
-            "s_new",
-        );
+        clear_switching_if_mine(&mut p, "s_new");
         assert!(p.is_none(), "own flag cleared on commit");
         assert!(!switching_is_mine(p.as_ref(), "s_new"));
-    }
-
-    // `clear_switching_if_mine` takes `&mut TuiState`; this stand-in keeps
-    // the test free of a full `TuiState`/`Env` construction.
-    struct FakeState<'a> {
-        session_switching: &'a mut Option<SessionSwitching>,
     }
 
     #[test]
@@ -1303,12 +1291,7 @@ mod switch_loading_tests {
             switching_is_mine(p.as_ref(), "s_busy"),
             "flag stays up while the off-loop replay runs"
         );
-        clear_switching_if_mine(
-            &mut FakeState {
-                session_switching: &mut p,
-            },
-            "s_busy",
-        );
+        clear_switching_if_mine(&mut p, "s_busy");
         assert!(p.is_none(), "flag drops only when the refresh commits");
     }
 }
