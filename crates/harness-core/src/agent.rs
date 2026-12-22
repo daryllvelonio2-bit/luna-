@@ -2,6 +2,7 @@
 //! topical submodules below.
 
 mod dispatch;
+mod doom_loop;
 mod fold;
 mod gate;
 mod interrupt;

@@ -692,6 +692,7 @@ fn fresh_state() -> TurnState {
         model_calls: 0,
         model_retries: 0,
         loop_rounds: 0,
+        doom_loop: crate::agent::doom_loop::DoomLoopDetector::default(),
         fold_watermark: None,
         fold_policy: crate::agent::FoldPolicy {
             threshold: usize::MAX,
@@ -1206,4 +1207,35 @@ async fn opencode_free_does_not_stop_or_arm_continue_when_ip_count_unchanged() {
         .expect("turn task did not panic")
         .expect_err("cancelled turn returns error");
     assert!(matches!(err, HarnessError::Cancelled), "got {err}");
+}
+
+#[tokio::test]
+async fn doom_loop_nudges_then_halts_repeated_identical_tool_calls() {
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![
+            ScriptedReply::ToolCallArgs("read_file", json!({"path": "a.rs"})),
+            ScriptedReply::ToolCallArgs("read_file", json!({"path": "a.rs"})),
+            ScriptedReply::ToolCallArgs("read_file", json!({"path": "a.rs"})),
+            ScriptedReply::ToolCallArgs("read_file", json!({"path": "a.rs"})),
+            ScriptedReply::Answer("should not reach"),
+        ],
+        attempts: AtomicUsize::new(0),
+    });
+    let registry = Arc::new(DefaultToolRegistry::new());
+    registry
+        .register(Arc::new(NamedOkTool("read_file")))
+        .await
+        .unwrap();
+
+    let agent = counting_agent(provider.clone(), registry);
+    let err = agent
+        .run_turn("hi", CancellationToken::new())
+        .await
+        .expect_err("doom loop must halt the turn");
+
+    assert!(
+        matches!(err, HarnessError::DoomLoopDetected { repeats: 3, .. }),
+        "expected DoomLoopDetected, got {err:?}"
+    );
+    assert_eq!(provider.attempts.load(AtomicOrdering::SeqCst), 4);
 }
