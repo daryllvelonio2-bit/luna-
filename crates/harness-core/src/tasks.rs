@@ -39,6 +39,12 @@ pub struct JobPollResult {
     pub elapsed_secs: u64,
     pub log_path: String,
     pub output_tail: String,
+    /// True when this job's output was already delivered to the model exactly
+    /// once (via an earlier wait/poll retrieval or a completion notice), so
+    /// `output_tail` is intentionally empty — re-reading the log would only
+    /// duplicate context.
+    #[serde(default)]
+    pub already_delivered: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -284,6 +290,13 @@ pub struct BackgroundTaskQueue {
     /// Optional sink for completion events. `None` keeps the queue poll-only, which is what
     /// subagents and tests get.
     completion_notifier: Arc<Mutex<Option<JobCompletionNotifier>>>,
+    /// Job ids whose completion output has already been delivered to the model
+    /// exactly once — claimed either by a wait/poll retrieval (`poll`) or by
+    /// the host's completion notifier (`claim_completion_delivery`). Whoever
+    /// claims first wins; every later path returns a pointer, never the tail
+    /// again. This is what stops a finished job's output from entering the
+    /// context two or three times (poll result + persisted notice + steer).
+    delivered: Arc<Mutex<std::collections::HashSet<String>>>,
     any_done_notify: Arc<Notify>,
     /// `tools.network`: a backgrounded command is still a command the agent started, so it gets
     /// the same boundary rather than escaping it by adding `&`.
@@ -304,6 +317,7 @@ impl BackgroundTaskQueue {
             jobs_dir,
             jobs: Arc::new(Mutex::new(HashMap::new())),
             completion_notifier: Arc::new(Mutex::new(None)),
+            delivered: Arc::new(Mutex::new(std::collections::HashSet::new())),
             any_done_notify: Arc::new(Notify::new()),
             network: crate::tools::netguard::NetworkPolicy::Allow,
             session_id: None,
@@ -522,7 +536,48 @@ impl BackgroundTaskQueue {
         })
     }
 
+    /// Atomically claim exactly-once delivery of a finished job's output for
+    /// the completion notifier. Returns `true` when the caller won the claim
+    /// (notifier should deliver its notice); `false` when the output was
+    /// already delivered (e.g. the model retrieved it via wait/poll first) and
+    /// the notifier must stay silent — no persisted notice, no steer, no wake.
+    pub fn claim_completion_delivery(&self, id: &str) -> bool {
+        self.delivered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string())
+    }
+
+    /// Whether a finished job's output has already been delivered exactly once.
+    pub fn completion_already_delivered(&self, id: &str) -> bool {
+        self.delivered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+    }
+
+    /// Model-facing poll: when the job has finished, this retrieval claims
+    /// delivery — the first completed poll/wait returns the output tail, later
+    /// ones return `already_delivered` with an empty tail so the same output
+    /// never enters the context twice.
     pub fn poll(&self, id: &str, tail_lines: usize) -> Result<JobPollResult, HarnessError> {
+        self.poll_inner(id, tail_lines, true)
+    }
+
+    /// Non-claiming poll for internal/UI observers (progress feeds, detach
+    /// snapshots, the web jobs API): always returns the current tail and never
+    /// consumes the one delivery a model-facing retrieval or the completion
+    /// notifier may still make.
+    pub fn poll_peek(&self, id: &str, tail_lines: usize) -> Result<JobPollResult, HarnessError> {
+        self.poll_inner(id, tail_lines, false)
+    }
+
+    fn poll_inner(
+        &self,
+        id: &str,
+        tail_lines: usize,
+        claim: bool,
+    ) -> Result<JobPollResult, HarnessError> {
         let (command, status, started_at, log_path) = {
             let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
             let job = jobs
@@ -546,7 +601,20 @@ impl BackgroundTaskQueue {
             )
         };
 
-        let output_tail = read_tail(&log_path, tail_lines.max(1));
+        // Exactly-once delivery: a claiming poll of a finished job either wins
+        // the claim (and returns the tail — the one copy the model gets) or
+        // loses it (output already delivered via an earlier retrieval or the
+        // completion notice) and returns an empty tail with the flag set.
+        let already_delivered = if claim && status != "running" {
+            !self.claim_completion_delivery(id)
+        } else {
+            self.completion_already_delivered(id)
+        };
+        let output_tail = if already_delivered && claim {
+            String::new()
+        } else {
+            read_tail(&log_path, tail_lines.max(1))
+        };
 
         Ok(JobPollResult {
             id: id.to_string(),
@@ -555,6 +623,7 @@ impl BackgroundTaskQueue {
             elapsed_secs: started_at.elapsed().as_secs(),
             log_path: log_path.to_string_lossy().to_string(),
             output_tail,
+            already_delivered,
         })
     }
 
