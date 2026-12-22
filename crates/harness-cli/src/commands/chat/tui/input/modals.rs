@@ -938,6 +938,7 @@ pub async fn handle_modal_key(
             st.modal = ActiveModal::McpList { entries, selected };
         }
         ActiveModal::Approval {
+           request_id,
             req,
             resp_tx,
             mut selected,
@@ -955,6 +956,7 @@ pub async fn handle_modal_key(
                     KeyCode::Esc => {
                         editing_input = false;
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -979,6 +981,7 @@ pub async fn handle_modal_key(
                             None => {
                                 error = Some(ERROR_CTRL_S_NEEDS_TEXT.to_string());
                                 st.modal = ActiveModal::Approval {
+                                   request_id,
                                     req,
                                     resp_tx,
                                     selected,
@@ -1023,6 +1026,7 @@ pub async fn handle_modal_key(
                         // is deliberately not rebuilt.
                         if let Some(resp_tx) = resp_tx {
                             st.modal = ActiveModal::Approval {
+                               request_id,
                                 req,
                                 resp_tx,
                                 selected,
@@ -1039,6 +1043,7 @@ pub async fn handle_modal_key(
                     KeyCode::Backspace => {
                         input.pop();
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1055,6 +1060,7 @@ pub async fn handle_modal_key(
                         input.push(c);
                         error = None;
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1069,6 +1075,7 @@ pub async fn handle_modal_key(
                     }
                     _ => {
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1103,6 +1110,7 @@ pub async fn handle_modal_key(
                         selected = APPROVAL_ASK_INDEX;
                         error = None;
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1123,6 +1131,7 @@ pub async fn handle_modal_key(
                         selected = APPROVAL_SUGGEST_INDEX;
                         error = None;
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1138,6 +1147,7 @@ pub async fn handle_modal_key(
                     KeyCode::Char('[') => {
                         diff_scroll = diff_scroll.saturating_sub(3);
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1153,6 +1163,7 @@ pub async fn handle_modal_key(
                     KeyCode::Char(']') => {
                         diff_scroll += 3;
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1175,6 +1186,7 @@ pub async fn handle_modal_key(
                             None => {
                                 error = Some(ERROR_CTRL_S_NO_INPUT.to_string());
                                 st.modal = ActiveModal::Approval {
+                                   request_id,
                                     req,
                                     resp_tx,
                                     selected,
@@ -1196,6 +1208,7 @@ pub async fn handle_modal_key(
                             diff_scroll = diff_scroll.saturating_sub(3);
                         }
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1215,6 +1228,7 @@ pub async fn handle_modal_key(
                             diff_scroll += 3;
                         }
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1234,6 +1248,7 @@ pub async fn handle_modal_key(
                             selected - 1
                         };
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1249,6 +1264,7 @@ pub async fn handle_modal_key(
                     KeyCode::Down => {
                         selected = (selected + 1) % APPROVAL_CHOICE_COUNT;
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1277,6 +1293,7 @@ pub async fn handle_modal_key(
                             editing_input = true;
                             error = None;
                             st.modal = ActiveModal::Approval {
+                               request_id,
                                 req,
                                 resp_tx,
                                 selected,
@@ -1292,6 +1309,7 @@ pub async fn handle_modal_key(
                     },
                     _ => {
                         st.modal = ActiveModal::Approval {
+                           request_id,
                             req,
                             resp_tx,
                             selected,
@@ -1308,6 +1326,7 @@ pub async fn handle_modal_key(
             }
         }
         ActiveModal::Clarify {
+           request_id,
             req,
             resp_tx,
             mut question_idx,
@@ -1321,6 +1340,7 @@ pub async fn handle_modal_key(
             if key.code == KeyCode::Esc {
                 if editing_custom {
                     st.modal = ActiveModal::Clarify {
+                       request_id,
                         req,
                         resp_tx,
                         question_idx,
@@ -1353,6 +1373,7 @@ pub async fn handle_modal_key(
                     KeyCode::Backspace => {
                         custom.pop();
                         st.modal = ActiveModal::Clarify {
+                           request_id,
                             req,
                             resp_tx,
                             question_idx,
@@ -1383,6 +1404,7 @@ pub async fn handle_modal_key(
                             });
                         } else {
                             st.modal = ActiveModal::Clarify {
+                               request_id,
                                 req,
                                 resp_tx,
                                 question_idx,
@@ -1398,6 +1420,7 @@ pub async fn handle_modal_key(
                     KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                         custom.push(c);
                         st.modal = ActiveModal::Clarify {
+                           request_id,
                             req,
                             resp_tx,
                             question_idx,
@@ -1411,6 +1434,7 @@ pub async fn handle_modal_key(
                     }
                     _ => {
                         st.modal = ActiveModal::Clarify {
+                           request_id,
                             req,
                             resp_tx,
                             question_idx,
@@ -1433,6 +1457,7 @@ pub async fn handle_modal_key(
                         };
                         follow_selection = true;
                         st.modal = ActiveModal::Clarify {
+                           request_id,
                             req,
                             resp_tx,
                             question_idx,
@@ -1448,6 +1473,7 @@ pub async fn handle_modal_key(
                         selected = (selected + 1) % total_opts.max(1);
                         follow_selection = true;
                         st.modal = ActiveModal::Clarify {
+                           request_id,
                             req,
                             resp_tx,
                             question_idx,
@@ -1463,6 +1489,7 @@ pub async fn handle_modal_key(
                         scroll = scroll.saturating_sub(5);
                         follow_selection = false;
                         st.modal = ActiveModal::Clarify {
+                           request_id,
                             req,
                             resp_tx,
                             question_idx,
@@ -1478,6 +1505,7 @@ pub async fn handle_modal_key(
                         scroll = scroll.saturating_add(5);
                         follow_selection = false;
                         st.modal = ActiveModal::Clarify {
+                           request_id,
                             req,
                             resp_tx,
                             question_idx,
@@ -1492,6 +1520,7 @@ pub async fn handle_modal_key(
                     KeyCode::Enter => {
                         if selected >= choices_len {
                             st.modal = ActiveModal::Clarify {
+                               request_id,
                                 req,
                                 resp_tx,
                                 question_idx,
@@ -1521,6 +1550,7 @@ pub async fn handle_modal_key(
                                 });
                             } else {
                                 st.modal = ActiveModal::Clarify {
+                                   request_id,
                                     req,
                                     resp_tx,
                                     question_idx,
@@ -1536,6 +1566,7 @@ pub async fn handle_modal_key(
                     }
                     _ => {
                         st.modal = ActiveModal::Clarify {
+                           request_id,
                             req,
                             resp_tx,
                             question_idx,
@@ -1551,6 +1582,7 @@ pub async fn handle_modal_key(
             }
         }
         ActiveModal::Sudo {
+           request_id,
             prompt,
             resp_tx,
             mut input,
@@ -1564,6 +1596,7 @@ pub async fn handle_modal_key(
             KeyCode::Backspace => {
                 input.pop();
                 st.modal = ActiveModal::Sudo {
+                   request_id,
                     prompt,
                     resp_tx,
                     input,
@@ -1572,6 +1605,7 @@ pub async fn handle_modal_key(
             KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                 input.push(c);
                 st.modal = ActiveModal::Sudo {
+                   request_id,
                     prompt,
                     resp_tx,
                     input,
@@ -1579,6 +1613,7 @@ pub async fn handle_modal_key(
             }
             _ => {
                 st.modal = ActiveModal::Sudo {
+                   request_id,
                     prompt,
                     resp_tx,
                     input,
@@ -2337,7 +2372,7 @@ pub fn close_modal_with_cancel(st: &mut TuiState) {
             let _ = resp_tx.send(ApprovalDecision::Deny);
         }
         ActiveModal::Clarify {
-            resp_tx, answers, ..
+            request_id, resp_tx, answers, ..
         } => {
             let _ = resp_tx.send(ClarifyResponse {
                 answer: None,

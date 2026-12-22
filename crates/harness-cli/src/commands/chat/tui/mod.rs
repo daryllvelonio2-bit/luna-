@@ -773,6 +773,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             maybe_approval_reply = st.approval_reply_rx.recv() => {
                 if let Some(msg) = maybe_approval_reply {
                     if let ActiveModal::Approval {
+                       request_id,
                         req,
                         asking,
                         reply,
@@ -1159,6 +1160,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         template_agent,
         background_sessions: HashMap::new(),
         pending_modals: VecDeque::new(),
+        orphan_pending_modals: HashMap::new(),
         orchestrator_draft: None,
         model_runs: Default::default(),
         active_orchestrator: None,

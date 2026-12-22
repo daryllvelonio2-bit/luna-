@@ -1037,6 +1037,31 @@ fn spawn_session_turn(
                         state.sync_plugins_after_change().await;
                     }
                     if cancelled {
+                        // Free-route stall escalation arms a /continue respawn
+                        // before the prompt drains below: if the user already
+                        // typed a follow-up while the stalled turn was dying,
+                        // that prompt is the resend — it must neither be lost
+                        // nor double-sent as both Prompt and Continue. Replay
+                        // of the stored transcript (Continue) already carries
+                        // every delivered row, so a queued prompt that is still
+                        // waiting wins only when the agent did NOT ask to
+                        // resume; when it did, the queued prompt is held for
+                        // the turn after the resumed one.
+                        let resume = {
+                            let ag = agent.lock().await;
+                            ag.take_resume_after_stop()
+                        };
+                        if resume {
+                            if handle
+                                .turn_running
+                                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                                .is_ok()
+                            {
+                                next_msg = Some(SessionTurnInput::Continue);
+                                continue;
+                            }
+                            break;
+                        }
                         if let Some(next) = crate::state::pop_next_turn_prompt(&handle).await {
                             if handle
                                 .turn_running
@@ -1048,28 +1073,6 @@ fn spawn_session_turn(
                             }
                             // Another runner claimed the turn and will drain it.
                             handle.queued_messages.lock().await.push_front(next);
-                        } else {
-                            // Free-route stall escalation: the agent stopped
-                            // the session and armed a /continue respawn
-                            // (nothing new sent) — relaunch as Continue turn.
-                            let resume = {
-                                let ag = agent.lock().await;
-                                ag.take_resume_after_stop()
-                            };
-                            if resume
-                                && handle
-                                    .turn_running
-                                    .compare_exchange(
-                                        false,
-                                        true,
-                                        Ordering::SeqCst,
-                                        Ordering::SeqCst,
-                                    )
-                                    .is_ok()
-                            {
-                                next_msg = Some(SessionTurnInput::Continue);
-                                continue;
-                            }
                         }
                     }
                     break;

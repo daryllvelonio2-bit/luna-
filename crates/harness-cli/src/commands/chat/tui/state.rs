@@ -1094,6 +1094,11 @@ pub struct SettleReplayPending {
     pub pending_stats: Option<crate::commands::chat::render::TurnStats>,
     pub previous_turns_len: usize,
     pub handoff: Option<harness_core::TurnHandoff>,
+    /// The settle raced a local Esc (`cancel_pending` at settle time): a
+    /// steer the daemon already stored was delivered into a turn that died
+    /// before acting on it, so the settle must resume it instead of dropping
+    /// the queued copy as a duplicate.
+    pub settle_after_cancel: bool,
 }
 
 pub struct TuiState {
@@ -1269,6 +1274,13 @@ pub struct TuiState {
     pub background_sessions: HashMap<String, BackgroundSession>,
     /// Deferred approval/clarify/sudo prompts queued for the active session.
     pub pending_modals: VecDeque<PendingModal>,
+    /// Interactive prompts that arrived for sessions that are neither
+    /// displayed nor parked yet (for example a locally running turn on
+    /// another tab in the same terminal, or a cold session opened
+    /// elsewhere). They are adopted when that session becomes active or
+    /// is parked/restored, so a pending daemon decision is never dropped
+    /// merely because its session was not the displayed one.
+    pub orphan_pending_modals: HashMap<String, VecDeque<PendingModal>>,
     /// In-progress orchestrator editor draft while picking a provider/model.
     pub orchestrator_draft: Option<OrchestratorDraftState>,
     /// Counts for the preset editor, refreshed when the editor opens.

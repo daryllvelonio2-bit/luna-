@@ -2097,11 +2097,16 @@ where
                 //   2. 1s pause
                 //   3. /continue: retry loop resends the SAME messages on a
                 //      fresh call (nothing new sent, no deposited row)
-                // If that continue-send also stalls, escalate: stop the
-                // SESSION (cancel the turn token) first, 1s, then arm the
-                // host's /continue respawn (daemon spawns a Continue turn —
-                // again nothing new sent) — the /interrupt step with the
-                // session actually stopped before the resend.
+                // If that continue-send also stalls, escalate within this
+                // turn only: retry through the normal retry loop instead of
+                // cancelling the turn token. Cancelling `cancel_token` here
+                // made the host report a cooperative cancel (and, for a
+                // `view_image` round, killed a healthy turn whose only fault
+                // was a slow first token on a multi-megabyte image payload).
+                // The escalation latch still arms the host's /continue
+                // respawn as a backstop, but this turn itself is never
+                // self-cancelled; `complete_with_retry` resends the SAME
+                // messages on a fresh call.
                 *soft_cancel_continues += 1;
                 if *soft_cancel_continues == 1 {
                     call_token.cancel();
@@ -2111,15 +2116,19 @@ where
                         retry_after_secs: None,
                     });
                 }
-                if claim_soft_cancel_escalation() {
+                let claimed_escalation = claim_soft_cancel_escalation();
+                if claimed_escalation {
                     self.request_resume_after_stop();
-                    cancel_token.cancel();
-                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                    return Err(HarnessError::Cancelled);
                 }
-                return self
-                    .buffered_completion(messages, tools, options, cancel_token, &call_token)
-                    .await;
+                warn!(
+                    provider = %self.provider.provider_id(),
+                    claimed_escalation,
+                    "Free-route stream produced no first event; treating it as a stalled send and retrying instead of cancelling the turn"
+                );
+                return Err(HarnessError::RateLimited {
+                    provider: self.provider.provider_id().to_string(),
+                    retry_after_secs: None,
+                });
             }
             StreamEnd::Fallback | StreamEnd::FirstEventTimeout => {
                 return self

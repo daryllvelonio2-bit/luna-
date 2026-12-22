@@ -976,6 +976,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         },
         background_sessions: std::collections::HashMap::new(),
         pending_modals: std::collections::VecDeque::new(),
+        orphan_pending_modals: std::collections::HashMap::new(),
         orchestrator_draft: None,
         model_runs: Default::default(),
         active_orchestrator: None,

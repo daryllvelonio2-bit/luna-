@@ -143,6 +143,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         template_agent: agent,
         background_sessions: std::collections::HashMap::new(),
         pending_modals: std::collections::VecDeque::new(),
+        orphan_pending_modals: std::collections::HashMap::new(),
         orchestrator_draft: None,
         model_runs: Default::default(),
         active_orchestrator: None,
