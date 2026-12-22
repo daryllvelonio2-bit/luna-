@@ -85,8 +85,8 @@ fn drawer_status_word(status: &str) -> String {
         "Cancelled".to_string()
     } else if status.eq_ignore_ascii_case("stopped") {
         "Stopped".to_string()
-    } else if let Some(rest) = status.strip_prefix("failed") {
-        let rest = rest.trim_start_matches([':', ' ']);
+    } else if status.trim().get(..6).map_or(false, |p| p.eq_ignore_ascii_case("failed")) {
+        let rest = status.trim()[6..].trim_start_matches([':', ' ']);
         if rest.is_empty() {
             "Failed".to_string()
         } else {
@@ -1319,5 +1319,35 @@ mod tests {
         let running_pos = snapshot.find("Scan repository").unwrap();
         let finished_pos = snapshot.find("Write summary").unwrap();
         assert!(running_pos < finished_pos, "{snapshot}");
+    }
+
+    #[test]
+    fn drawer_snapshot_after_case_variant_failure_stays_visible_without_spinner() {
+        // `finish_stale_running` matches on a lowercased, trimmed activity
+        // but clones it verbatim into `status`, so a finished row can carry
+        // `FAILED: boom` or a padded `  failed: boom`. The drawer must still
+        // title-case it `Failed: …` like every other status word.
+        for status in ["FAILED: boom", "  failed: boom", "Failed: boom"] {
+            let entry = SubagentUiEntry {
+                id: "sub_case_failed".to_string(),
+                agent: "explore".to_string(),
+                title: "Audit drawer".to_string(),
+                status: status.to_string(),
+                activity: status.to_string(),
+                elapsed_secs: 3,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            };
+            let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+            assert_eq!(visible.len(), 1, "{status}");
+            assert_eq!(visible[0].1, "Failed: boom", "{status}");
+            let finished = render_drawer_snapshot(&[entry], false);
+            assert!(finished.contains("Failed: boom"), "{finished}");
+            assert!(finished.contains("Audit drawer"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+        }
     }
 }
