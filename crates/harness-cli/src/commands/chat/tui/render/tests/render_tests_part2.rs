@@ -127,7 +127,6 @@ fn a_running_subagent_is_only_a_footer_badge() {
 }
 
 #[test]
-#[test]
 fn detached_background_jobs_show_shell_hint_without_a_turn() {
     // A detached shell job outlives the turn that spawned it: with no turn
     // active and no foreground activity, the footer must still show

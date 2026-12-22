@@ -44,8 +44,6 @@ pub(super) struct ChatRuntime {
     pub(super) todo_scope: TodoScope,
     pub(super) current_provider: String,
     pub(super) current_model: String,
-    /// Thinking level restored from the session row (see `SessionSetup`).
-    pub(super) reasoning_effort: Option<harness_core::ReasoningEffort>,
     pub(super) compact_provider: Option<String>,
     pub(super) compact_model: Option<String>,
     pub(super) feature_toggles: FeatureToggles,
@@ -428,7 +426,6 @@ pub(super) async fn web_only(
         todo_scope: session.todo_scope,
         current_provider: session.current_provider,
         current_model: session.current_model,
-        reasoning_effort: session.reasoning_effort,
         compact_provider: session.compact_provider,
         compact_model: session.compact_model,
         feature_toggles,
