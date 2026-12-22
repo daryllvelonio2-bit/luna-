@@ -265,6 +265,26 @@ fn should_clear_active_only(
         && (!items.is_empty() || !jobs.is_empty())
 }
 
+/// A locally-reported entry can keep a stale `running` status after its
+/// delegate finishes: `collect_subagent_entries` has no sub-record for it
+/// and it is no longer in the live delegate set. Without this the drawer
+/// snapshot keeps spinning and `active_only` never clears. Keep a terminal
+/// activity word when present, otherwise read as completed.
+fn finish_stale_running(item: &mut SubagentUiEntry, is_live: bool) {
+    if item.status != "running" || is_live {
+        return;
+    }
+    let activity = item.activity.trim().to_ascii_lowercase();
+    item.status = if activity.starts_with("failed")
+        || matches!(activity.as_str(), "cancelled" | "stopped")
+    {
+        item.activity.clone()
+    } else {
+        "completed".to_string()
+    };
+    item.activity = item.status.clone();
+}
+
 pub async fn open_subagent_message_input(env: &Env<'_>, st: &mut TuiState, id: String, mode: &str) {
     let (title, prompt) = match mode {
         "queue" => ("Queue to subagent", "Message for the next round, or wakes a finished agent (Enter to queue, Esc to cancel):"),
@@ -492,6 +512,34 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
                     };
                     item.status = status_str;
                     item.elapsed_secs = (end_at - rec.started_at).num_seconds().max(0) as u64;
+                } else {
+                    // No remote record: a locally-finished delegate leaves
+                    // `delegate_task_records()` terminal but still lands
+                    // here as `running` when it was collected while live.
+                    // `active_delegate_tasks()` is the live set (empty for
+                    // a finished id), so the helper can settle it.
+                    let is_live = env
+                        .ui
+                        .active_delegate_tasks()
+                        .iter()
+                        .any(|(id, _, _)| id == &item.id);
+                    // `delegate_task_records` already carries the terminal
+                    // status for a locally finished task; prefer it over
+                    // the generic completed fallback when present.
+                    if !is_live {
+                        if let Some(rec) = env
+                            .ui
+                            .delegate_task_records()
+                            .iter()
+                            .find(|r| r.id == item.id && r.status != "running")
+                        {
+                            item.status = rec.status.clone();
+                            item.activity = rec.activity.clone();
+                            item.elapsed_secs = rec.elapsed_secs;
+                        } else {
+                            finish_stale_running(item, is_live);
+                        }
+                    }
                 }
                 if let Some(snap) = snapshot {
                     if item.status == "running" || item.status == "paused" {
@@ -670,6 +718,31 @@ mod tests {
             vec![0],
             "finished persistent agent stays visible once the filter clears"
         );
+    }
+
+    #[test]
+    fn stale_running_snapshot_finishes_to_completed_when_not_live() {
+        // No sub-record and no live delegate left: the helper must pull the
+        // row out of `running` so the drawer snapshot stops spinning and
+        // `should_clear_active_only` can unfilter it. Live rows are untouched.
+        let mut stale = entry("running");
+        stale.activity = "running".to_string();
+        finish_stale_running(&mut stale, false);
+        assert_eq!(stale.status, "completed");
+        assert_eq!(stale.activity, "completed");
+        assert!(should_clear_active_only(true, &[stale.clone()], &[]));
+        assert_eq!(drawer_visible_sub_indices(&[stale], false), vec![0]);
+
+        let mut live = entry("running");
+        finish_stale_running(&mut live, true);
+        assert_eq!(live.status, "running");
+        assert!(!should_clear_active_only(true, &[live], &[]));
+
+        let mut failed = entry("running");
+        failed.activity = "failed: boom".to_string();
+        finish_stale_running(&mut failed, false);
+        assert_eq!(failed.status, "failed: boom");
+        assert_eq!(failed.activity, "failed: boom");
     }
 
     #[test]
