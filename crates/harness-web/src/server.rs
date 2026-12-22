@@ -153,10 +153,10 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         }
     };
 
-    // The shared local token is written only by the daemon on the default port. A second
-    // daemon started for a test (different port) must not clobber the live daemon's token —
-    // the TUI authenticates against the file, so overwriting it 401s every local call.
-    if options.port == 3080 {
+    // The shared local token is written by every daemon into its own runtime dir
+    // (derived from sessions_db). Daemons with different runtime dirs (tests) never
+    // clobber each other; a same-dir second daemon owns the token by definition.
+    {
         if let Some(runtime_dir) = state.config.read().await.paths.sessions_db.parent() {
             let _ = std::fs::create_dir_all(runtime_dir);
             let token_path = runtime_dir.join("web-local-token");
