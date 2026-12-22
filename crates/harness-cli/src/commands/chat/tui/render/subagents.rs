@@ -804,7 +804,9 @@ fn batch_task_title_for_index(
 /// Spawn-invocation title for the flat subagent design: prefer the
 /// formatted header (`General Subagent — …`), fall back to the raw call
 /// line (which the header formatter already summarised at execute time).
-fn fallback_title_for_subagent(item: &crate::commands::chat::render::TurnProcessItem) -> String {
+pub(crate) fn fallback_title_for_subagent(
+    item: &crate::commands::chat::render::TurnProcessItem,
+) -> String {
     let (_, body) = format_opencode_tool_header(
         &item.tool_name,
         item.arguments.as_ref(),

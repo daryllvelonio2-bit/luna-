@@ -129,6 +129,65 @@ fn a_running_subagent_is_only_a_footer_badge() {
 }
 
 #[test]
+#[test]
+fn detached_background_jobs_show_shell_hint_without_a_turn() {
+    // A detached shell job outlives the turn that spawned it: with no turn
+    // active and no foreground activity, the footer must still show
+    // `↓ N shell ·` from the snapshot's background count.
+    let mut st = test_dummy_tui_state();
+    let snap = TuiLiveSnapshot {
+        background_job_count: 2,
+        ..Default::default()
+    };
+    assert!(!st.is_turn_active());
+
+    let backend = ratatui::backend::TestBackend::new(80, 1);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| {
+            render_composer_hint_row(
+                f,
+                ratatui::layout::Rect::new(0, 0, 80, 1),
+                &mut st,
+                Some(&snap),
+                &[],
+                None,
+                false,
+            );
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let frame_text: String = (0..80u16).map(|x| buf[(x, 0)].symbol()).collect();
+    assert!(
+        frame_text.contains("↓ 2 shell"),
+        "detached jobs must show the shell hint while idle: {frame_text}"
+    );
+
+    // The arrow pulses with the spinner tick while jobs run: a few ticks
+    // later the glyph has moved on from ↓.
+    st.spinner_tick = 8;
+    terminal
+        .draw(|f| {
+            render_composer_hint_row(
+                f,
+                ratatui::layout::Rect::new(0, 0, 80, 1),
+                &mut st,
+                Some(&snap),
+                &[],
+                None,
+                false,
+            );
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let frame_text: String = (0..80u16).map(|x| buf[(x, 0)].symbol()).collect();
+    assert!(
+        frame_text.contains("→ 2 shell"),
+        "running jobs must pulse the arrow by tick: {frame_text}"
+    );
+}
+
+#[test]
 fn compaction_is_not_chrome_above_the_composer() {
     let st = test_dummy_tui_state();
     let snap = TuiLiveSnapshot {

@@ -286,6 +286,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     // in the daemon, so the TUI-local flag would be invisible in web-only mode.
     let mut cached_bypass: Option<BypassIndicator> = None;
     let mut last_bypass_refresh: Option<std::time::Instant> = None;
+    // Footer `↓ N shell ·` hint: refreshed on the same cadence as the bypass
+    // indicator so detached jobs appear/disappear without opening the drawer.
+    let mut last_bg_jobs_refresh: Option<std::time::Instant> = None;
     // `sync_worker_turns` clones every subagent record; at the 80ms animation tick that
     // is pure waste while a delegate runs (its elapsed text changes once a second).
     let mut last_worker_sync: Option<std::time::Instant> = None;
@@ -484,6 +487,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             || env.ui.is_memory_distilling()
             || snap.compacting.is_some()
             || snap.memory_distilling.is_some()
+            || snap.background_job_count > 0
             || actions::has_pending_worker_turns(&st)
             || matches!(
                 st.modal,
@@ -867,6 +871,10 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                         env.cred_manager.clone(),
                         Some(env.session_id.clone()),
                     ));
+                }
+                if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                    last_bg_jobs_refresh = Some(now);
+                    actions::refresh_background_job_count(&env).await;
                 }
                 if maybe_wake_work(&env, &mut st) {
                     needs_redraw = true;

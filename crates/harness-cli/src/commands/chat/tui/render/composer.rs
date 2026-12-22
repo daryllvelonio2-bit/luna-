@@ -871,7 +871,21 @@ pub(crate) fn render_composer_hint_row(
     }
 
     if let Some(s) = snap {
-        if st.is_turn_active() {
+        // Running background shell jobs: visible even after the foreground
+        // turn that detached them has ended (the queue lives on the daemon).
+        // Falls back to the foreground activity hint only when no detached
+        // job is running, so the row never double-counts one tool.
+        if s.background_job_count > 0 {
+            // Live pulse: cycle ↓ → ↘ → → → ↗ as a "still running" bounce
+            // so a detached job visibly progresses even at idle (the loop's
+            // animation arm advances `spinner_tick` while jobs run).
+            const ARROW_FRAMES: [&str; 4] = ["↓", "↘", "→", "↗"];
+            let arrow = ARROW_FRAMES[(st.spinner_tick / 4) % ARROW_FRAMES.len()];
+            right_spans.push(Span::styled(
+                format!("{arrow} {} shell · ", s.background_job_count),
+                Style::default().fg(accent_coral()).bg(bg_canvas()),
+            ));
+        } else if st.is_turn_active() {
             if let Some(ref tool_name) = s.activity_tool_name {
                 let kind_label = if matches!(tool_name.as_str(), "terminal" | "shell" | "bash") {
                     "shell"

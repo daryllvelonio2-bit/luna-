@@ -352,7 +352,7 @@ pub async fn handle_mouse(
             extend_composer_selection(st, mouse);
             extend_selection(st, mouse);
         }
-        MouseEventKind::Moved(_) => {
+        MouseEventKind::Moved => {
             // Pointer-only move: `st.pointer` was updated at handler entry;
             // the event loop redraws so hover washes follow the cursor.
         }
@@ -438,7 +438,7 @@ fn begin_left_down(env: &Env<'_>, st: &mut TuiState, mouse: MouseEvent) {
             let line_bounds = composer_line_bounds(&st.composer.text, byte);
             let (ws, we) = find_word_bounds(
                 &st.composer.text[line_bounds.0..line_bounds.1],
-                byte_col_in_line(&st.composer.text, line_bounds.0, byte, max_w),
+                byte_col_in_line(&st.composer.text, line_bounds.0, byte),
             );
             if we > ws {
                 let b0 = line_bounds.0
