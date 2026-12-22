@@ -533,7 +533,7 @@ pub fn recent_conversation_context(messages: &[crate::types::Message]) -> Option
     for message in messages.iter().rev() {
         let label = match message.role {
             crate::types::Role::System => continue,
-            crate::types::Role::User => "user",
+            crate::types::Role::User => "user".to_string(),
             crate::types::Role::Assistant => {
                 if !message.tool_calls.is_empty() {
                     // The pending call is judged on its own below; earlier
