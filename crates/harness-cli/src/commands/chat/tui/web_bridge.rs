@@ -240,6 +240,12 @@ async fn ensure_web_running(config: &Config) -> Option<(String, String, Option<S
     ));
     let _ = std::fs::remove_file(&ready_path);
 
+    let spawn_port = std::env::var("LUNA_WEB_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .filter(|p| *p != 0)
+        .unwrap_or(3080)
+        .to_string();
     let mut cmd = std::process::Command::new(exe);
     cmd.args([
         "web",
@@ -248,9 +254,9 @@ async fn ensure_web_running(config: &Config) -> Option<(String, String, Option<S
         "--host",
         "127.0.0.1",
         "--port",
-        "3080",
-        "--ready-file",
     ])
+    .arg(&spawn_port)
+    .args(["--ready-file"])
     .arg(&ready_path)
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::null())
