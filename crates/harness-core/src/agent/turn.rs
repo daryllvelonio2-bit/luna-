@@ -83,6 +83,28 @@ impl Streamed {
 }
 
 /// How a streamed model call stopped.
+/// Cross-turn bound for the hard-stop escalation: at most 3 session
+/// stop+`/continue` respawns per 60s window (process-wide, like the data
+/// toggle itself). Prevents a persistently silent route from respawning
+/// `/continue` turns forever; beyond the bound the buffered fallback runs.
+static SOFT_CANCEL_ESCALATIONS: std::sync::OnceLock<std::sync::Mutex<(std::time::Instant, u32)>> =
+    std::sync::OnceLock::new();
+
+fn claim_soft_cancel_escalation() -> bool {
+    let lock = SOFT_CANCEL_ESCALATIONS
+        .get_or_init(|| std::sync::Mutex::new((std::time::Instant::now(), 0)));
+    let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+    let now = std::time::Instant::now();
+    if now.duration_since(guard.0) >= std::time::Duration::from_secs(60) {
+        *guard = (now, 0);
+    }
+    if guard.1 >= 3 {
+        return false;
+    }
+    guard.1 += 1;
+    true
+}
+
 enum StreamEnd {
     /// The stream ended on its own.
     Ended,
@@ -614,6 +636,11 @@ struct TurnState {
     /// Provider-internal transport retries below this loop are not counted.
     model_retries: u32,
     loop_rounds: usize,
+    /// Times this turn has rescued a dead free-route send by stopping the
+    /// call fast and continuing with nothing new sent (stop → 1s →
+    /// /continue resend; second stall → interrupt with "continue").
+    /// Bounded per turn so a persistently silent route cannot loop.
+    soft_cancel_continues: usize,
     /// The newest fold this turn starts from. A fold that lands while the turn runs rewrites the
     /// stored transcript, and the checks use this to tell "still over the bar" from "over the bar
     /// a fold has already answered".
@@ -842,6 +869,7 @@ where
                 model_calls: 0,
                 model_retries: 0,
                 loop_rounds: 0,
+                soft_cancel_continues: 0,
                 fold_watermark,
                 fold_policy,
                 handoff: None,
@@ -1423,6 +1451,7 @@ where
                     &mut state.executed_tools,
                     cancel_token,
                     attempt == max_retries,
+                    &mut state.soft_cancel_continues,
                 )
                 .await
             {
@@ -1969,6 +1998,7 @@ where
     ///
     /// A provider that cannot stream (or fails before producing anything) falls back to the
     /// buffered call — the turn is worth more than the live view of it.
+    #[allow(clippy::too_many_arguments)]
     async fn stream_completion(
         &self,
         messages: &[Message],
@@ -1977,6 +2007,7 @@ where
         executed_tools: &mut Vec<TurnToolCall>,
         cancel_token: &CancellationToken,
         final_attempt: bool,
+        soft_cancel_continues: &mut usize,
     ) -> Result<Streamed, HarnessError> {
         // Count only the tools this call reports. `executed_tools` accumulates across the whole
         // turn, so testing it for emptiness would make every round after the first look as if it
@@ -1988,95 +2019,70 @@ where
             .provider
             .provider_id()
             .eq_ignore_ascii_case("opencode-free");
-        let mut acc = StreamAccumulator::default();
-        let mut soft_cancelled = false;
-        let mut call_guard = self.interrupt.begin_call();
-        let mut call_token = call_guard.token();
-        // Send -> soft-cancel -> resend on the free route: the post-toggle
-        // first send can hang (accepted, no chunk ever arrives), and the
-        // send that works is the next one. On a first-event timeout we drop
-        // the stream + call guard (the soft cancel), pause 1s, and reopen
-        // the stream once — the automated continue ritual.
-        let stream_end = loop {
-            let mut stream = tokio::select! {
-                biased;
-                _ = cancel_token.cancelled() => return Err(HarnessError::Cancelled),
-                _ = call_token.cancelled() => return Ok(Streamed::cut()),
-                res = self.provider.stream(messages, tools, options) => match res {
-                    Ok(stream) => stream,
-                    Err(error) => {
-                        debug!("Provider stream unavailable ({}), falling back to a buffered call", error);
-                        return self
-                            .buffered_completion(messages, tools, options, cancel_token, &call_token)
-                            .await;
-                    }
-                }
-            };
-
-            let end = match self
-                .consume_stream(
-                    &mut stream,
-                    &mut acc,
-                    executed_tools,
-                    tools_before,
-                    cancel_token,
-                    &call_token,
-                )
-                .await
-            {
-                Ok(end) => end,
+        let call = self.interrupt.begin_call();
+        let call_token = call.token();
+        let mut stream = tokio::select! {
+            biased;
+            _ = cancel_token.cancelled() => return Err(HarnessError::Cancelled),
+            _ = call_token.cancelled() => return Ok(Streamed::cut()),
+            res = self.provider.stream(messages, tools, options) => match res {
+                Ok(stream) => stream,
                 Err(error) => {
-                    // If this error will not be retried, whatever the stream produced is the
-                    // answer the user gets: store it, marked as cut off, so a resumed session
-                    // keeps the exchange instead of dropping the turn.
-                    let will_retry = error.is_retryable()
-                        && !final_attempt
-                        && executed_tools.len() == tools_before;
-                    acc.resolve_final_segment();
-                    if !will_retry
-                        && (!acc.content.trim().is_empty() || !acc.reasoning.trim().is_empty())
-                    {
-                        let content = crate::text::strip_dsml_artifacts(&acc.content);
-                        let partial = Message {
-                            role: Role::Assistant,
-                            content: if content.trim().is_empty() {
-                                None
-                            } else {
-                                Some(format!("{content}{FAILED_REPLY_MARKER}"))
-                            },
-                            reasoning: if acc.reasoning.trim().is_empty() {
-                                None
-                            } else {
-                                Some(acc.reasoning.clone())
-                            },
-                            tool_calls: Vec::new(),
-                            tool_result: None,
-                            usage: acc.usage.clone(),
-                        };
-                        if let Err(persist_error) = self.append(&partial, false).await {
-                            warn!(
-                                "Failed to persist the partial reply of a failed call: {persist_error}"
-                            );
-                        }
-                    }
-                    return Err(error);
+                    debug!("Provider stream unavailable ({}), falling back to a buffered call", error);
+                    return self
+                        .buffered_completion(messages, tools, options, cancel_token, &call_token)
+                        .await;
                 }
-            };
-            match end {
-                StreamEnd::FirstEventTimeout if is_free_route && !soft_cancelled => {
-                    soft_cancelled = true;
-                    drop(stream);
-                    drop(call_guard);
-                    tokio::select! {
-                        _ = tokio::time::sleep(std::time::Duration::from_secs(1)) => {}
-                        _ = cancel_token.cancelled() => return Err(HarnessError::Cancelled),
+            }
+        };
+
+        let mut acc = StreamAccumulator::default();
+        let stream_end = match self
+            .consume_stream(
+                &mut stream,
+                &mut acc,
+                executed_tools,
+                tools_before,
+                cancel_token,
+                &call_token,
+            )
+            .await
+        {
+            Ok(end) => end,
+            Err(error) => {
+                // If this error will not be retried, whatever the stream produced is the
+                // answer the user gets: store it, marked as cut off, so a resumed session
+                // keeps the exchange instead of dropping the turn.
+                let will_retry =
+                    error.is_retryable() && !final_attempt && executed_tools.len() == tools_before;
+                acc.resolve_final_segment();
+                if !will_retry
+                    && (!acc.content.trim().is_empty() || !acc.reasoning.trim().is_empty())
+                {
+                    let content = crate::text::strip_dsml_artifacts(&acc.content);
+                    let partial = Message {
+                        role: Role::Assistant,
+                        content: if content.trim().is_empty() {
+                            None
+                        } else {
+                            Some(format!("{content}{FAILED_REPLY_MARKER}"))
+                        },
+                        reasoning: if acc.reasoning.trim().is_empty() {
+                            None
+                        } else {
+                            Some(acc.reasoning.clone())
+                        },
+                        tool_calls: Vec::new(),
+                        tool_result: None,
+                        usage: acc.usage.clone(),
+                    };
+                    if let Err(persist_error) = self.append(&partial, false).await {
+                        warn!(
+                            "Failed to persist the partial reply of a failed call: {persist_error}"
+                        );
                     }
-                    call_guard = self.interrupt.begin_call();
-                    call_token = call_guard.token();
-                    acc = StreamAccumulator::default();
-                    continue;
                 }
-                other => break other,
+                return Err(error);
             }
         };
         match stream_end {
@@ -2084,6 +2090,37 @@ where
             // A tool call is only usable once its arguments are complete; fragments collected so
             // far describe a request the provider never finished. Drop them and keep the prose.
             StreamEnd::Interrupted => return Ok(acc.into_interrupted()),
+            StreamEnd::FirstEventTimeout if is_free_route && *soft_cancel_continues < 2 => {
+                // The 3-step ritual, 1s beats, no more:
+                //   1. stop fast (cancel this call's token; returning drops
+                //      the stream + guard)
+                //   2. 1s pause
+                //   3. /continue: retry loop resends the SAME messages on a
+                //      fresh call (nothing new sent, no deposited row)
+                // If that continue-send also stalls, escalate: stop the
+                // SESSION (cancel the turn token) first, 1s, then arm the
+                // host's /continue respawn (daemon spawns a Continue turn —
+                // again nothing new sent) — the /interrupt step with the
+                // session actually stopped before the resend.
+                *soft_cancel_continues += 1;
+                if *soft_cancel_continues == 1 {
+                    call_token.cancel();
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    return Err(HarnessError::RateLimited {
+                        provider: self.provider.provider_id().to_string(),
+                        retry_after_secs: None,
+                    });
+                }
+                if claim_soft_cancel_escalation() {
+                    self.request_resume_after_stop();
+                    cancel_token.cancel();
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    return Err(HarnessError::Cancelled);
+                }
+                return self
+                    .buffered_completion(messages, tools, options, cancel_token, &call_token)
+                    .await;
+            }
             StreamEnd::Fallback | StreamEnd::FirstEventTimeout => {
                 return self
                     .buffered_completion(messages, tools, options, cancel_token, &call_token)

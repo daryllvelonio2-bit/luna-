@@ -947,7 +947,7 @@ fn spawn_session_turn(
             let started = std::time::Instant::now();
             let plugin_gen_before = state.plugin_manager.generation();
 
-            let (result, provider, model) = {
+            let (result, provider, model, agent) = {
                 // Clone the agent handle out and drop the runtime guard before the turn:
                 // holding it across `run_turn` stalled status/settings/interrupt for this
                 // session until the turn ended.
@@ -967,7 +967,7 @@ fn spawn_session_turn(
                         ag.run_turn(&full_msg, cancel.clone()).await
                     }
                 };
-                (res, provider, model)
+                (res, provider, model, agent)
             };
 
             let plugin_changed = state.plugin_manager.generation() != plugin_gen_before;
@@ -1048,6 +1048,28 @@ fn spawn_session_turn(
                             }
                             // Another runner claimed the turn and will drain it.
                             handle.queued_messages.lock().await.push_front(next);
+                        } else {
+                            // Free-route stall escalation: the agent stopped
+                            // the session and armed a /continue respawn
+                            // (nothing new sent) — relaunch as Continue turn.
+                            let resume = {
+                                let ag = agent.lock().await;
+                                ag.take_resume_after_stop()
+                            };
+                            if resume
+                                && handle
+                                    .turn_running
+                                    .compare_exchange(
+                                        false,
+                                        true,
+                                        Ordering::SeqCst,
+                                        Ordering::SeqCst,
+                                    )
+                                    .is_ok()
+                            {
+                                next_msg = Some(SessionTurnInput::Continue);
+                                continue;
+                            }
                         }
                     }
                     break;
