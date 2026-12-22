@@ -483,6 +483,28 @@ pub(crate) fn render_modal(
             }
             frame.render_widget(Paragraph::new(lines), inner);
         }
+        ActiveModal::GuideModal { title, lines, .. } => {
+            let (w, h) = responsive_modal_size(screen, 6, 4, 50, 82, 12, 24);
+            let rect = centered_rect(screen, w, h);
+            st.modal_rect = Some(rect);
+            let inner = draw_modal_frame(frame, rect, title, "enter = done · esc");
+            let visible = (inner.height as usize).max(1);
+            let mut rows: Vec<Line<'static>> = lines
+                .iter()
+                .take(visible.saturating_sub(2))
+                .map(|line| {
+                    Line::from(Span::styled(
+                        truncate_str(line, (inner.width as usize).saturating_sub(1)),
+                        Style::default().fg(text_primary()).bg(bg_elevated()),
+                    ))
+                })
+                .collect();
+            rows.push(Line::from(Span::styled(
+                "  [ Done — cable connected ]",
+                Style::default().fg(accent_coral()).bg(bg_elevated()),
+            )));
+            frame.render_widget(Paragraph::new(rows), inner);
+        }
         ActiveModal::TextModal {
             title,
             lines,

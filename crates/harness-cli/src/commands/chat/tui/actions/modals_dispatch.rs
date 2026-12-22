@@ -50,8 +50,135 @@ pub(crate) async fn apply_update_from_popup(
     }
 }
 
-/// Step 2 of the bypass setup: ask for the device's ADB-over-TCP address (pre-filled
-/// hint from config; Enter accepts the configured serial).
+/// Step 2 of the bypass setup: the USB guide. Luna needs the phone over ADB once to
+/// turn on Wireless debugging and switch it to TCP; after Done, the flow enables
+/// `adb tcpip` on the USB device, connects to its Wi-Fi address, and verifies.
+fn open_bypass_usb_guide(st: &mut TuiState) {
+    st.modal = ActiveModal::GuideModal {
+        title: "OpenCode Free Bypass — connect by USB".to_string(),
+        lines: vec![
+            "Connect your phone to this computer with a USB data cable.".to_string(),
+            String::new(),
+            "1. Plug the cable in and unlock the phone.".to_string(),
+            "2. If prompted, allow USB debugging on the phone.".to_string(),
+            "3. Make sure the phone is on the same Wi-Fi (wireless debugging needs it).".to_string(),
+            String::new(),
+            "Then press Done: Luna enables Wireless debugging over the USB connection, connects to the phone over Wi-Fi, and verifies the toggle path — no address to type.".to_string(),
+        ],
+        action: SelectAction::BypassGuideDone,
+    };
+}
+
+/// Step 2b: after Done on the USB guide — switch the (first) USB device to TCP/IP,
+/// connect to its Wi-Fi address, persist that serial, connect+verify, and arm. Any
+/// failure reports exactly where it stopped instead of a generic failure.
+async fn run_bypass_usb_to_tcp(env: &mut Env<'_>, st: &mut TuiState) {
+    st.modal = ActiveModal::None;
+    let Some(bridge) = &env.web_bridge else {
+        env.ui.emit_above(&format!(
+            "{} Bypass not configured/working — no luna web daemon connected (web-only mode required).",
+            "✖".red().bold()
+        ));
+        return;
+    };
+    env.ui.emit_above(&format!(
+        "{} Setting up wireless debugging over USB…",
+        "•".cyan()
+    ));
+    match bridge.enable_bypass_tcpip().await {
+        Ok(state) if state.get("connected").and_then(|v| v.as_bool()) == Some(true) => {
+            let tcp_serial = state
+                .get("device_serial")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let detail = state
+                .get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            env.ui.emit_above(&format!(
+                "{} Wireless debugging on — {detail}",
+                "✔".green().bold()
+            ));
+            persist_and_connect_bypass(env, st, &tcp_serial).await;
+        }
+        Ok(state) => {
+            let detail = state
+                .get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or("no USB device responded");
+            env.ui.emit_above(&format!(
+                "{} Bypass not configured/working — {detail}. Reconnect the USB cable (allow debugging on the phone), then run /opencode-free-bypass again.",
+                "✖".red().bold()
+            ));
+        }
+        Err(error) => {
+            env.ui.emit_above(&format!(
+                "{} Bypass not configured/working — {error}.",
+                "✖".red().bold()
+            ));
+        }
+    }
+}
+
+/// Step 3 of the bypass setup: pick from the devices adb already sees (the phone the
+/// user is connected to), with manual entry as the trailing fallback row. No bridge
+/// (direct/CLI mode) or an empty list goes straight to manual entry.
+async fn open_bypass_device_picker(env: &mut Env<'_>, st: &mut TuiState) {
+    let mut serials: Vec<String> = Vec::new();
+    if let Some(bridge) = &env.web_bridge {
+        if let Ok(state) = bridge.list_bypass_devices().await {
+            if let Some(devices) = state.get("devices").and_then(|d| d.as_array()) {
+                for device in devices {
+                    if let Some(serial) = device.get("serial").and_then(|s| s.as_str()) {
+                        let state_label = device
+                            .get("state")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or_default();
+                        let tcp = device.get("tcp").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let kind = if tcp { "tcp" } else { "usb" };
+                        serials.push(format!("{serial}  ({kind}, {state_label})"));
+                    }
+                }
+            }
+        }
+    }
+    if serials.is_empty() {
+        open_bypass_adb_input(env, st);
+        return;
+    }
+    // Rows carry display labels; keep the bare serials alongside for the handler.
+    let bare: Vec<String> = serials
+        .iter()
+        .map(|row| {
+            row.split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    serials.push("Type a different address…".to_string());
+    st.modal = ActiveModal::SelectModal {
+        title: "OpenCode Free Bypass — pick your device".to_string(),
+        items: serials,
+        selected: 0,
+        action: SelectAction::BypassPickDevice { serials: bare },
+    };
+}
+
+/// Persist `serial` as the configured bypass device (file + live config), then run
+/// the connect+verify step.
+async fn persist_and_connect_bypass(env: &mut Env<'_>, st: &mut TuiState, serial: &str) {
+    if serial != env.config.usage.ip_reset.device_serial {
+        env.config.usage.ip_reset.device_serial = serial.to_string();
+        let layers = harness_core::config::config_layers();
+        let _ = harness_core::config::set_in_file(&layers, "usage.ip_reset.device_serial", serial);
+    }
+    run_bypass_connect(env, st, serial).await;
+}
+
+/// Step 2 fallback: ask for the device's ADB-over-TCP address (pre-filled hint from
+/// config; Enter accepts the configured serial).
 fn open_bypass_adb_input(env: &Env<'_>, st: &mut TuiState) {
     let configured = env.config.usage.ip_reset.device_serial.clone();
     st.modal = ActiveModal::InputModal {
@@ -68,7 +195,7 @@ fn open_bypass_adb_input(env: &Env<'_>, st: &mut TuiState) {
     };
 }
 
-/// Step 3: connect + verify against the daemon, then report exactly one of the two
+/// Step 4: connect + verify against the daemon, then report exactly one of the two
 /// outcomes — "Bypass setup working" or "Bypass not configured/working" — and arm the
 /// daemon flag only on success.
 async fn run_bypass_connect(env: &mut Env<'_>, st: &mut TuiState, serial: &str) {
@@ -409,9 +536,20 @@ pub async fn run_select_action(
                     .set_transient_error(Some(format!("Model switch failed: {error}")));
             }
         }
+        SelectAction::BypassGuideDone => {
+            run_bypass_usb_to_tcp(env, st).await;
+        }
+        SelectAction::BypassPickDevice { serials } => {
+            if choice < serials.len() {
+                let serial = serials[choice].clone();
+                persist_and_connect_bypass(env, st, &serial).await;
+            } else {
+                open_bypass_adb_input(env, st);
+            }
+        }
         SelectAction::BypassUsesMobileData => match choice {
-            // 0 = Yes: proceed to the ADB connect popup.
-            0 => open_bypass_adb_input(env, st),
+            // 0 = Yes: USB guide first (Done enables wireless debugging over USB).
+            0 => open_bypass_usb_guide(st),
             // 1 = No: the feature needs mobile data to mint a fresh IP — stop here.
             _ => {
                 st.modal = ActiveModal::TextModal {

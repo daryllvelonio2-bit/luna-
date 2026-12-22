@@ -711,6 +711,45 @@ impl WebBridge {
         resp.json().await.map_err(|e| e.to_string())
     }
 
+    /// POST the USB→TCP/IP enable step (guide Done): switch the USB device to
+    /// wireless debugging and connect to its Wi-Fi address.
+    pub async fn enable_bypass_tcpip(&self) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/enable-tcpip");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// GET the adb devices the daemon sees, for the bypass setup picker.
+    pub async fn list_bypass_devices(&self) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/devices");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
     /// GET whether mobile data is on, per the daemon's configured device.
     pub async fn bypass_mobile_data(&self) -> Result<serde_json::Value, String> {
         let (base, tok) = self.auth_headers();

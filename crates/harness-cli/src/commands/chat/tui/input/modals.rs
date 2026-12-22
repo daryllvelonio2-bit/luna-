@@ -577,6 +577,23 @@ pub async fn handle_modal_key(
                 };
             }
         },
+        ActiveModal::GuideModal {
+            title,
+            lines,
+            action,
+        } => match key.code {
+            KeyCode::Esc => {}
+            KeyCode::Enter => {
+                actions::run_select_action(env, st, action, 0).await;
+            }
+            _ => {
+                st.modal = ActiveModal::GuideModal {
+                    title,
+                    lines,
+                    action,
+                };
+            }
+        },
         ActiveModal::TextModal {
             title,
             lines,

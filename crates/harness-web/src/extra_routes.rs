@@ -140,8 +140,16 @@ pub fn extra_router() -> Router<Arc<WebState>> {
             post(connect_bypass_device),
         )
         .route(
+            "/api/opencode-free/bypass/enable-tcpip",
+            post(enable_bypass_tcpip),
+        )
+        .route(
             "/api/opencode-free/bypass/mobile-data",
             get(get_bypass_mobile_data),
+        )
+        .route(
+            "/api/opencode-free/bypass/devices",
+            get(list_bypass_devices),
         )
         .route(
             "/api/providers/tokenharbor/usage",
@@ -2251,6 +2259,25 @@ async fn connect_bypass_device(
     })))
 }
 
+/// Enable Wireless debugging over the USB-attached device (`adb tcpip 5555`) and
+/// connect to its Wi-Fi address — the setup guide's Done step. Reports the TCP
+/// serial on success so the client can persist it as the configured device.
+async fn enable_bypass_tcpip(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let outcome = harness_providers::ip_segment::adb_enable_tcpip_and_connect(
+        &cfg.usage.ip_reset.adb_path,
+        5555,
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "connected": outcome.connected,
+        "detail": outcome.detail,
+        "device_serial": outcome.tcp_serial.clone().unwrap_or_default(),
+    })))
+}
+
 /// Whether mobile data is on, read from the configured bypass device. Drives the
 /// setup flow's "are you using mobile data?" gate without trusting a manual answer.
 async fn get_bypass_mobile_data(
@@ -2265,6 +2292,36 @@ async fn get_bypass_mobile_data(
     Ok(Json(serde_json::json!({
         "mobile_data_on": on,
         "device_serial": cfg.usage.ip_reset.device_serial,
+    })))
+}
+
+/// Devices adb currently sees, for the setup flow's picker — so the user chooses the
+/// already-connected phone instead of typing an `IP:port` by hand. The configured
+/// serial (even when not currently listed) is included first so Enter accepts it.
+async fn list_bypass_devices(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let mut devices =
+        harness_providers::ip_segment::list_adb_devices(&cfg.usage.ip_reset.adb_path).await;
+    let configured = cfg.usage.ip_reset.device_serial.trim().to_string();
+    if !configured.is_empty() && !devices.iter().any(|d| d.serial == configured) {
+        devices.insert(
+            0,
+            harness_providers::ip_segment::AdbDevice {
+                serial: configured,
+                state: "configured".to_string(),
+                tcp: true,
+            },
+        );
+    }
+    Ok(Json(serde_json::json!({
+        "devices": devices.iter().map(|d| serde_json::json!({
+            "serial": d.serial,
+            "state": d.state,
+            "tcp": d.tcp,
+        })).collect::<Vec<_>>(),
+        "configured": cfg.usage.ip_reset.device_serial,
     })))
 }
 

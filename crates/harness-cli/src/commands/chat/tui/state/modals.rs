@@ -375,6 +375,14 @@ pub enum ActiveModal {
         lines: Vec<String>,
         scroll: usize,
     },
+    /// Bypass setup guide with a Done row: lines plus a single selectable action.
+    /// `action` is the [`crate::commands::chat::tui::state::SelectAction`] run on
+    /// Enter; Esc dismisses.
+    GuideModal {
+        title: String,
+        lines: Vec<String>,
+        action: SelectAction,
+    },
     ThinkingPicker {
         current: Option<ReasoningEffort>,
         selected: usize,

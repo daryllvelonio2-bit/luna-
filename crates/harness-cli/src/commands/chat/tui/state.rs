@@ -141,8 +141,16 @@ pub enum SelectAction {
         index: usize,
     },
     /// `/opencode-free-bypass` setup step 1: "Are you using mobile data?"
-    /// (Yes → ADB connect popup; No → data-required popup, abort).
+    /// (Yes → ADB device picker; No → data-required popup, abort).
     BypassUsesMobileData,
+    /// Setup step 2: pick a connected device (serials in order; the trailing row is
+    /// "type a different address…", which opens the manual input popup).
+    BypassPickDevice {
+        serials: Vec<String>,
+    },
+    /// Setup guide "Done": preceded by the USB-cable instructions; runs the
+    /// USB→TCP/IP switch on the first connected device, then connect+verify.
+    BypassGuideDone,
 }
 
 /// Text a generic TUI input modal hands back to the action layer.
