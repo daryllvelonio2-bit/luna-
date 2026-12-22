@@ -1126,6 +1126,7 @@ fn make_bg_slot(
         deferred_commands: VecDeque::new(),
         decision_gate: None,
         remote_turn_active: false,
+        settle_replay: None,
         active_goal: None,
         active_work: None,
         work_wake_at: None,

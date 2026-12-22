@@ -138,6 +138,11 @@ pub struct BackgroundSession {
     /// Whether this parked session had a `luna web`-hosted turn in flight when
     /// parked. The queue must not drain locally while it is still running.
     pub remote_turn_active: bool,
+    /// Off-loop settle replay in flight when parked. Carried with the slot
+    /// so a settle that lands while parked still folds in on restore
+    /// (including any relaunched-turn query stashed during the replay)
+    /// instead of being overwritten by the cold-session snapshot.
+    pub settle_replay: Option<crate::commands::chat::tui::state::SettleReplayPending>,
     pub active_goal: Option<harness_core::GoalRunState>,
     /// Armed Work run for this parked session, if any.
     pub active_work: Option<harness_core::WorkRunState>,

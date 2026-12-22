@@ -574,7 +574,14 @@ pub(crate) async fn apply_settle_replay(env: &mut Env<'_>, st: &mut TuiState) ->
         Ok(Err(_)) | Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
             // Replay failed or the task died: drop the gate so the composer
             // unblocks; the on-screen turns stay as they were (a later resync
-            // rebuilds them from the store).
+            // rebuilds them from the store). A relaunched turn that started
+            // during the replay keeps the gate up instead.
+            if let Some(query) = pending.relaunched_query.take() {
+                st.current_query = query;
+                st.turn_start = std::time::Instant::now();
+                env.ui.set_turn_active(true);
+                return true;
+            }
             st.remote_turn_active = false;
             drain_active_queue(env, st);
             return true;
@@ -624,6 +631,25 @@ pub(crate) async fn apply_settle_replay(env: &mut Env<'_>, st: &mut TuiState) ->
         }
     }
     st.jump_to_latest();
+    // A relaunched turn started during this replay (daemon drained the
+    // preserved steer/queue prompt right after the settle). Re-adopt it:
+    // keep the settle gate up and restore the UI turn bit, and drop any
+    // local queue copy of that same prompt — the daemon already owns it,
+    // and re-launching it from `drain_active_queue` below would send it
+    // twice. Without this the session settles to idle while the daemon
+    // progresses, matching the reported "ended, but working on reopen".
+    let relaunched_query = pending.relaunched_query.take();
+    if let Some(query) = relaunched_query {
+        st.remote_turn_active = true;
+        st.current_query = query.clone();
+        st.turn_start = std::time::Instant::now();
+        env.ui.set_turn_active(true);
+        if let Some(pos) = st.queue.iter().position(|q| q.trim() == query.trim()) {
+            st.queue.remove(pos);
+            env.ui.set_queue_depth(st.queue.len());
+        }
+        return true;
+    }
     st.remote_turn_active = false;
 
     // When the settle arrived via a local Esc (`cancel_pending` was true
@@ -953,6 +979,16 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                     .clear();
                 env.ui.set_turn_active(true);
                 st.jump_to_latest();
+            } else if let Some(pending) = st.settle_replay.as_mut() {
+                // Relaunch during settle replay: the daemon already drained
+                // the preserved steer/queue prompt into a fresh turn, but
+                // the settle gate keeps `remote_turn_active` up, so the
+                // guard above would drop this start. Stash the query;
+                // `apply_settle_replay` re-adopts it (gate stays up, UI bit
+                // restored) instead of settling to idle while the daemon
+                // progresses. Latest start wins (at most one relaunch can
+                // be in flight behind one settle).
+                pending.relaunched_query = Some(query);
             }
         }
         AppEvent::TurnFinished { .. } | AppEvent::TurnFailed { .. } => {
@@ -1009,6 +1045,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 previous_turns_len,
                 handoff,
                 settle_after_cancel,
+                relaunched_query: None,
             });
             // Tabs refresh is deferred off-loop (see
             // `refresh_tabs_after_settle`): the settled transcript must not
