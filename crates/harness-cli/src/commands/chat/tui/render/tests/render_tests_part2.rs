@@ -95,7 +95,7 @@ fn a_running_subagent_is_only_a_footer_badge() {
         ..Default::default()
     };
 
-    let chrome = build_chrome_lines(&st, &snap, 80);
+    let chrome = build_chrome_lines(&st, &snap, &[], 80);
     let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
     // No Subagent row, no Ctrl+B hint in chrome
     assert!(
@@ -125,11 +125,61 @@ fn compaction_is_not_chrome_above_the_composer() {
         ..Default::default()
     };
 
-    let chrome = build_chrome_lines(&st, &snap, 80);
+    let chrome = build_chrome_lines(&st, &snap, &[], 80);
     let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
         !chrome_text.contains("Compacting"),
         "compaction must not be a chrome row above the composer: {chrome_text}"
+    );
+}
+
+#[test]
+fn idle_turn_status_is_the_last_chrome_row() {
+    // The rotating "Luna: …" phrase is pinned in the fixed chrome strip above
+    // the composer (last row, adjacent to it) so output appended in the
+    // transcript above it can never push it down the screen.
+    let mut st = test_dummy_tui_state();
+    st.remote_turn_active = true;
+    let snap = TuiLiveSnapshot::default();
+
+    let chrome = build_chrome_lines(&st, &snap, &[], 80);
+    let text: Vec<String> = chrome.iter().map(line_text).collect();
+    assert!(
+        text.last().is_some_and(|l| l.contains("overthinking this")),
+        "idle status must be the last chrome row (tick 0, bucket 0): {text:?}"
+    );
+
+    // While content streams or a tool runs, those render in the transcript
+    // instead and the idle phrase makes way.
+    let streaming = TuiLiveSnapshot {
+        content: "partial reply".to_string(),
+        ..Default::default()
+    };
+    let chrome = build_chrome_lines(&st, &streaming, &[], 80);
+    let joined = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        !joined.contains("overthinking this"),
+        "no idle status while streaming: {joined}"
+    );
+
+    let running = TuiLiveSnapshot {
+        activity_call: Some("terminal(ls)".to_string()),
+        ..Default::default()
+    };
+    let chrome = build_chrome_lines(&st, &running, &[], 80);
+    let joined = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        !joined.contains("overthinking this"),
+        "no idle status while a tool runs: {joined}"
+    );
+
+    // And with no turn active there is nothing to be idle about.
+    let idle = test_dummy_tui_state();
+    let chrome = build_chrome_lines(&idle, &snap, &[], 80);
+    let joined = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        !joined.contains("overthinking this"),
+        "no idle status without an active turn: {joined}"
     );
 }
 
@@ -253,7 +303,7 @@ fn test_background_memory_saver_chrome_and_notices() {
         ..Default::default()
     };
 
-    let chrome = build_chrome_lines(&st, &snap, 80);
+    let chrome = build_chrome_lines(&st, &snap, &[], 80);
     let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(chrome_text.contains("Distilling memory · claude-3-5-sonnet… (1.4s)"));
     assert!(chrome_text.contains("🧠 memory user.preference.theme saved: dark mode enabled"));

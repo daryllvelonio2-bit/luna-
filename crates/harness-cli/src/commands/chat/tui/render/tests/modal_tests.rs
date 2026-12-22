@@ -736,3 +736,71 @@ async fn full_rebuild_remaps_scroll_anchor_without_resize() {
         normalize_process(&pinned_text[..5])
     );
 }
+
+#[test]
+fn live_status_row_stays_put_when_output_arrives_above_it() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn settled_turn(st: &mut TuiState, query: &str, reply: &str) {
+        st.turns.push(TurnRecord {
+            user_query: query.to_string(),
+            reasoning: None,
+            tools: Vec::new(),
+            tool_items: Vec::new(),
+            duration: std::time::Duration::from_secs(1),
+            reply: reply.to_string(),
+            command_output: false,
+            stats: None,
+        });
+        st.turn_meta.push(TurnMeta {
+            mode: "Build".to_string(),
+            model: "gpt-4o".to_string(),
+            output_tokens: None,
+            stats: None,
+        });
+    }
+
+    let mut st = test_dummy_tui_state();
+    st.remote_turn_active = true;
+    settled_turn(&mut st, "Q0", "A0");
+
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot::default();
+    let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
+
+    let status_row = |term: &Terminal<TestBackend>| {
+        buffer_text(term, 90, 24)
+            .lines()
+            .position(|l| l.contains("overthinking this"))
+            .expect("idle status phrase must be on screen")
+    };
+
+    term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    let before = status_row(&term);
+    assert!(
+        !st.transcript_visible_text
+            .iter()
+            .any(|l| l.contains("overthinking this")),
+        "status must not be part of the scrollable transcript"
+    );
+
+    // A new settled turn (new output above the status) must not move it.
+    settled_turn(&mut st, "Q1", "A1 with a little more to say");
+    term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    assert_eq!(
+        status_row(&term),
+        before,
+        "status row must stay pinned above the composer when output arrives"
+    );
+}

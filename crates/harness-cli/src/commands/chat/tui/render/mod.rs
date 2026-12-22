@@ -704,7 +704,7 @@ pub(crate) fn render_landing(
 
     // Optional chrome strips above composer. Capped for the same reason as in the conversation
     // layout: transient status must never be able to take the pane.
-    let chrome_lines = build_chrome_lines(st, snap, box_width as usize);
+    let chrome_lines = build_chrome_lines(st, snap, info.in_flight_tools, box_width as usize);
     let chrome_h = chrome_lines.len().min(MAX_CHROME_ROWS) as u16;
 
     // Total vertical lockup: logo + gap (2) + chrome + card + hint (1) + gap (1) + status (2).
@@ -991,7 +991,7 @@ pub(crate) fn render_conversation(
     // Capped: an uncapped chrome grows with whatever is running and leaves the transcript at its
     // floor, which reads as the transcript having been swallowed. The child's own call rows are not
     // chrome — they are drawn in the transcript — so they are no longer counted into this cap.
-    let chrome_lines = build_chrome_lines(st, snap, content_w as usize);
+    let chrome_lines = build_chrome_lines(st, snap, info.in_flight_tools, content_w as usize);
     let chrome_h = chrome_lines.len().min(MAX_CHROME_ROWS) as u16;
 
     let bottom_total = chrome_h + card_h + 1; // +1 for bottom status hint row
