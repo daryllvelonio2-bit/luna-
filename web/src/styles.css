@@ -1265,6 +1265,35 @@ select {
   text-overflow: ellipsis;
   min-width: 0;
 }
+.todo-list-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.todo-list-summary {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tui-text-primary);
+  margin-bottom: 4px;
+}
+.todo-list-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 2px 0;
+}
+.todo-list-glyph { font-weight: 700; flex-shrink: 0; }
+.todo-list-row.is-done .todo-list-glyph { color: var(--tui-green-ok); }
+.todo-list-row.is-in_progress .todo-list-glyph { color: var(--tui-yellow-warn); }
+.todo-list-row.is-pending .todo-list-glyph { color: var(--tui-text-dim); }
+.todo-list-id { color: var(--tui-text-dim); flex-shrink: 0; }
+.todo-list-text { color: var(--tui-text-primary); overflow-wrap: anywhere; }
+.todo-list-row.is-done .todo-list-text { color: var(--tui-text-muted); }
+.todo-list-row.is-in_progress .todo-list-text { font-weight: 700; }
+
 .tool-status-done {
   color: var(--tui-green-ok);
   font-weight: 700;

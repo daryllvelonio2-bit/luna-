@@ -1987,7 +1987,7 @@ pub async fn run_palette_action(
             set_all_process_expanded(st, !st.process_expanded);
         }
         PaletteAction::ToggleTodoPanel => {
-            env.ui.toggle_todo_collapsed();
+            // Todos are conversation cards now; nothing to fold.
         }
         PaletteAction::CompactContext => {
             return run_slash_command(env, st, terminal, "/compact", "/compact").await;
