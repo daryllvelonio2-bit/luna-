@@ -46,11 +46,9 @@ fn test_subagent_inspector_lines_formatting() {
     // the Process/thinking/tool cards and the markdown reply follow.
     assert!(text.contains("Map the system architecture"), "{text}");
     assert!(text.contains("Process"), "{text}");
-    assert!(
-        text.contains("Inspecting source tree and entrypoints"),
-        "{text}"
-    );
-    assert!(text.contains("read_file"), "{text}");
+    // Collapsed thinking shows its summary row, not the reasoning body.
+    assert!(text.contains("Thought"), "{text}");
+    assert!(text.contains("read_file(Cargo.toml)"), "{text}");
     assert!(
         text.contains("The repository contains a modular CLI harness."),
         "{text}"
