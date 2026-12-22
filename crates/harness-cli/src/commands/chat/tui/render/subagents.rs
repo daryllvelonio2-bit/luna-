@@ -87,7 +87,10 @@ fn drawer_status_word(status: &str) -> String {
     // instead of the producers' lowercase. A bare head word without
     // detail drops the detail (`completed` → `Completed`). The head
     // splits on the first space, `(`, or `:` so `failed: boom` still
-    // matches its head.
+    // matches its head. The same detail treatment covers `paused`,
+    // `cancelled`, `stopped`, and `killed`, whose verbatim-cloned
+    // activity can also carry detail (`cancelled by user`,
+    // `killed (SIGKILL)`).
     let (head, rest) = match word.find([' ', '(', ':']) {
         Some(pos) => (&word[..pos], word[pos..].trim()),
         None => (word, ""),
@@ -103,12 +106,33 @@ fn drawer_status_word(status: &str) -> String {
         } else {
             format!("Completed: {detail}")
         }
-    } else if head.eq_ignore_ascii_case("paused") && rest.is_empty() {
-        "Paused".to_string()
-    } else if head.eq_ignore_ascii_case("cancelled") && rest.is_empty() {
-        "Cancelled".to_string()
-    } else if head.eq_ignore_ascii_case("stopped") && rest.is_empty() {
-        "Stopped".to_string()
+    } else if head.eq_ignore_ascii_case("paused") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Paused".to_string()
+        } else if detail.starts_with('(') {
+            format!("Paused {detail}")
+        } else {
+            format!("Paused: {detail}")
+        }
+    } else if head.eq_ignore_ascii_case("cancelled") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Cancelled".to_string()
+        } else if detail.starts_with('(') {
+            format!("Cancelled {detail}")
+        } else {
+            format!("Cancelled: {detail}")
+        }
+    } else if head.eq_ignore_ascii_case("stopped") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Stopped".to_string()
+        } else if detail.starts_with('(') {
+            format!("Stopped {detail}")
+        } else {
+            format!("Stopped: {detail}")
+        }
     } else if head.eq_ignore_ascii_case("failed") {
         let detail = rest.trim_start_matches([':', ' ']);
         if detail.is_empty() {
@@ -118,8 +142,15 @@ fn drawer_status_word(status: &str) -> String {
         } else {
             format!("Failed: {detail}")
         }
-    } else if word.eq_ignore_ascii_case("killed") {
-        "Killed".to_string()
+    } else if head.eq_ignore_ascii_case("killed") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Killed".to_string()
+        } else if detail.starts_with('(') {
+            format!("Killed {detail}")
+        } else {
+            format!("Killed: {detail}")
+        }
     } else if word.is_empty() {
         "—".to_string()
     } else {
@@ -1447,6 +1478,58 @@ mod tests {
             })
             .unwrap();
         drawer_buffer_text(&terminal, 80, 12)
+    }
+
+    #[test]
+    fn drawer_snapshot_after_terminal_status_with_detail_stays_visible_without_spinner() {
+        // `finish_stale_running` matches on a trimmed, lowercased activity
+        // but clones it verbatim into `status`, so a finished/cancelled/
+        // stopped/paused/killed row can carry detail past the head word
+        // (`cancelled by user`, `killed (SIGKILL)`, `paused: waiting`,
+        // `stopped (stale)`). The drawer must title-case just the head
+        // word — like `completed`/`failed` already do — keeping the
+        // detail verbatim after it (`Cancelled: by user`, `Paused:
+        // waiting`, `Stopped (stale)`, `Killed (SIGKILL)`), stay visible
+        // when inactive rows are shown, and never spin: only `running`
+        // gets the spinner prefix in `drawer_row`. Tick is fixed at 0,
+        // so the snapshot checks are deterministic with no timing.
+        for (status, word) in [
+            ("cancelled by user", "Cancelled: by user"),
+            ("cancelled: by user", "Cancelled: by user"),
+            ("killed (SIGKILL)", "Killed (SIGKILL)"),
+            ("killed: signal 9", "Killed: signal 9"),
+            ("paused: waiting for input", "Paused: waiting for input"),
+            ("paused (checkpoint)", "Paused (checkpoint)"),
+            ("stopped (stale)", "Stopped (stale)"),
+            ("stopped: stale worker", "Stopped: stale worker"),
+        ] {
+            let entry = SubagentUiEntry {
+                id: "sub_terminal_detail".to_string(),
+                agent: "explore".to_string(),
+                title: "Audit drawer".to_string(),
+                status: status.to_string(),
+                activity: status.to_string(),
+                elapsed_secs: 3,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            };
+            let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+            assert_eq!(visible.len(), 1, "{status}");
+            assert_eq!(visible[0].1, word, "{status}");
+            assert_eq!(
+                drawer_visible_subs(std::slice::from_ref(&entry), true).len(),
+                0,
+                "{status}"
+            );
+
+            let finished = render_drawer_snapshot(&[entry], false);
+            assert!(finished.contains(word), "{status} {finished}");
+            assert!(finished.contains("Audit drawer"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+        }
     }
 
     #[test]
