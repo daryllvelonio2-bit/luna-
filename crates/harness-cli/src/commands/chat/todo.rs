@@ -10,7 +10,7 @@
 //! tool call, carrying the checklist as it stood after the call.
 
 use colored::Colorize;
-use harness_core::tools::todo::{read_snapshot, TodoItem, TodoScope, TodoSnapshot, TodoStatus};
+use harness_core::tools::todo::{read_snapshot, TodoScope, TodoSnapshot, TodoStatus};
 
 use super::ui::ChatUi;
 
@@ -260,7 +260,10 @@ mod tests {
 
     #[test]
     fn an_empty_result_has_no_tasks_line() {
-        assert_eq!(format_result_lines("[todo list is empty]"), vec!["○ No tasks"]);
+        assert_eq!(
+            format_result_lines("[todo list is empty]"),
+            vec!["○ No tasks"]
+        );
         assert!(format_result_lines("").is_empty());
     }
 

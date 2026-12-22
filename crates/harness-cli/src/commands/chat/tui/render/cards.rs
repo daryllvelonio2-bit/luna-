@@ -2255,11 +2255,11 @@ pub(crate) fn push_completed_tool_card(
     out.push(Line::default());
 }
 
-#[allow(clippy::too_many_arguments)]
-
 /// One parsed todo row from a `todo_list` tool result (`[id] status text`,
 /// the core tool's `render` shape). Unparseable lines fall back to plain text.
-fn parse_todo_result_line(line: &str) -> Option<(u64, harness_core::tools::todo::TodoStatus, &str)> {
+fn parse_todo_result_line(
+    line: &str,
+) -> Option<(u64, harness_core::tools::todo::TodoStatus, &str)> {
     use harness_core::tools::todo::TodoStatus;
     let rest = line.trim().strip_prefix('[')?;
     let (id_str, rest) = rest.split_once(']')?;
@@ -2280,6 +2280,7 @@ fn parse_todo_result_line(line: &str) -> Option<(u64, harness_core::tools::todo:
 /// Body of a settled `todo_list` call: the full list as it stands after the
 /// call, one check row per task — the conversation form of the old pinned
 /// panel. Done ticks green, in-progress triangles yellow, pending hollow.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_todo_card_body(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
@@ -2294,7 +2295,13 @@ pub(crate) fn push_todo_card_body(
     if output.is_empty() {
         return;
     }
-    push_card_blank_row(out, Some(hit_targets), Some(click_target), border_color, width);
+    push_card_blank_row(
+        out,
+        Some(hit_targets),
+        Some(click_target),
+        border_color,
+        width,
+    );
     if output == "[todo list is empty]" {
         push_card_row(
             out,
