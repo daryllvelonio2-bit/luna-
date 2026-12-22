@@ -1372,3 +1372,58 @@ async fn test_idle_detach_request_does_not_leak_into_next_command() {
         res.content
     );
 }
+
+/// Regression (phantom `[background job finished]`): a foreground `terminal`
+/// call runs through the queue only so Ctrl+D can detach it. When it
+/// completes inside the wait, its claiming `wait` must have won the
+/// exactly-once delivery claim for its job id — so the web forwarder's
+/// `claim_completion_delivery` loses and emits no card/notice/wake. The
+/// detached counterpart in
+/// `test_terminal_detach_moves_running_command_to_background` keeps its
+/// claim and notifies as before (covered by the queue unit test).
+#[cfg(unix)]
+#[tokio::test]
+async fn test_foreground_terminal_run_claims_delivery_and_stays_silent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let jobs_dir = tmp.path().join("jobs");
+    let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
+    let term = TerminalTool::new(tmp.path().to_path_buf(), 30, 50_000)
+        .with_background_queue(queue.clone());
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let res = term
+        .execute(
+            "c_fg_claim",
+            &json!({ "command": "echo 'fg hello silent'" }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error, "foreground result: {}", res.content);
+    assert!(
+        res.content.contains("fg hello silent"),
+        "got: {}",
+        res.content
+    );
+    assert!(
+        !res.content.contains("moved to the background"),
+        "plain foreground run must not look detached: {}",
+        res.content
+    );
+
+    let job = queue
+        .list()
+        .into_iter()
+        .find(|j| j.command.contains("fg hello silent"))
+        .expect("foreground run registered in queue");
+    assert!(job.status.starts_with("completed"), "job: {:?}", job.status);
+    assert!(
+        queue.completion_already_delivered(&job.id),
+        "foreground run must have claimed its delivery"
+    );
+    assert!(
+        !queue.claim_completion_delivery(&job.id),
+        "web forwarder must lose the claim — no phantom background notice"
+    );
+}
