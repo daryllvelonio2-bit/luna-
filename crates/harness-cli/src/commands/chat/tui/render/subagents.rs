@@ -1610,7 +1610,16 @@ mod tests {
                 );
             }
         }
-        let text: String = lines.iter().map(|l| l.spans.iter().map(|sp| sp.content.as_ref()).collect::<String>()).collect::<Vec<_>>().join("\n");
+        let text: String = lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|sp| sp.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
         assert!(text.contains("\u{2713} Subagent [Explore]"), "{text}");
     }
 
