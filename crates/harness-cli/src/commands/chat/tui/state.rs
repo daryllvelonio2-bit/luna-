@@ -927,6 +927,26 @@ pub struct ComposerHitBox {
     pub token: String,
 }
 
+/// Clickable span in the composer hint row (currently the subagent badge).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HintHitBox {
+    pub y: u16,
+    pub x_start: u16,
+    pub x_end: u16,
+    pub target: TranscriptClickTarget,
+}
+
+/// Hoverable card region in the transcript. `y_start..y_end` is the same
+/// contiguous run of rows that shares one `TranscriptClickTarget`; the
+/// render loop paints it with the hover background when the pointer is over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverHitBox {
+    pub y_start: u16,
+    pub x_start: u16,
+    pub x_end: u16,
+    pub y_end: u16,
+}
+
 /// A text selection in the transcript.
 ///
 /// Positions are absolute transcript coordinates: `line` is the index into the full transcript
@@ -1138,6 +1158,10 @@ pub struct TuiState {
     pub transcript_hit_boxes: Vec<TranscriptHitBox>,
     /// Close buttons on composer image previews, rebuilt each draw.
     pub composer_hit_boxes: Vec<ComposerHitBox>,
+    /// Clickable spans in the hint row below the composer, rebuilt each draw.
+    pub hint_hit_boxes: Vec<HintHitBox>,
+    /// Hoverable transcript card runs for the visible window, rebuilt each draw.
+    pub hover_hit_boxes: Vec<HoverHitBox>,
     /// Latest pointer position in screen cells, used for hover-only controls.
     pub pointer: Option<(u16, u16)>,
     /// Last click timestamp and position for double/triple click detection.
@@ -1152,6 +1176,10 @@ pub struct TuiState {
     pub composer_input_area: (u16, u16, u16, u16),
     /// Vertical scroll offset of composer lines.
     pub composer_scroll_off: usize,
+    /// Active drag selection inside the composer input, as byte offsets
+    /// `(start, end)` into `composer.text`; `dragging` mirrors
+    /// [`TextSelection`] (true while the button is held).
+    pub composer_selection: Option<(usize, usize, bool)>,
     /// Viewport of the transcript as `(x, y, width, height)` in screen cells, refreshed each draw.
     pub transcript_area: (u16, u16, u16, u16),
     /// Absolute index of the first transcript line visible in the viewport.

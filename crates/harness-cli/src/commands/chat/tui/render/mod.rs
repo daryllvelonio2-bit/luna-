@@ -19,9 +19,10 @@ use super::markdown::{
     render_verbatim, strip_ansi, wrap_plain_text, wrap_spans,
 };
 use crate::commands::chat::tui::state::{
-    fnv_mix, fnv_str, ActiveModal, ComposerHitBox, ImagePreview, LiveThinkingView, ModelPickerItem,
-    PaletteAction, PaletteItem, ProviderPickerItem, SubagentUiEntry, TabHitBox, TabHitTarget,
-    TranscriptClickTarget, TranscriptHitBox, TuiState, TurnMeta, FNV_SEED,
+    fnv_mix, fnv_str, ActiveModal, ComposerHitBox, HintHitBox, HoverHitBox, ImagePreview,
+    LiveThinkingView, ModelPickerItem, PaletteAction, PaletteItem, ProviderPickerItem,
+    SubagentUiEntry, TabHitBox, TabHitTarget, TranscriptClickTarget, TranscriptHitBox, TuiState,
+    TurnMeta, FNV_SEED,
 };
 use crate::commands::chat::tui::theme::{
     accent_auto, accent_coral, bg_approval, bg_approval_selected, bg_canvas, bg_code, bg_elevated,
@@ -494,6 +495,17 @@ pub(crate) fn render_tab_bar(
     ));
     cursor_x += count_w;
 
+    // Hover wash on the overflow count label when the pointer is over it.
+    let hovered_overflow = matches!(st.modal, ActiveModal::None)
+        && st
+            .pointer
+            .is_some_and(|(px, py)| py == area.y && px >= area.x && px < area.x + count_w);
+    if hovered_overflow {
+        if let Some(last) = spans.last_mut() {
+            last.style = last.style.bg(bg_selected());
+        }
+    }
+
     // Leave 2 spaces before tabs.
     spans.push(Span::styled("  ", Style::default().bg(bg_canvas())));
     cursor_x += 2;
@@ -641,6 +653,14 @@ pub(crate) fn render_tab_bar(
             style = style.fg(yellow_warn());
         }
         let bg = if is_active { bg_surface() } else { bg_canvas() };
+        let hovered = !is_active
+            && matches!(st.modal, ActiveModal::None)
+            && st
+                .pointer
+                .is_some_and(|(px, py)| py == area.y && px >= cursor_x && px < cursor_x + w);
+        if hovered {
+            style = style.bg(bg_selected());
+        }
 
         st.hit_boxes.push(TabHitBox {
             x_start: cursor_x,
@@ -649,21 +669,25 @@ pub(crate) fn render_tab_bar(
         });
         let lead = if is_active { "  " } else { " " };
         spans.push(Span::styled(lead, style));
+        let indicator_bg = if hovered { bg_selected() } else { bg };
         match indicator {
             TabIndicator::NeedsAttention => {
                 spans.push(Span::styled(
                     "● ",
-                    Style::default().fg(yellow_warn()).bg(bg),
+                    Style::default().fg(yellow_warn()).bg(indicator_bg),
                 ));
             }
             TabIndicator::Busy => {
                 spans.push(Span::styled(
                     format!("{spinner} "),
-                    Style::default().fg(accent_coral()).bg(bg),
+                    Style::default().fg(accent_coral()).bg(indicator_bg),
                 ));
             }
             TabIndicator::Done => {
-                spans.push(Span::styled("● ", Style::default().fg(green_ok()).bg(bg)));
+                spans.push(Span::styled(
+                    "● ",
+                    Style::default().fg(green_ok()).bg(indicator_bg),
+                ));
             }
             TabIndicator::None => {}
         }
@@ -680,9 +704,18 @@ pub(crate) fn render_tab_bar(
             x_end: cursor_x + pw,
             target: TabHitTarget::NewSession,
         });
+        let plus_bg = if matches!(st.modal, ActiveModal::None)
+            && st
+                .pointer
+                .is_some_and(|(px, py)| py == area.y && px >= cursor_x && px < cursor_x + pw)
+        {
+            bg_selected()
+        } else {
+            bg_canvas()
+        };
         spans.push(Span::styled(
             plus_label,
-            Style::default().fg(text_muted()).bg(bg_canvas()),
+            Style::default().fg(text_muted()).bg(plus_bg),
         ));
     }
 
@@ -1143,10 +1176,51 @@ pub(crate) fn render_conversation(
         }
     }
 
+    // Hover runs: merge contiguous rows that share one click target into a
+    // single card region (cards push one hit target per rendered line).
+    st.hover_hit_boxes.clear();
+    {
+        let mut iter = st.transcript_hit_boxes.iter().peekable();
+        while let Some(hit) = iter.next() {
+            let mut y_end = hit.y;
+            while let Some(next_hit) = iter.peek() {
+                if next_hit.y == y_end + 1 && next_hit.target == hit.target {
+                    y_end = next_hit.y;
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            st.hover_hit_boxes.push(HoverHitBox {
+                y_start: hit.y,
+                x_start: hit.x_start,
+                x_end: hit.x_end,
+                y_end,
+            });
+        }
+    }
+    let hovered_row: Option<u16> = if matches!(st.modal, ActiveModal::None)
+        && st.selection.is_none()
+    {
+        st.pointer.and_then(|(px, py)| {
+            st.hover_hit_boxes
+                .iter()
+                .find(|hb| py >= hb.y_start && py <= hb.y_end && px >= hb.x_start && px < hb.x_end)
+                .map(|hb| py)
+        })
+    } else {
+        None
+    };
+
     let selection_bounds = st.selection.map(|sel| sel.bounds());
     let selected = |line: usize, col: usize| {
         selection_bounds.is_some_and(|(start, end)| (line, col) >= start && (line, col) <= end)
     };
+    let hovered_box: Option<&HoverHitBox> = hovered_row.and_then(|py| {
+        st.hover_hit_boxes
+            .iter()
+            .find(|hb| py >= hb.y_start && py <= hb.y_end)
+    });
     let mut visible_slice: Vec<Line<'static>> = Vec::with_capacity(end.saturating_sub(start));
     let mut visible_text: Vec<String> = Vec::with_capacity(end.saturating_sub(start));
     for i in start..end {
@@ -1174,6 +1248,19 @@ pub(crate) fn render_conversation(
                     usize::MAX
                 };
                 line = highlight_line_selection(line, from, to);
+            }
+        }
+        // Hover wash over the whole card run: every cell of the row takes the
+        // selected background. Hover is suppressed above while a selection
+        // exists, so this never fights `bg_selection`.
+        if let Some(hb) = hovered_box {
+            let screen_y = transcript_rect.y + (i - start) as u16;
+            if screen_y >= hb.y_start && screen_y <= hb.y_end {
+                line.spans = line
+                    .spans
+                    .into_iter()
+                    .map(|span| Span::styled(span.content, span.style.bg(bg_selected())))
+                    .collect();
             }
         }
         visible_slice.push(line);

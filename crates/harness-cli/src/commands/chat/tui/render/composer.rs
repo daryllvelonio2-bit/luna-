@@ -408,6 +408,12 @@ pub(crate) fn render_composer_card(
     st.composer_area = (rect.x, rect.y, rect.width, rect.height);
     st.composer_input_area = (rect.x + 3, input_top, inner_w as u16, max_input_rows as u16);
     st.composer_scroll_off = scroll_off;
+    if st
+        .composer_selection
+        .is_some_and(|(start, end, _)| start > end || end > st.composer.text.len())
+    {
+        st.composer_selection = None;
+    }
 
     if st.composer.text.is_empty() && rect.height >= 2 {
         let (placeholder, placeholder_color) = if st.is_turn_active() {
@@ -469,11 +475,57 @@ pub(crate) fn render_composer_card(
             .enumerate()
         {
             let y = input_top + vis_idx as u16;
+            let abs_line = scroll_off + vis_idx;
             let mut spans = vec![
                 Span::styled("▎", Style::default().fg(accent).bg(bg_surface())),
                 Span::styled("  ", Style::default().bg(bg_surface())),
             ];
-            spans.extend(styled_composer_line_spans(line_str));
+            let mut line_spans = styled_composer_line_spans(line_str);
+            if let Some((sel_start, sel_end, _)) = st.composer_selection {
+                if let Some(line_start) = wrapped.line_starts.get(abs_line).copied().flatten() {
+                    // Byte→cell range on this wrapped line (cells, not bytes).
+                    let mut from_cell = usize::MAX;
+                    let mut to_cell = 0usize;
+                    let mut cell = 0usize;
+                    for (off, ch) in line_str.char_indices() {
+                        let b = line_start + off;
+                        if b >= sel_start && from_cell == usize::MAX {
+                            from_cell = cell;
+                        }
+                        if b < sel_end {
+                            to_cell = cell;
+                        }
+                        cell += ch.width().unwrap_or(0);
+                    }
+                    if from_cell == usize::MAX
+                        && sel_end > line_start
+                        && sel_start < line_start + line_str.len()
+                    {
+                        from_cell = 0;
+                    }
+                    if from_cell != usize::MAX && to_cell >= from_cell {
+                        let merged: Vec<Span<'static>> = {
+                            let mut out: Vec<Span<'static>> = Vec::new();
+                            let mut col = 0usize;
+                            for span in line_spans {
+                                let contribution = span.content.width();
+                                let start = col;
+                                let end = col + contribution;
+                                let style = if end > from_cell && start <= to_cell {
+                                    span.style.bg(bg_selection())
+                                } else {
+                                    span.style
+                                };
+                                out.push(Span::styled(span.content, style));
+                                col = end;
+                            }
+                            out
+                        };
+                        line_spans = merged;
+                    }
+                }
+            }
+            spans.extend(line_spans);
             frame.render_widget(
                 Paragraph::new(Line::from(spans)),
                 Rect {
@@ -708,7 +760,7 @@ pub(crate) fn render_composer_card(
 pub(crate) fn render_composer_hint_row(
     frame: &mut Frame,
     rect: Rect,
-    st: &TuiState,
+    st: &mut TuiState,
     snap: Option<&TuiLiveSnapshot>,
     _in_flight_tools: &[crate::commands::chat::render::TurnProcessItem],
     context_label: Option<&str>,
@@ -716,6 +768,7 @@ pub(crate) fn render_composer_hint_row(
 ) {
     let mut left_spans: Vec<Span<'static>> = Vec::new();
     let mut right_spans: Vec<Span<'static>> = Vec::new();
+    st.hint_hit_boxes.clear();
 
     if st.is_turn_active() {
         // Animated OpenCode-style coral scanner bar (`▪▪▪▪▪▪▪▪ esc interrupt`)
@@ -954,6 +1007,50 @@ pub(crate) fn render_composer_hint_row(
     let right_w: usize = right_spans.iter().map(|s| s.content.width()).sum();
     let spacer = (rect.width as usize).saturating_sub(left_w + right_w);
 
+    // Recompute the subagent badge's final on-screen x: right-side dropping
+    // above removes spans from the front, shifting indices, so locate the
+    // badge by its text in the surviving vec. Only push a hitbox when the
+    // span actually survives (dropped/clipped badge => no hitbox).
+    let mut badge_hit: Option<(u16, u16)> = None;
+    if let Some(pos) = right_spans
+        .iter()
+        .position(|s| s.content.contains("subagent"))
+    {
+        let before_w: usize = right_spans[..pos].iter().map(|s| s.content.width()).sum();
+        let x_start = rect.x + left_w as u16 + spacer as u16 + before_w as u16;
+        let x_end = x_start.saturating_add(right_spans[pos].content.width() as u16);
+        badge_hit = Some((x_start, x_end));
+    }
+
+    // Hover wash on the badge when the pointer is over it (modal closed only).
+    let modal_none = matches!(
+        st.modal,
+        crate::commands::chat::tui::state::ActiveModal::None
+    );
+    if modal_none {
+        if let Some((x_start, x_end)) = badge_hit {
+            if let Some((px, py)) = st.pointer {
+                if py == rect.y && px >= x_start && px < x_end {
+                    if let Some(span) = right_spans
+                        .iter_mut()
+                        .find(|s| s.content.contains("subagent"))
+                    {
+                        span.style = span.style.bg(bg_selected());
+                    }
+                }
+            }
+        }
+    }
+
+    if let Some((x_start, x_end)) = badge_hit {
+        st.hint_hit_boxes.push(HintHitBox {
+            y: rect.y,
+            x_start,
+            x_end,
+            target: TranscriptClickTarget::OpenSubagents,
+        });
+    }
+
     let mut spans = left_spans;
     spans.push(Span::styled(
         " ".repeat(spacer),
@@ -965,6 +1062,9 @@ pub(crate) fn render_composer_hint_row(
 
 pub(crate) struct WrappedComposer {
     pub(crate) lines: Vec<String>,
+    /// Byte offset of `lines[i]`'s first char in the composer text (`None`
+    /// for the empty placeholder line of an empty composer).
+    pub(crate) line_starts: Vec<Option<usize>>,
     pub(crate) cursor_line: usize,
     pub(crate) cursor_col: usize,
 }
@@ -1089,6 +1189,7 @@ pub(crate) fn wrap_composer_lines(
 ) -> WrappedComposer {
     let width = max_width.max(8);
     let mut lines = Vec::new();
+    let mut line_starts: Vec<Option<usize>> = Vec::new();
     let mut cursor_line = 0usize;
     let mut cursor_col = 0usize;
     let mut byte_pos = 0usize;
@@ -1105,15 +1206,23 @@ pub(crate) fn wrap_composer_lines(
                 found_cursor = true;
             }
             lines.push(String::new());
+            line_starts.push(if text.is_empty() {
+                None
+            } else {
+                Some(byte_pos)
+            });
             continue;
         }
         let mut cur = String::new();
         let mut cur_w = 0usize;
+        let mut cur_start = byte_pos;
         for ch in raw_line.chars() {
             let ch_len = ch.len_utf8();
             let cw = ch.width().unwrap_or(0);
             if cur_w + cw > width && !cur.is_empty() {
                 lines.push(std::mem::take(&mut cur));
+                line_starts.push(Some(cur_start));
+                cur_start = byte_pos;
                 cur_w = 0;
             }
             if !found_cursor && cursor_byte == byte_pos {
@@ -1131,10 +1240,12 @@ pub(crate) fn wrap_composer_lines(
             found_cursor = true;
         }
         lines.push(cur);
+        line_starts.push(Some(cur_start));
     }
 
     if lines.is_empty() {
         lines.push(String::new());
+        line_starts.push(None);
     }
     if !found_cursor {
         cursor_line = lines.len().saturating_sub(1);
@@ -1142,6 +1253,7 @@ pub(crate) fn wrap_composer_lines(
     }
     WrappedComposer {
         lines,
+        line_starts,
         cursor_line,
         cursor_col,
     }

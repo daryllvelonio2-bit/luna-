@@ -42,12 +42,22 @@ fn test_subagent_inspector_lines_formatting() {
 
     let lines = build_subagent_inspector_lines(&entry, 80);
     let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    assert!(text.contains("Task Goal:"));
-    assert!(text.contains("Map the system architecture"));
-    assert!(text.contains("Subagent [Explore]"));
-    assert!(text.contains("◈ Thinking"));
-    assert!(text.contains("read_file(Cargo.toml)"));
-    assert!(text.contains("The repository contains a modular CLI harness."));
+    // Main settled-turn renderer: user card carries the query verbatim,
+    // the Process/thinking/tool cards and the markdown reply follow.
+    assert!(text.contains("Map the system architecture"), "{text}");
+    assert!(text.contains("Process"), "{text}");
+    assert!(
+        text.contains("Inspecting source tree and entrypoints"),
+        "{text}"
+    );
+    assert!(text.contains("read_file"), "{text}");
+    assert!(
+        text.contains("The repository contains a modular CLI harness."),
+        "{text}"
+    );
+    assert!(!text.contains("Subagent [Explore]"), "{text}");
+    assert!(!text.contains("◈ Thinking"), "{text}");
+    assert!(!text.contains("Task Goal:"), "{text}");
 }
 
 #[test]
@@ -67,9 +77,10 @@ fn test_subagent_inspector_renders_live_worker_log_tail_and_worker_header() {
     };
     let lines = build_subagent_inspector_lines(&entry, 80);
     let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    assert!(text.contains("Task Goal:"));
-    assert!(text.contains("Fix the failing tests"));
-    assert!(text.contains("▶ Tool Call: terminal"));
+    // Empty-turns fallback: goal as a user card + plain log tail.
+    assert!(text.contains("Fix the failing tests"), "{text}");
+    assert!(text.contains("▶ Tool Call: terminal"), "{text}");
+    assert!(!text.contains("Task Goal:"), "{text}");
     // No trailing live-activity footer: the activity above (log tail here, the
     // transcript turns when present) is the only copy shown.
     assert!(!text.contains("Subagent is running"), "{text}");
@@ -427,7 +438,7 @@ fn hint_row_replaces_ctrl_p_with_tokenharbor_ring_and_falls_back_without() {
     };
 
     let render_row = |with_th: bool| -> String {
-        let st = test_dummy_tui_state();
+        let mut st = test_dummy_tui_state();
         let ui = crate::commands::chat::ui::ChatUi::new(true);
         ui.set_status("deepseek-v4-flash:free", 0, 128_000);
         if with_th {
@@ -441,7 +452,7 @@ fn hint_row_replaces_ctrl_p_with_tokenharbor_ring_and_falls_back_without() {
                 render_composer_hint_row(
                     f,
                     Rect::new(0, 0, 120, 1),
-                    &st,
+                    &mut st,
                     Some(&snap),
                     &[],
                     None,

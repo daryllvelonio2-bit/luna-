@@ -14,7 +14,7 @@ use super::super::actions::{
 };
 use super::super::state::{ActiveModal, TuiState};
 use super::modals::{close_modal_with_cancel, handle_modal_key};
-use super::mouse::clear_selection;
+use super::mouse::{clear_composer_selection, clear_selection};
 
 /// Dismiss the trailing slash-command output turn when idle, returning `true` if one was removed.
 pub(crate) fn dismiss_command_output(st: &mut TuiState) -> bool {
@@ -63,6 +63,10 @@ pub async fn handle_key(
                 super::mouse::copy_selection_to_clipboard(env, st);
                 return Ok(Flow::Continue);
             }
+        }
+        if super::mouse::composer_selection_range(st).is_some_and(|(a, b)| a < b) {
+            super::mouse::copy_composer_selection_to_clipboard(env, st);
+            return Ok(Flow::Continue);
         }
     }
 
@@ -298,7 +302,7 @@ pub async fn handle_key(
     // Escape clears a text selection first, then interrupts or clears the transient error.
     if key.code == KeyCode::Esc {
         st.voice_pending_autosend_at = None;
-        if st.selection.is_some() {
+        if st.selection.is_some() || st.composer_selection.is_some() {
             clear_selection(st);
             return Ok(Flow::Continue);
         }
@@ -343,6 +347,7 @@ pub async fn handle_key(
             if key.modifiers.contains(KeyModifiers::SHIFT)
                 || key.modifiers.contains(KeyModifiers::ALT)
             {
+                clear_composer_selection(st);
                 st.composer.insert_char('\n');
                 sync_slash_popup(env, st);
             } else {
@@ -351,6 +356,7 @@ pub async fn handle_key(
         }
         KeyCode::Backspace => {
             st.voice_pending_autosend_at = None;
+            clear_composer_selection(st);
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 || key.modifiers.contains(KeyModifiers::ALT)
             {
@@ -362,14 +368,28 @@ pub async fn handle_key(
         }
         KeyCode::Delete => {
             st.voice_pending_autosend_at = None;
+            clear_composer_selection(st);
             st.composer.delete();
             sync_slash_popup(env, st);
         }
-        KeyCode::Left => st.composer.move_left(),
-        KeyCode::Right => st.composer.move_right(),
-        KeyCode::Home => st.composer.move_home(),
-        KeyCode::End => st.composer.move_end(),
+        KeyCode::Left => {
+            clear_composer_selection(st);
+            st.composer.move_left()
+        }
+        KeyCode::Right => {
+            clear_composer_selection(st);
+            st.composer.move_right()
+        }
+        KeyCode::Home => {
+            clear_composer_selection(st);
+            st.composer.move_home()
+        }
+        KeyCode::End => {
+            clear_composer_selection(st);
+            st.composer.move_end()
+        }
         KeyCode::Up => {
+            clear_composer_selection(st);
             if st.composer.is_on_first_line() {
                 st.composer.history_prev();
                 sync_slash_popup(env, st);
@@ -378,6 +398,7 @@ pub async fn handle_key(
             }
         }
         KeyCode::Down => {
+            clear_composer_selection(st);
             if st.composer.is_on_last_line() {
                 st.composer.history_next();
                 sync_slash_popup(env, st);
@@ -387,6 +408,7 @@ pub async fn handle_key(
         }
         KeyCode::Char(c) => {
             st.voice_pending_autosend_at = None;
+            clear_composer_selection(st);
             if key.modifiers.contains(KeyModifiers::CONTROL) {
                 match c {
                     'a' => st.composer.move_home(),
