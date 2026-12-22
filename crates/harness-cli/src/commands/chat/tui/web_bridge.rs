@@ -890,6 +890,84 @@ impl WebBridge {
         Ok(())
     }
 
+    /// Per-call outcomes of the most recent assistant turn, for headless
+    /// drivers that must report `denied`/`is_error` like the local path did.
+    /// Pairs transcript tool results (`is_error`) with their call names via
+    /// the preceding assistant message's `tool_calls`. Best-effort: empty on
+    /// any decode failure.
+    pub async fn fetch_last_turn_tool_outcomes(
+        &self,
+        session_id: &str,
+    ) -> Vec<(String, bool, String)> {
+        let Ok(transcript) = self.fetch_transcript(session_id).await else {
+            return Vec::new();
+        };
+        let Some(messages) = transcript.as_array() else {
+            return Vec::new();
+        };
+        // Find the last assistant message carrying tool_calls.
+        let mut call_names: Vec<(String, String)> = Vec::new();
+        for msg in messages.iter().rev() {
+            if msg.get("role").and_then(|v| v.as_str()) == Some("assistant") {
+                if let Some(calls) = msg.get("tool_calls").and_then(|v| v.as_array()) {
+                    if !calls.is_empty() {
+                        call_names = calls
+                            .iter()
+                            .map(|c| {
+                                (
+                                    c.get("id")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    c.get("name")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                )
+                            })
+                            .collect();
+                        break;
+                    }
+                }
+            }
+        }
+        if call_names.is_empty() {
+            return Vec::new();
+        }
+        let mut outcomes: Vec<(String, bool, String)> = Vec::new();
+        for msg in messages.iter().rev() {
+            let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            if role != "tool" {
+                if role == "assistant" {
+                    break;
+                }
+                continue;
+            }
+            let cid = msg
+                .get("tool_call_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let name = call_names
+                .iter()
+                .find(|(id, _)| *id == cid)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_default();
+            let is_error = msg
+                .get("is_error")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let content = msg
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            outcomes.push((name, is_error, content));
+        }
+        outcomes.reverse();
+        outcomes
+    }
+
     pub async fn interrupt_turn(&self, session_id: &str) -> Result<(), String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/interrupt");
