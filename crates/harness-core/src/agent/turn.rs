@@ -1975,6 +1975,7 @@ where
     ///
     /// A provider that cannot stream (or fails before producing anything) falls back to the
     /// buffered call — the turn is worth more than the live view of it.
+    #[allow(clippy::too_many_arguments)]
     async fn stream_completion(
         &self,
         messages: &[Message],
