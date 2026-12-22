@@ -125,7 +125,25 @@ impl Tool for ProcessTool {
                 let tail = args.get("tail").and_then(|t| t.as_u64()).unwrap_or(40) as usize;
                 match self.queue.poll(job_id, tail) {
                     Ok(res) => {
-                        let out = serde_json::to_string_pretty(&res).unwrap_or_default();
+                        // Exactly-once delivery: a repeat poll of a finished job
+                        // returns a pointer instead of the tail again, so the
+                        // same output never enters the context twice.
+                        let out = if res.already_delivered {
+                            let mut v =
+                                serde_json::to_value(&res).unwrap_or(serde_json::Value::Null);
+                            if let Some(obj) = v.as_object_mut() {
+                                obj.insert(
+                                    "note".to_string(),
+                                    serde_json::Value::String(format!(
+                                        "Output already delivered once (earlier poll/wait or the job-completion notice in this conversation); not repeated here to save context. Full output: {}",
+                                        res.log_path
+                                    )),
+                                );
+                            }
+                            serde_json::to_string_pretty(&v).unwrap_or_default()
+                        } else {
+                            serde_json::to_string_pretty(&res).unwrap_or_default()
+                        };
                         Ok(ToolResult::success(call_id, out))
                     }
                     Err(e) => Ok(ToolResult::error(call_id, e.to_string())),
