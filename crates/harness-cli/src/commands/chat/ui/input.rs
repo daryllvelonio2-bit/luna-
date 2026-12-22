@@ -117,7 +117,7 @@ impl ChatUi {
     /// The caret's char index in a buffer of `buf_len` chars: the stored caret
     /// clamped to the buffer, or the end of the line when no caret was ever set.
     pub fn caret_index(&self, buf_len: usize) -> usize {
-        let mut slot = caret_slot(self.caret_key());
+        let slot = caret_slot(self.caret_key());
         let stored = slot.1;
         let idx = if stored == usize::MAX {
             None
