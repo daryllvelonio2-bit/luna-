@@ -367,6 +367,7 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         deferred_commands: std::mem::take(&mut st.deferred_commands),
         decision_gate: st.decision_gate.take(),
         remote_turn_active: st.remote_turn_active,
+        settle_replay: st.settle_replay.take(),
         active_goal: st.active_goal.take(),
         active_work: st.active_work.take(),
         work_wake_at: st.work_wake_at.take(),
@@ -485,6 +486,7 @@ pub(crate) async fn restore_background_session(
     }
     st.session_lock = slot.session_lock;
     st.remote_turn_active = slot.remote_turn_active;
+    st.settle_replay = slot.settle_replay;
     if let Some(ref bridge) = env.web_bridge {
         bridge.set_session(env.session_id.as_str());
     }

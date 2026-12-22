@@ -1099,6 +1099,14 @@ pub struct SettleReplayPending {
     /// before acting on it, so the settle must resume it instead of dropping
     /// the queued copy as a duplicate.
     pub settle_after_cancel: bool,
+    /// A `TurnStarted` the daemon emitted for the *next* turn while this
+    /// settle's replay was still out (the daemon relaunches a preserved
+    /// steer/queue prompt immediately after the settle). The handler's
+    /// `!remote_turn_active` guard drops it because the settle gate keeps
+    /// the flag up; stashing the query here lets `apply_settle_replay`
+    /// re-adopt the relaunched turn instead of dropping the gate and
+    /// showing the session ended while it is progressing.
+    pub relaunched_query: Option<String>,
 }
 
 pub struct TuiState {
