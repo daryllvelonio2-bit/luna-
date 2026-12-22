@@ -78,6 +78,12 @@ pub struct SessionRecord {
     /// for rows written before this field existed) follows `tools.approval`.
     #[serde(default)]
     pub approval_policy: SessionApprovalPolicy,
+    /// Thinking level this session last ran with (`/thinking`). Persisted
+    /// like `model` so a reopened session resumes at the user's last level
+    /// instead of silently returning to `off`. `None` = never picked (or
+    /// explicitly off) — resume follows the config default path.
+    #[serde(default)]
+    pub reasoning_effort: Option<crate::types::ReasoningEffort>,
 }
 
 /// A message as it is stored: the row id and sequence number matter, because compaction marks the
@@ -164,6 +170,15 @@ pub trait SessionStore: Send + Sync {
         &self,
         id: &str,
         policy: SessionApprovalPolicy,
+    ) -> Result<(), HarnessError>;
+
+    /// Record the per-session thinking level (`/thinking`); `None` clears it
+    /// back to unset, so a reopen follows the default path again. Persisted
+    /// with the session row so the last level survives restarts/reopens.
+    async fn set_reasoning_effort(
+        &self,
+        id: &str,
+        effort: Option<crate::types::ReasoningEffort>,
     ) -> Result<(), HarnessError>;
 
     /// Read the per-session approval policy; sessions written before the

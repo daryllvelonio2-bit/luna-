@@ -56,7 +56,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     compact_model         TEXT NOT NULL DEFAULT '',
     credential_priorities TEXT NOT NULL DEFAULT '',
     pinned_skills         TEXT NOT NULL DEFAULT '[]',
-    approval_policy       TEXT NOT NULL DEFAULT 'inherited'
+    approval_policy       TEXT NOT NULL DEFAULT 'inherited',
+    reasoning_effort      TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -257,6 +258,17 @@ impl SqliteSessionStore {
             )
             .map_err(|error| {
                 session_error("failed to add the session approval_policy column", error)
+            })?;
+        }
+
+        let has_reasoning_effort = columns.iter().any(|column| column == "reasoning_effort");
+        if !has_reasoning_effort {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN reasoning_effort TEXT NOT NULL DEFAULT ''",
+                [],
+            )
+            .map_err(|error| {
+                session_error("failed to add the session reasoning_effort column", error)
             })?;
         }
 
@@ -610,10 +622,7 @@ fn count_ordinary(conn: &Connection, session_id: &str) -> Result<usize, HarnessE
 }
 
 fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessError> {
-    let (created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy): (
-        String,
-        String,
-        String,
+    let (created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy, reasoning_effort): (
         String,
         String,
         String,
@@ -622,7 +631,7 @@ fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessErr
         String,
     ) = conn
         .query_row(
-            "SELECT created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy FROM sessions WHERE id = ?1",
+            "SELECT created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy, reasoning_effort FROM sessions WHERE id = ?1",
             params![id],
             |row| {
                 Ok((
@@ -635,6 +644,7 @@ fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessErr
                     row.get::<_, Option<String>>(6)?.unwrap_or_default(),
                     row.get::<_, Option<String>>(7)?.unwrap_or_default(),
                     row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                    row.get::<_, Option<String>>(9)?.unwrap_or_default(),
                 ))
             },
         )
@@ -652,6 +662,7 @@ fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessErr
         &credential_priorities,
         &pinned_skills,
         &approval_policy,
+        &reasoning_effort,
         message_count,
     ))
 }
@@ -670,6 +681,7 @@ fn build_record(
     credential_priorities: &str,
     pinned_skills: &str,
     approval_policy: &str,
+    reasoning_effort: &str,
     message_count: usize,
 ) -> SessionRecord {
     let mut parsed_priorities: std::collections::HashMap<String, String> =
@@ -705,6 +717,7 @@ fn build_record(
         credential_priorities: parsed_priorities,
         pinned_skills: parsed_pinned_skills,
         approval_policy: SessionApprovalPolicy::parse_stored(approval_policy),
+        reasoning_effort: crate::types::ReasoningEffort::from_str_loose(reasoning_effort),
     }
 }
 
@@ -1028,6 +1041,33 @@ impl SessionStore for SqliteSessionStore {
         .await
     }
 
+    async fn set_reasoning_effort(
+        &self,
+        id: &str,
+        effort: Option<crate::types::ReasoningEffort>,
+    ) -> Result<(), HarnessError> {
+        let id = id.to_string();
+        let stored = effort.map(|e| e.as_str()).unwrap_or("");
+        self.with_conn(move |conn| {
+            let updated = conn
+                .execute(
+                    "UPDATE sessions SET reasoning_effort = ?1 WHERE id = ?2",
+                    params![stored, id],
+                )
+                .map_err(|error| {
+                    session_error("failed to update session reasoning effort", error)
+                })?;
+            if updated == 0 {
+                return Err(HarnessError::SessionError(format!(
+                    "session '{}' not found",
+                    id
+                )));
+            }
+            Ok(())
+        })
+        .await
+    }
+
     async fn get_approval_policy(&self, id: &str) -> Result<SessionApprovalPolicy, HarnessError> {
         let id = id.to_string();
         self.with_conn(move |conn| {
@@ -1291,7 +1331,7 @@ impl SessionStore for SqliteSessionStore {
             let mut stmt = conn
                 .prepare(
                     "SELECT s.id, s.created_at, s.updated_at, s.title, s.name, s.model, \
-                     s.compact_model, s.credential_priorities, s.pinned_skills, s.approval_policy, COUNT(m.id) \
+                     s.compact_model, s.credential_priorities, s.pinned_skills, s.reasoning_effort, s.approval_policy, COUNT(m.id) \
                      FROM sessions s \
                      LEFT JOIN messages m ON m.session_id = s.id AND m.compacted_at IS NULL \
                      GROUP BY s.id \
@@ -1311,7 +1351,8 @@ impl SessionStore for SqliteSessionStore {
                         row.get::<_, Option<String>>(7)?.unwrap_or_default(),
                         row.get::<_, Option<String>>(8)?.unwrap_or_default(),
                         row.get::<_, Option<String>>(9)?.unwrap_or_default(),
-                        row.get::<_, i64>(10)?,
+                        row.get::<_, Option<String>>(10)?.unwrap_or_default(),
+                        row.get::<_, i64>(11)?,
                     ))
                 })
                 .map_err(|error| session_error("failed to list sessions", error))?
@@ -1335,6 +1376,7 @@ impl SessionStore for SqliteSessionStore {
                         compact_model,
                         credential_priorities,
                         pinned_skills,
+                        reasoning_effort,
                         approval_policy,
                         count,
                     )| {
@@ -1349,6 +1391,7 @@ impl SessionStore for SqliteSessionStore {
                             &credential_priorities,
                             &pinned_skills,
                             &approval_policy,
+                            &reasoning_effort,
                             count.max(0) as usize,
                         )
                     },
@@ -1577,9 +1620,9 @@ impl SessionStore for SqliteSessionStore {
         let source_id = source_id.to_string();
         let new_title = new_title.map(str::to_string);
         self.with_conn(move |conn| {
-            let (title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy) = conn
+            let (title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy, reasoning_effort) = conn
                 .query_row(
-                    "SELECT title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy FROM sessions WHERE id = ?1",
+                    "SELECT title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy, reasoning_effort FROM sessions WHERE id = ?1",
                     params![source_id],
                     |row| {
                         Ok((
@@ -1590,6 +1633,7 @@ impl SessionStore for SqliteSessionStore {
                             row.get::<_, Option<String>>(4)?.unwrap_or_default(),
                             row.get::<_, Option<String>>(5)?.unwrap_or_default(),
                             row.get::<_, Option<String>>(6)?.unwrap_or_default(),
+                            row.get::<_, Option<String>>(7)?.unwrap_or_default(),
                         ))
                     },
                 )
@@ -1615,9 +1659,9 @@ impl SessionStore for SqliteSessionStore {
 
             transaction
                 .execute(
-                    "INSERT INTO sessions (id, created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                    params![new_id, now, now, forked_title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy],
+                    "INSERT INTO sessions (id, created_at, updated_at, title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy, reasoning_effort)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![new_id, now, now, forked_title, name, model, compact_model, credential_priorities, pinned_skills, approval_policy, reasoning_effort],
                 )
                 .map_err(|e| session_error("failed to create forked session record", e))?;
 
@@ -1668,6 +1712,38 @@ impl SessionStore for SqliteSessionStore {
 mod artifact_tests {
     use super::*;
     use crate::session::extract_user_artifacts;
+
+    #[tokio::test]
+    async fn reasoning_effort_round_trips_and_clears() {
+        let store = SqliteSessionStore::in_memory().expect("store");
+        store.ensure_session("s1").await.expect("session");
+
+        assert_eq!(
+            store.get("s1").await.expect("get").reasoning_effort,
+            None,
+            "unset until the user picks a level"
+        );
+        store
+            .set_reasoning_effort("s1", Some(crate::types::ReasoningEffort::High))
+            .await
+            .expect("set");
+        assert_eq!(
+            store.get("s1").await.expect("get").reasoning_effort,
+            Some(crate::types::ReasoningEffort::High),
+            "reopen restores the last level, not off"
+        );
+        let listed = store.list().await.expect("list");
+        assert_eq!(
+            listed
+                .iter()
+                .find(|r| r.id == "s1")
+                .expect("listed")
+                .reasoning_effort,
+            Some(crate::types::ReasoningEffort::High)
+        );
+        store.set_reasoning_effort("s1", None).await.expect("clear");
+        assert_eq!(store.get("s1").await.expect("get").reasoning_effort, None);
+    }
 
     #[tokio::test]
     async fn artifacts_dedupe_list_and_delete() {

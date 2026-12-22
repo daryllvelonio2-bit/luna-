@@ -1982,6 +1982,14 @@ pub async fn apply_thinking_selection(
     let mut ag = env.agent.lock().await;
     ag.set_reasoning_effort(effort);
     st.reasoning_effort = effort;
+    drop(ag);
+    // Persist like the model choice: a reopened session must resume at this
+    // level, not silently fall back to `off`. Best-effort — the footer
+    // readout is already correct for this run if the write fails.
+    let _ = env
+        .store
+        .set_reasoning_effort(env.session_id.as_str(), effort)
+        .await;
 }
 
 pub fn set_all_process_expanded(st: &mut TuiState, expanded: bool) {
