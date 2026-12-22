@@ -259,21 +259,24 @@ impl AdbDataToggle {
 
 #[async_trait::async_trait]
 impl harness_core::quota_recovery::DataToggle for AdbDataToggle {
-    async fn toggle_and_detect_ip(&self, off_ms: u64) -> Option<String> {
+    async fn toggle_data(&self, off_ms: u64) {
+        // No settle sleep after re-enabling: the caller polls `detect_ip` and retries
+        // the instant the lease changes, so any fixed settle here would only add lag.
         if self.device_serial.trim().is_empty() {
             tracing::warn!("quota recovery: no device serial configured; cannot toggle data");
-            return None;
+            return;
         }
         if let Err(error) = self.adb_shell("svc data disable").await {
             tracing::warn!("quota recovery: {error}");
-            return None;
+            return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(off_ms)).await;
         if let Err(error) = self.adb_shell("svc data enable").await {
             tracing::warn!("quota recovery: {error}");
-            return None;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    }
+
+    async fn detect_ip(&self) -> Option<String> {
         refresh_public_ip(&self.http).await
     }
 }

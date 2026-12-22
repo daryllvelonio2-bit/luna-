@@ -391,17 +391,15 @@ fn is_free_usage_limit_body(text: &str) -> bool {
 
 /// The retryable rate-limit error for a Zen free-limit rejection.
 ///
-/// The core loop re-sends after a fixed 5-second wait (see
-/// `harness_core::agent::retry_delay_secs`); the stated reset is hours away, and honoring
-/// it would park the turn past any point where a network reset could help. Across the
-/// bounded retries, if the user's IP has been reset, the fresh bucket lets the turn
-/// complete with no manual resend; if not, the attempts fail the turn as before. The
-/// carried `retry_after_secs` is therefore always the fixed 5s the loop will actually
-/// wait, whatever the provider stated.
+/// It carries **no stated wait**: the retry timing for this route is driven by the
+/// public IP actually changing (see `quota_recovery`), not by any clock — the provider's
+/// stated reset is hours away and must never park the turn. The core loop's fixed wait
+/// (see `harness_core::agent::retry_delay_secs`) still applies to its own bounded
+/// retries; this error just adds nothing on top of it.
 fn free_usage_limit_error(provider: &str, _retry_after_secs: Option<u64>) -> HarnessError {
     HarnessError::RateLimited {
         provider: provider.to_string(),
-        retry_after_secs: Some(harness_core::agent::RETRY_WAIT_SECS),
+        retry_after_secs: None,
     }
 }
 

@@ -28,9 +28,13 @@ pub const DATA_OFF_MS: u64 = 500;
 /// state machine stays testable with a fake.
 #[async_trait::async_trait]
 pub trait DataToggle: Send + Sync {
-    /// Turn mobile data off, wait `off_ms`, turn it back on, settle, and return the
-    /// public IP detected after the toggle (`None` when detection failed entirely).
-    async fn toggle_and_detect_ip(&self, off_ms: u64) -> Option<String>;
+    /// Turn mobile data off, wait `off_ms`, then back on — and nothing more. Detecting
+    /// the post-toggle IP is the recovery loop's job (it polls; see
+    /// [`QuotaRecovery::recover`]), because the carrier may take seconds to hand out
+    /// the new lease and a single early read would wrongly report "unchanged".
+    async fn toggle_data(&self, off_ms: u64);
+    /// Read the current public IP now (fresh lookup, never the cache).
+    async fn detect_ip(&self) -> Option<String>;
 }
 
 /// Shared on/off arming flag toggled by `/opencode-free-bypass`.
@@ -71,14 +75,24 @@ pub fn global_bypass() -> Arc<QuotaBypass> {
 /// One recovery cycle's outcome, reported to observers/logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecoveryOutcome {
-    /// The toggle ran and the public IP actually changed: the send path should now
-    /// re-send the original request immediately (no message is injected).
+    /// The public IP actually changed (observed the moment the poll first saw it):
+    /// the send path should now re-send the original request immediately (no message
+    /// is injected, no fixed wait was sat out).
     RetryNow { ip_before: String, ip_after: String },
-    /// The toggle ran but the public IP did not change; nothing was retried early.
+    /// The poll window expired with the IP never changing; nothing was retried early.
     IpUnchanged { ip_before: String, ip_after: String },
     /// The toggle/detection itself failed (or the bypass was not armed on this hit).
     ToggleFailed { reason: String },
 }
+
+/// How often the recovery loop re-reads the public IP while waiting for it to change.
+/// Short enough that a fresh lease is caught within a second of appearing — the retry
+/// then fires immediately, with no fixed wait sat out in between.
+pub const IP_POLL_INTERVAL_MS: u64 = 500;
+/// How long the recovery loop polls for the IP to change before giving up on this hit
+/// and falling through to the normal bounded retries. Bounds a dead toggle ( carrier
+/// never re-leases, no data) so one hit cannot park the turn forever.
+pub const IP_CHANGE_WINDOW_SECS: u64 = 30;
 
 /// The recovery coordinator: awaited inline by the send path on a free-limit hit,
 /// drives at most one cycle at a time, and reports each cycle once. There is no
@@ -159,31 +173,36 @@ impl QuotaRecovery {
             }
         };
 
-        // 1) Toggle data off (0.5s) and back on; detect the new public IP.
-        let after = self.toggle.toggle_and_detect_ip(DATA_OFF_MS).await;
-        let after = match after {
-            Some(ip) => ip,
-            None => {
-                return RecoveryOutcome::ToggleFailed {
-                    reason: "data toggled but no public IP could be detected afterwards"
-                        .to_string(),
+        // 1) Toggle data off (0.5s) and back on. No settle, no single read: the carrier
+        //    may take seconds to hand out the new lease, so the next step polls.
+        self.toggle.toggle_data(DATA_OFF_MS).await;
+
+        // 2) Poll the public IP until it differs — the retry fires the instant it does,
+        //    with no fixed wait sat out. The window bounds a dead toggle so one hit
+        //    cannot park the turn forever; expiry falls through to normal retries.
+        let deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(IP_CHANGE_WINDOW_SECS);
+        let mut last_seen = before.clone();
+        loop {
+            match self.toggle.detect_ip().await {
+                Some(ip) if ip != before => {
+                    // Fresh bucket: tell the send loop to re-send the original request
+                    // now. Nothing is injected — the same messages go out again.
+                    return RecoveryOutcome::RetryNow {
+                        ip_before: before,
+                        ip_after: ip,
+                    };
                 }
+                Some(ip) => last_seen = ip,
+                None => {}
             }
-        };
-
-        // 2) Only proceed on a real IP change. Same IP = same spent bucket.
-        if after == before {
-            return RecoveryOutcome::IpUnchanged {
-                ip_before: before,
-                ip_after: after,
-            };
-        }
-
-        // 3) Fresh bucket: tell the send loop to re-send the original request now.
-        //    Nothing is injected into the transcript — the same messages go out again.
-        RecoveryOutcome::RetryNow {
-            ip_before: before,
-            ip_after: after,
+            if tokio::time::Instant::now() >= deadline {
+                return RecoveryOutcome::IpUnchanged {
+                    ip_before: before,
+                    ip_after: last_seen,
+                };
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(IP_POLL_INTERVAL_MS)).await;
         }
     }
 }
@@ -201,29 +220,50 @@ mod tests {
         assert!(!bypass.toggle());
     }
 
+    /// Models the carrier lease: `detect_ip` returns `before` for the first
+    /// `flip_after` polls after the toggle, then `after` (forever). `None` = never flips.
     struct FakeToggle {
         calls: Mutex<u32>,
+        polls: Mutex<u32>,
+        before: String,
         after: Option<String>,
+        flip_after: u32,
     }
 
     #[async_trait::async_trait]
     impl DataToggle for FakeToggle {
-        async fn toggle_and_detect_ip(&self, _off_ms: u64) -> Option<String> {
+        async fn toggle_data(&self, _off_ms: u64) {
             *self.calls.lock().await += 1;
-            self.after.clone()
+        }
+
+        async fn detect_ip(&self) -> Option<String> {
+            let mut polls = self.polls.lock().await;
+            *polls += 1;
+            match &self.after {
+                Some(after) if *polls > self.flip_after => Some(after.clone()),
+                _ => Some(self.before.clone()),
+            }
         }
     }
 
+    fn fake(after: Option<&str>, flip_after: u32) -> Arc<FakeToggle> {
+        Arc::new(FakeToggle {
+            calls: Mutex::new(0),
+            polls: Mutex::new(0),
+            before: "203.0.113.7".to_string(),
+            after: after.map(str::to_string),
+            flip_after,
+        })
+    }
+
     fn coordinator(after: Option<&str>) -> Arc<QuotaRecovery> {
+        coordinator_with(fake(after, 0))
+    }
+
+    fn coordinator_with(toggle: Arc<FakeToggle>) -> Arc<QuotaRecovery> {
         let armed = Arc::new(QuotaBypass::new());
         armed.toggle();
-        QuotaRecovery::new(
-            Arc::new(FakeToggle {
-                calls: Mutex::new(0),
-                after: after.map(str::to_string),
-            }),
-            armed,
-        )
+        QuotaRecovery::new(toggle, armed)
     }
 
     /// The actual-limit rule: one hit triggers one cycle; the same segment's retries
@@ -259,15 +299,32 @@ mod tests {
         );
     }
 
+    /// The lease arriving late (carrier takes a few polls) still recovers: the loop
+    /// polls instead of reading once, so an early "unchanged" read never aborts it.
+    #[tokio::test]
+    async fn late_ip_change_is_caught_by_polling() {
+        let toggle = fake(Some("203.0.113.9"), 3);
+        let recovery = coordinator_with(toggle.clone());
+        let outcome = recovery.recover("seg-a", Some("203.0.113.7".into())).await;
+        assert_eq!(
+            outcome,
+            Some(RecoveryOutcome::RetryNow {
+                ip_before: "203.0.113.7".into(),
+                ip_after: "203.0.113.9".into(),
+            })
+        );
+        assert_eq!(*toggle.calls.lock().await, 1, "exactly one toggle");
+        assert!(
+            *toggle.polls.lock().await > 3,
+            "polled past the flip point: {}",
+            *toggle.polls.lock().await
+        );
+    }
+
     #[tokio::test]
     async fn disarmed_bypass_never_cycles() {
-        let recovery = QuotaRecovery::new(
-            Arc::new(FakeToggle {
-                calls: Mutex::new(0),
-                after: Some("203.0.113.9".into()),
-            }),
-            Arc::new(QuotaBypass::new()),
-        );
+        let recovery =
+            QuotaRecovery::new(fake(Some("203.0.113.9"), 0), Arc::new(QuotaBypass::new()));
         assert_eq!(
             recovery.recover("seg-a", Some("203.0.113.7".into())).await,
             None

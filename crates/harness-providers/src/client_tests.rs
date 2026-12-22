@@ -523,9 +523,9 @@ fn zen_free_limit_shape_is_detected_and_retries_with_capped_wait() {
 
     // The free allowance is per-IP: an automatic retry after the user resets their
     // connection (fresh IP, fresh bucket) succeeds with no manual resend — the Shiina
-    // behaviour. So the error is retryable, and its carried wait is exactly the core
-    // loop's fixed 5s (never the provider's hours-away stated window). The core loop's
-    // attempt limit bounds the re-sends.
+    // behaviour. So the error is retryable, and it carries no stated wait at all: retry
+    // timing on this route is driven by the IP actually changing (see quota_recovery),
+    // never by the provider's hours-away stated window.
     for retry_after in [None, Some(30), Some(57_819), Some(86_400)] {
         let err = free_usage_limit_error("opencode-free", retry_after);
         assert!(
@@ -536,9 +536,8 @@ fn zen_free_limit_shape_is_detected_and_retries_with_capped_wait() {
             HarnessError::RateLimited {
                 retry_after_secs, ..
             } => assert_eq!(
-                *retry_after_secs,
-                Some(harness_core::agent::RETRY_WAIT_SECS),
-                "the wait is exactly 5s whatever the provider stated"
+                *retry_after_secs, None,
+                "no stated wait: timing depends on the IP changing, not a clock"
             ),
             other => panic!("expected RateLimited, got {other:?}"),
         }
