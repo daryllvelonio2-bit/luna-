@@ -626,7 +626,9 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                 <div className="hairline-list">
                   {subagents.map((s) => {
                     const st = formatSubagentStatus(s.status);
-                    const isFinished = st.startsWith('completed') || st.startsWith('failed');
+                    const isKilled = st.startsWith('failed: killed');
+                    const isFinished =
+                      !isKilled && (st.startsWith('completed') || st.startsWith('failed'));
                     const isActive = st === 'running' || st.startsWith('paused');
                     const message = subagentMessages[s.id] || '';
                     const busy = !!busySubagents[s.id];
