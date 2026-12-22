@@ -1007,7 +1007,9 @@ impl WebState {
                         };
 
                         // Claim delivery per job and collect ONE pointer notice
-                        // for the claimed ones. UI job events always fire.
+                        // for the claimed ones. UI job events only fire for jobs
+                        // nobody has already delivered (claimed foreground runs
+                        // stay silent — the chat already shows their tool card).
                         let (queue, daemon_ids) = match &resolved_target {
                             Some(h) => {
                                 let rt = h.runtime.lock().await;
@@ -1025,13 +1027,6 @@ impl WebState {
                         let mut notice_lines: Vec<String> = Vec::new();
                         let mut wake_ids: Vec<String> = Vec::new();
                         for comp in &batch {
-                            let _ = job_tx.send(AppEvent::JobCompleted {
-                                session_id: owner.clone(),
-                                job_id: comp.id.clone(),
-                                command: comp.command.clone(),
-                                status: comp.status.clone(),
-                                elapsed_secs: comp.elapsed_secs,
-                            });
                             let claimed = match &queue {
                                 Some(q) => q.claim_completion_delivery(&comp.id),
                                 None => true,
@@ -1039,6 +1034,13 @@ impl WebState {
                             if !claimed {
                                 continue;
                             }
+                            let _ = job_tx.send(AppEvent::JobCompleted {
+                                session_id: owner.clone(),
+                                job_id: comp.id.clone(),
+                                command: comp.command.clone(),
+                                status: comp.status.clone(),
+                                elapsed_secs: comp.elapsed_secs,
+                            });
                             notice_lines.push(format!(
                                 "- {} ({}, {}s, log: {}): {}",
                                 comp.id,
