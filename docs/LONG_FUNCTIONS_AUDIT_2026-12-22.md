@@ -57,6 +57,16 @@ content/tool delta in the agent loop, add an optional `first_token_ms` to
 then format it in footers. Until that slice lands, TTFT stays a documented
 v2 candidate rather than a fabricated `0ms` footer value.
 
+## Large-history parsing (2026-12-22)
+
+`parse_turns_from_history` is linear, but every production caller first bounds
+the replay through `session.resume_max_messages` (default 1,000 messages).
+Session switching and inspector replay already run that bounded parse off the
+immediate event path. Chunking the parser itself would therefore change only
+internal batching, not the amount loaded; a real improvement requires a
+streaming/paged store replay API. The ignored 5k-message smoke test guards
+against accidental quadratic behavior meanwhile.
+
 ## Release checklist (final sweep)
 
 1. Let the newest `main` CI run finish green (fmt + clippy + workspace tests + web typecheck/build).
@@ -67,11 +77,10 @@ v2 candidate rather than a fabricated `0ms` footer value.
 
 Finished (Completed/Failed, not killed) subagents stay addressable for the registry lifetime. `talk`, `queue`, `steer`, `interrupt`, and `resume_full` wake them on the same session; `kill` on a finished agent is terminal. Only killed finished records prune past 32, with ancillary-map cleanup. Surfaces: `delegate_task` tool actions, TUI drawer (`q`/`s`/`x`/`p`), web drawer (Talk/Queue/Interrupt/Resume), classic `/subagents` viewer (`r`/`t`). Provider fallback routing is intentionally unchanged.
 
+## Final audit backlog (honest remainder)
 
-`parse_turns_from_history` is linear, but every production caller first bounds
-the replay through `session.resume_max_messages` (default 1,000 messages).
-Session switching and inspector replay already run that bounded parse off the
-immediate event path. Chunking the parser itself would therefore change only
-internal batching, not the amount loaded; a real improvement requires a
-streaming/paged store replay API. The ignored 5k-message smoke test guards
-against accidental quadratic behavior meanwhile.
+- **TTFT instrumentation** — deferred v2 slice (see above); boundary documented in core, no fabricated metric.
+- **Large-history chunking** — needs a paged store replay API; parser is already window-bounded by `resume_max_messages` (default 1,000) at every caller, with an ignored 5k-message smoke guarding against quadratic regressions.
+- **Viewport line clones per frame** — bounded by viewport height; borrow rework risks selection semantics, revisit only with profiling evidence.
+- **`tui/mod.rs::run` (~616 lines) and `render_active_turn_process` (~411)** — split candidates only; sub-steps already live in helpers, revisit when a new feature threatens a second concern.
+- **Manual verification** — large-session switch, tool-heavy turn, cancel, narrow terminal, and mode cycle across TUI/classic/web still need a human pass after install.
