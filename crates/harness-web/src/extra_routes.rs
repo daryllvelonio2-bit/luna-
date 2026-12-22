@@ -2034,7 +2034,7 @@ async fn poll_job(
     let rt = handle.runtime.lock().await;
     let result = rt
         .bg_queue
-        .poll(&job_id, query.tail_lines.unwrap_or(200))
+        .poll_peek(&job_id, query.tail_lines.unwrap_or(200))
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(serde_json::to_value(result).map_err(|e| {
         (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
