@@ -79,6 +79,8 @@ fn drawer_status_word(status: &str) -> String {
         "Running".to_string()
     } else if status.eq_ignore_ascii_case("completed") {
         "Completed".to_string()
+    } else if status.eq_ignore_ascii_case("cancelled") {
+        "Cancelled".to_string()
     } else if let Some(rest) = status.strip_prefix("failed") {
         let rest = rest.trim_start_matches([':', ' ']);
         if rest.is_empty() {
@@ -1102,13 +1104,38 @@ mod tests {
             log_tail: Vec::new(),
         };
 
-        let visible = drawer_visible_subs(&[entry.clone()], false);
+        let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].1, "Failed: boom");
-        assert_eq!(drawer_visible_subs(&[entry.clone()], true).len(), 0);
+        assert_eq!(drawer_visible_subs(std::slice::from_ref(&entry), true).len(), 0);
 
         let finished = render_drawer_snapshot(&[entry], false);
         assert!(finished.contains("Failed: boom"), "{finished}");
+        assert!(finished.contains("Audit drawer"), "{finished}");
+        assert!(!finished.contains("Running"), "{finished}");
+        assert!(!finished.contains("⠋"), "{finished}");
+    }
+
+    #[test]
+    fn drawer_snapshot_after_cancel_stays_visible_without_spinner() {
+        let entry = SubagentUiEntry {
+            id: "sub_cancelled_1".to_string(),
+            agent: "explore".to_string(),
+            title: "Audit drawer".to_string(),
+            status: "cancelled".to_string(),
+            activity: "cancelled by user".to_string(),
+            elapsed_secs: 3,
+            turns: Vec::new(),
+            log_tail: Vec::new(),
+        };
+
+        let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].1, "Cancelled");
+        assert_eq!(drawer_visible_subs(std::slice::from_ref(&entry), true).len(), 0);
+
+        let finished = render_drawer_snapshot(&[entry], false);
+        assert!(finished.contains("Cancelled"), "{finished}");
         assert!(finished.contains("Audit drawer"), "{finished}");
         assert!(!finished.contains("Running"), "{finished}");
         assert!(!finished.contains("⠋"), "{finished}");
