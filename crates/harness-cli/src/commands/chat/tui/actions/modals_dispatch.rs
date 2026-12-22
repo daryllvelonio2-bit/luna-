@@ -108,15 +108,20 @@ async fn run_bypass_usb_to_tcp(env: &mut Env<'_>, st: &mut TuiState) {
                 .and_then(|v| v.as_str())
                 .unwrap_or("no USB device responded");
             env.ui.emit_above(&format!(
-                "{} Bypass not configured/working — {detail}. Reconnect the USB cable (allow debugging on the phone), then run /opencode-free-bypass again.",
+                "{} Bypass not configured/working — {detail}. Pick a connected device below, or reconnect the USB cable (allow debugging on the phone) and press Done again.",
                 "✖".red().bold()
             ));
+            // Automatic USB→TCP setup could not complete. Fall back to the device
+            // picker so the user can choose an already-connected device (or manual
+            // entry) instead of having to restart the command.
+            open_bypass_device_picker(env, st).await;
         }
         Err(error) => {
             env.ui.emit_above(&format!(
-                "{} Bypass not configured/working — {error}.",
+                "{} Bypass not configured/working — {error}. Pick a connected device below, or reconnect the USB cable and try again.",
                 "✖".red().bold()
             ));
+            open_bypass_device_picker(env, st).await;
         }
     }
 }
