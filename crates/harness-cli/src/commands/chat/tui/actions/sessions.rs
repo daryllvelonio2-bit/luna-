@@ -342,6 +342,8 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         scroll_from_bottom: st.scroll_from_bottom,
         scroll_anchor_top: st.scroll_anchor_top,
         queue: std::mem::take(&mut st.queue),
+        deferred_commands: std::mem::take(&mut st.deferred_commands),
+        decision_gate: st.decision_gate.take(),
         remote_turn_active: st.remote_turn_active,
         active_goal: st.active_goal.take(),
         active_work: st.active_work.take(),
@@ -385,6 +387,10 @@ pub(crate) async fn park_or_discard_current_session(env: &Env<'_>, st: &mut TuiS
     if old_is_empty {
         let _ = env.store.delete_session(&old_id).await;
         st.tabs.retain(|t| t.id != old_id);
+        // The discarded session's deferred commands/gate die with it — they
+        // are per-session state and must never drain into the next session.
+        st.deferred_commands.clear();
+        st.decision_gate = None;
     } else {
         park_current_session(env, st);
     }
@@ -423,6 +429,8 @@ pub(crate) async fn restore_background_session(
     st.pending_transcript_click = None;
     st.selection_notice = None;
     st.queue = slot.queue;
+    st.deferred_commands = slot.deferred_commands;
+    st.decision_gate = slot.decision_gate;
     st.current_cancel = CancellationToken::new();
     st.active_turn = None;
     st.active_goal = slot.active_goal;

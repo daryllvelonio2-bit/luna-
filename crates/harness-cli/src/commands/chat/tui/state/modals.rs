@@ -102,6 +102,13 @@ pub struct BackgroundSession {
     pub scroll_from_bottom: usize,
     pub scroll_anchor_top: Option<usize>,
     pub queue: VecDeque<String>,
+    /// Slash commands deferred while this session's turn held the agent lock.
+    /// Parked with the session: draining them after a switch would run one
+    /// session's `/goal` (etc.) against another session (`deferred_commands`
+    /// is global TuiState, so without this the queue leaks across switches).
+    pub deferred_commands: VecDeque<String>,
+    /// Held `auto`-gate prompt for this session (see `TuiState::decision_gate`).
+    pub decision_gate: Option<crate::commands::chat::tui::state::DecisionGate>,
     /// Whether this parked session had a `luna web`-hosted turn in flight when
     /// parked. The queue must not drain locally while it is still running.
     pub remote_turn_active: bool,
