@@ -930,11 +930,11 @@ fn subagent_finished_card_shows_arrow_title_and_four_line_preview() {
         80,
     );
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    assert!(joined.contains("↳ Subagent finished"), "{joined}");
+    assert!(joined.contains("↳ General finished"), "{joined}");
     assert!(joined.contains("output line 4"), "{joined}");
     assert!(!joined.contains("output line 5"), "{joined}");
     assert!(joined.contains("(8 more lines)"), "{joined}");
-    assert!(joined.contains("↳ Subagent failed"), "{joined}");
+    assert!(joined.contains("↳ General failed"), "{joined}");
     assert!(joined.contains("boom"), "{joined}");
 }
 

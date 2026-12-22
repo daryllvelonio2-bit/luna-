@@ -786,13 +786,16 @@ pub(crate) fn format_subagent_card_header(
                 .or_else(|| arg_str("goal"))
                 .map(|raw| summarize_subagent_title(raw, SUBAGENT_HEADER_MAX_CHARS))
                 .filter(|s| !s.is_empty());
+            let agent_name = agent
+                .map(|a| capitalize_first(a))
+                .unwrap_or_else(|| "General".to_string());
             let label = match (agent, desc) {
-                (Some(a), Some(d)) => format!("Subagent [{a}]: {d}"),
-                (None, Some(d)) => format!("Subagent: {d}"),
-                (Some(a), None) => format!("Subagent [{a}]"),
-                (None, None) => "Subagent".to_string(),
+                (Some(_), Some(d)) => format!("{agent_name} Subagent — {d}"),
+                (None, Some(d)) => format!("General Subagent — {d}"),
+                (Some(_), None) => format!("{agent_name} Subagent"),
+                (None, None) => "General Subagent".to_string(),
             };
-            Some(("◈ ", label))
+            Some(("", label))
         }
         "delegate_task" => {
             let tasks = arguments
@@ -837,9 +840,12 @@ pub(crate) fn format_subagent_card_header(
                 } else {
                     String::new()
                 };
-                Some(("◈ ", format!("Subagent [{agent}]: {desc}{extra}")))
+                Some((
+                    "",
+                    format!("{} Subagent — {desc}{extra}", capitalize_first(agent)),
+                ))
             } else if action == Some("spawn") {
-                Some(("◈ ", format!("Subagent [{agent}]")))
+                Some(("", format!("{} Subagent", capitalize_first(agent))))
             } else {
                 None
             }
@@ -931,98 +937,83 @@ fn batch_task_title_for_index(
     }
 }
 
+/// Spawn-invocation title for the flat subagent design: prefer the
+/// formatted header (`General Subagent — …`), fall back to the raw call
+/// line (which the header formatter already summarised at execute time).
+fn fallback_title_for_subagent(item: &crate::commands::chat::render::TurnProcessItem) -> String {
+    let (_, body) = format_opencode_tool_header(
+        &item.tool_name,
+        item.arguments.as_ref(),
+        Some(&item.call_formatted),
+    );
+    let body = body.trim().to_string();
+    if !body.is_empty() {
+        return body;
+    }
+    let clean = clean_terminal_text(&item.call_formatted);
+    let clean = clean.trim().trim_start_matches("🤖").trim();
+    if clean.is_empty() {
+        "General Subagent".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
 pub(crate) fn push_subagent_background_card_body(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
     click_target: &TranscriptClickTarget,
     item: &crate::commands::chat::render::TurnProcessItem,
-    border_color: Color,
-    width: usize,
+    _border_color: Color,
+    _width: usize,
     card_inner_w: usize,
 ) {
+    let _ = click_target;
     let ids = extract_subagent_ids(item.arguments.as_ref(), &item.output);
     let not_started = parse_not_started_count(&item.output);
+    let push_plain = |out: &mut Vec<Line<'static>>, text: &str, color: Color| {
+        out.push(Line::from(vec![
+            Span::styled("  ", Style::default().bg(bg_canvas())),
+            Span::styled(
+                truncate_str(text, card_inner_w),
+                Style::default().fg(color).bg(bg_canvas()),
+            ),
+        ]));
+    };
 
     if ids.is_empty() && not_started > 0 {
-        let msg = "  Not started (concurrency limit reached) · click to view subagents";
-        super::cards::push_card_row(
+        push_plain(
             out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![Span::styled(
-                truncate_str(msg, card_inner_w),
-                Style::default().fg(yellow_warn()).bg(bg_surface()),
-            )],
+            "Not started (concurrency limit reached) · click to view subagents",
+            yellow_warn(),
         );
         return;
     }
 
     if ids.len() <= 1 {
         let status_line = match ids.first() {
-            Some(sid) => format!("  Spawned in background ({sid}) · click to view progress"),
-            None => "  Spawned in background · click to view progress".to_string(),
+            Some(sid) => format!("Spawned in background ({sid}) · click to view progress"),
+            None => "Spawned in background · click to view progress".to_string(),
         };
-        super::cards::push_card_row(
-            out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![Span::styled(
-                truncate_str(&status_line, card_inner_w),
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            )],
-        );
+        push_plain(out, &status_line, text_muted());
     } else {
         let header = format!(
-            "  Spawned {} in background · click to view progress",
+            "Spawned {} in background · click to view progress",
             ids.len()
         );
-        super::cards::push_card_row(
-            out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![Span::styled(
-                truncate_str(&header, card_inner_w),
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            )],
-        );
+        push_plain(out, &header, text_muted());
         for (idx, sid) in ids.iter().enumerate() {
             let row = match batch_task_title_for_index(item, idx) {
-                Some(title) => format!("  · {sid} · {title}"),
-                None => format!("  · {sid}"),
+                Some(title) => format!("· {sid} · {title}"),
+                None => format!("· {sid}"),
             };
-            super::cards::push_card_row(
-                out,
-                Some(hit_targets),
-                Some(click_target),
-                border_color,
-                width,
-                vec![Span::styled(
-                    truncate_str(&row, card_inner_w),
-                    Style::default().fg(text_dim()).bg(bg_surface()),
-                )],
-            );
+            push_plain(out, &row, text_dim());
         }
     }
 
     if not_started > 0 {
-        let warn = format!("  {not_started} task(s) not started (max concurrent limit)");
-        super::cards::push_card_row(
-            out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![Span::styled(
-                truncate_str(&warn, card_inner_w),
-                Style::default().fg(yellow_warn()).bg(bg_surface()),
-            )],
-        );
+        let warn = format!("{not_started} task(s) not started (max concurrent limit)");
+        push_plain(out, &warn, yellow_warn());
     }
 }
 

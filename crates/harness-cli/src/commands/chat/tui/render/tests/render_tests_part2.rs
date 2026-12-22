@@ -84,7 +84,7 @@ fn test_subagent_inspector_renders_live_worker_log_tail_and_worker_header() {
         })),
         None,
     );
-    assert_eq!(header, "Subagent [shiina]: Fix the failing tests");
+    assert_eq!(header, "Shiina Subagent — Fix the failing tests");
 }
 
 #[test]
@@ -2116,7 +2116,7 @@ fn opencode_subagent_tool_card_hides_prompt_and_routes_click_to_inspector() {
 
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
-        joined.contains("Subagent [general]: MCP servers"),
+        joined.contains("General Subagent — MCP servers"),
         "expected clean subagent header, got:\n{joined}"
     );
     assert!(
@@ -2200,7 +2200,7 @@ fn delegate_task_single_background_spawn_matches_opencode_card_design() {
 
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
-        joined.contains("Subagent [general]: Translate chunk1 knowledge docs"),
+        joined.contains("General Subagent — Translate chunk1 knowledge docs"),
         "expected OpenCode-style Subagent [general] header, got:\n{joined}"
     );
     assert!(
@@ -2266,7 +2266,7 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
     );
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
-        joined.contains("Subagent [explore]: Scan routes (+2 more)"),
+        joined.contains("Explore Subagent — Scan routes (+2 more)"),
         "{joined}"
     );
     assert!(
@@ -2313,7 +2313,7 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
     );
     let z_joined = z_out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
-        z_joined.contains("Subagent [general]: Wave 11E"),
+        z_joined.contains("General Subagent — Wave 11E"),
         "{z_joined}"
     );
     assert!(
