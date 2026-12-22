@@ -49,10 +49,12 @@ pub(super) struct DoomLoopDetector {
 
 impl DoomLoopDetector {
     pub(super) fn observe_round(&mut self, round_calls: &[TurnToolCall]) -> LoopVerdict {
-        // `sleep` in persistent Work mode is intentional waiting, not a loop.
+        // `sleep` in persistent Work mode is intentional waiting, not a loop;
+        // failing/denied calls are already bounded by `track_tool_failure`
+        // (`max_consecutive_failures`).
         let relevant: Vec<&TurnToolCall> = round_calls
             .iter()
-            .filter(|call| call.name != "sleep")
+            .filter(|call| call.name != "sleep" && !call.is_error && !call.denied)
             .collect();
         if relevant.is_empty() {
             return LoopVerdict::Ok;
@@ -202,14 +204,20 @@ mod tests {
         let mut d = DoomLoopDetector::default();
         let a = call("terminal", json!({"command": "grep foo"}), "match 1");
 
-        assert!(matches!(d.observe_round(&[a.clone()]), LoopVerdict::Ok));
-        assert!(matches!(d.observe_round(&[a.clone()]), LoopVerdict::Ok));
         assert!(matches!(
-            d.observe_round(&[a.clone()]),
+            d.observe_round(std::slice::from_ref(&a)),
+            LoopVerdict::Ok
+        ));
+        assert!(matches!(
+            d.observe_round(std::slice::from_ref(&a)),
+            LoopVerdict::Ok
+        ));
+        assert!(matches!(
+            d.observe_round(std::slice::from_ref(&a)),
             LoopVerdict::Nudge(_)
         ));
         assert!(matches!(
-            d.observe_round(&[a]),
+            d.observe_round(std::slice::from_ref(&a)),
             LoopVerdict::Stop { repeats: 3, .. }
         ));
     }
@@ -220,14 +228,26 @@ mod tests {
         let a = call("terminal", json!({"command": "sed 1,50p f"}), "part 1");
         let b = call("terminal", json!({"command": "sed 51,100p f"}), "part 2");
 
-        assert!(matches!(d.observe_round(&[a.clone()]), LoopVerdict::Ok));
-        assert!(matches!(d.observe_round(&[b.clone()]), LoopVerdict::Ok));
-        assert!(matches!(d.observe_round(&[a.clone()]), LoopVerdict::Ok));
         assert!(matches!(
-            d.observe_round(&[b.clone()]),
+            d.observe_round(std::slice::from_ref(&a)),
+            LoopVerdict::Ok
+        ));
+        assert!(matches!(
+            d.observe_round(std::slice::from_ref(&b)),
+            LoopVerdict::Ok
+        ));
+        assert!(matches!(
+            d.observe_round(std::slice::from_ref(&a)),
+            LoopVerdict::Ok
+        ));
+        assert!(matches!(
+            d.observe_round(std::slice::from_ref(&b)),
             LoopVerdict::Nudge(_)
         ));
-        assert!(matches!(d.observe_round(&[a]), LoopVerdict::Stop { .. }));
+        assert!(matches!(
+            d.observe_round(std::slice::from_ref(&a)),
+            LoopVerdict::Stop { .. }
+        ));
     }
 
     #[test]
@@ -249,15 +269,27 @@ mod tests {
         let a = call("read_file", json!({"path": "a.rs"}), "same");
         let b = call("patch", json!({"path": "a.rs"}), "patched");
 
-        assert!(matches!(d.observe_round(&[a.clone()]), LoopVerdict::Ok));
-        assert!(matches!(d.observe_round(&[a.clone()]), LoopVerdict::Ok));
         assert!(matches!(
-            d.observe_round(&[a.clone()]),
+            d.observe_round(std::slice::from_ref(&a)),
+            LoopVerdict::Ok
+        ));
+        assert!(matches!(
+            d.observe_round(std::slice::from_ref(&a)),
+            LoopVerdict::Ok
+        ));
+        assert!(matches!(
+            d.observe_round(std::slice::from_ref(&a)),
             LoopVerdict::Nudge(_)
         ));
         // Model changes approach after nudge -> streak resets.
-        assert!(matches!(d.observe_round(&[b]), LoopVerdict::Ok));
-        assert!(matches!(d.observe_round(&[a]), LoopVerdict::Ok));
+        assert!(matches!(
+            d.observe_round(std::slice::from_ref(&b)),
+            LoopVerdict::Ok
+        ));
+        assert!(matches!(
+            d.observe_round(std::slice::from_ref(&a)),
+            LoopVerdict::Ok
+        ));
     }
 
     #[test]
