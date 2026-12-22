@@ -637,7 +637,7 @@ fn completed_turn_thinking_collapses_when_process_collapsed() {
 }
 
 #[test]
-fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
+fn block_limit_caps_thinking_and_tool_cards_at_the_setting() {
     let long_thought = (1..=15)
         .map(|i| format!("thought line {i}"))
         .collect::<Vec<_>>()
@@ -673,7 +673,7 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
     let mut out = Vec::new();
     let mut hits = Vec::new();
     // With block_limit = Some(3), process_expanded = true (auto-collapse off), auto_hide_thinking = false:
-    // thinking is capped at 3 lines, while the tool card stays capped at 10 lines.
+    // thinking AND the collapsed tool card are both capped at 3 lines.
     render_completed_turn_process(
         &mut out,
         &mut hits,
@@ -693,6 +693,10 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
     assert!(capped.contains("thought line 1"), "{capped}");
     assert!(!capped.contains("thought line 15"), "{capped}");
     assert!(capped.contains("more lines)"), "{capped}");
+    // The collapsed tool card honors the same limit: only 3 output lines show.
+    assert!(capped.contains("file line 3"), "{capped}");
+    assert!(!capped.contains("file line 4"), "{capped}");
+    assert!(capped.contains("(17 more lines)"), "{capped}");
 
     // When process_expanded = false (auto-collapse on), the whole process collapses to 1 line!
     out.clear();
@@ -719,7 +723,8 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
     assert!(!tool_collapsed.contains("file line 1"));
     assert!(!tool_collapsed.contains("file line 10"));
 
-    // When process_expanded = true, tool output is capped at 10 lines.
+    // When process_expanded = true with no limit set, tool output keeps the
+    // historical 10-line collapsed cap.
     out.clear();
     hits.clear();
     render_completed_turn_process(
@@ -1254,6 +1259,7 @@ fn tool_cards_in_box_truncate_to_ten_lines_and_expand_on_click() {
         &item,
         false,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         80,
         76,
     );
@@ -1279,6 +1285,7 @@ fn tool_cards_in_box_truncate_to_ten_lines_and_expand_on_click() {
         &item,
         true,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         80,
         76,
     );
@@ -1362,6 +1369,7 @@ fn tool_output_with_tabs_and_diffs_never_exceeds_width() {
         &item,
         true,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         60,
         56,
     );

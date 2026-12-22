@@ -773,7 +773,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             maybe_approval_reply = st.approval_reply_rx.recv() => {
                 if let Some(msg) = maybe_approval_reply {
                     if let ActiveModal::Approval {
-                       request_id,
+                       request_id: _,
                         req,
                         asking,
                         reply,

@@ -297,7 +297,12 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
     {
         let modal = std::mem::replace(&mut st.modal, ActiveModal::None);
         match modal {
-            ActiveModal::Approval { request_id, req, resp_tx, .. } => {
+            ActiveModal::Approval {
+                request_id,
+                req,
+                resp_tx,
+                ..
+            } => {
                 pending_modals.push_front(
                     crate::commands::chat::tui::state::PendingModal::Approval {
                         request_id,
@@ -306,7 +311,12 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
                     },
                 );
             }
-            ActiveModal::Clarify { request_id, req, resp_tx, .. } => {
+            ActiveModal::Clarify {
+                request_id,
+                req,
+                resp_tx,
+                ..
+            } => {
                 pending_modals.push_front(
                     crate::commands::chat::tui::state::PendingModal::Clarify {
                         request_id,
@@ -316,8 +326,10 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
                 );
             }
             ActiveModal::Sudo {
-               request_id,
-                prompt, resp_tx, ..
+                request_id,
+                prompt,
+                resp_tx,
+                ..
             } => {
                 pending_modals.push_front(crate::commands::chat::tui::state::PendingModal::Sudo {
                     request_id,

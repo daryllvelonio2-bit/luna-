@@ -777,6 +777,7 @@ pub(crate) fn render_completed_turn_process(
                 item,
                 open,
                 click_target,
+                block_limit,
                 width,
                 card_inner_w,
             );
@@ -1383,6 +1384,7 @@ pub(crate) fn render_active_turn_process(
                     item,
                     open_tool,
                     click_target,
+                    block_limit,
                     width,
                     card_inner_w,
                 );
@@ -1424,6 +1426,7 @@ pub(crate) fn render_active_turn_process(
                 hit_targets,
                 click_target,
                 open_tool,
+                block_limit,
                 &item.tool_name,
                 item.arguments.as_ref(),
                 Some(&item.call_formatted),
@@ -1472,6 +1475,7 @@ pub(crate) fn render_active_turn_process(
             hit_targets,
             click_target,
             open_running,
+            block_limit,
             tool_name,
             snap.activity_args.as_ref(),
             Some(call),
@@ -1968,6 +1972,7 @@ pub(crate) fn push_completed_tool_card(
     item: &crate::commands::chat::render::TurnProcessItem,
     open: bool,
     click_target: TranscriptClickTarget,
+    block_limit: Option<usize>,
     width: usize,
     card_inner_w: usize,
 ) {
@@ -2103,7 +2108,12 @@ pub(crate) fn push_completed_tool_card(
             border_color,
             width,
         );
-        let max_diff = if open { item.diff_lines.len() } else { 10 };
+        let collapsed_limit = block_limit.unwrap_or(10);
+        let max_diff = if open {
+            item.diff_lines.len()
+        } else {
+            collapsed_limit
+        };
         for diff in item.diff_lines.iter().take(max_diff) {
             let clean = clean_terminal_text(diff);
             let color = if clean.trim_start().starts_with('+') {
@@ -2160,9 +2170,11 @@ pub(crate) fn push_completed_tool_card(
             card_inner_w,
         );
     } else if !item.output.trim().is_empty() {
-        // A closed card shows 10 lines; count the rest without allocating a String per
-        // line of a potentially huge output. An open card collects everything, as before.
-        let collect_limit = if open { usize::MAX } else { 10 };
+        // A closed card shows `block_limit` lines (default 10); count the rest without
+        // allocating a String per line of a potentially huge output. An open card
+        // collects everything, as before.
+        let collapsed_limit = block_limit.unwrap_or(10);
+        let collect_limit = if open { usize::MAX } else { collapsed_limit };
         let mut raw_lines: Vec<String> = Vec::new();
         let mut total_lines = 0usize;
         let mut prev_empty = false;
@@ -2186,27 +2198,37 @@ pub(crate) fn push_completed_tool_card(
                 border_color,
                 width,
             );
-            let max_lines = if open { total_lines } else { 10 };
+            let max_lines = if open { total_lines } else { collapsed_limit };
             let body_color = if item.is_error && total_lines <= 6 {
                 red_err()
             } else {
                 text_muted()
             };
-            for line in raw_lines.iter().take(max_lines) {
-                let clean = clean_terminal_text(line);
-                for wrapped in wrap_plain_text(&clean, card_inner_w) {
-                    push_card_row(
-                        out,
-                        Some(hit_targets),
-                        Some(&click_target),
-                        border_color,
-                        width,
-                        vec![Span::styled(
-                            wrapped,
-                            Style::default().fg(body_color).bg(bg_surface()),
-                        )],
-                    );
-                }
+            let wrapped_rows: Vec<String> = raw_lines
+                .iter()
+                .take(max_lines)
+                .flat_map(|line| wrap_plain_text(&clean_terminal_text(line), card_inner_w))
+                .collect();
+            // `max_lines` counts logical lines; wrapped physical rows must stay
+            // within the same budget, so long lines wrap into the allowance
+            // instead of multiplying rows beyond it.
+            let visible_rows = if open {
+                wrapped_rows.len()
+            } else {
+                wrapped_rows.len().min(collapsed_limit)
+            };
+            for wrapped in wrapped_rows.into_iter().take(visible_rows) {
+                push_card_row(
+                    out,
+                    Some(hit_targets),
+                    Some(&click_target),
+                    border_color,
+                    width,
+                    vec![Span::styled(
+                        wrapped,
+                        Style::default().fg(body_color).bg(bg_surface()),
+                    )],
+                );
             }
             let more = (total_lines.saturating_sub(max_lines)) + item.output_dropped;
             if more > 0 {
@@ -2417,6 +2439,7 @@ pub(crate) fn push_running_tool_card(
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
     click_target: Option<TranscriptClickTarget>,
     open: bool,
+    block_limit: Option<usize>,
     tool_name: &str,
     arguments: Option<&serde_json::Value>,
     fallback_call: Option<&str>,
@@ -2550,21 +2573,30 @@ pub(crate) fn push_running_tool_card(
                 )],
             );
         }
-        for line in raw_tail {
-            let clean = clean_terminal_text(line);
-            for wrapped in wrap_plain_text(&clean, card_inner_w) {
-                push_card_row(
-                    out,
-                    Some(hit_targets),
-                    click_target.as_ref(),
-                    accent_coral(),
-                    width,
-                    vec![Span::styled(
-                        wrapped,
-                        Style::default().fg(text_muted()).bg(bg_surface()),
-                    )],
-                );
-            }
+        // Collapsed running tail shows `block_limit` lines (default 7, the
+        // snapshot's previous cap); expanded shows the whole buffered tail.
+        let collapsed_tail = block_limit.unwrap_or(7);
+        let wrapped_rows: Vec<String> = raw_tail
+            .iter()
+            .flat_map(|line| wrap_plain_text(&clean_terminal_text(line), card_inner_w))
+            .collect();
+        let visible_tail = if open {
+            wrapped_rows.len()
+        } else {
+            wrapped_rows.len().min(collapsed_tail)
+        };
+        for wrapped in wrapped_rows.into_iter().take(visible_tail) {
+            push_card_row(
+                out,
+                Some(hit_targets),
+                click_target.as_ref(),
+                accent_coral(),
+                width,
+                vec![Span::styled(
+                    wrapped,
+                    Style::default().fg(text_muted()).bg(bg_surface()),
+                )],
+            );
         }
     }
 

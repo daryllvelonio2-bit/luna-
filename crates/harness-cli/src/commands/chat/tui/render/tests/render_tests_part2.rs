@@ -1178,7 +1178,8 @@ fn tab_bar_colors_background_pending_popup_yellow_done_green_and_inactive_plain(
 
     let (tx, _rx) = tokio::sync::oneshot::channel();
     let mut ask_queue = VecDeque::new();
-    ask_queue.push_back(crate::commands::chat::tui::state::PendingModal::Approval {request_id: "test-req".to_string(),
+    ask_queue.push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+        request_id: "test-req".to_string(),
         req: harness_core::ApprovalRequest::default(),
         resp_tx: tx,
     });
@@ -1240,12 +1241,14 @@ fn promote_pending_modal_skips_closed_and_waits_while_modal_open() {
     let (open_tx, _open_rx) = tokio::sync::oneshot::channel();
 
     st.pending_modals
-        .push_back(crate::commands::chat::tui::state::PendingModal::Sudo {request_id: "test-req".to_string(),
+        .push_back(crate::commands::chat::tui::state::PendingModal::Sudo {
+            request_id: "test-req".to_string(),
             prompt: "ls".to_string(),
             resp_tx: closed_tx,
         });
     st.pending_modals
-        .push_back(crate::commands::chat::tui::state::PendingModal::Approval {request_id: "test-req".to_string(),
+        .push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+            request_id: "test-req".to_string(),
             req: harness_core::ApprovalRequest::default(),
             resp_tx: open_tx,
         });
@@ -1750,6 +1753,7 @@ fn multiline_cd_command_shows_subsequent_lines_without_hiding() {
         &item,
         false,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         80,
         76,
     );
@@ -1794,6 +1798,7 @@ fn command_header_truncates_after_three_blocks_and_expands_on_click() {
         &item,
         false,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         80,
         76,
     );
@@ -1833,6 +1838,7 @@ fn command_header_truncates_after_three_blocks_and_expands_on_click() {
         &item,
         true,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         80,
         76,
     );
@@ -2092,7 +2098,16 @@ fn opencode_subagent_tool_card_hides_prompt_and_routes_click_to_inspector() {
         click_target,
         TranscriptClickTarget::OpenSubagent("ses_abc123".to_string())
     );
-    push_completed_tool_card(&mut out, &mut hits, &item, false, click_target, 80, 76);
+    push_completed_tool_card(
+        &mut out,
+        &mut hits,
+        &item,
+        false,
+        click_target,
+        None,
+        80,
+        76,
+    );
 
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
@@ -2166,7 +2181,16 @@ fn delegate_task_single_background_spawn_matches_opencode_card_design() {
         click_target,
         TranscriptClickTarget::OpenSubagent("sub_20261216_123456_99_1".to_string())
     );
-    push_completed_tool_card(&mut out, &mut hits, &item, false, click_target, 90, 86);
+    push_completed_tool_card(
+        &mut out,
+        &mut hits,
+        &item,
+        false,
+        click_target,
+        None,
+        90,
+        86,
+    );
 
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
@@ -2223,7 +2247,16 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
 
     let mut out = Vec::new();
     let mut hits = Vec::new();
-    push_completed_tool_card(&mut out, &mut hits, &batch_item, false, click_batch, 90, 86);
+    push_completed_tool_card(
+        &mut out,
+        &mut hits,
+        &batch_item,
+        false,
+        click_batch,
+        None,
+        90,
+        86,
+    );
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
         joined.contains("Subagent [explore]: Scan routes (+2 more)"),
@@ -2266,6 +2299,7 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         &zero_started,
         false,
         TranscriptClickTarget::OpenSubagents,
+        None,
         90,
         86,
     );
@@ -2300,6 +2334,7 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         &list_item,
         false,
         TranscriptClickTarget::OpenSubagents,
+        None,
         90,
         86,
     );

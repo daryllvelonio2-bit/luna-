@@ -373,7 +373,13 @@ impl ChatUi {
                     .iter()
                     .map(|a| (a.call.clone(), a.started.elapsed().as_secs_f32()))
                     .collect();
-                let limit = if live.tool_output_expanded { 40 } else { 7 };
+                let limit = if live.tool_output_expanded {
+                    40
+                } else {
+                    // Honor the display block limit when set; the running
+                    // card caps physical rows again at render time.
+                    live.block_limit.unwrap_or(7)
+                };
                 let (hidden, raw_lines) = live.tool_output.raw_tail(limit);
                 snap.activity_tool_output_hidden = hidden;
                 snap.activity_tool_output_raw = raw_lines;
