@@ -16,7 +16,7 @@
 //! - It only runs when armed with `/opencode-free-bypass` and a device serial is
 //!   configured; toggling a phone's data is a visible side effect the user opts into.
 
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use tokio::sync::Mutex;
@@ -104,6 +104,32 @@ pub fn set_recovery_stage(stage: u8) {
     RECOVERY_STAGE.store(stage, Ordering::SeqCst);
 }
 
+/// Monotonic counter incremented once every time a bypass data toggle confirms
+/// a real public IP change and increments the persistent reset count. Callers
+/// compare snapshots before and after a send so the stop -> resend -> `/continue`
+/// sequence triggers ONLY when the IP reset count actually changed.
+static IP_RESET_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// Current IP-reset generation counter.
+pub fn ip_reset_generation() -> u64 {
+    IP_RESET_GENERATION.load(Ordering::SeqCst)
+}
+
+/// Record that one IP reset succeeded and incremented the persistent reset count.
+pub fn note_ip_reset_changed() -> u64 {
+    IP_RESET_GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+/// RAII guard that releases `QuotaRecovery::in_flight` even if the recovery
+/// future is cancelled or dropped mid-toggle (e.g. user Esc x2 during a toggle).
+struct InFlightGuard<'a>(&'a AtomicBool);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 /// One recovery cycle's outcome, reported to observers/logs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecoveryOutcome {
@@ -148,7 +174,8 @@ pub struct QuotaRecovery {
     toggle: Arc<dyn DataToggle>,
     armed: Arc<QuotaBypass>,
     /// A cycle is running (guards against overlapping triggers from retries).
-    in_flight: Mutex<bool>,
+    /// Cleared via [`InFlightGuard`] on drop so cancellation can never wedge it.
+    in_flight: AtomicBool,
     /// `(segment key, when its last cycle finished)` for cooldown suppression
     /// (see [`SEGMENT_COOLDOWN_SECS`]): the same hit's immediate retries never
     /// re-fire, but a later distinct hit on the same IP does.
@@ -164,7 +191,7 @@ impl QuotaRecovery {
         Arc::new(Self {
             toggle,
             armed,
-            in_flight: Mutex::new(false),
+            in_flight: AtomicBool::new(false),
             last_triggered_segment: Mutex::new(None),
             segment_cooldown: std::time::Duration::from_secs(SEGMENT_COOLDOWN_SECS),
             poll_window: std::time::Duration::from_secs(IP_CHANGE_WINDOW_SECS),
@@ -173,7 +200,7 @@ impl QuotaRecovery {
 
     /// Whether a recovery cycle is currently running.
     pub async fn in_flight(&self) -> bool {
-        *self.in_flight.lock().await
+        self.in_flight.load(Ordering::SeqCst)
     }
 
     /// Await the recovery cycle for a Zen free-limit hit on `segment_key` (sha256 of
@@ -193,14 +220,16 @@ impl QuotaRecovery {
         }
         // In-flight first: a concurrent hit during a running cycle must not
         // record segment state (the old order poisoned the segment even
-        // though this hit never ran a cycle).
+        // though this hit never ran a cycle). The drop guard ensures a
+        // cancelled/dropped caller can never leave `in_flight` wedged true.
+        if self
+            .in_flight
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
         {
-            let mut guard = self.in_flight.lock().await;
-            if *guard {
-                return None;
-            }
-            *guard = true;
+            return None;
         }
+        let _in_flight_guard = InFlightGuard(&self.in_flight);
         {
             // Cooldown suppression: the same hit's immediate retries (session
             // rotations, core backoff re-sends) never re-fire, but suppression
@@ -211,7 +240,6 @@ impl QuotaRecovery {
             let mut last = self.last_triggered_segment.lock().await;
             if let Some((seg, finished_at)) = last.as_ref() {
                 if seg == segment_key && finished_at.elapsed() < self.segment_cooldown {
-                    *self.in_flight.lock().await = false;
                     return None;
                 }
             }
@@ -221,7 +249,6 @@ impl QuotaRecovery {
         // Cooldown runs from cycle completion, whatever the outcome was.
         *self.last_triggered_segment.lock().await =
             Some((segment_key.to_string(), std::time::Instant::now()));
-        *self.in_flight.lock().await = false;
         match &outcome {
             RecoveryOutcome::RetryNow { .. } => {
                 tracing::info!(
@@ -475,5 +502,45 @@ mod tests {
             recovery.recover("seg-a", Some("203.0.113.7".into())).await,
             None
         );
+    }
+
+    /// Regression: cancelling/dropping a running `recover()` future mid-toggle
+    /// must release `in_flight` immediately via its drop guard so later quota
+    /// hits are not permanently locked out.
+    #[tokio::test]
+    async fn cancelled_recover_releases_in_flight() {
+        struct SlowToggle;
+        #[async_trait::async_trait]
+        impl DataToggle for SlowToggle {
+            async fn toggle_data(&self, _off_ms: u64) {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            }
+            async fn detect_ip(&self) -> Option<String> {
+                Some("203.0.113.9".to_string())
+            }
+        }
+
+        let armed = Arc::new(QuotaBypass::new());
+        armed.set_armed(true);
+        let recovery = QuotaRecovery::new(Arc::new(SlowToggle), armed);
+
+        let res = tokio::time::timeout(
+            std::time::Duration::from_millis(25),
+            recovery.recover("seg-a", Some("203.0.113.7".into())),
+        )
+        .await;
+        assert!(res.is_err(), "recover should time out during SlowToggle");
+        assert!(
+            !recovery.in_flight().await,
+            "dropping recover() must clear in_flight immediately"
+        );
+    }
+
+    #[test]
+    fn ip_reset_generation_is_monotonic() {
+        let before = ip_reset_generation();
+        let next = note_ip_reset_changed();
+        assert!(next > before);
+        assert_eq!(ip_reset_generation(), next);
     }
 }

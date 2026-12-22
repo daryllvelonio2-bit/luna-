@@ -111,6 +111,59 @@ pub struct AppRuntime {
     pub channels: AppSessionChannels,
 }
 
+/// Build the Zen free-limit recovery coordinator and its `QuotaHitHook` when the
+/// active provider is literally `opencode-free` and a device serial is configured.
+/// Every other provider returns `(None, None)`.
+pub fn build_zen_free_recovery(
+    config: &Config,
+    usage: &Arc<UsageRecorder>,
+    provider: &str,
+) -> (
+    Option<Arc<harness_core::quota_recovery::QuotaRecovery>>,
+    Option<harness_providers::client::QuotaHitHook>,
+) {
+    if !provider.eq_ignore_ascii_case("opencode-free")
+        || config.usage.ip_reset.device_serial.trim().is_empty()
+    {
+        return (None, None);
+    }
+    // Fresh connection per IP check (pool_idle_secs = 0): after a mobile-data
+    // toggle a pooled connection rides the dead pre-toggle NAT mapping.
+    let toggle: Arc<dyn harness_core::quota_recovery::DataToggle> =
+        Arc::new(harness_providers::ip_segment::AdbDataToggle {
+            adb_path: config.usage.ip_reset.adb_path.clone(),
+            device_serial: config.usage.ip_reset.device_serial.clone(),
+            http: harness_providers::build_http_client_pool(5, 0).unwrap_or_default(),
+        });
+    let recovery = harness_core::quota_recovery::QuotaRecovery::new(
+        toggle,
+        harness_core::quota_recovery::global_bypass(),
+    );
+    let recovery_cb = recovery.clone();
+    let usage_cb = usage.clone();
+    let hook: harness_providers::client::QuotaHitHook =
+        Arc::new(move |segment: String, ip: Option<String>| {
+            let recovery = recovery_cb.clone();
+            let usage = usage_cb.clone();
+            Box::pin(async move {
+                let recovered = matches!(
+                    recovery.recover(&segment, ip).await,
+                    Some(harness_core::quota_recovery::RecoveryOutcome::RetryNow { .. })
+                );
+                if recovered {
+                    // Persistent global counter shown beside the bypass indicator;
+                    // survives sessions/restarts. Bump the process generation
+                    // right alongside it so stop -> resend -> /continue fires
+                    // ONLY when the IP reset count actually changed.
+                    usage.record_bypass_reset().await;
+                    harness_core::quota_recovery::note_ip_reset_changed();
+                }
+                recovered
+            }) as futures_util::future::BoxFuture<'static, bool>
+        });
+    (Some(recovery), Some(hook))
+}
+
 /// Build the `auto` decision model from config: explicit approval pair plus at least one
 /// active priority instruction. `None` in every other case (legacy `auto`).
 pub fn build_auto_decider(
@@ -323,46 +376,12 @@ impl AppRuntime {
 
         // Zen free-limit recovery, built before the client so the hook can capture the
         // coordinator directly: the send path awaits `recover()` inline (toggle +
-        // IP-change verify), then re-sends the original request on success. Scoped to
-        // sessions whose provider is literally opencode-free; other providers never
-        // build a coordinator, so the bypass cannot affect them at all.
-        let is_zen_free_session = current_provider.eq_ignore_ascii_case("opencode-free");
-        let quota_recovery: Option<Arc<harness_core::quota_recovery::QuotaRecovery>> =
-            if !is_zen_free_session || config.usage.ip_reset.device_serial.trim().is_empty() {
-                None
-            } else {
-                let toggle: Arc<dyn harness_core::quota_recovery::DataToggle> =
-                    Arc::new(harness_providers::ip_segment::AdbDataToggle {
-                        adb_path: config.usage.ip_reset.adb_path.clone(),
-                        device_serial: config.usage.ip_reset.device_serial.clone(),
-                        http: harness_providers::build_http_client(10).unwrap_or_default(),
-                    });
-                Some(harness_core::quota_recovery::QuotaRecovery::new(
-                    toggle,
-                    harness_core::quota_recovery::global_bypass(),
-                ))
-            };
-        let quota_hit_callback: Option<harness_providers::client::QuotaHitHook> =
-            quota_recovery.as_ref().map(|recovery| {
-                let recovery = recovery.clone();
-                let usage = usage.clone();
-                Arc::new(move |segment: String, ip: Option<String>| {
-                    let recovery = recovery.clone();
-                    let usage = usage.clone();
-                    Box::pin(async move {
-                        let recovered = matches!(
-                            recovery.recover(&segment, ip).await,
-                            Some(harness_core::quota_recovery::RecoveryOutcome::RetryNow { .. })
-                        );
-                        if recovered {
-                            // Persistent global counter shown beside the
-                            // bypass indicator; survives sessions/restarts.
-                            usage.record_bypass_reset().await;
-                        }
-                        recovered
-                    }) as futures_util::future::BoxFuture<'static, bool>
-                }) as harness_providers::client::QuotaHitHook
-            });
+        // IP-change verify), increments the persistent reset count, and hands off
+        // to the one-shot stop -> resend -> `/continue` path. Scoped to sessions
+        // whose provider is literally opencode-free; other providers never build a
+        // coordinator, so the bypass cannot affect them at all.
+        let (quota_recovery, quota_hit_callback) =
+            build_zen_free_recovery(&config, &usage, &current_provider);
 
         let provider = Arc::new(
             GenericProviderClient::new(

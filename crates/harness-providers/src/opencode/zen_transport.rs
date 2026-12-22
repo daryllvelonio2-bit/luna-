@@ -168,11 +168,15 @@ const server = Bun.serve({
     if (!fwdHeaders.has("content-type")) {
       fwdHeaders.set("content-type", "application/json");
     }
-    const upstream = await fetch(target, {
+    const init = {
       method: req.method,
       headers: fwdHeaders,
       body: gzBody,
-    });
+    };
+    if (req.signal) {
+      init.signal = req.signal;
+    }
+    const upstream = await fetch(target, init);
     const respHeaders = new Headers();
     const ct = upstream.headers.get("content-type");
     if (ct) respHeaders.set("content-type", ct);
@@ -195,6 +199,17 @@ struct ZenTransport {
 }
 
 static ZEN_TRANSPORT: Mutex<Option<ZenTransport>> = Mutex::const_new(None);
+
+/// Drop and kill the persistent Bun forwarder sidecar so the next request
+/// starts a fresh process with zero stale HTTP/2 connections from before an
+/// IP change.
+pub async fn reset_zen_transport() {
+    let mut guard = ZEN_TRANSPORT.lock().await;
+    if let Some(mut transport) = guard.take() {
+        let _ = transport.child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_millis(250), transport.child.wait()).await;
+    }
+}
 
 /// Return the loopback port of the persistent official-client Zen transport, starting it once if
 /// not yet running or if the previous sidecar exited.
