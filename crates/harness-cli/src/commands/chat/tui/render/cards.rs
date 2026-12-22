@@ -779,6 +779,27 @@ pub(crate) fn render_completed_turn_process(
                 out.push(Line::default());
                 thinking_idx += 1;
             }
+        } else if item.is_subagent_finished() {
+            let explicitly_expanded = expanded_thinking.contains(&(turn_idx, thinking_idx));
+            let limit = if explicitly_expanded {
+                None
+            } else {
+                block_limit
+            };
+            push_subagent_finished_card(
+                out,
+                item.is_error,
+                item.output.trim(),
+                width,
+                card_inner_w,
+                limit,
+                Some((
+                    hit_targets,
+                    TranscriptClickTarget::ToggleTurnThinking(turn_idx, thinking_idx),
+                )),
+            );
+            out.push(Line::default());
+            thinking_idx += 1;
         } else {
             let open = expanded_tools.contains(&(turn_idx, tool_group_idx));
             let click_target =
@@ -1319,6 +1340,7 @@ pub(crate) fn render_active_turn_process(
         let cacheable = item.is_thinking()
             || item.is_assistant_text()
             || item.is_user_message()
+            || item.is_subagent_finished()
             || !item.result_formatted.is_empty();
         if cacheable {
             let fingerprint = active_item_fingerprint(
@@ -1396,6 +1418,23 @@ pub(crate) fn render_active_turn_process(
                     );
                     tmp_out.push(Line::default());
                 }
+            } else if item.is_subagent_finished() {
+                let limit = if open_thinking { None } else { block_limit };
+                push_subagent_finished_card(
+                    &mut tmp_out,
+                    item.is_error,
+                    item.output.trim(),
+                    width,
+                    card_inner_w,
+                    limit,
+                    (!open_thinking).then(|| {
+                        (
+                            &mut tmp_hits,
+                            TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
+                        )
+                    }),
+                );
+                tmp_out.push(Line::default());
             } else {
                 let click_target =
                     subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
@@ -2017,6 +2056,21 @@ pub(crate) fn push_completed_tool_card(
             );
             out.push(Line::default());
         }
+        return;
+    }
+
+    if item.is_subagent_finished() {
+        let limit = if open { None } else { block_limit };
+        push_subagent_finished_card(
+            out,
+            item.is_error,
+            item.output.trim(),
+            width,
+            card_inner_w,
+            limit,
+            Some((hit_targets, click_target.clone())),
+        );
+        out.push(Line::default());
         return;
     }
 
@@ -2763,6 +2817,71 @@ pub(crate) fn push_user_card(
     inner_w: usize,
 ) {
     push_user_card_tagged(out, query, width, inner_w, None);
+}
+
+/// Finished-subagent notice card: cyan `↳ Subagent
+
+/// allowance — the user's 4 to 5 line preview body lines.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_subagent_finished_card(
+    out: &mut Vec<Line<'static>>,
+    failed: bool,
+    body: &str,
+    width: usize,
+    card_inner_w: usize,
+    limit: Option<usize>,
+    hit_targets: Option<(
+        &mut Vec<(usize, TranscriptClickTarget)>,
+        TranscriptClickTarget,
+    )>,
+) {
+    let start_rows = out.len();
+    let title_color = if failed { red_err() } else { cyan_link() };
+    let title = if failed {
+        "↳ Subagent failed"
+    } else {
+        "↳ Subagent finished"
+    };
+    out.push(Line::from(vec![
+        Span::styled("  ", Style::default().bg(bg_canvas())),
+        Span::styled(
+            title,
+            Style::default()
+                .fg(title_color)
+                .bg(bg_canvas())
+                .add_modifier(Modifier::BOLD),
+        ),
+    ]));
+    let show_limit = match limit {
+        Some(l) => l.clamp(4, 5),
+        None => usize::MAX,
+    };
+    let body_lines: Vec<&str> = body.lines().filter(|l| !l.trim().is_empty()).collect();
+    let total = body_lines.len();
+    let show = total.min(show_limit);
+    for line in &body_lines[..show] {
+        out.push(Line::from(vec![
+            Span::styled("  ", Style::default().bg(bg_canvas())),
+            Span::styled(
+                truncate_str(&clean_terminal_text(line), card_inner_w),
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            ),
+        ]));
+    }
+    let hidden = total.saturating_sub(show);
+    if hidden > 0 {
+        let noun = if hidden == 1 { "line" } else { "lines" };
+        out.push(Line::from(vec![
+            Span::styled("  ", Style::default().bg(bg_canvas())),
+            Span::styled(
+                format!("… ({hidden} more {noun})"),
+                Style::default().fg(text_dim()).bg(bg_canvas()),
+            ),
+        ]));
+    }
+    if let Some((hits, target)) = hit_targets {
+        push_hit_rows(hits, start_rows, out.len() - start_rows, &target);
+    }
 }
 
 /// A steer's own hit table for one rendered card, mirroring the thinking
