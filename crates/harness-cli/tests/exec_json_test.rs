@@ -13,6 +13,16 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+fn stop_test_daemon(dir: &Path, config: &Path) {
+    let _ = Command::new(env!("CARGO_BIN_EXE_luna"))
+        .current_dir(dir.join("ws"))
+        .env("LUNA_CONFIG", config)
+        .env("HOME", dir.join("home"))
+        .env("USERPROFILE", dir.join("home"))
+        .args(["web", "--stop"])
+        .output();
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("luna-exec-test-{}-{}", std::process::id(), name));
     if dir.exists() {
