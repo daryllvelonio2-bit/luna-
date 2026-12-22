@@ -2792,7 +2792,11 @@ mod tests {
         );
         let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
         assert!(joined.contains("│ "), "prefix kept: {joined}");
-        assert!(joined.contains("Luna is"), "status line shown: {joined}");
+        assert!(
+            !joined.contains("Luna is"),
+            "status phrase moved to the chrome strip (see \
+             idle_turn_status_is_the_last_chrome_row): {joined}"
+        );
         assert!(!joined.contains("Thinking…"), "no timer word: {joined}");
         assert!(!joined.contains("12.3s"), "no turn timer: {joined}");
         assert!(
