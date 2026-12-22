@@ -1966,6 +1966,7 @@ fn tool_duration_label(secs: f32) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_completed_tool_card(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,

@@ -410,8 +410,8 @@ fn orphan_prompts_are_adopted_ahead_of_slot_prompts_on_restore() {
     // Same adoption move restore performs.
     if let Some(mut adopted_orphans) = st.orphan_pending_modals.remove("s1") {
         let mut adopted = std::mem::take(&mut st.pending_modals);
-        adopted.append(&mut adopted_orphans);
-        st.pending_modals = adopted;
+        adopted_orphans.append(&mut adopted);
+        st.pending_modals = adopted_orphans;
     }
     assert_eq!(
         st.pending_modals.front().map(|m| m.request_id()),

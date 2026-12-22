@@ -480,8 +480,8 @@ pub(crate) async fn restore_background_session(
         // parked (or before its slot existed); they retain arrival order
         // ahead of anything queued since restore began.
         let mut adopted = std::mem::take(&mut st.pending_modals);
-        adopted.append(&mut orphans);
-        st.pending_modals = adopted;
+        orphans.append(&mut adopted);
+        st.pending_modals = orphans;
     }
     st.session_lock = slot.session_lock;
     st.remote_turn_active = slot.remote_turn_active;
@@ -986,8 +986,8 @@ pub async fn apply_session_load(
                     env.ui.clear_transient_error();
                     if let Some(mut orphans) = st.orphan_pending_modals.remove(&target_id) {
                         let mut adopted = std::mem::take(&mut st.pending_modals);
-                        adopted.append(&mut orphans);
-                        st.pending_modals = adopted;
+                        orphans.append(&mut adopted);
+                        st.pending_modals = orphans;
                     }
                     st.promote_pending_modal();
                     super::hydrate_remote_active_turn(env, st).await;
@@ -1052,8 +1052,8 @@ pub async fn apply_session_load(
                     env.ui.clear_transient_error();
                     if let Some(mut orphans) = st.orphan_pending_modals.remove(&target_id) {
                         let mut adopted = std::mem::take(&mut st.pending_modals);
-                        adopted.append(&mut orphans);
-                        st.pending_modals = adopted;
+                        orphans.append(&mut adopted);
+                        st.pending_modals = orphans;
                     }
                     st.promote_pending_modal();
                     // Hydrate runs while the loading flag is still set: the
