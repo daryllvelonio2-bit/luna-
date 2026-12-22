@@ -228,7 +228,6 @@ fn parse_status(value: &str) -> Option<TodoStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use harness_core::tools::todo::TodoItem;
     use serde_json::json;
 
     fn scope_with(_unused: serde_json::Value) -> (tempfile::TempDir, TodoScope) {
