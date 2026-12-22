@@ -91,7 +91,7 @@ fn drawer_status_word(status: &str) -> String {
     // `cancelled`, `stopped`, and `killed`, whose verbatim-cloned
     // activity can also carry detail (`cancelled by user`,
     // `killed (SIGKILL)`).
-    let (head, rest) = match word.find([' ', '(', ':']) {
+    let (head, rest) = match word.find(|c: char| c.is_whitespace() || c == '(' || c == ':') {
         Some(pos) => (&word[..pos], word[pos..].trim()),
         None => (word, ""),
     };
@@ -1424,6 +1424,40 @@ mod tests {
         ] {
             let entry = SubagentUiEntry {
                 id: "sub_padded_terminal".to_string(),
+                agent: "explore".to_string(),
+                title: "Audit drawer".to_string(),
+                status: status.to_string(),
+                activity: status.to_string(),
+                elapsed_secs: 3,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            };
+            let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+            assert_eq!(visible.len(), 1, "{status:?}");
+            assert_eq!(visible[0].1, word, "{status:?}");
+            let finished = render_drawer_snapshot(&[entry], false);
+            assert!(finished.contains(word), "{status:?} {finished}");
+            assert!(finished.contains("Audit drawer"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+        }
+    }
+
+    #[test]
+    fn drawer_snapshot_after_tab_separated_terminal_status_stays_visible_without_spinner() {
+        // `finish_stale_running` matches on a trimmed, lowercased activity
+        // but clones it verbatim, so a finished row can carry a tab separator
+        // (`failed<TAB>boom`, `cancelled<TAB>by user`). Whitespace is one
+        // class: the head must still title-case and the detail stay verbatim.
+        for (status, word) in [
+            ("failed\tboom", "Failed: boom"),
+            ("cancelled\tby user", "Cancelled: by user"),
+            ("completed\t(exit 0)", "Completed (exit 0)"),
+        ] {
+            let entry = SubagentUiEntry {
+                id: "sub_tab_terminal".to_string(),
                 agent: "explore".to_string(),
                 title: "Audit drawer".to_string(),
                 status: status.to_string(),
