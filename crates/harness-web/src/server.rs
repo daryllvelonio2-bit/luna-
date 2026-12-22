@@ -248,7 +248,19 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
 
     let serve_state = state.clone();
     let shutdown_signal = async move {
-        let _ = tokio::signal::ctrl_c().await;
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut term = signal(SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                t = async { match term.as_mut() { Some(s) => { let _ = s.recv().await; }, None => std::future::pending::<()>().await } } => { let _ = t; }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
         // SessionEnd hooks run on the daemon agents (web-only): every live
         // session gets its teardown event before the server exits, mirroring
         // the old local driver's session_end bracket.
