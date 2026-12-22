@@ -1067,7 +1067,9 @@ mod tests {
 
         // After finish, the snapshot must not drop the row or keep spinning:
         // it stays findable once inactive rows are shown (`active_only = false`)
-        // and reads Completed with no spinner glyph.
+        // and reads Completed with no spinner glyph. Under the still-stale
+        // `active_only = true` snapshot the finished row is correctly filtered
+        // out — refreshing must clear that flag (see the call-out below).
         entry.status = "completed".to_string();
         entry.activity = "completed".to_string();
 
@@ -1076,11 +1078,20 @@ mod tests {
         assert_eq!(visible[0].0, "Explore: Audit drawer");
         assert_eq!(visible[0].1, "Completed");
         assert_eq!(visible[0].2, 0);
+        assert_eq!(drawer_visible_subs(&[entry.clone()], true).len(), 0);
 
-        let finished = render_drawer_snapshot(&[entry], false);
+        let finished = render_drawer_snapshot(&[entry.clone()], false);
         assert!(finished.contains("Completed"), "{finished}");
         assert!(finished.contains("Audit drawer"), "{finished}");
         assert!(!finished.contains("Running"), "{finished}");
         assert!(!finished.contains("⠋"), "{finished}");
+
+        // The stale `active_only=true` snapshot renders the empty-state line,
+        // not a spinning row: the bug this pins is the refresh path keeping
+        // that flag set after the last running agent finishes.
+        let stale = render_drawer_snapshot(&[entry], true);
+        assert!(stale.contains("No active subagents"), "{stale}");
+        assert!(!stale.contains("Audit drawer"), "{stale}");
+        assert!(!stale.contains("⠋"), "{stale}");
     }
 }

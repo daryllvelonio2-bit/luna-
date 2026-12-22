@@ -442,6 +442,17 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
             let old_sel_job = *selected_job;
             *items = fresh_items;
             *jobs = fresh_jobs;
+            // Persistent agents: if the last running row finished while
+            // `active_only` was set, showing only active rows would make the
+            // drawer read empty even though finished agents remain talkable.
+            // Clear the filter in that transition (the user can re-enable it).
+            if *active_only
+                && !items.iter().any(|i| i.status == "running")
+                && !jobs.iter().any(|j| is_job_active(&j.status))
+                && (!items.is_empty() || !jobs.is_empty())
+            {
+                *active_only = false;
+            }
             for item in items.iter_mut() {
                 let snapshot: Option<harness_core::tools::delegate::SubagentProgressSnapshot> =
                     match &env.web_bridge {
