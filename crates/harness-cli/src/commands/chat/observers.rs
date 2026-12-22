@@ -120,11 +120,10 @@ impl ObserverState {
                 self.handle_tool_executing(name, arguments);
             }
             harness_core::AgentEvent::ToolOutput { name, chunk } => {
-                // The tail under the running call. `todo_list` is invisible here for the same
-                // reason its call line is: the panel is its result, not a transcript entry.
-                if name != "todo_list" {
-                    self.ui.push_tool_output(&chunk);
-                }
+                // The tail under the running call; `todo_list` streams here too,
+                // like every other tool — its card is a conversation entry now.
+                let _ = name;
+                self.ui.push_tool_output(&chunk);
             }
             harness_core::AgentEvent::ToolExecuted {
                 name,
@@ -227,7 +226,7 @@ impl ObserverState {
             Vec::new()
         };
         let diff_counts = Some(crate::commands::chat::render::count_diff_lines(&diff_lines));
-        if name != "todo_list" {
+        {
             self.ui.begin_block(OutputBlockKind::Tool);
             // The call goes into the live region the instant it is invoked, so a slow tool is
             // visible while it runs; `ToolExecuted` below finalizes the same line into the
@@ -262,14 +261,9 @@ impl ObserverState {
         elapsed_secs: f32,
     ) {
         if name == "todo_list" {
-            self.ui.finish_activity(&name);
-            // The list changed: refresh before drawing so the panel displays the new state immediately
+            // Refresh the session snapshot (discarded for display now — the card
+            // shows the list); keep the snapshot plumbing warm for other hosts.
             todo::refresh_panel(&self.ui, &self.todo_scope);
-            if is_error {
-                let line = format_tool_result(true, &output);
-                self.ui.emit_above(&line);
-            }
-            return;
         }
         // The event carries this call's own measured time. The activity clock is only a
         // fallback for routes that report none (remote hydration of a finished call):
@@ -350,7 +344,13 @@ impl ObserverState {
         self.ui.emit_above(&line);
         // Tool/diff output is always capped at 10 lines by default (expandable for detail);
         // `display.block_limit` controls thinking blocks instead.
-        let live_output = format_live_tool_output(Some(&name), is_error, &output, Some(10));
+        // `todo_list` reads as a checklist in the transcript, not raw `[id] status`
+        // lines: same glyphs the TUI card uses (core `TodoStatus::glyph`).
+        let live_output = if name == "todo_list" && !is_error {
+            todo::format_result_lines(&output)
+        } else {
+            format_live_tool_output(Some(&name), is_error, &output, Some(10))
+        };
         for out_line in live_output {
             self.ui.emit_above(&out_line);
         }

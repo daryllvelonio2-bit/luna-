@@ -267,21 +267,11 @@ fn a_growing_composer_does_not_settle_the_landing() {
 }
 
 #[test]
-fn a_fresh_list_replaces_the_old_one() {
+fn todos_never_draw_a_pinned_panel() {
     let ui = ChatUi::new(true);
     ui.set_todo_panel(Some(a_snapshot()));
-    assert_eq!(ui.todo_panel_rows(80).len(), 3);
-
-    let mut second = a_snapshot();
-    second.items.push(harness_core::tools::todo::TodoItem {
-        id: 1,
-        text: "another task".to_string(),
-        status: harness_core::tools::todo::TodoStatus::Done,
-    });
-    ui.set_todo_panel(Some(second));
-    assert_eq!(ui.todo_panel_rows(80).len(), 4);
-
-    // An empty list has no panel at all.
+    // Todos are conversation cards now; the pinned panel always draws nothing.
+    assert!(ui.todo_panel_rows(80).is_empty());
     ui.set_todo_panel(None);
     assert!(ui.todo_panel_rows(80).is_empty());
     assert_eq!(ui.box_row_count(), 4);
