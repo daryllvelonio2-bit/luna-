@@ -471,6 +471,9 @@ pub(crate) async fn restore_background_session(
                 }
             };
             // Web-only: prompt block + phase toolset live on the daemon session.
+            // Spawned: the bridge round-trip must not block the loop (the
+            // `session_switching` flag stays set until the deferred resync
+            // lands, but the in-memory swap itself is instant).
             if let Some(bridge) = &env.web_bridge {
                 let prompt_key = match slot.phase {
                     super::orchestrator::Phase::Planner => "orchestrator_prompt",
@@ -480,31 +483,40 @@ pub(crate) async fn restore_background_session(
                     super::orchestrator::Phase::Planner => "planner",
                     super::orchestrator::Phase::Executor => "executor",
                 };
-                let _ = bridge
-                    .set_session_config(
-                        env.session_id.as_str(),
-                        serde_json::json!({
-                            "subagent_pool": [],
-                            prompt_key: prompt_block,
-                            "orchestrator_tools": tools_mode,
-                        }),
-                    )
-                    .await;
+                let b = bridge.clone();
+                let sid = env.session_id.clone();
+                tokio::spawn(async move {
+                    let _ = b
+                        .set_session_config(
+                            &sid,
+                            serde_json::json!({
+                                "subagent_pool": [],
+                                prompt_key: prompt_block,
+                                "orchestrator_tools": tools_mode,
+                            }),
+                        )
+                        .await;
+                });
             }
         }
     } else {
         // Web-only: clear any parked orchestrator state on the daemon session.
+        // Spawned: must not block the loop (see above).
         if let Some(bridge) = &env.web_bridge {
-            let _ = bridge
-                .set_session_config(
-                    env.session_id.as_str(),
-                    serde_json::json!({
-                        "subagent_pool": [],
-                        "orchestrator_clear": true,
-                        "orchestrator_tools": "off",
-                    }),
-                )
-                .await;
+            let b = bridge.clone();
+            let sid = env.session_id.clone();
+            tokio::spawn(async move {
+                let _ = b
+                    .set_session_config(
+                        &sid,
+                        serde_json::json!({
+                            "subagent_pool": [],
+                            "orchestrator_clear": true,
+                            "orchestrator_tools": "off",
+                        }),
+                    )
+                    .await;
+            });
         }
     }
     st.promote_pending_modal();
@@ -517,23 +529,235 @@ pub(crate) async fn restore_background_session(
     todo::refresh_panel(&env.ui, &env.todo_scope);
     apply_agent_mode(env, st, st.mode);
     if env.web_bridge.is_some() && st.active_turn.is_none() {
-        super::resync_remote_session(env, st).await;
+        // Deferred: the full replay+parse runs on a background task and
+        // lands as a same-session `Prepared` load (see `spawn_cached_resync`).
+        // The caller set `session_switching` before this restore, so the
+        // loop paints the loading screen — never a frozen old frame — while
+        // a busy long session's transcript replays.
+        spawn_cached_resync(env, st);
     } else {
+        // No web bridge: nothing to resync from the daemon, and no deferred
+        // replay is coming to clear the flag — hydrate is an immediate
+        // no-op here (it early-returns without a bridge), then drop the
+        // flag the caller set so the loading screen cannot stick.
         super::hydrate_remote_active_turn(env, st).await;
+        let target = env.session_id.clone();
+        clear_switching_if_mine(&mut st.session_switching, &target);
     }
+}
+
+/// Whether `pending` is the in-flight switch for `target_id`.
+fn switching_is_mine(
+    pending: Option<&crate::commands::chat::tui::state::SessionSwitching>,
+    target_id: &str,
+) -> bool {
+    pending.is_some_and(|p| p.target_id == target_id)
+}
+
+/// Clear the loading flag only when it belongs to `target_id`'s switch. A
+/// stale/duplicate load landing must never clear a newer switch's flag (the
+/// old `take()`-at-entry did exactly that).
+fn clear_switching_if_mine(
+    pending: &mut Option<crate::commands::chat::tui::state::SessionSwitching>,
+    target_id: &str,
+) {
+    if switching_is_mine(pending.as_ref(), target_id) {
+        *pending = None;
+    }
+}
+
+/// Begin a session switch: set the loading flag (title captured from the tab
+/// strip, target id as fallback) BEFORE any load work is spawned/applied, so
+/// the loop's next frame paints the loading screen. Returns `false` without
+/// touching state when a switch is already in flight (one at a time).
+fn begin_session_switching(
+    pending: &mut Option<crate::commands::chat::tui::state::SessionSwitching>,
+    tabs: &[SessionTab],
+    target_id: &str,
+) -> bool {
+    if pending.is_some() {
+        return false;
+    }
+    let title = tabs
+        .iter()
+        .find(|t| t.id == target_id)
+        .map(|t| t.title.clone())
+        .unwrap_or_else(|| target_id.to_string());
+    *pending = Some(crate::commands::chat::tui::state::SessionSwitching {
+        target_id: target_id.to_string(),
+        title,
+        started: std::time::Instant::now(),
+    });
+    true
+}
+
+/// How `apply_session_load` must route a prepared load. Pure so the
+/// flag-ordering invariants are unit-testable without a full `Env`/`TuiState`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PreparedAction {
+    /// A different switch is pending (or this load is a leftover): drop the
+    /// load and leave the pending switch's flag alone.
+    Stale,
+    /// Target is already the displayed session: this is the deferred resync
+    /// of a parked restore landing — swap transcripts in place, no re-park.
+    RefreshSameSession,
+    /// Normal cold switch: park the outgoing session and swap.
+    ApplyCold,
+}
+
+fn prepared_action(
+    pending: Option<&crate::commands::chat::tui::state::SessionSwitching>,
+    target_id: &str,
+    current_id: &str,
+) -> PreparedAction {
+    if let Some(p) = pending {
+        if p.target_id != target_id {
+            return PreparedAction::Stale;
+        }
+    }
+    if target_id == current_id {
+        PreparedAction::RefreshSameSession
+    } else {
+        PreparedAction::ApplyCold
+    }
+}
+
+/// Refresh the delegate-task list for the (newly) current session on a
+/// background task instead of awaiting the daemon HTTP fetch on the event
+/// loop. Same `ChatUi` mutations as `sync_delegate_wiring` (settings.rs);
+/// only the awaiting moves off-loop.
+fn spawn_delegate_sync(env: &Env<'_>) {
+    let Some(bridge) = env.web_bridge.clone() else {
+        env.ui.set_transient_error(Some(
+            "luna web daemon is not connected; subagent list unavailable".into(),
+        ));
+        return;
+    };
+    let ui = env.ui.clone();
+    let sid = env.session_id.clone();
+    tokio::spawn(async move {
+        if let Some(tasks) = bridge.fetch_session_tasks(&sid).await {
+            for rec in &tasks {
+                use harness_core::tools::delegate::SubagentStatus;
+                let label = match super::settings::worker_label_from_context(rec.context.as_deref())
+                {
+                    Some(worker) => {
+                        let name = worker.strip_prefix("worker:").unwrap_or(&worker);
+                        format!("[{name}] {}", rec.goal)
+                    }
+                    None => rec.goal.clone(),
+                };
+                if matches!(rec.status, SubagentStatus::Running) {
+                    ui.start_delegate_task(&rec.id, &label);
+                } else {
+                    ui.finish_delegate_task(&rec.id);
+                }
+            }
+        }
+    });
+}
+
+/// Refresh the tab strip off-loop (list on a spawned task, applied by the
+/// loop's `tabs_refresh_rx` arm) instead of awaiting the all-sessions
+/// listing inside a switch. Mirrors `refresh_tabs_after_settle` (remote.rs).
+fn spawn_tabs_refresh(env: &Env<'_>, st: &TuiState) {
+    let store = env.store.clone();
+    let tx = st.tabs_refresh_tx.clone();
+    tokio::spawn(async move {
+        if let Ok(sessions) = store.list().await {
+            let _ = tx.send(sessions);
+        }
+    });
+}
+
+/// Deferred transcript resync for a parked-session restore: replay + parse
+/// the target's transcript on a background task (parse on the blocking pool)
+/// and hand the result to the loop as a same-session `Prepared` load, which
+/// `apply_session_load` swaps in without re-parking. The loading flag set by
+/// the caller stays up until that lands, so retrying a busy long session
+/// never freezes the loop on a store replay. Also refreshes the bridge's
+/// busy-session map (tab badges) off-loop, as the old inline resync did.
+fn spawn_cached_resync(env: &Env<'_>, st: &TuiState) {
+    let tx = st.session_load_tx.clone();
+    let store = env.store.clone();
+    let config = env.config.clone();
+    let discovery = env.discovery.clone();
+    let cred_manager = env.cred_manager.clone();
+    let current_provider = env.current_provider.clone();
+    let current_model = env.current_model.clone();
+    let bridge = env.web_bridge.clone();
+    let mode_label = st.mode.label().to_string();
+    let target = env.session_id.clone();
+    tokio::spawn(async move {
+        let load = async {
+            let record = store.get(&target).await?;
+            for (prov, cred_id) in &record.credential_priorities {
+                cred_manager.set_session_priority_credential(&target, prov, cred_id);
+            }
+            let (target_provider, target_model) = match record.model.clone() {
+                Some((p, m)) if !p.is_empty() && !m.is_empty() => (p, m),
+                _ => (current_provider.clone(), current_model.clone()),
+            };
+            let replayed = store
+                .replay_transcript(&target, config.session.resume_max_messages)
+                .await?;
+            let history = replayed.history;
+            let turns = tokio::task::spawn_blocking(move || parse_turns_from_history(&history))
+                .await
+                .map_err(|e| HarnessError::Io(format!("transcript parse task failed: {e}")))?;
+            let ctx_max =
+                context_window_for(&config, discovery.as_ref(), &target_provider, &target_model);
+            let turn_meta: Vec<TurnMeta> = turns
+                .iter()
+                .map(|_| TurnMeta {
+                    mode: mode_label.clone(),
+                    model: target_model.clone(),
+                    output_tokens: None,
+                    stats: None,
+                })
+                .collect();
+            Ok::<_, HarnessError>(crate::commands::chat::tui::state::SessionLoad::Prepared {
+                target_id: target.clone(),
+                record: Box::new(record),
+                target_provider,
+                target_model,
+                turns,
+                turn_meta,
+                ctx_max,
+            })
+        }
+        .await;
+        if let Some(b) = &bridge {
+            b.refresh_busy_sessions().await;
+        }
+        let msg = match load {
+            Ok(prepared) => prepared,
+            Err(e) => crate::commands::chat::tui::state::SessionLoad::Failed {
+                target_id: target,
+                error: e.to_string(),
+            },
+        };
+        let _ = tx.send(msg);
+    });
 }
 
 /// Switch the active TUI session in-place without leaving the alternate screen.
 /// Works even while the current session is running a turn in the background.
 ///
-/// Cached (parked) sessions restore in-memory and stay on the old inline
-/// path — they never froze. Cold sessions set `session_switching`, spawn
-/// the lock/get/replay/parse on a background task, and return immediately:
-/// the loop draws the chilling-Luna loading screen (spinner included in
-/// `main_activity`) and applies the prepared session via
-/// [`apply_session_load`] when it lands. Failure surfaces as a transient
-/// error and clears the flag; the picker the user came from is the
-/// caller's to restore (same contract as before).
+/// Both paths set `session_switching` first, so the loop paints the
+/// chilling-Luna loading screen (`main_activity` ticks the spinner) before
+/// any load result can apply:
+/// - Cold sessions spawn lock/get/replay/parse on a background task and
+///   return immediately; [`apply_session_load`] swaps when it lands.
+/// - Cached (parked) sessions restore their in-memory slot synchronously
+///   (moves only, no replay), then defer the transcript resync to
+///   [`spawn_cached_resync`]; the flag stays up until that same-session
+///   refresh lands. The parked path previously skipped the flag entirely
+///   and awaited the full resync inline — the "loading worked once, then
+///   froze" bug (first visit = cold/spinner, revisits = parked/freeze).
+///
+/// Failure surfaces as a transient error and clears the flag; the picker the
+/// user came from is the caller's to restore (same contract as before).
 pub async fn switch_to_session(
     env: &mut Env<'_>,
     st: &mut TuiState,
@@ -549,10 +773,11 @@ pub async fn switch_to_session(
     }
 
     if let Some(existing) = st.background_sessions.remove(target_id) {
+        begin_session_switching(&mut st.session_switching, &st.tabs, target_id);
         park_or_discard_current_session(env, st).await;
         restore_background_session(env, st, existing).await;
         st.promote_pending_modal();
-        sync_delegate_wiring(env, st).await;
+        spawn_delegate_sync(env);
         let ui_bg = env.ui.clone();
         let prov_bg = env.current_provider.clone();
         let mod_bg = env.current_model.clone();
@@ -569,24 +794,14 @@ pub async fn switch_to_session(
             .await;
         });
         if !st.tabs.iter().any(|t| t.id == *env.session_id) {
-            refresh_tabs(env, st).await;
+            spawn_tabs_refresh(env, st);
         }
         return Ok(());
     }
 
-    // Cold path: capture the title for the loading screen, then hand the
-    // slow work to a background task. Nothing loop-owned is touched here.
-    let title = st
-        .tabs
-        .iter()
-        .find(|t| t.id == target_id)
-        .map(|t| t.title.clone())
-        .unwrap_or_else(|| target_id.to_string());
-    st.session_switching = Some(crate::commands::chat::tui::state::SessionSwitching {
-        target_id: target_id.to_string(),
-        title,
-        started: std::time::Instant::now(),
-    });
+    // Cold path: set the loading flag, then hand the slow work to a
+    // background task. Nothing loop-owned is touched here.
+    begin_session_switching(&mut st.session_switching, &st.tabs, target_id);
     spawn_session_load(env, st, target_id);
     Ok(())
 }
@@ -617,9 +832,15 @@ fn spawn_session_load(env: &Env<'_>, st: &TuiState, target_id: &str) {
             let replayed = store
                 .replay_transcript(&target, config.session.resume_max_messages)
                 .await?;
+            let history = replayed.history;
+            // Parse is CPU-bound over the whole history; keep it off the
+            // runtime workers too, so a long busy session's replay cannot
+            // starve the event loop's spinner tick.
+            let turns = tokio::task::spawn_blocking(move || parse_turns_from_history(&history))
+                .await
+                .map_err(|e| HarnessError::Io(format!("transcript parse task failed: {e}")))?;
             let ctx_max =
                 context_window_for(&config, discovery.as_ref(), &target_provider, &target_model);
-            let turns = parse_turns_from_history(&replayed.history);
             let turn_meta: Vec<TurnMeta> = turns
                 .iter()
                 .map(|_| TurnMeta {
@@ -662,17 +883,23 @@ fn context_window_for(
     crate::commands::context_window::context_window(config, discovery, provider, model)
 }
 
-/// Apply a finished background session load on the event loop: park/swap
-/// atomically, clear the loading flag, announce the restored mode once.
-/// On failure: clear the flag and surface the error (the caller restores
-/// its picker; the mouse path just shows the transient error).
+/// Apply a finished background session load on the event loop.
+///
+/// The loading flag is cleared only when the swap commits (or the load is
+/// stale/failed) — never at entry. The old `take()`-at-entry cleared it
+/// before the delegate/hydrate awaits, so the loop drew the previous frame
+/// with a stuck spinner-freeze while those ran. Non-essential follow-ups
+/// (delegate wiring, tab listing, context-token fetch) are spawned rather
+/// than awaited; only the swap itself (park + state moves + setters) runs
+/// inline, which is moves, not I/O. On failure: clear the flag and surface
+/// the error (the caller restores its picker; the mouse path just shows
+/// the transient error).
 pub async fn apply_session_load(
     env: &mut Env<'_>,
     st: &mut TuiState,
     load: crate::commands::chat::tui::state::SessionLoad,
 ) {
     use crate::commands::chat::tui::state::SessionLoad;
-    let switching = st.session_switching.take();
     match load {
         SessionLoad::Prepared {
             target_id,
@@ -683,108 +910,164 @@ pub async fn apply_session_load(
             turn_meta,
             ctx_max,
         } => {
-            // A load for a session the user already left (switch restarted)
-            // or that is no longer the pending one: drop it silently.
-            let pending_matches = switching.as_ref().is_some_and(|s| s.target_id == target_id);
-            if !pending_matches && switching.is_some() {
-                return;
-            }
-            if target_id == *env.session_id {
-                return;
-            }
-            let new_lock = match crate::commands::chat::tui::session_lock::TuiSessionLock::acquire(
-                &crate::commands::web::runtime_dir(env.config),
+            match prepared_action(
+                st.session_switching.as_ref(),
                 &target_id,
+                env.session_id.as_str(),
             ) {
-                Ok(lock) => lock,
-                Err(e) => {
-                    env.ui
-                        .set_transient_error(Some(format!("Session switch failed: {e}")));
-                    return;
+                // A load for a session the user already left (switch
+                // restarted) — drop it and leave the pending flag alone.
+                PreparedAction::Stale => (),
+                // Deferred resync of a parked restore: the slot is already
+                // installed; just refresh provider/model/transcript in place
+                // and drop the flag. No re-park, no lock churn.
+                PreparedAction::RefreshSameSession => {
+                    *env.current_provider = target_provider;
+                    *env.current_model = target_model.clone();
+                    st.turns = turns;
+                    st.turn_meta = turn_meta;
+                    st.settled_cache.clear();
+                    st.live_content_cache = Default::default();
+                    st.live_reasoning_cache = Default::default();
+                    st.active_item_cache.clear();
+                    st.expanded_thinking.clear();
+                    st.expanded_tools.clear();
+                    st.expanded_turns.clear();
+                    st.collapsed_turns.clear();
+                    st.expanded_live_thinking.clear();
+                    st.expanded_live_tools.clear();
+                    st.live_thinking_view = LiveThinkingView::Tail;
+                    st.process_expanded = false;
+                    st.jump_to_latest();
+                    st.selection = None;
+                    st.pending_transcript_click = None;
+                    st.selection_notice = None;
+                    st.remote_turn_active = false;
+                    env.ui.set_status(&target_model, 0, ctx_max);
+                    env.ui.set_session_name(&record.name);
+                    env.ui.clear_live_state();
+                    env.ui.clear_transient_error();
+                    st.promote_pending_modal();
+                    clear_switching_if_mine(&mut st.session_switching, &target_id);
                 }
-            };
-            let initial_len = turns.len();
-            park_or_discard_current_session(env, st).await;
-            *env.session_id = target_id.clone();
-            st.session_lock = Some(new_lock);
-            st.remote_turn_active = false;
-            if let Some(ref bridge) = env.web_bridge {
-                bridge.set_session(&target_id);
-            }
-            *env.current_provider = target_provider.clone();
-            *env.current_model = target_model.clone();
-            env.todo_scope.set_session(&target_id);
-            todo::refresh_panel(&env.ui, &env.todo_scope);
-            apply_agent_mode(env, st, st.mode);
-            sync_delegate_wiring(env, st).await;
-            st.turns = turns;
-            st.turn_meta = turn_meta;
-            st.settled_cache.clear();
-            st.live_content_cache = Default::default();
-            st.live_reasoning_cache = Default::default();
-            st.active_item_cache.clear();
-            st.expanded_thinking.clear();
-            st.expanded_tools.clear();
-            st.expanded_turns.clear();
-            st.collapsed_turns.clear();
-            st.expanded_live_thinking.clear();
-            st.expanded_live_tools.clear();
-            st.live_thinking_view = LiveThinkingView::Tail;
-            st.process_expanded = false;
-            st.jump_to_latest();
-            st.selection = None;
-            st.pending_transcript_click = None;
-            st.selection_notice = None;
-            st.idle_pass = IdleMemoryPass::new(initial_len);
-            st.pending_images = Arc::new(Mutex::new(Vec::new()));
-            st.memory_project_filter = None;
-            st.reset_diff_counter();
-            env.ui.set_status(&target_model, 0, ctx_max);
-            env.ui.set_session_name(&record.name);
-            env.ui.clear_live_state();
-            env.ui.clear_transient_error();
-            st.promote_pending_modal();
-            super::hydrate_remote_active_turn(env, st).await;
-            if let Some(bridge) = &env.web_bridge {
-                let ui_tokens = env.ui.clone();
-                let b = bridge.clone();
-                let sid = target_id.clone();
-                tokio::spawn(async move {
-                    if let Ok(state) = b.fetch_session_state(&sid).await {
-                        if let Some(used) = state.get("context_tokens").and_then(|v| v.as_u64()) {
-                            ui_tokens.update_status(used as u32, ctx_max);
-                        }
+                // Normal cold switch: park the outgoing session and swap.
+                PreparedAction::ApplyCold => {
+                    let new_lock =
+                        match crate::commands::chat::tui::session_lock::TuiSessionLock::acquire(
+                            &crate::commands::web::runtime_dir(env.config),
+                            &target_id,
+                        ) {
+                            Ok(lock) => lock,
+                            Err(e) => {
+                                clear_switching_if_mine(&mut st.session_switching, &target_id);
+                                env.ui.set_transient_error(Some(format!(
+                                    "Session switch failed: {e}"
+                                )));
+                                return;
+                            }
+                        };
+                    let initial_len = turns.len();
+                    park_or_discard_current_session(env, st).await;
+                    *env.session_id = target_id.clone();
+                    st.session_lock = Some(new_lock);
+                    st.remote_turn_active = false;
+                    if let Some(ref bridge) = env.web_bridge {
+                        bridge.set_session(&target_id);
                     }
-                });
+                    *env.current_provider = target_provider.clone();
+                    *env.current_model = target_model.clone();
+                    env.todo_scope.set_session(&target_id);
+                    todo::refresh_panel(&env.ui, &env.todo_scope);
+                    apply_agent_mode(env, st, st.mode);
+                    // Spawned, not awaited: delegate wiring is a daemon HTTP
+                    // fetch and must never hold the swap (or the flag) hostage.
+                    spawn_delegate_sync(env);
+                    st.turns = turns;
+                    st.turn_meta = turn_meta;
+                    st.settled_cache.clear();
+                    st.live_content_cache = Default::default();
+                    st.live_reasoning_cache = Default::default();
+                    st.active_item_cache.clear();
+                    st.expanded_thinking.clear();
+                    st.expanded_tools.clear();
+                    st.expanded_turns.clear();
+                    st.collapsed_turns.clear();
+                    st.expanded_live_thinking.clear();
+                    st.expanded_live_tools.clear();
+                    st.live_thinking_view = LiveThinkingView::Tail;
+                    st.process_expanded = false;
+                    st.jump_to_latest();
+                    st.selection = None;
+                    st.pending_transcript_click = None;
+                    st.selection_notice = None;
+                    st.idle_pass = IdleMemoryPass::new(initial_len);
+                    st.pending_images = Arc::new(Mutex::new(Vec::new()));
+                    st.memory_project_filter = None;
+                    st.reset_diff_counter();
+                    env.ui.set_status(&target_model, 0, ctx_max);
+                    env.ui.set_session_name(&record.name);
+                    env.ui.clear_live_state();
+                    env.ui.clear_transient_error();
+                    st.promote_pending_modal();
+                    // Hydrate runs while the loading flag is still set: the
+                    // loop paints the loading screen, not a half-swapped
+                    // frame. `hydrate_remote_active_turn` early-returns
+                    // without a bridge and its fetch is bounded by the
+                    // bridge's request timeout — the transcript swap above
+                    // is already committed, so unlike delegate wiring this
+                    // never gates first paint of the new session.
+                    super::hydrate_remote_active_turn(env, st).await;
+                    if let Some(bridge) = &env.web_bridge {
+                        let ui_tokens = env.ui.clone();
+                        let b = bridge.clone();
+                        let sid = target_id.clone();
+                        tokio::spawn(async move {
+                            if let Ok(state) = b.fetch_session_state(&sid).await {
+                                if let Some(used) =
+                                    state.get("context_tokens").and_then(|v| v.as_u64())
+                                {
+                                    ui_tokens.update_status(used as u32, ctx_max);
+                                }
+                            }
+                        });
+                    }
+                    let ui_bg = env.ui.clone();
+                    let prov_bg = target_provider.clone();
+                    let mod_bg = target_model.clone();
+                    let cred_bg = env.cred_manager.clone();
+                    let sid_bg = target_id.clone();
+                    tokio::spawn(async move {
+                        refresh_antigravity_status_if_needed(
+                            &ui_bg,
+                            &prov_bg,
+                            &mod_bg,
+                            &cred_bg,
+                            Some(&sid_bg),
+                        )
+                        .await;
+                    });
+                    if !st.tabs.iter().any(|t| t.id == *env.session_id) {
+                        // Spawned: the all-sessions listing must not delay
+                        // the first frame of the new session.
+                        spawn_tabs_refresh(env, st);
+                    }
+                    // The swap is committed in state; only now may the flag
+                    // drop — the loop's next draw follows this return.
+                    clear_switching_if_mine(&mut st.session_switching, &target_id);
+                    // Restored-mode announcement: the switch itself is the user
+                    // action, so say which mode the session came back in, once.
+                    env.ui
+                        .set_transient_error(Some(format!("Working mode: {}", st.mode.label())));
+                }
             }
-            let ui_bg = env.ui.clone();
-            let prov_bg = target_provider.clone();
-            let mod_bg = target_model.clone();
-            let cred_bg = env.cred_manager.clone();
-            let sid_bg = target_id.clone();
-            tokio::spawn(async move {
-                refresh_antigravity_status_if_needed(
-                    &ui_bg,
-                    &prov_bg,
-                    &mod_bg,
-                    &cred_bg,
-                    Some(&sid_bg),
-                )
-                .await;
-            });
-            if !st.tabs.iter().any(|t| t.id == *env.session_id) {
-                refresh_tabs(env, st).await;
-            }
-            // Restored-mode announcement: the switch itself is the user
-            // action, so say which mode the session came back in, once.
-            env.ui
-                .set_transient_error(Some(format!("Working mode: {}", st.mode.label())));
         }
         SessionLoad::Failed { target_id, error } => {
             // A stale failure (a newer switch superseded this one) must not
             // clobber the pending switch's flag or error text.
-            let stale = switching.as_ref().is_some_and(|s| s.target_id != target_id);
+            let stale = !switching_is_mine(st.session_switching.as_ref(), &target_id)
+                && st.session_switching.is_some();
             if !stale {
+                clear_switching_if_mine(&mut st.session_switching, &target_id);
                 env.ui
                     .set_transient_error(Some(format!("Session switch failed: {error}")));
             }
@@ -899,6 +1182,118 @@ pub async fn open_session_picker(env: &Env<'_>, st: &mut TuiState) {
         sessions,
         selected,
     };
+}
+
+#[cfg(test)]
+mod switch_loading_tests {
+    use super::{
+        begin_session_switching, clear_switching_if_mine, prepared_action, switching_is_mine,
+        PreparedAction,
+    };
+    use crate::commands::chat::tui::actions::sessions::SessionTab;
+    use crate::commands::chat::tui::state::SessionSwitching;
+
+    fn pending(target: &str) -> Option<SessionSwitching> {
+        Some(SessionSwitching {
+            target_id: target.to_string(),
+            title: format!("title-{target}"),
+            started: std::time::Instant::now(),
+        })
+    }
+
+    fn tab(id: &str) -> SessionTab {
+        SessionTab {
+            id: id.to_string(),
+            title: format!("{id} title"),
+        }
+    }
+
+    #[test]
+    fn loading_flag_is_set_before_any_load_result_can_apply() {
+        // The switch entry point sets the flag synchronously; the loop's
+        // next frame (before any `Prepared` lands) paints the loading
+        // screen. A second begin while loading is refused (one switch).
+        let mut p: Option<SessionSwitching> = None;
+        let tabs = vec![tab("s_big")];
+        assert!(begin_session_switching(&mut p, &tabs, "s_big"));
+        assert_eq!(p.as_ref().unwrap().target_id, "s_big");
+        assert_eq!(p.as_ref().unwrap().title, "s_big title");
+        assert!(!begin_session_switching(&mut p, &tabs, "s_big"));
+        assert_eq!(p.as_ref().unwrap().target_id, "s_big");
+        // Title falls back to the id when the tab is unknown.
+        let mut q: Option<SessionSwitching> = None;
+        assert!(begin_session_switching(&mut q, &[], "s_lonely"));
+        assert_eq!(q.as_ref().unwrap().title, "s_lonely");
+    }
+
+    #[test]
+    fn prepared_routing_keeps_pending_flag_until_same_session_refresh() {
+        // Pending switch to s_big, load for s_big, displayed session is
+        // s_small (cold): apply as a cold switch.
+        assert_eq!(
+            prepared_action(pending("s_big").as_ref(), "s_big", "s_small"),
+            PreparedAction::ApplyCold
+        );
+        // Deferred resync of a parked restore: slot already installed for
+        // s_big, so the prepared load refreshes in place.
+        assert_eq!(
+            prepared_action(pending("s_big").as_ref(), "s_big", "s_big"),
+            PreparedAction::RefreshSameSession
+        );
+        // A load for a different session than the pending one is stale:
+        // dropped without touching the pending flag.
+        assert_eq!(
+            prepared_action(pending("s_big").as_ref(), "s_other", "s_small"),
+            PreparedAction::Stale
+        );
+        // No pending switch: a same-session load still refreshes (defensive
+        // against duplicate deliveries), a cross-session one applies cold.
+        assert_eq!(
+            prepared_action(None, "s_big", "s_big"),
+            PreparedAction::RefreshSameSession
+        );
+        assert_eq!(
+            prepared_action(None, "s_big", "s_small"),
+            PreparedAction::ApplyCold
+        );
+    }
+
+    #[test]
+    fn stale_load_never_clears_a_newer_switches_flag() {
+        // The old `take()`-at-entry cleared whatever flag was present.
+        // `clear_switching_if_mine` only clears its own switch.
+        let mut p = pending("s_new");
+        clear_switching_if_mine(&mut p, "s_old");
+        assert!(switching_is_mine(p.as_ref(), "s_new"), "newer flag intact");
+        clear_switching_if_mine(&mut p, "s_new");
+        assert!(p.is_none(), "own flag cleared on commit");
+        assert!(!switching_is_mine(p.as_ref(), "s_new"));
+    }
+
+    #[test]
+    fn switch_completion_requires_no_blocking_parse_on_the_loop() {
+        // Ordering invariant (no timing/sleep): begin (flag set) → routing
+        // decides RefreshSameSession for a parked restore → the background
+        // replay result lands as `Prepared` → only then is the flag cleared.
+        // The parse itself happens in `spawn_cached_resync`/`spawn_session_load`
+        // off-loop; here we assert the state machine that replaces the old
+        // inline `resync_remote_session(...).await` on the parked path.
+        let mut p: Option<SessionSwitching> = None;
+        let tabs = vec![tab("s_busy")];
+        assert!(begin_session_switching(&mut p, &tabs, "s_busy"));
+        // Parked restore installs the slot BEFORE the replay lands.
+        assert_eq!(
+            prepared_action(p.as_ref(), "s_busy", "s_busy"),
+            PreparedAction::RefreshSameSession,
+            "deferred replay result must route to in-place refresh, not a re-park"
+        );
+        assert!(
+            switching_is_mine(p.as_ref(), "s_busy"),
+            "flag stays up while the off-loop replay runs"
+        );
+        clear_switching_if_mine(&mut p, "s_busy");
+        assert!(p.is_none(), "flag drops only when the refresh commits");
+    }
 }
 
 #[cfg(test)]

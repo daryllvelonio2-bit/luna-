@@ -54,7 +54,7 @@ use super::status::{
     refresh_antigravity_quota_owned, refresh_antigravity_status_if_needed, QUOTA_REFRESH_INTERVAL,
 };
 use super::todo;
-use super::ui::ANIMATION_INTERVAL;
+use super::ui::{ANIMATION_INTERVAL, QUOTA_CLOCK_INTERVAL};
 use crate::commands::context_window::context_window;
 use actions::{handle_background_turn_end, handle_turn_end, maybe_wake_work, run_slash_command};
 use render::{draw, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
@@ -468,13 +468,19 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 });
             };
             // Quota countdown refresh (5 min cadence, only when a quota readout exists).
+            // The countdown text turns over on a minute boundary, so wake on the
+            // 1s clock cadence (still never past the fetch deadline) instead of
+            // freezing the readout until the next fetch.
             if !snap.quota.is_empty()
                 || snap
                     .tokenharbor_usage
                     .as_ref()
                     .is_some_and(|u| !u.accounts.is_empty())
             {
-                consider(st.quota_refreshed_at + QUOTA_REFRESH_INTERVAL);
+                consider(
+                    (std::time::Instant::now() + QUOTA_CLOCK_INTERVAL)
+                        .min(st.quota_refreshed_at + QUOTA_REFRESH_INTERVAL),
+                );
             }
             // Sleeping Work run wake (interruptible by queued input, checked on wake).
             if let Some(wake_at) = st.work_wake_at {
@@ -752,6 +758,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
             _ = animation.tick(), if main_activity => {
                 needs_redraw = true;
+                // Elapsed readouts are derived in `tui_snapshot`, which the loop
+                // only re-reads when the snapshot version moves. A waiting tool
+                // produces no notify, so bump it every animation tick or the
+                // timers freeze at first paint while the spinner keeps turning.
+                env.ui.notify_tui();
                 // Reduced motion: freeze spinner glyphs (elapsed readouts
                 // still advance—they read wall-clock, not the tick).
                 if !reduced_motion() {

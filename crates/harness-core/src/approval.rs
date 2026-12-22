@@ -51,6 +51,14 @@ pub struct ApprovalRequest {
     /// device notification) so a fallback never looks like a routine prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fallback_reason: Option<String>,
+    /// Recent-conversation excerpt for the `auto` decider (see
+    /// [`recent_conversation_context`]): what the user asked and what has
+    /// already run this turn/session, so the judge can tell `git branch`
+    /// (reading) from a build it was told to avoid. Populated by the agent
+    /// gate from the live transcript; empty for non-agent approvers.
+    /// Never shows reasoning text or image payloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
 }
 
 /// The human's answer.
@@ -331,6 +339,282 @@ pub fn is_destructive_call(tool: &str, arguments: &serde_json::Value) -> bool {
     command_strings(arguments)
         .iter()
         .any(|command| is_destructive_command(command))
+}
+
+// ---------------------------------------------------------------------------
+// Read-only shell classification. `terminal` is tool-level mutating, so a
+// `git branch` needs a per-call read-only verdict before the gate (or the
+// `auto` decider) judges it — otherwise read-only inspection is denied with
+// an irrelevant instruction reason. The allowlist is deliberately narrow and
+// fail-closed: anything unlisted (builds, tests, `cargo` anything) is
+// mutating, so builds still get gated and judged like any other mutation.
+// ---------------------------------------------------------------------------
+
+/// First-token commands that only read. Exact set; no guessing.
+const READ_ONLY_FIRST_TOKENS: [&str; 19] = [
+    "ls", "cat", "head", "tail", "wc", "pwd", "echo", "printf", "whoami", "hostname", "date",
+    "which", "type", "file", "stat", "du", "df", "ps", "env",
+];
+
+/// `git` subcommands that only read. `push`/`commit`/`checkout` etc. mutate.
+const READ_ONLY_GIT_SUBCOMMANDS: [&str; 24] = [
+    "status",
+    "log",
+    "diff",
+    "show",
+    "branch",
+    "rev-parse",
+    "ls-files",
+    "ls-tree",
+    "cat-file",
+    "describe",
+    "shortlog",
+    "grep",
+    "blame",
+    "rev-list",
+    "name-only",
+    "remote",
+    "tag",
+    "whatchanged",
+    "verify-pack",
+    "config",
+    "reflog",
+    "stash",
+    "worktree",
+    "symbolic-ref",
+];
+
+/// Whether one shell command string is read-only: every `;`/`&&`/`||`/`|`/
+/// newline segment is independently read-only, there is no output redirection
+/// (file overwrite is a mutation), no command/process substitution, and no
+/// `sudo`. Anything else — including builds and tests — returns `false`.
+pub fn is_read_only_command(command: &str) -> bool {
+    if command.trim().is_empty() {
+        return false;
+    }
+    // Command substitution / backticks run nested commands the segment scan
+    // cannot see: `echo $(cargo build)` reads nothing and writes a lot.
+    if command.contains('$') || command.contains('`') {
+        return false;
+    }
+    let normalized = command.replace("&&", ";").replace("||", ";");
+    normalized
+        .split([';', '|', '\n', '\r'])
+        .all(|segment| is_read_only_segment(segment.trim()))
+}
+
+fn is_read_only_segment(segment: &str) -> bool {
+    if segment.is_empty() {
+        return false;
+    }
+    if is_destructive_command(segment) {
+        return false;
+    }
+    let tokens: Vec<&str> = segment.split_whitespace().collect();
+    // Skip the same leading `env`/`NAME=value` prefix the destructive scan skips.
+    let mut start = 0;
+    while start < tokens.len() {
+        let token = tokens[start];
+        let is_assignment = token.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if token == "env" || is_assignment {
+            start += 1;
+        } else {
+            break;
+        }
+    }
+    let Some(first) = tokens.get(start).copied() else {
+        return false;
+    };
+    let command = first.rsplit('/').next().unwrap_or(first);
+    match command {
+        "find" => !tokens.contains(&"-delete") && !tokens.contains(&"-exec"),
+        "git" => is_read_only_git(&tokens[start + 1..]),
+        other => READ_ONLY_FIRST_TOKENS.contains(&other),
+    }
+}
+
+fn is_read_only_git(args: &[&str]) -> bool {
+    // Skip git's own flags (`git -C <path> status ...`) to find the subcommand,
+    // mirroring `is_destructive_git`.
+    let mut index = 0;
+    while index < args.len() {
+        match args[index] {
+            "-C" | "-c" => index += 2,
+            token if token.starts_with('-') => index += 1,
+            _ => break,
+        }
+    }
+    let Some(subcommand) = args.get(index).copied() else {
+        return false;
+    };
+    if !READ_ONLY_GIT_SUBCOMMANDS.contains(&subcommand) {
+        return false;
+    }
+    let rest = &args[index + 1..];
+    // These subcommands share their name with mutating forms but only the
+    // bare/verbose listing forms read: `git remote update|add|remove`,
+    // `git branch <new>`, `git tag <new>`, `git worktree add|remove`,
+    // `git config user.email x` writes, `git stash push`. Allowlisted
+    // mutating verbs anywhere in the rest disqualify the segment.
+    const MUTATING_GIT_VERBS: [&str; 14] = [
+        "add", "remove", "update", "push", "pull", "fetch", "set-url", "rename", "prune", "create",
+        "delete", "set-head", "edit", "unset",
+    ];
+    if rest.iter().any(|t| MUTATING_GIT_VERBS.contains(t)) {
+        return false;
+    }
+    match subcommand {
+        "remote" => rest
+            .iter()
+            .all(|t| !t.starts_with('-') || *t == "-v" || *t == "--verbose"),
+        // `git branch` / `git tag` write with a positional name argument;
+        // listings carry only flags (`-a`, `-v`, `--list`).
+        "branch" | "tag" => rest.iter().all(|t| t.starts_with('-')),
+        "worktree" => rest.is_empty(),
+        "config" => rest.iter().all(|t| t.starts_with('-')),
+        "stash" => rest.is_empty(),
+        _ => true,
+    }
+}
+
+/// Whether one `ApprovalRequest` is read-only shell work: a terminal-like
+/// tool whose exact command (target, or the `command` argument) is read-only.
+/// Non-terminal tools never qualify — their mutating/read-only split is the
+/// registry's job (`is_mutating_call`), not a string scan here.
+pub fn is_read_only_request(request: &ApprovalRequest) -> bool {
+    if !is_terminal_like_tool(&request.tool) {
+        return false;
+    }
+    is_read_only_call(&request.tool, &request.arguments, request.target.as_deref())
+}
+
+/// Whether one `(tool, arguments, target)` is read-only shell work. Wired at
+/// every layer that can misfire on inspection commands: the terminal tool's
+/// per-call mutability, the agent gate's `auto`-decider lane, and both
+/// approvers' judge step. Read-only means the user instruction gate has
+/// nothing to enforce — there is nothing to violate.
+pub fn is_read_only_call(tool: &str, arguments: &serde_json::Value, target: Option<&str>) -> bool {
+    if !is_terminal_like_tool(tool) {
+        return false;
+    }
+    // The tool may have rewritten the command (`rtk` prefix) before preview;
+    // judge the target when present, else the raw argument command(s).
+    let has_command_arg = command_strings(arguments)
+        .iter()
+        .any(|command| is_read_only_command(command));
+    match target.map(str::trim) {
+        Some(t) if !t.is_empty() => is_read_only_command(t),
+        _ => has_command_arg,
+    }
+}
+
+/// Token budget for the decider's recent-conversation excerpt (≈ 40k chars at
+/// the harness's rough 4-chars-per-token estimate).
+pub const DECIDER_CONTEXT_BUDGET_TOKENS: usize = 10_000;
+
+/// Build the decider's recent-conversation excerpt from the live transcript.
+///
+/// Walks newest-first and backfills older steps into whatever budget the
+/// newest messages left, so a long session still shows the user turn that
+/// started it rather than only the last few tool results. Each message is
+/// rendered on one line (`user:` / `assistant:` / `tool <name>:`), capped
+/// per message so one huge tool result cannot eat the whole budget; the
+/// rendered block is truncated to the budget (head elided, tail kept — the
+/// newest steps matter most). Reasoning text and image data URLs never
+/// enter the excerpt. Returns `None` when nothing usable remains.
+pub fn recent_conversation_context(messages: &[crate::types::Message]) -> Option<String> {
+    const PER_MESSAGE_CHARS: usize = 1_200;
+    const MAX_FLOOR_CHARS: usize = 4_096;
+    let budget_chars = DECIDER_CONTEXT_BUDGET_TOKENS.saturating_mul(4);
+    let mut lines: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    for message in messages.iter().rev() {
+        let label = match message.role {
+            crate::types::Role::System => continue,
+            crate::types::Role::User => "user".to_string(),
+            crate::types::Role::Assistant => {
+                if !message.tool_calls.is_empty() {
+                    // The pending call is judged on its own below; earlier
+                    // calls in this excerpt just show their tools.
+                    let names: Vec<&str> =
+                        message.tool_calls.iter().map(|c| c.name.as_str()).collect();
+                    format!("assistant called {}", names.join("+"))
+                } else {
+                    "assistant".to_string()
+                }
+            }
+            crate::types::Role::Tool => "tool".to_string(),
+        };
+        let body = message
+            .content
+            .as_deref()
+            .or_else(|| message.tool_result.as_ref().map(|r| r.content.as_str()))
+            .unwrap_or("");
+        let body = strip_image_payloads(body);
+        let body = body.trim();
+        if body.is_empty() && matches!(message.role, crate::types::Role::Assistant) {
+            continue;
+        }
+        let mut text: String = body.chars().take(PER_MESSAGE_CHARS).collect();
+        if body.chars().count() > PER_MESSAGE_CHARS {
+            text.push_str(" …[truncated]");
+        }
+        let line = format!("{label}: {text}");
+        let cost = line.chars().count() + 1;
+        if used + cost > budget_chars {
+            if lines.len() < 3 || used + cost <= budget_chars {
+                // Keep at least the newest few steps even when over budget;
+                // the final head-elision below enforces the hard cap.
+            } else {
+                break;
+            }
+        }
+        used += cost;
+        lines.push(line);
+        if used >= budget_chars && lines.len() >= 3 {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    lines.reverse();
+    let joined = lines.join("\n");
+    let out = if joined.chars().count() > budget_chars {
+        // Head elision: keep the newest tail within budget.
+        let keep = budget_chars.saturating_sub(MAX_FLOOR_CHARS.min(64));
+        let tail_start = joined
+            .char_indices()
+            .nth(joined.chars().count().saturating_sub(keep))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let tail = &joined[tail_start..];
+        format!(
+            "…[earlier conversation elided]\n{}",
+            tail.trim_start_matches('\n')
+        )
+    } else {
+        joined
+    };
+    let out = out.trim();
+    (!out.is_empty()).then(|| out.to_string())
+}
+
+/// Drop data-URL image payloads from a message body before it enters any
+/// excerpt: they are tens of thousands of base64 chars of noise here.
+fn strip_image_payloads(text: &str) -> String {
+    text.lines()
+        .map(|line| {
+            if line.contains("data:image") {
+                "[image attachment omitted]"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn is_destructive_request(request: &ApprovalRequest) -> bool {
@@ -708,7 +992,10 @@ pub const DECIDER_SYSTEM_PROMPT: &str = "You are the approval decider for a codi
      You are given the user's priority instructions and one pending mutating tool call. \
      Reply with exactly one line: RUN if the call obeys every priority instruction (or no \
      instruction clearly applies to it), or DENY: <one-line reason naming the violated \
-     instruction> if it violates any of them. No other text, no markdown, no explanation.";
+     instruction> if it violates any of them. No other text, no markdown, no explanation. \
+     A read-only call — inspecting files, git status/log/diff, listing, searching — \
+     violates no instruction: always RUN it, even if an instruction elsewhere demands \
+     online builds or review. Only judge the call in front of you.";
 
 /// The user prompt handed to the decider: the active instructions first (they are the law here),
 /// then the call — tool, exact target/command, diff when present, and the argument keys so the
@@ -717,6 +1004,16 @@ pub fn build_decision_prompt(request: &ApprovalRequest, instructions: &[String])
     let mut prompt = String::from("Priority instructions (enforce ALL of these):\n");
     for (index, body) in instructions.iter().enumerate() {
         prompt.push_str(&format!("{}. {}\n", index + 1, body.trim()));
+    }
+    // Recent conversation first: it explains *why* this call exists this turn
+    // (usually a read/inspection request), which is what stops a builds
+    // instruction from being parroted at a `git branch` call.
+    if let Some(context) = request.context.as_deref().map(str::trim) {
+        if !context.is_empty() {
+            prompt.push_str("\nRecent conversation (oldest first, newest last):\n");
+            prompt.push_str(context);
+            prompt.push('\n');
+        }
     }
     prompt.push_str("\nPending mutating tool call:\n");
     prompt.push_str(&format!("Tool: {}\n", request.tool));
@@ -742,7 +1039,9 @@ pub fn build_decision_prompt(request: &ApprovalRequest, instructions: &[String])
         prompt.push_str(&format!("Argument keys: {}\n", keys.join(", ")));
     }
     prompt.push_str(
-        "\nRemember: exactly one line back — RUN, or DENY: <reason>. When in doubt, DENY.",
+        "\nRemember: exactly one line back — RUN, or DENY: <reason>. DENY only \
+         when a specific listed instruction clearly applies to this exact \
+         command; if none clearly applies, RUN.",
     );
     prompt.push('\n');
     prompt
@@ -813,7 +1112,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decider_prompt_carries_instructions_and_the_exact_command() {
+    fn decider_prompt_carries_instructions_conversation_context_and_command() {
+        let messages = vec![
+            crate::types::Message::user("check the branches please"),
+            crate::types::Message::user("and run the tests after"),
+        ];
+        let context = recent_conversation_context(&messages).expect("excerpt from two user turns");
         let request = ApprovalRequest {
             tool: "terminal".to_string(),
             call_id: "c1".to_string(),
@@ -821,6 +1125,7 @@ mod tests {
             diff: None,
             arguments: serde_json::json!({"command": "cargo build --release", "workdir": "app"}),
             fallback_reason: None,
+            context: Some(context),
         };
         let prompt = build_decision_prompt(
             &request,
@@ -831,9 +1136,51 @@ mod tests {
             prompt.contains("1. Deny local builds"),
             "numbered: {prompt}"
         );
+        assert!(
+            prompt.contains("Recent conversation"),
+            "context block present: {prompt}"
+        );
+        assert!(prompt.contains("check the branches"), "{prompt}");
         assert!(prompt.contains("cargo build --release"), "{prompt}");
         assert!(prompt.contains("workdir"), "argument keys: {prompt}");
         assert!(prompt.contains("DENY: <reason>"), "{prompt}");
+    }
+
+    #[test]
+    fn recent_conversation_context_backfills_older_steps_within_budget() {
+        // 40 small user turns: all must fit (well under the 10k-token
+        // budget) and stay oldest-first, newest last.
+        let messages: Vec<_> = (0..40)
+            .map(|i| crate::types::Message::user(format!("step {i} do the thing")))
+            .collect();
+        let excerpt = recent_conversation_context(&messages).expect("excerpt");
+        assert!(excerpt.contains("step 0"), "{excerpt}");
+        assert!(excerpt.contains("step 39"), "{excerpt}");
+        let first = excerpt.find("step 0").unwrap();
+        let last = excerpt.find("step 39").unwrap();
+        assert!(first < last, "oldest first, newest last: {excerpt}");
+        assert!(
+            excerpt.chars().count() <= DECIDER_CONTEXT_BUDGET_TOKENS * 4,
+            "excerpt within the 10k-token budget"
+        );
+    }
+
+    #[test]
+    fn recent_conversation_context_truncates_and_keeps_newest_steps() {
+        // One huge newest message must not push the user request out: the
+        // excerpt stays within budget and keeps the newest content.
+        let mut messages = vec![crate::types::Message::user("original request: investigate")];
+        messages.push(crate::types::Message::user("w".repeat(50_000)));
+        let excerpt = recent_conversation_context(&messages).expect("excerpt");
+        assert!(
+            excerpt.chars().count() <= DECIDER_CONTEXT_BUDGET_TOKENS * 4,
+            "excerpt within the 10k-token budget: {} chars",
+            excerpt.chars().count()
+        );
+        assert!(
+            excerpt.contains("wwww") || excerpt.contains("original request"),
+            "newest steps are kept after elision: {excerpt}"
+        );
     }
 
     #[test]
@@ -1090,6 +1437,83 @@ mod tests {
                 "{tool} {arguments} must be ordinary"
             );
         }
+    }
+
+    #[test]
+    fn read_only_classifier_accepts_inspection_and_rejects_builds() {
+        let read_only = [
+            "git branch",
+            "git status",
+            "git log --oneline -5",
+            "git -C app status",
+            "git diff HEAD",
+            "ls -la",
+            "cat Cargo.toml",
+            "cat Cargo.toml | head -20",
+            "git status && git branch",
+            "echo done",
+            "find . -name '*.rs'",
+            "git config --list",
+        ];
+        for command in read_only {
+            assert!(is_read_only_command(command), "{command} must be read-only");
+        }
+        let mutating = [
+            "cargo build",
+            "cargo test",
+            "cargo clippy",
+            "git push origin main",
+            "git checkout -- src/lib.rs",
+            "git remote update",
+            "git remote add evil https://example.com",
+            "git branch new-feature",
+            "git tag v1.0",
+            "git worktree add ../wt main",
+            "git config user.email x@y.z",
+            "git stash push -m wip",
+            "rm -rf build",
+            "echo hi > out.txt",
+            "echo $(cargo build)",
+            "ls > out.txt",
+            "sudo systemctl restart x",
+            "",
+            "unknown_binary --flag",
+        ];
+        for command in mutating {
+            assert!(!is_read_only_command(command), "{command} must be mutating");
+        }
+    }
+
+    #[test]
+    fn read_only_request_only_qualifies_terminal_shell_work() {
+        let git_branch = ApprovalRequest {
+            tool: "terminal".to_string(),
+            call_id: "c1".to_string(),
+            target: Some("git branch".to_string()),
+            arguments: serde_json::json!({"command": "git branch"}),
+            ..Default::default()
+        };
+        assert!(is_read_only_request(&git_branch));
+        assert!(is_read_only_call(
+            "terminal",
+            &serde_json::json!({"command": "ls"}),
+            None
+        ));
+        let build = ApprovalRequest {
+            tool: "terminal".to_string(),
+            arguments: serde_json::json!({"command": "cargo build"}),
+            ..Default::default()
+        };
+        assert!(!is_read_only_request(&build), "builds stay gated");
+        let write = ApprovalRequest {
+            tool: "write_file".to_string(),
+            arguments: serde_json::json!({"path": "a.md", "content": "hi"}),
+            ..Default::default()
+        };
+        assert!(
+            !is_read_only_request(&write),
+            "non-terminal tools are never read-only here"
+        );
     }
 
     #[test]

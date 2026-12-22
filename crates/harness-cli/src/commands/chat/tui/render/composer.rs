@@ -725,6 +725,22 @@ pub(crate) fn render_composer_hint_row(
                 Style::default().fg(accent_coral()).bg(bg_canvas()),
             ));
         }
+        // Queued-messages count for the hint row, mirroring the chrome line's
+        // "⏸ N queued — will run next": visible even while a turn runs (the
+        // chrome line is one of at most six rows and may not be on screen),
+        // and cheapest to drop at narrow widths (front of the right side).
+        if !st.queue.is_empty() {
+            let n = st.queue.len();
+            let label = if n == 1 {
+                "⏸ 1 queued · ".to_string()
+            } else {
+                format!("⏸ {n} queued · ")
+            };
+            right_spans.push(Span::styled(
+                label,
+                Style::default().fg(yellow_warn()).bg(bg_canvas()),
+            ));
+        }
         if s.delegate_count > 0 {
             let label = if s.delegate_count == 1 {
                 "● 1 subagent · ".to_string()

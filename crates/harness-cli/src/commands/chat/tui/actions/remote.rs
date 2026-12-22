@@ -559,9 +559,19 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
         return;
     }
 
-    if let Some(agent_evt) = app_event_to_agent_event(&evt) {
-        let obs = build_observer(env);
-        obs(agent_evt);
+    // A cancel already fired locally (`interrupt_turn` dropped the UI's
+    // turn-active bit and stopped live activity): this settling turn's
+    // remaining observer replay must not resurrect streamed text, tool
+    // rows or a spinner the user just saw stop. The transcript replay
+    // below still runs — it is the correctness backstop — and the queue
+    // still drains. Ordinary turns (UI bit up) replay as before.
+    let settle_after_cancel = super::cancel_pending(env, st);
+
+    if !settle_after_cancel {
+        if let Some(agent_evt) = app_event_to_agent_event(&evt) {
+            let obs = build_observer(env);
+            obs(agent_evt);
+        }
     }
 
     match evt {
@@ -581,10 +591,17 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             }
         }
         AppEvent::TurnFinished { .. } | AppEvent::TurnFailed { .. } => {
-            if let AppEvent::TurnFailed { error, .. } = &evt {
-                env.ui.set_transient_error(Some(
-                    error.to_string().trim_start_matches("✖ ").to_string(),
-                ));
+            // A settle racing a local Esc is a cancellation, not a failure
+            // to surface: the `TurnFailed` the daemon emits for the
+            // cancelled turn carries the interrupt error, and painting it
+            // as a fresh transient error over the instant stop would read
+            // as a freeze-then-error. Ordinary failures still surface.
+            if !settle_after_cancel {
+                if let AppEvent::TurnFailed { error, .. } = &evt {
+                    env.ui.set_transient_error(Some(
+                        error.to_string().trim_start_matches("✖ ").to_string(),
+                    ));
+                }
             }
             let handoff = match &evt {
                 AppEvent::TurnFinished { handoff, .. } => handoff.clone(),

@@ -75,24 +75,95 @@ pub(crate) fn drawer_click_index(
 
 /// Human status word for a drawer row, right-aligned like the screenshot's "Running".
 fn drawer_status_word(status: &str) -> String {
-    if status.eq_ignore_ascii_case("running") {
+    // Producers match on a trimmed, lowercased status but clone it verbatim
+    // (`finish_stale_running`), so compare the trimmed word — otherwise a
+    // padded `  cancelled` renders verbatim instead of title-cased.
+    let word = status.trim();
+    // Shell/terminal jobs finish with parenthetical/detail forms the
+    // subagent enum never produces (`completed (exit 0)`,
+    // `failed (exit 1)`, `failed to spawn: …`): title-case just the head
+    // word and keep the detail verbatim, so a finished job reads
+    // `Completed (exit 0)` / `Failed (exit 1)` / `Failed: to spawn: …`
+    // instead of the producers' lowercase. A bare head word without
+    // detail drops the detail (`completed` → `Completed`). The head
+    // splits on the first space, `(`, or `:` so `failed: boom` still
+    // matches its head. The same detail treatment covers `paused`,
+    // `cancelled`, `stopped`, and `killed`, whose verbatim-cloned
+    // activity can also carry detail (`cancelled by user`,
+    // `killed (SIGKILL)`).
+    let (head, rest) = match word.find(|c: char| c.is_whitespace() || c == '(' || c == ':') {
+        Some(pos) => (&word[..pos], word[pos..].trim()),
+        None => (word, ""),
+    };
+    if head.eq_ignore_ascii_case("running") && rest.is_empty() {
         "Running".to_string()
-    } else if status.eq_ignore_ascii_case("completed") {
-        "Completed".to_string()
-    } else if status.eq_ignore_ascii_case("paused") {
-        "Paused".to_string()
-    } else if status.eq_ignore_ascii_case("cancelled") {
-        "Cancelled".to_string()
-    } else if status.eq_ignore_ascii_case("stopped") {
-        "Stopped".to_string()
-    } else if let Some(rest) = status.strip_prefix("failed") {
-        let rest = rest.trim_start_matches([':', ' ']);
-        if rest.is_empty() {
-            "Failed".to_string()
+    } else if head.eq_ignore_ascii_case("completed") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Completed".to_string()
+        } else if detail.starts_with('(') {
+            format!("Completed {detail}")
         } else {
-            format!("Failed: {rest}")
+            format!("Completed: {detail}")
         }
-    } else if status.is_empty() {
+    } else if head.eq_ignore_ascii_case("paused") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Paused".to_string()
+        } else if detail.starts_with('(') {
+            format!("Paused {detail}")
+        } else {
+            format!("Paused: {detail}")
+        }
+    } else if head.eq_ignore_ascii_case("cancelled") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Cancelled".to_string()
+        } else if detail.starts_with('(') {
+            format!("Cancelled {detail}")
+        } else {
+            format!("Cancelled: {detail}")
+        }
+    } else if head.eq_ignore_ascii_case("stopped") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Stopped".to_string()
+        } else if detail.starts_with('(') {
+            format!("Stopped {detail}")
+        } else {
+            format!("Stopped: {detail}")
+        }
+    } else if head.eq_ignore_ascii_case("failed") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Failed".to_string()
+        } else if detail.starts_with('(') {
+            format!("Failed {detail}")
+        } else {
+            format!("Failed: {detail}")
+        }
+    } else if head.eq_ignore_ascii_case("killed") {
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Killed".to_string()
+        } else if detail.starts_with('(') {
+            format!("Killed {detail}")
+        } else {
+            format!("Killed: {detail}")
+        }
+    } else if head.eq_ignore_ascii_case("error") {
+        // `BackgroundTaskQueue` records a wait failure as `error: …` — the
+        // last shell-job finish form. Title-case the head like every other
+        // status word instead of rendering the lowercase producer verbatim.
+        let detail = rest.trim_start_matches([':', ' ']);
+        if detail.is_empty() {
+            "Error".to_string()
+        } else if detail.starts_with('(') {
+            format!("Error {detail}")
+        } else {
+            format!("Error: {detail}")
+        }
+    } else if word.is_empty() {
         "—".to_string()
     } else {
         status.to_string()
@@ -1219,5 +1290,371 @@ mod tests {
         assert!(finished.contains("Audit drawer"), "{finished}");
         assert!(!finished.contains("Running"), "{finished}");
         assert!(!finished.contains("⠋"), "{finished}");
+    }
+
+    #[test]
+    fn drawer_snapshot_after_bare_failure_stays_visible_without_spinner() {
+        // A locally finished delegate records bare `failed` (no `: error`
+        // suffix, unlike the remote record path above) via
+        // `finish_delegate_task_with_result`, and the refresh copies it
+        // verbatim. The drawer must read it "Failed" (the empty-rest
+        // `strip_prefix("failed")` branch), stay visible when inactive rows
+        // are shown, and never spin: only `running` gets the spinner prefix.
+        let entry = SubagentUiEntry {
+            id: "sub_bare_failed_1".to_string(),
+            agent: "explore".to_string(),
+            title: "Audit drawer".to_string(),
+            status: "failed".to_string(),
+            activity: "failed".to_string(),
+            elapsed_secs: 3,
+            turns: Vec::new(),
+            log_tail: Vec::new(),
+        };
+
+        let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].1, "Failed");
+        assert_eq!(
+            drawer_visible_subs(std::slice::from_ref(&entry), true).len(),
+            0
+        );
+
+        let finished = render_drawer_snapshot(&[entry], false);
+        assert!(finished.contains("Failed"), "{finished}");
+        assert!(!finished.contains("Failed:"), "{finished}");
+        assert!(finished.contains("Audit drawer"), "{finished}");
+        assert!(!finished.contains("Running"), "{finished}");
+        for frame in SPINNER_FRAMES {
+            assert!(!finished.contains(frame), "{finished}");
+        }
+    }
+
+    #[test]
+    fn drawer_snapshot_finished_row_stops_spinning_beside_running_row() {
+        // Single-entry snapshots cannot prove a finished row stopped spinning
+        // while another subagent is still running: the spinner glyph then
+        // legitimately appears elsewhere in the buffer. Pin it per row — the
+        // finished row reads Completed with no spinner frame on its line,
+        // the still-running row keeps its spinner (tick fixed at 0, so this
+        // is deterministic), and row order is preserved after the finish.
+        let items = [
+            SubagentUiEntry {
+                id: "sub_running_mixed".to_string(),
+                agent: "explore".to_string(),
+                title: "Scan repository".to_string(),
+                status: "running".to_string(),
+                activity: "running".to_string(),
+                elapsed_secs: 5,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            },
+            SubagentUiEntry {
+                id: "sub_finished_mixed".to_string(),
+                agent: "general".to_string(),
+                title: "Write summary".to_string(),
+                status: "completed".to_string(),
+                activity: "completed".to_string(),
+                elapsed_secs: 7,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            },
+        ];
+
+        let visible = drawer_visible_subs(&items, false);
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].1, "Running");
+        assert_eq!(visible[0].2, 0);
+        assert_eq!(visible[1].1, "Completed");
+        assert_eq!(visible[1].2, 1);
+        let active = drawer_visible_subs(&items, true);
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].2, 0);
+
+        let snapshot = render_drawer_snapshot(&items, false);
+        let running_line = snapshot
+            .lines()
+            .find(|line| line.contains("Scan repository"))
+            .expect("running row missing from drawer snapshot");
+        let finished_line = snapshot
+            .lines()
+            .find(|line| line.contains("Write summary"))
+            .expect("finished row missing from drawer snapshot");
+
+        assert!(running_line.contains("Running"), "{snapshot}");
+        assert!(running_line.contains(SPINNER_FRAMES[0]), "{snapshot}");
+        assert!(finished_line.contains("Completed"), "{snapshot}");
+        assert!(!finished_line.contains("Running"), "{snapshot}");
+        for frame in SPINNER_FRAMES {
+            assert!(!finished_line.contains(frame), "{snapshot}");
+        }
+        let running_pos = snapshot.find("Scan repository").unwrap();
+        let finished_pos = snapshot.find("Write summary").unwrap();
+        assert!(running_pos < finished_pos, "{snapshot}");
+    }
+
+    #[test]
+    fn drawer_snapshot_after_case_variant_failure_stays_visible_without_spinner() {
+        // `finish_stale_running` matches on a lowercased, trimmed activity
+        // but clones it verbatim into `status`, so a finished row can carry
+        // `FAILED: boom` or a padded `  failed: boom`. The drawer must still
+        // title-case it `Failed: …` like every other status word.
+        for status in ["FAILED: boom", "  failed: boom", "Failed: boom"] {
+            let entry = SubagentUiEntry {
+                id: "sub_case_failed".to_string(),
+                agent: "explore".to_string(),
+                title: "Audit drawer".to_string(),
+                status: status.to_string(),
+                activity: status.to_string(),
+                elapsed_secs: 3,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            };
+            let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+            assert_eq!(visible.len(), 1, "{status}");
+            assert_eq!(visible[0].1, "Failed: boom", "{status}");
+            let finished = render_drawer_snapshot(&[entry], false);
+            assert!(finished.contains("Failed: boom"), "{finished}");
+            assert!(finished.contains("Audit drawer"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+        }
+    }
+
+    #[test]
+    fn drawer_snapshot_after_padded_terminal_status_stays_visible_without_spinner() {
+        // `finish_stale_running` matches on a trimmed, lowercased activity
+        // but clones it verbatim into `status`, so a finished row can carry
+        // a padded `  cancelled` / `  stopped` (or a padded empty rest on a
+        // case-variant `failed`). The drawer must title-case those like
+        // every other status word, not render them verbatim.
+        for (status, word) in [
+            ("  cancelled", "Cancelled"),
+            ("\tstopped ", "Stopped"),
+            ("  FAILED  ", "Failed"),
+        ] {
+            let entry = SubagentUiEntry {
+                id: "sub_padded_terminal".to_string(),
+                agent: "explore".to_string(),
+                title: "Audit drawer".to_string(),
+                status: status.to_string(),
+                activity: status.to_string(),
+                elapsed_secs: 3,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            };
+            let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+            assert_eq!(visible.len(), 1, "{status:?}");
+            assert_eq!(visible[0].1, word, "{status:?}");
+            let finished = render_drawer_snapshot(&[entry], false);
+            assert!(finished.contains(word), "{status:?} {finished}");
+            assert!(finished.contains("Audit drawer"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+        }
+    }
+
+    #[test]
+    fn drawer_snapshot_after_tab_separated_terminal_status_stays_visible_without_spinner() {
+        // `finish_stale_running` matches on a trimmed, lowercased activity
+        // but clones it verbatim, so a finished row can carry a tab separator
+        // (`failed<TAB>boom`, `cancelled<TAB>by user`). Whitespace is one
+        // class: the head must still title-case and the detail stay verbatim.
+        for (status, word) in [
+            ("failed\tboom", "Failed: boom"),
+            ("cancelled\tby user", "Cancelled: by user"),
+            ("completed\t(exit 0)", "Completed (exit 0)"),
+        ] {
+            let entry = SubagentUiEntry {
+                id: "sub_tab_terminal".to_string(),
+                agent: "explore".to_string(),
+                title: "Audit drawer".to_string(),
+                status: status.to_string(),
+                activity: status.to_string(),
+                elapsed_secs: 3,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            };
+            let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+            assert_eq!(visible.len(), 1, "{status:?}");
+            assert_eq!(visible[0].1, word, "{status:?}");
+            let finished = render_drawer_snapshot(&[entry], false);
+            assert!(finished.contains(word), "{status:?} {finished}");
+            assert!(finished.contains("Audit drawer"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+        }
+    }
+
+    fn job_summary(status: &str, is_daemon: bool) -> harness_core::tasks::JobSummary {
+        harness_core::tasks::JobSummary {
+            id: format!("job_{status}"),
+            command: "cargo test".to_string(),
+            workdir: String::new(),
+            status: status.to_string(),
+            elapsed_secs: 3,
+            log_path: String::new(),
+            is_daemon,
+        }
+    }
+
+    fn render_job_drawer_snapshot(
+        jobs: &[harness_core::tasks::JobSummary],
+        tab: DrawerTab,
+        active_only: bool,
+    ) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+        terminal
+            .draw(|frame| {
+                render_drawer(
+                    frame,
+                    Rect::new(0, 0, 80, 9),
+                    &[],
+                    jobs,
+                    tab,
+                    0,
+                    active_only,
+                    0,
+                );
+            })
+            .unwrap();
+        drawer_buffer_text(&terminal, 80, 12)
+    }
+
+    #[test]
+    fn drawer_snapshot_after_terminal_status_with_detail_stays_visible_without_spinner() {
+        // `finish_stale_running` matches on a trimmed, lowercased activity
+        // but clones it verbatim into `status`, so a finished/cancelled/
+        // stopped/paused/killed row can carry detail past the head word
+        // (`cancelled by user`, `killed (SIGKILL)`, `paused: waiting`,
+        // `stopped (stale)`). The drawer must title-case just the head
+        // word — like `completed`/`failed` already do — keeping the
+        // detail verbatim after it (`Cancelled: by user`, `Paused:
+        // waiting`, `Stopped (stale)`, `Killed (SIGKILL)`), stay visible
+        // when inactive rows are shown, and never spin: only `running`
+        // gets the spinner prefix in `drawer_row`. Tick is fixed at 0,
+        // so the snapshot checks are deterministic with no timing.
+        for (status, word) in [
+            ("cancelled by user", "Cancelled: by user"),
+            ("cancelled: by user", "Cancelled: by user"),
+            ("killed (SIGKILL)", "Killed (SIGKILL)"),
+            ("killed: signal 9", "Killed: signal 9"),
+            ("paused: waiting for input", "Paused: waiting for input"),
+            ("paused (checkpoint)", "Paused (checkpoint)"),
+            ("stopped (stale)", "Stopped (stale)"),
+            ("stopped: stale worker", "Stopped: stale worker"),
+        ] {
+            let entry = SubagentUiEntry {
+                id: "sub_terminal_detail".to_string(),
+                agent: "explore".to_string(),
+                title: "Audit drawer".to_string(),
+                status: status.to_string(),
+                activity: status.to_string(),
+                elapsed_secs: 3,
+                turns: Vec::new(),
+                log_tail: Vec::new(),
+            };
+            let visible = drawer_visible_subs(std::slice::from_ref(&entry), false);
+            assert_eq!(visible.len(), 1, "{status}");
+            assert_eq!(visible[0].1, word, "{status}");
+            assert_eq!(
+                drawer_visible_subs(std::slice::from_ref(&entry), true).len(),
+                0,
+                "{status}"
+            );
+
+            let finished = render_drawer_snapshot(&[entry], false);
+            assert!(finished.contains(word), "{status} {finished}");
+            assert!(finished.contains("Audit drawer"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+        }
+    }
+
+    #[test]
+    fn drawer_snapshot_after_finished_shell_job_stays_visible_without_spinner() {
+        // `BackgroundTaskQueue::finish` records shell/terminal jobs with
+        // parenthetical/detail statuses the subagent enum never produces:
+        // `completed (exit 0)`, `failed (exit 1)`, `killed`, and
+        // `failed to spawn: …`. After finish the Shell-tab row must stay
+        // visible when inactive rows are shown, title-case its head word
+        // (`Completed (exit 0)`, `Failed (exit 1)`, `Killed`,
+        // `Failed: to spawn: …`), and never spin: only `running` gets
+        // the spinner prefix in `drawer_row`. Tick is fixed at 0, so
+        // the snapshot checks are deterministic with no timing.
+        for (status, is_daemon, word) in [
+            ("completed (exit 0)", false, "Completed (exit 0)"),
+            ("failed (exit 1)", false, "Failed (exit 1)"),
+            ("failed to spawn: oom", false, "Failed: to spawn: oom"),
+            ("killed", false, "Killed"),
+            ("completed (exit 0)", true, "Completed (exit 0)"),
+        ] {
+            let tab = if is_daemon {
+                DrawerTab::Terminals
+            } else {
+                DrawerTab::Shell
+            };
+            let job = job_summary(status, is_daemon);
+            let visible = drawer_visible_jobs(std::slice::from_ref(&job), tab, false);
+            assert_eq!(visible.len(), 1, "{status}");
+            assert_eq!(visible[0].1, word, "{status}");
+            assert_eq!(visible[0].2, 0, "{status}");
+            assert_eq!(
+                drawer_visible_jobs(std::slice::from_ref(&job), tab, true).len(),
+                0,
+                "{status}"
+            );
+
+            let finished = render_job_drawer_snapshot(&[job], tab, false);
+            assert!(finished.contains(word), "{status} {finished}");
+            assert!(finished.contains("cargo test"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+            // The verbatim lowercase producer word must not survive.
+            if word != status {
+                assert!(!finished.contains(status), "{status} {finished}");
+            }
+        }
+    }
+
+    #[test]
+    fn drawer_snapshot_after_wait_error_job_stays_visible_title_cased_without_spinner() {
+        // `BackgroundTaskQueue` records a wait failure as `error: …` — the
+        // last shell-job finish form. After finish the Shell-tab row must
+        // stay visible when inactive rows are shown, title-case its head
+        // word (`Error: …`), and never spin: only `running` gets the spinner
+        // prefix in `drawer_row`. Tick is fixed at 0, so the snapshot checks
+        // are deterministic with no timing.
+        for (status, word) in [("error: no child processes", "Error: no child processes")] {
+            let job = job_summary(status, false);
+            let visible = drawer_visible_jobs(std::slice::from_ref(&job), DrawerTab::Shell, false);
+            assert_eq!(visible.len(), 1, "{status}");
+            assert_eq!(visible[0].1, word, "{status}");
+            assert_eq!(visible[0].2, 0, "{status}");
+            assert_eq!(
+                drawer_visible_jobs(std::slice::from_ref(&job), DrawerTab::Shell, true).len(),
+                0,
+                "{status}"
+            );
+
+            let finished = render_job_drawer_snapshot(&[job], DrawerTab::Shell, false);
+            assert!(finished.contains(word), "{status} {finished}");
+            assert!(finished.contains("cargo test"), "{finished}");
+            assert!(!finished.contains("Running"), "{finished}");
+            for frame in SPINNER_FRAMES {
+                assert!(!finished.contains(frame), "{finished}");
+            }
+            // The verbatim lowercase producer word must not survive.
+            assert!(!finished.contains(status), "{status} {finished}");
+        }
     }
 }

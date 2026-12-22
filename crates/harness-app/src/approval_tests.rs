@@ -128,6 +128,51 @@ async fn auto_with_a_decider_judges_a_build_before_the_level_rules() {
 }
 
 #[tokio::test]
+async fn channel_approver_auto_runs_read_only_without_judging_it() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let allow_all = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let plan_mode = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cell = harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Auto);
+    // A decider that would deny anything the builds rule touches must never
+    // see a read-only inspection command.
+    let approver = ChannelApprover::new(tx, allow_all, plan_mode)
+        .with_config_mode(harness_core::ApprovalMode::Ask)
+        .with_policy(cell)
+        .with_decider(
+            crate::decider::test_support::decider_denying("local builds are blocked")
+                .await
+                .into(),
+        );
+
+    let read_only = harness_core::ApprovalRequest {
+        tool: "terminal".to_string(),
+        call_id: "c-ro".to_string(),
+        target: Some("git branch".to_string()),
+        arguments: serde_json::json!({"command": "git branch"}),
+        ..Default::default()
+    };
+    assert_eq!(
+        approver.approve(&read_only).await.unwrap(),
+        harness_core::ApprovalDecision::Run,
+        "read-only inspection auto-runs, unjudged"
+    );
+    assert!(rx.try_recv().is_err(), "no prompt for a read-only command");
+
+    let build = harness_core::ApprovalRequest {
+        tool: "terminal".to_string(),
+        call_id: "c-build".to_string(),
+        target: Some("cargo build".to_string()),
+        arguments: serde_json::json!({"command": "cargo build"}),
+        ..Default::default()
+    };
+    assert_eq!(
+        approver.approve(&build).await.unwrap(),
+        harness_core::ApprovalDecision::DenyWithFeedback("local builds are blocked".to_string()),
+        "a build still gets judged by the decider"
+    );
+}
+
+#[tokio::test]
 async fn a_decider_fallback_prompts_the_human_with_the_reason_attached() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let allow_all = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));

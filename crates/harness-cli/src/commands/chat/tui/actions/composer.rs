@@ -19,6 +19,42 @@ pub fn agent_is_free<T>(agent: &Arc<tokio::sync::Mutex<T>>) -> bool {
     }
 }
 
+/// Stamp the delivery status onto the mid-turn user card just pushed for `text`.
+///
+/// The card goes in before [`harness_core::InterruptHandle::interrupt`] runs so the
+/// observer's delivered-message dedupe finds it; the outcome is only known afterwards,
+/// so the status lands on `result_formatted` (rendered as the card's tag) rather than
+/// in the message text itself, which the dedupe matches on.
+fn stamp_mid_turn_user_status(env: &Env<'_>, text: &str, status: &str) {
+    let mut tools = env
+        .in_flight_tools
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(item) = tools
+        .iter_mut()
+        .rev()
+        .find(|it| it.is_user_message() && it.output == text)
+    {
+        item.result_formatted = status.to_string();
+    }
+}
+
+/// Drop the mid-turn user card pushed for `text`: the turn it belonged to has ended,
+/// so the message rides the follow-up queue instead (announced by the queued chrome
+/// line), and a delivered-looking card in the finishing turn would lie about it.
+fn drop_mid_turn_user_card(env: &Env<'_>, text: &str) {
+    let mut tools = env
+        .in_flight_tools
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(pos) = tools
+        .iter()
+        .rposition(|it| it.is_user_message() && it.output == text)
+    {
+        tools.remove(pos);
+    }
+}
+
 pub async fn submit_composer(
     env: &mut Env<'_>,
     st: &mut TuiState,
@@ -117,6 +153,7 @@ pub async fn submit_composer(
             env,
             st,
         );
+        stamp_mid_turn_user_status(env, &label, "↳ redirecting now");
         return Ok(Flow::Continue);
     }
 
@@ -128,9 +165,14 @@ pub async fn submit_composer(
             .push(TurnProcessItem::user_message(&text));
         st.jump_to_latest();
         match env.interrupt_handle.interrupt(&text) {
-            harness_core::InterruptOutcome::Streaming => {}
-            harness_core::InterruptOutcome::Queued => {}
+            harness_core::InterruptOutcome::Streaming => {
+                stamp_mid_turn_user_status(env, &text, "↳ redirecting now");
+            }
+            harness_core::InterruptOutcome::Queued => {
+                stamp_mid_turn_user_status(env, &text, "⏸ held until the running tool finishes");
+            }
             harness_core::InterruptOutcome::Idle => {
+                drop_mid_turn_user_card(env, &text);
                 st.queue.push_back(text);
                 env.ui.set_queue_depth(st.queue.len());
             }
