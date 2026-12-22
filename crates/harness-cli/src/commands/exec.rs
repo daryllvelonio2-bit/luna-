@@ -141,7 +141,7 @@ pub async fn run_exec(
                         "denied": call.1 && super::headless_bridge::is_denial_output(&call.2),
                         "output": call.2,
                     })).collect::<Vec<_>>(),
-                    "replayed": serde_json::Value::Null,
+                    "replayed": turn.replayed,
                     "usage": serde_json::json!({
                         "prompt_tokens": turn.prompt_tokens,
                         "completion_tokens": turn.completion_tokens,

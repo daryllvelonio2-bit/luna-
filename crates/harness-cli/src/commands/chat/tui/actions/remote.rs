@@ -981,6 +981,7 @@ mod settled_cached_tokens_tests {
             model_calls: 2,
             model_retries: 0,
             handoff: None,
+            replayed: None,
         }
     }
 
