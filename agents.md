@@ -40,6 +40,8 @@
 
 - **Finish every branch — never leave work forgotten:** Never leave a recent branch uncommitted locally unless the user explicitly says to. Commit, push to the remote tracking branch, and when the CI run on that branch comes back clean, merge it to `main` (ff-merge/PR) — uncommitted or unpushed work on a stray branch is work about to be lost. Only keep a branch open when CI is red, a merge conflict needs resolving, or the user explicitly told you to keep it; state that reason in the handoff.
 
+- **Use the branch made for that purpose:** Always work on the branch whose purpose matches the change — the reason that branch was created. If a branch exists for a given component, module, feature, or project area, put all related changes for that component, module, or area on that same branch instead of spreading them across unrelated branches or opening a duplicate. Only create a new branch when no existing branch matches the purpose, and name it for that purpose.
+
 ## 4. Fast Builds (this workspace)
 
 - **Warm is seconds, cold is tens of minutes.** Measured warm: `cargo check -p harness-cli --bin luna` ~1.2 s; `cargo build --release -p harness-cli --bin luna` ~1.2 s.
