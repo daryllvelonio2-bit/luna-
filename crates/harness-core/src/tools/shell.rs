@@ -1119,7 +1119,7 @@ impl TerminalTool {
                             idle_ticks = 0;
                         } else {
                             idle_ticks = idle_ticks.saturating_add(1);
-                            if idle_ticks >= 4 && idle_ticks % 2 == 0 {
+                            if idle_ticks >= 4 && idle_ticks.is_multiple_of(2) {
                                 if let Some(ref target) = download_target {
                                     if let Some((name, bytes)) =
                                         sample_download_file(target, download_started_at)
@@ -1369,13 +1369,11 @@ fn detect_download_watch_target(command: &str, workdir: &Path) -> Option<Downloa
         let base = tok.rsplit('/').next().unwrap_or(tok);
         match base {
             "curl" | "wget" | "aria2c" => has_download = true,
-            "gh" => {
-                if i + 2 < tokens.len()
-                    && matches!(tokens[i + 1], "release" | "run")
-                    && tokens[i + 2] == "download"
-                {
-                    has_download = true;
-                }
+            "gh" if i + 2 < tokens.len()
+                && matches!(tokens[i + 1], "release" | "run")
+                && tokens[i + 2] == "download" =>
+            {
+                has_download = true;
             }
             _ => {}
         }

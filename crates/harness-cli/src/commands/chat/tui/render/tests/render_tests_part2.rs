@@ -2498,3 +2498,71 @@ fn running_download_tool_card_renders_determinate_progress_bar_and_byte_fallback
         "expected byte-only download progress row, got:\n{joined_bytes}"
     );
 }
+
+#[test]
+fn backgrounded_shell_card_renders_live_working_design_while_job_is_active() {
+    let turn = crate::commands::chat::render::TurnRecord {
+        user_query: "install apk".to_string(),
+        reasoning: None,
+        reply: "That install command was backgrounded.".to_string(),
+        tool_items: vec![TurnProcessItem {
+            tool_name: "terminal".to_string(),
+            call_formatted: "$ gh release download v0.1.308".to_string(),
+            result_formatted: "✔ ok".to_string(),
+            diff_lines: Vec::new(),
+            output: serde_json::json!({
+                "backgrounded": true,
+                "job_id": "job_bg_1",
+                "command": "gh release download v0.1.308",
+                "status": "running",
+            })
+            .to_string(),
+            output_dropped: 0,
+            arguments: Some(serde_json::json!({
+                "command": "gh release download v0.1.308"
+            })),
+            duration_secs: Some(15.0),
+            is_error: false,
+            diff_counts: None,
+        }],
+    };
+    let active_jobs = vec![crate::commands::chat::ui::ActiveBackgroundJob {
+        id: "job_bg_1".to_string(),
+        elapsed_secs: 42,
+        tail_lines: vec!["[download] shiina.apk · 14.2 MB · 2.1 MB/s".to_string()],
+    }];
+
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_single_settled_turn_with_jobs(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        None,
+        false,
+        false,
+        None,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        "Work",
+        "test",
+        90,
+        86,
+        &active_jobs,
+        Some(3),
+    );
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        joined.contains("background (42.0s)")
+            && joined.contains("downloading")
+            && joined.contains("14.2 MB"),
+        "expected live running/background card instead of static JSON, got:\n{joined}"
+    );
+    assert!(
+        !joined.contains("\"backgrounded\": true"),
+        "must not render static backgrounded JSON while active:\n{joined}"
+    );
+}
