@@ -188,8 +188,8 @@ pub(crate) fn highlight_line_selection(
         let span_style = span.style;
         // Diff add/del tint spans keep their green/red background even when
         // selected: the selection wash would otherwise erase the change kind.
-        let is_diff_tint = span_style.bg == Some(diff_add_bg())
-            || span_style.bg == Some(diff_del_bg());
+        let is_diff_tint =
+            span_style.bg == Some(diff_add_bg()) || span_style.bg == Some(diff_del_bg());
         let mut run = String::new();
         let mut run_selected: Option<bool> = None;
 
