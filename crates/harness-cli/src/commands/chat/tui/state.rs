@@ -158,6 +158,15 @@ pub enum SelectAction {
     BypassConfirmDevice {
         serial: String,
     },
+    /// Quick menu opened by `/opencode-free-bypass` without re-running setup:
+    /// toggle ON/OFF, set post-reset watch timeout, or re-run device setup.
+    BypassMenu {
+        armed: bool,
+    },
+    /// Timeout picker inside `/opencode-free-bypass` for `post_reset_timeout_secs`.
+    BypassTimeoutPicker {
+        options: Vec<u64>,
+    },
 }
 
 /// Text a generic TUI input modal hands back to the action layer.

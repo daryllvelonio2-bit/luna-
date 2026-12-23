@@ -723,6 +723,89 @@ pub async fn run_select_action(
                 ));
             }
         }
+        SelectAction::BypassMenu { armed } => match choice {
+            0 => {
+                if armed {
+                    if let Some(bridge) = env.web_bridge.as_ref() {
+                        let _ = bridge.set_opencode_free_bypass(false).await;
+                    } else {
+                        harness_core::quota_recovery::global_bypass().set_armed(false);
+                    }
+                    st.modal = ActiveModal::None;
+                    env.ui.emit_above(&format!(
+                        "{} {} disarmed — free-limit hits fail the turn as before.",
+                        "•".cyan(),
+                        "/opencode-free-bypass".bold()
+                    ));
+                } else {
+                    st.modal = ActiveModal::SelectModal {
+                        title: "OpenCode Free Bypass".to_string(),
+                        items: vec!["Yes — I am using mobile data".to_string(), "No".to_string()],
+                        selected: 0,
+                        action: SelectAction::BypassUsesMobileData,
+                    };
+                }
+            }
+            1 => {
+                let options = vec![3_u64, 5, 8, 10, 15, 20, 30];
+                let current = env.config.usage.ip_reset.post_reset_timeout_secs.max(1);
+                let selected = options.iter().position(|&s| s == current).unwrap_or(3);
+                let items = options
+                    .iter()
+                    .map(|&s| {
+                        if s == current {
+                            format!("{s}s (current)")
+                        } else {
+                            format!("{s}s")
+                        }
+                    })
+                    .collect();
+                st.modal = ActiveModal::SelectModal {
+                    title: "Post-reset wait timeout".to_string(),
+                    items,
+                    selected,
+                    action: SelectAction::BypassTimeoutPicker { options },
+                };
+            }
+            _ => {
+                st.modal = ActiveModal::SelectModal {
+                    title: "OpenCode Free Bypass".to_string(),
+                    items: vec!["Yes — I am using mobile data".to_string(), "No".to_string()],
+                    selected: 0,
+                    action: SelectAction::BypassUsesMobileData,
+                };
+            }
+        },
+        SelectAction::BypassTimeoutPicker { options } => {
+            if let Some(&secs) = options.get(choice) {
+                env.config.usage.ip_reset.post_reset_timeout_secs = secs;
+                harness_core::quota_recovery::set_post_reset_timeout_secs(secs);
+                if let Some(bridge) = env.web_bridge.as_ref() {
+                    if let Err(err) = bridge.set_opencode_free_bypass_timeout(secs).await {
+                        env.ui.set_transient_error(Some(format!(
+                            "Failed to save bypass timeout: {err}"
+                        )));
+                    } else {
+                        env.ui.emit_above(&format!(
+                            "{} Post-reset wait timeout set to {}s.",
+                            "•".cyan(),
+                            secs
+                        ));
+                    }
+                } else {
+                    let path = harness_core::config::config_file_path();
+                    if let Ok(yaml) = serde_yaml::to_string(env.config) {
+                        let _ = std::fs::write(path, yaml);
+                    }
+                    env.ui.emit_above(&format!(
+                        "{} Post-reset wait timeout set to {}s.",
+                        "•".cyan(),
+                        secs
+                    ));
+                }
+            }
+            st.modal = ActiveModal::None;
+        }
         SelectAction::BypassUsesMobileData => match choice {
             // 0 = Yes: USB guide first (Done enables wireless debugging over USB).
             0 => open_bypass_usb_guide(st),

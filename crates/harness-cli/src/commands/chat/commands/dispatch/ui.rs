@@ -89,73 +89,38 @@ impl<'a> SlashContext<'a> {
 
     pub(super) async fn cmd_opencode_free_bypass(&mut self) -> Result<SlashOutcome, HarnessError> {
         // Web-only mode: turns (and recovery) run in the `luna web` daemon process, so
-        // arming must happen *there* — this process's flag is invisible to it. When
-        // already armed, the command disarms directly in the daemon. When arming, run
-        // the guided setup: mobile-data question → ADB connect popup → verified result.
+        // read the live daemon state first and open the quick menu (toggle ON/OFF,
+        // post-reset wait timeout picker, or re-run device setup) without forcing the
+        // user through the full setup flow every time.
         if let Some(bridge) = self.web_bridge {
-            // Read (never toggle) the daemon state: armed → this invocation
-            // disarms explicitly; not armed → guided setup, and arming happens
-            // only after the user confirms the inspected device. Toggling at
-            // command start (the old probe) armed before verification and the
-            // setup's later toggle flipped it back off — Done appeared to do
-            // nothing.
             if let Ok(state) = bridge.get_opencode_free_bypass().await {
                 let armed = state
                     .get("armed")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false);
-                if armed {
-                    let _ = bridge.set_opencode_free_bypass(false).await;
-                    self.ui.emit_above(&format!(
-                        "{} {} disarmed in luna web daemon — free-limit hits fail the turn as before.",
-                        "•".cyan(),
-                        "/opencode-free-bypass".bold(),
-                    ));
-                    return Ok(SlashOutcome::Continue);
-                }
-                self.ui.emit_above(&format!(
-                    "{} {} — verifying bypass setup in the luna web daemon…",
-                    "•".cyan(),
-                    "/opencode-free-bypass".bold(),
-                ));
-                // Mobile-data gate, verified against the device when readable: a
-                // definite "off" stops with the data-required popup; unreadable falls
-                // back to asking the user.
-                match bridge.bypass_mobile_data().await {
-                    Ok(state)
-                        if state.get("mobile_data_on").and_then(|v| v.as_bool()) == Some(false) =>
-                    {
-                        return Ok(SlashOutcome::BypassNeedsData);
-                    }
-                    _ => {}
-                }
-                return Ok(SlashOutcome::OpenBypassSetup);
+                let timeout_secs = state
+                    .get("post_reset_timeout_secs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(self.config.usage.ip_reset.post_reset_timeout_secs)
+                    .max(1);
+                return Ok(SlashOutcome::OpenBypassMenu {
+                    armed,
+                    timeout_secs,
+                });
             }
             self.ui.emit_above(&format!(
-                "{} Could not reach the luna web daemon; falling back to local setup.",
+                "{} Could not reach the luna web daemon; falling back to local menu.",
                 "!".yellow().bold()
             ));
         }
 
-        // No bridge (direct/CLI mode): same contract locally — armed disarms
-        // explicitly; otherwise open the guided setup WITHOUT arming yet. The
-        // confirm step verifies via local adb and arms only on success.
-        let bypass = harness_core::quota_recovery::global_bypass();
-        if bypass.is_armed() {
-            bypass.set_armed(false);
-            self.ui.emit_above(&format!(
-                "{} {} disarmed in this process — free-limit hits fail the turn as before.",
-                "•".cyan(),
-                "/opencode-free-bypass".bold(),
-            ));
-            return Ok(SlashOutcome::Continue);
-        }
-        self.ui.emit_above(&format!(
-            "{} {} — guided setup: the bypass arms only after you confirm the detected device.",
-            "•".cyan(),
-            "/opencode-free-bypass".bold(),
-        ));
-        Ok(SlashOutcome::OpenBypassSetup)
+        // No bridge (direct/CLI mode): same quick menu locally.
+        let armed = harness_core::quota_recovery::global_bypass().is_armed();
+        let timeout_secs = harness_core::quota_recovery::post_reset_timeout_secs();
+        Ok(SlashOutcome::OpenBypassMenu {
+            armed,
+            timeout_secs,
+        })
     }
 
     pub(super) async fn cmd_usage(&mut self) -> Result<SlashOutcome, HarnessError> {

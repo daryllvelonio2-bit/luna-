@@ -1060,25 +1060,29 @@ fn spawn_session_turn(
                         state.sync_plugins_after_change().await;
                     }
                     if cancelled && resume {
-                        // IP count changed on the free route: keep `turn_running` held
-                        // continuously across the stop -> 1.5s pace -> `/continue`
-                        // handoff so no concurrent caller or settle drain can steal the
-                        // slot and leave the session stopped at STAGE_STOPPED.
-                        let stopped_at = std::time::Instant::now();
+                        // IP count changed (or post-reset watchdog expired) on the free route:
+                        // keep `turn_running` held continuously across the stop -> `/continue`
+                        // handoff with no forced sleep so nothing can steal the slot or add
+                        // unnecessary waiting time. Re-arm the post-reset watchdog for this
+                        // agent so the next send verifies real model output arrives.
+                        {
+                            let ag = agent.lock().await;
+                            ag.arm_post_reset_watch();
+                        }
                         let _ = tokio::time::timeout(
                             std::time::Duration::from_millis(1500),
                             harness_providers::opencode::get_or_start_zen_transport(),
                         )
                         .await;
-                        let pace = std::time::Duration::from_millis(1500);
-                        if let Some(remaining) = pace.checked_sub(stopped_at.elapsed()) {
-                            tokio::time::sleep(remaining).await;
-                        }
                         harness_core::quota_recovery::set_recovery_stage(
                             harness_core::quota_recovery::STAGE_RESUMED,
                         );
                         next_msg = Some(SessionTurnInput::Continue);
                         continue;
+                    }
+                    if cancelled {
+                        let ag = agent.lock().await;
+                        ag.clear_post_reset_watch();
                     }
                     handle.turn_running.store(false, Ordering::SeqCst);
                     if cancelled {
@@ -1232,6 +1236,18 @@ async fn send_message(
         } else {
             let rt = handle.runtime.lock().await;
             rt.interrupt_handle.interrupt(&composed);
+            // Also cancel any running tool call token so a redirecting message
+            // cuts through an active shell/tool call immediately instead of
+            // waiting for it to finish.
+            if let Some(c) = handle
+                .active_cancel
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+                .cloned()
+            {
+                c.cancel();
+            }
         }
         // If the active turn ended right before we queued/steered, claim the idle slot so
         // the message is not stranded.
@@ -1278,11 +1294,22 @@ async fn interrupt_turn(
         {
             c.cancel();
         }
-        let rt = handle.runtime.lock().await;
-        // Cut any streaming model call without depositing a placeholder line in the
-        // interrupt queue: a hard stop owns no message, and whatever the user held
-        // there belongs to the follow-up turn `spawn_session_turn` preserves.
-        rt.interrupt_handle.cancel_call();
+        // Drop any pending approval/clarify/sudo prompts so a tool blocked waiting
+        // on user input unwinds immediately instead of hanging the stop.
+        handle.pending_approvals.lock().await.clear();
+        handle.pending_clarifies.lock().await.clear();
+        handle.pending_sudos.lock().await.clear();
+        // Cut any streaming model call without stalling the HTTP response behind
+        // the runtime mutex: fire immediately on try_lock, otherwise spawn it.
+        if let Ok(rt) = handle.runtime.try_lock() {
+            rt.interrupt_handle.cancel_call();
+        } else {
+            let runtime = handle.runtime.clone();
+            tokio::spawn(async move {
+                let rt = runtime.lock().await;
+                rt.interrupt_handle.cancel_call();
+            });
+        }
     }
     Ok(StatusCode::OK)
 }

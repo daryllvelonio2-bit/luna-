@@ -127,6 +127,9 @@ pub fn build_zen_free_recovery(
     {
         return (None, None);
     }
+    harness_core::quota_recovery::set_post_reset_timeout_secs(
+        config.usage.ip_reset.post_reset_timeout_secs,
+    );
     // Fresh connection per IP check (pool_idle_secs = 0): after a mobile-data
     // toggle a pooled connection rides the dead pre-toggle NAT mapping.
     let toggle: Arc<dyn harness_core::quota_recovery::DataToggle> =
