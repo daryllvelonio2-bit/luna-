@@ -190,6 +190,48 @@ async fn terminal_flushes_a_line_before_a_slow_command_finishes() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn queue_backed_terminal_streams_past_the_tail_window() {
+    // Regression: the queue-path progress feed diffed `poll_peek`'s 400-line
+    // tail window by byte length. Once a chatty command passed 400 lines the
+    // window stopped growing, the length froze, and no further output was
+    // forwarded — the running card sat on its animation forever. The feed now
+    // reads the job log by file offset.
+    let tmp = tempfile::tempdir().unwrap();
+    let queue = std::sync::Arc::new(harness_core::tasks::BackgroundTaskQueue::new(
+        tmp.path().join("jobs"),
+    ));
+    let term = TerminalTool::new(tmp.path().to_path_buf(), 5, 50_000).with_background_queue(queue);
+    let cancel = CancellationToken::new();
+
+    let streamed = Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = streamed.clone();
+    let progress: harness_core::ToolProgress =
+        Arc::new(move |chunk: &str| sink.lock().unwrap().push_str(chunk));
+
+    // 500 quick lines blow past the old 400-line window, then a late marker
+    // (followed by a trailing sleep so a poll lands before exit) proves the
+    // feed is still forwarding after the window would have frozen.
+    let res = term
+        .execute_with_progress(
+            "call_window",
+            &json!({ "command": "for i in $(seq 1 500); do echo \"line $i\"; done; sleep 0.8; echo late-marker; sleep 0.8" }),
+            &cancel,
+            Some(&progress),
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error, "{}", res.content);
+    let streamed = streamed.lock().unwrap().clone();
+    assert!(
+        streamed.contains("late-marker"),
+        "output past the 400-line window still streams: tail={:?}",
+        &streamed[streamed.len().saturating_sub(200)..]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_timed_out_command_leaves_no_children_behind() {
     let dir = tempdir().unwrap();
     let root = dir.path().to_path_buf();
