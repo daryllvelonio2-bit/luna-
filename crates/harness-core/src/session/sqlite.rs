@@ -1470,6 +1470,9 @@ impl SessionStore for SqliteSessionStore {
                 // conversation that spawned it, not the child.
                 "SELECT id FROM sessions 
                  WHERE id NOT GLOB 'sub_*'
+                   AND name NOT GLOB 'worker:*'
+                   AND name NOT GLOB '⚡ *'
+                   AND name NOT GLOB 'Summary of *'
                    AND EXISTS (SELECT 1 FROM messages WHERE messages.session_id = sessions.id)
                  ORDER BY updated_at DESC LIMIT 1",
                 [],

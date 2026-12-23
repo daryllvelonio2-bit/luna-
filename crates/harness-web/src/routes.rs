@@ -653,7 +653,7 @@ async fn list_sessions(
     let mut items = Vec::new();
     let max_items = if limit > 0 { limit } else { usize::MAX };
     for r in records {
-        if !(r.message_count > 0 || active_ids.contains(&r.id)) {
+        if !(r.is_user_visible() && (r.message_count > 0 || active_ids.contains(&r.id))) {
             continue;
         }
         let pid = agent_map.get(&r.id).cloned();
