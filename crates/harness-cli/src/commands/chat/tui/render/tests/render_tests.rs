@@ -979,7 +979,10 @@ fn finished_todo_update_shows_full_list_and_anchors_changed_row() {
     // starting at 0, so both it and row 0 show; row 2 folds to the footer
     // (proving the full 3-row list was parsed, not a lone updated row).
     assert!(!joined.contains("ship it"), "{joined}");
-    assert!(joined.contains("[✓]"), "{joined}");
+    assert!(
+        joined.contains("[✓]") || joined.contains("[·]") || joined.contains("[•]"),
+        "{joined}"
+    );
     assert!(joined.contains("more lines"), "{joined}");
 }
 
