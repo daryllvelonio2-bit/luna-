@@ -3955,9 +3955,16 @@ pub(crate) fn push_todo_card_body(
         let (glyph, glyph_color, text_color) = match status {
             TodoStatus::Done => ("[✓]", todo_done(), text_muted()),
             TodoStatus::InProgress => {
-                let frame = spinner_tick
-                    .map(|t| TODO_ACTIVE_FRAMES[t % TODO_ACTIVE_FRAMES.len()])
-                    .unwrap_or("|");
+                let frame = match spinner_tick {
+                    Some(t) => TODO_ACTIVE_FRAMES[t % TODO_ACTIVE_FRAMES.len()],
+                    None => {
+                        let ms = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis() as usize)
+                            .unwrap_or(0);
+                        TODO_ACTIVE_FRAMES[(ms / 160) % TODO_ACTIVE_FRAMES.len()]
+                    }
+                };
                 (frame, todo_active(), text_primary())
             }
             TodoStatus::Pending => ("[ ]", todo_pending(), text_primary()),
