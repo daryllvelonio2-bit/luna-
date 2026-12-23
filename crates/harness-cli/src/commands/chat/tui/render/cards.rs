@@ -1224,6 +1224,7 @@ pub(crate) fn build_active_and_notice_lines(
     (notice_lines, active_lines, active_hit_targets)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_completed_turn_process(
     out: &mut Vec<Line<'static>>,
@@ -1294,7 +1295,11 @@ pub(crate) fn render_completed_turn_process_with_jobs(
         return;
     }
 
-    let is_turn_expanded = if process_expanded {
+    let has_active_bg_job = !active_jobs.is_empty()
+        && tool_items.iter().any(|item| {
+            parse_backgrounded_job_id(item).is_some_and(|id| active_jobs.iter().any(|j| j.id == id))
+        });
+    let is_turn_expanded = if process_expanded || has_active_bg_job {
         !collapsed_turns.contains(&turn_idx)
     } else {
         expanded_turns.contains(&turn_idx)
