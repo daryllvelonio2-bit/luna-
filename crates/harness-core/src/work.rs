@@ -269,6 +269,17 @@ impl PersistentControls {
         self.lock().armed = false;
     }
 
+    /// Re-arm Work mode (e.g. when `<goal_complete>` or a stall yield is
+    /// rejected because open todos remain in `todo_list`).
+    pub fn rearm(&self) {
+        self.lock().armed = true;
+    }
+
+    /// Reset the consecutive tool-free stall counter.
+    pub fn reset_stalled(&self) {
+        self.lock().consecutive_stalled = 0;
+    }
+
     /// The armed objective, if any.
     pub fn objective(&self) -> String {
         self.lock().objective.clone()
