@@ -1421,6 +1421,28 @@ pub async fn run_slash_command(
             st.jump_to_latest();
             Ok(Flow::Continue)
         }
+        SlashOutcome::OpenBypassMenu {
+            armed,
+            timeout_secs,
+        } => {
+            let _ = env.ui.end_command_capture();
+            let toggle_label = if armed {
+                "Turn bypass OFF".to_string()
+            } else {
+                "Turn bypass ON (setup device)".to_string()
+            };
+            st.modal = ActiveModal::SelectModal {
+                title: "OpenCode Free Bypass".to_string(),
+                items: vec![
+                    toggle_label,
+                    format!("Post-reset wait timeout ({timeout_secs}s)"),
+                    "Re-run device setup".to_string(),
+                ],
+                selected: 0,
+                action: SelectAction::BypassMenu { armed },
+            };
+            Ok(Flow::Continue)
+        }
         SlashOutcome::OpenBypassSetup => {
             // The modal owns the conversation now; close the capture so the command's
             // `emit_above` lines are not left recording over whatever runs next

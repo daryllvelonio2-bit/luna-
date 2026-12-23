@@ -256,6 +256,7 @@ pub(super) async fn run_tail(
         SlashOutcome::Continue
         | SlashOutcome::WorkerSpawned(_)
         | SlashOutcome::OpenBypassSetup
+        | SlashOutcome::OpenBypassMenu { .. }
         | SlashOutcome::BypassNeedsData => Ok(Flow::Continue),
     }
 }

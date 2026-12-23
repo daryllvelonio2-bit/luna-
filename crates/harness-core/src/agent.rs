@@ -676,6 +676,11 @@ where
     /// [`Self::take_resume_after_stop`]; direct/classic hosts ignore it
     /// (the turn simply ends cancelled, as a hard stop would).
     resume_after_stop: Arc<AtomicBool>,
+    /// Armed immediately after an IP-reset `/continue` handoff so this specific
+    /// agent/session (main or subagent) watches for real model output within
+    /// `quota_recovery::post_reset_timeout_secs()`. Cleared on the first real
+    /// text/reasoning/thinking/tool event; on timeout, stops and retries `/continue`.
+    post_reset_watch_pending: Arc<AtomicBool>,
     /// `true` while an automatic fold is in flight.
     ///
     /// The fold runs off the turn's path, so a later turn can arrive while the summary call is
@@ -780,6 +785,7 @@ where
             turns_completed: AtomicUsize::new(0),
             saver_fingerprint: Arc::new(Mutex::new(None)),
             resume_after_stop: Arc::new(AtomicBool::new(false)),
+            post_reset_watch_pending: Arc::new(AtomicBool::new(false)),
             fold_in_flight: Arc::new(AtomicBool::new(false)),
             fold_disabled_this_turn: Arc::new(AtomicBool::new(false)),
             fold_failure_latch: Arc::new(Mutex::new(None)),
@@ -966,6 +972,24 @@ where
     pub fn take_resume_after_stop(&self) -> bool {
         self.resume_after_stop
             .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Arm the post-reset response watchdog for this agent's next send.
+    pub fn arm_post_reset_watch(&self) {
+        self.post_reset_watch_pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Clear the post-reset response watchdog (real output arrived or user interrupted).
+    pub fn clear_post_reset_watch(&self) {
+        self.post_reset_watch_pending
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the post-reset response watchdog is currently armed for this agent.
+    pub fn is_post_reset_watch_armed(&self) -> bool {
+        self.post_reset_watch_pending
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Update the active model provider dynamically during a session.
@@ -1303,6 +1327,7 @@ where
             turns_completed: AtomicUsize::new(0),
             saver_fingerprint: Arc::new(Mutex::new(None)),
             resume_after_stop: Arc::new(AtomicBool::new(false)),
+            post_reset_watch_pending: Arc::new(AtomicBool::new(false)),
             fold_in_flight: Arc::new(AtomicBool::new(false)),
             fold_disabled_this_turn: Arc::new(AtomicBool::new(false)),
             fold_failure_latch: Arc::new(Mutex::new(None)),
