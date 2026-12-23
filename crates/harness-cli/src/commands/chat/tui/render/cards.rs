@@ -7,6 +7,259 @@ const COMMAND_HEADER_COLLAPSED_LINES: usize = 3;
 /// Rotating bar frames for the in-progress todo row, indexed by spinner tick.
 const TODO_ACTIVE_FRAMES: [&str; 4] = ["|", "/", "-", r"\"];
 
+/// Smooth triangle wave in `0..=max_pos` (no abrupt wrap-around jump).
+fn ping_pong(step: usize, max_pos: usize) -> usize {
+    if max_pos == 0 {
+        return 0;
+    }
+    let period = max_pos * 2;
+    let pos = step % period;
+    if pos <= max_pos {
+        pos
+    } else {
+        period - pos
+    }
+}
+
+/// Unified vertical scanner pulse along any live left rail (`│`): used by
+/// running tool cards, active thinking blocks, and the idle chrome row so all
+/// in-flight surfaces share one coherent motion language. Deterministic at
+/// `spinner_tick == 0` and static under `LUNA_REDUCED_MOTION=1`.
+fn running_rail_color(row: usize, total_rows: usize, spinner_tick: usize) -> Color {
+    if spinner_tick == 0 || crate::commands::chat::tui::reduced_motion() {
+        return scanner_color(row.min(3));
+    }
+    let max_pos = total_rows.saturating_sub(1).max(3);
+    let head = ping_pong(spinner_tick / 2, max_pos);
+    let dist = head.abs_diff(row).min(3);
+    scanner_color(dist)
+}
+
+/// Concise verb-driven progress label shown beside the indeterminate shimmer
+/// bar inside running tool cards before any output tail arrives.
+fn running_tool_progress_label(tool_name: &str) -> &'static str {
+    match tool_name {
+        "patch" | "edit" | "apply_patch" | "edit_file" => "preparing diff…",
+        "write_file" | "write" => "writing file…",
+        "terminal" | "shell" | "bash" => "running…",
+        "read_file" | "read" => "reading…",
+        "list_files" | "ls" | "search_files" | "grep" | "find" => "scanning…",
+        "web_search" | "web_fetch" => "fetching…",
+        "todo_list" => "updating tasks…",
+        _ => "working…",
+    }
+}
+
+/// Low-noise indeterminate shimmer bar (`────━━━─────────────  preparing diff…`)
+/// rendered inside a running tool card when no stdout tail has arrived yet.
+fn build_indeterminate_track_spans(
+    label: &str,
+    spinner_tick: usize,
+    card_inner_w: usize,
+) -> Vec<Span<'static>> {
+    let label_w = label.width();
+    if card_inner_w < label_w + 12 {
+        return vec![Span::styled(
+            truncate_str(label, card_inner_w),
+            Style::default().fg(text_dim()).bg(bg_surface()),
+        )];
+    }
+    let track_len = card_inner_w.saturating_sub(label_w + 2).clamp(10, 22);
+    let head = if spinner_tick == 0 || crate::commands::chat::tui::reduced_motion() {
+        0
+    } else {
+        ping_pong(spinner_tick, track_len.saturating_sub(1))
+    };
+
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(6);
+    let mut run_text = String::new();
+    let mut run_color: Option<Color> = None;
+
+    for i in 0..track_len {
+        let dist = head.abs_diff(i);
+        let (ch, color) = match dist {
+            0 => ('━', scanner_color(0)),
+            1 => ('━', scanner_color(1)),
+            2 => ('─', scanner_color(2)),
+            _ => ('─', border_subtle()),
+        };
+        if run_color == Some(color) {
+            run_text.push(ch);
+        } else {
+            if let Some(prev_color) = run_color.replace(color) {
+                spans.push(Span::styled(
+                    std::mem::take(&mut run_text),
+                    Style::default().fg(prev_color).bg(bg_surface()),
+                ));
+            }
+            run_text.push(ch);
+        }
+    }
+    if let Some(prev_color) = run_color {
+        spans.push(Span::styled(
+            run_text,
+            Style::default().fg(prev_color).bg(bg_surface()),
+        ));
+    }
+    spans.push(Span::styled(
+        format!("  {label}"),
+        Style::default().fg(text_dim()).bg(bg_surface()),
+    ));
+    spans
+}
+
+/// Smooth ease-out unfold curve for newly completed tool cards (80ms/tick):
+/// frame 0 anchors the completed header + arrival rail glow, then smoothly
+/// unfolds body/diff rows into the settled card without ever clipping the
+/// card's bottom frame.
+fn unfold_visible_body(age: usize, body_rows: usize) -> usize {
+    if body_rows == 0 {
+        return 0;
+    }
+    let shown = match age {
+        0 => 0,
+        1 => 2,
+        2 => 4,
+        3 => 7,
+        4 => 11,
+        n => 11 + (n - 4) * 5,
+    };
+    shown.min(body_rows)
+}
+
+/// Whether `line` is a card blank padding/separator row (`│` followed only by
+/// spaces on `bg_surface()`).
+fn is_card_blank_row(line: &Line<'_>) -> bool {
+    let Some(first) = line.spans.first() else {
+        return false;
+    };
+    if first.content.as_ref() != "│" {
+        return false;
+    }
+    line.spans
+        .iter()
+        .skip(1)
+        .all(|s| s.content.chars().all(|c| c == ' '))
+}
+
+/// Compute `(unfold_header_rows, unfold_footer_rows)` for a rendered item.
+/// Boxed tool cards always begin with top blank padding + header rows and end
+/// with bottom blank padding + trailing canvas gap (`2` footer rows).
+fn completed_card_unfold_bounds(lines: &[Line<'_>]) -> (usize, usize) {
+    let total = lines.len();
+    if total < 4
+        || !is_card_blank_row(&lines[0])
+        || !is_card_blank_row(&lines[total - 2])
+        || !lines[total - 1].spans.is_empty()
+    {
+        return (total, 0);
+    }
+    let footer_rows = 2;
+    let body_end = total - footer_rows;
+    // The header runs from row 1 up to the first blank separator row (or the
+    // bottom padding row when the card has no body).
+    let header_end = (1..body_end)
+        .find(|&idx| is_card_blank_row(&lines[idx]))
+        .unwrap_or(body_end);
+    (header_end, footer_rows)
+}
+
+/// Clone `line` with its leading `"│"` rail span recolored to `rail_color`.
+fn recolor_card_rail(line: &Line<'static>, rail_color: Color) -> Line<'static> {
+    let Some(first) = line.spans.first() else {
+        return line.clone();
+    };
+    if first.content.as_ref() != "│" {
+        return line.clone();
+    }
+    let mut spans = line.spans.clone();
+    spans[0].style = spans[0].style.fg(rail_color);
+    Line::from(spans)
+}
+
+/// Emit a cached active-turn item, applying smooth card unfolding and a brief
+/// top-to-bottom left-rail settlement glow when the item just arrived.
+fn emit_cached_active_item(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    entry: &crate::commands::chat::tui::state::ActiveTurnItemCache,
+    spinner_tick: usize,
+) {
+    let base = out.len();
+    let Some(start) = entry
+        .arrived_at_tick
+        .filter(|_| spinner_tick > 0 && !crate::commands::chat::tui::reduced_motion())
+    else {
+        out.extend(entry.lines.iter().cloned());
+        for (rel, target) in &entry.hit_targets {
+            hit_targets.push((base + rel, target.clone()));
+        }
+        return;
+    };
+
+    let age = spinner_tick.saturating_sub(start);
+    let total = entry.lines.len();
+    let header = entry.unfold_header_rows.min(total);
+    let footer = entry.unfold_footer_rows.min(total.saturating_sub(header));
+    let body_total = total.saturating_sub(header + footer);
+    let visible_body = unfold_visible_body(age, body_total);
+    let still_unfolding = visible_body < body_total;
+    const SETTLE_TICKS: usize = 5;
+    let rail_settling = entry.arrival_accent.is_some() && age < SETTLE_TICKS;
+
+    if !still_unfolding && !rail_settling {
+        out.extend(entry.lines.iter().cloned());
+        for (rel, target) in &entry.hit_targets {
+            hit_targets.push((base + rel, target.clone()));
+        }
+        return;
+    }
+
+    let footer_start = total - footer;
+    let emitted_card_rows = header + visible_body + footer.saturating_sub(1);
+    let accent = entry.arrival_accent;
+
+    let mut emit_row = |src_idx: usize, pos_in_card: usize| {
+        let line = &entry.lines[src_idx];
+        let tinted = accent.and_then(|acc| {
+            if still_unfolding || age <= 1 {
+                Some(acc)
+            } else {
+                // Smooth top-to-bottom wipe off the card during ticks 2..5.
+                let wipe_rows = (age.saturating_sub(1) * emitted_card_rows.max(1)) / 3;
+                if pos_in_card >= wipe_rows {
+                    Some(acc)
+                } else {
+                    None
+                }
+            }
+        });
+        match tinted {
+            Some(c) => out.push(recolor_card_rail(line, c)),
+            None => out.push(line.clone()),
+        }
+    };
+
+    let mut pos = 0usize;
+    for src_idx in 0..(header + visible_body) {
+        emit_row(src_idx, pos);
+        pos += 1;
+    }
+    for src_idx in footer_start..total {
+        emit_row(src_idx, pos);
+        pos += 1;
+    }
+
+    for (rel, target) in &entry.hit_targets {
+        if *rel < header + visible_body {
+            hit_targets.push((base + rel, target.clone()));
+        } else if *rel >= footer_start {
+            let mapped = header + visible_body + (*rel - footer_start);
+            hit_targets.push((base + mapped, target.clone()));
+        }
+    }
+}
+
 pub(crate) fn build_chrome_lines(
     st: &TuiState,
     snap: &TuiLiveSnapshot,
@@ -199,8 +452,9 @@ pub(crate) fn build_chrome_lines(
             st.spinner_tick,
             st.turn_start.elapsed().as_secs_f32(),
         );
+        let rail_color = running_rail_color(0, 4, st.spinner_tick);
         lines.push(Line::from(vec![
-            Span::styled("  │ ", Style::default().fg(border_subtle()).bg(bg_canvas())),
+            Span::styled("  │ ", Style::default().fg(rail_color).bg(bg_canvas())),
             Span::styled(
                 format!("{spinner} {status}"),
                 Style::default().fg(accent_coral()).bg(bg_canvas()),
@@ -1359,20 +1613,7 @@ pub(crate) fn render_active_turn_process(
                 .get(step_idx)
                 .filter(|e| e.fingerprint == Some(fingerprint))
             {
-                let base = out.len();
-                let visible_len = match entry.arrived_at_tick {
-                    Some(start) => {
-                        let age = spinner_tick.saturating_sub(start);
-                        ((age + 1) * 2).min(entry.lines.len())
-                    }
-                    None => entry.lines.len(),
-                };
-                out.extend(entry.lines.iter().take(visible_len).cloned());
-                for (rel, target) in &entry.hit_targets {
-                    if *rel < visible_len {
-                        hit_targets.push((base + rel, target.clone()));
-                    }
-                }
+                emit_cached_active_item(out, hit_targets, entry, spinner_tick);
                 continue;
             }
             let mut tmp_out: Vec<Line<'static>> = Vec::new();
@@ -1460,7 +1701,8 @@ pub(crate) fn render_active_turn_process(
                 );
             }
             // Preserve arrival tick across re-renders of the same finished tool
-            // step; start the smooth reveal animation on live frames (tick > 0).
+            // step; start the smooth unfold + rail settlement animation on live
+            // frames (tick > 0).
             let is_tool_arrival = !item.is_thinking()
                 && !item.is_assistant_text()
                 && !item.is_user_message()
@@ -1475,29 +1717,35 @@ pub(crate) fn render_active_turn_process(
             } else {
                 None
             };
-            let visible_len = match arrived_at_tick {
-                Some(start) => {
-                    let age = spinner_tick.saturating_sub(start);
-                    ((age + 1) * 2).min(tmp_out.len())
-                }
-                None => tmp_out.len(),
+            let (unfold_header_rows, unfold_footer_rows) = if is_tool_arrival {
+                completed_card_unfold_bounds(&tmp_out)
+            } else {
+                (tmp_out.len(), 0)
             };
-            let base = out.len();
-            for (rel, target) in &tmp_hits {
-                if *rel < visible_len {
-                    hit_targets.push((base + rel, target.clone()));
+            let arrival_accent = if is_tool_arrival && unfold_footer_rows > 0 {
+                if item.is_error {
+                    Some(red_err())
+                } else if item.tool_name == "todo_list" {
+                    Some(accent_plan())
+                } else {
+                    Some(green_ok())
                 }
-            }
-            out.extend(tmp_out.iter().take(visible_len).cloned());
-            while active_item_cache.len() < step_idx {
-                active_item_cache.push(Default::default());
-            }
+            } else {
+                None
+            };
             let entry = crate::commands::chat::tui::state::ActiveTurnItemCache {
                 fingerprint: Some(fingerprint),
                 lines: tmp_out,
                 hit_targets: tmp_hits,
                 arrived_at_tick,
+                unfold_header_rows,
+                unfold_footer_rows,
+                arrival_accent,
             };
+            emit_cached_active_item(out, hit_targets, &entry, spinner_tick);
+            while active_item_cache.len() < step_idx {
+                active_item_cache.push(Default::default());
+            }
             if active_item_cache.len() == step_idx {
                 active_item_cache.push(entry);
             } else {
@@ -1596,7 +1844,7 @@ pub(crate) fn render_active_turn_process(
     {
         let secs = snap.reasoning_secs.unwrap_or(turn_secs);
         let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
-        let rail_color = scanner_color((spinner_tick / 2) % 4);
+        let rail_color = running_rail_color(0, 4, spinner_tick);
         out.push(Line::from(vec![
             Span::styled("  │ ", Style::default().fg(rail_color).bg(bg_canvas())),
             Span::styled(
@@ -1622,22 +1870,7 @@ pub(crate) fn render_active_turn_process(
         let actively_thinking = snap.content.trim().is_empty() && snap.activity_call.is_none();
         if actively_thinking {
             let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
-            let rail_color = scanner_color((spinner_tick / 2) % 4);
-            let header_idx = out.len();
-            out.push(Line::from(vec![
-                Span::styled("  │ ", Style::default().fg(rail_color).bg(bg_canvas())),
-                Span::styled(
-                    format!("{spinner} Thought: {secs:.1}s"),
-                    Style::default().fg(accent_coral()).bg(bg_canvas()),
-                ),
-            ]));
-            hit_targets.push((header_idx, TranscriptClickTarget::ToggleLiveThinking));
-
             if view_mode != LiveThinkingView::Collapsed {
-                out.push(Line::from(Span::styled(
-                    "  │",
-                    Style::default().fg(border_subtle()).bg(bg_canvas()),
-                )));
                 let reasoning_inner_w = card_inner_w.saturating_sub(2);
                 // The tail view only ever shows the last `block_limit` lines, so render a
                 // bounded tail of the stream instead of re-parsing the whole reasoning on
@@ -1673,10 +1906,33 @@ pub(crate) fn render_active_turn_process(
                 } else {
                     0
                 };
-                for rline in live_reasoning_cache.lines.iter().skip(skip) {
+                let visible_body_rows = live_reasoning_cache.lines.len().saturating_sub(skip);
+                let total_thinking_rows = 2 + visible_body_rows;
+                let header_idx = out.len();
+                out.push(Line::from(vec![
+                    Span::styled(
+                        "  │ ",
+                        Style::default()
+                            .fg(running_rail_color(0, total_thinking_rows, spinner_tick))
+                            .bg(bg_canvas()),
+                    ),
+                    Span::styled(
+                        format!("{spinner} Thought: {secs:.1}s"),
+                        Style::default().fg(accent_coral()).bg(bg_canvas()),
+                    ),
+                ]));
+                hit_targets.push((header_idx, TranscriptClickTarget::ToggleLiveThinking));
+                out.push(Line::from(Span::styled(
+                    "  │",
+                    Style::default()
+                        .fg(running_rail_color(1, total_thinking_rows, spinner_tick))
+                        .bg(bg_canvas()),
+                )));
+                for (bi, rline) in live_reasoning_cache.lines.iter().skip(skip).enumerate() {
+                    let rail_color = running_rail_color(2 + bi, total_thinking_rows, spinner_tick);
                     let mut spans = vec![Span::styled(
                         "  │ ",
-                        Style::default().fg(border_subtle()).bg(bg_canvas()),
+                        Style::default().fg(rail_color).bg(bg_canvas()),
                     )];
                     for s in &rline.spans {
                         spans.push(Span::styled(
@@ -1688,6 +1944,21 @@ pub(crate) fn render_active_turn_process(
                     out.push(Line::from(spans));
                     hit_targets.push((row_idx, TranscriptClickTarget::ToggleLiveThinking));
                 }
+            } else {
+                let header_idx = out.len();
+                out.push(Line::from(vec![
+                    Span::styled(
+                        "  │ ",
+                        Style::default()
+                            .fg(running_rail_color(0, 4, spinner_tick))
+                            .bg(bg_canvas()),
+                    ),
+                    Span::styled(
+                        format!("{spinner} Thought: {secs:.1}s"),
+                        Style::default().fg(accent_coral()).bg(bg_canvas()),
+                    ),
+                ]));
+                hit_targets.push((header_idx, TranscriptClickTarget::ToggleLiveThinking));
             }
             out.push(Line::default());
         } else {
@@ -1746,12 +2017,18 @@ pub(crate) fn render_active_turn_process(
         }
         let live_base = out.len();
         out.extend(live_content_cache.lines.iter().cloned());
-        // Animated streaming cursor on the last arriving line so incoming
-        // response text visibly flows instead of popping in flatly.
+        // Smooth breathing streaming cursor on the last arriving line so
+        // incoming response text visibly flows in the same accent palette.
         if let Some(last_line) = out.last_mut() {
             const CURSOR_FRAMES: [&str; 4] = ["▍", "▌", "▍", "▏"];
-            let cursor = CURSOR_FRAMES[(spinner_tick / 2) % CURSOR_FRAMES.len()];
-            let cursor_color = scanner_color((spinner_tick / 3) % 4);
+            let (cursor, cursor_color) =
+                if spinner_tick == 0 || crate::commands::chat::tui::reduced_motion() {
+                    ("▍", accent_coral())
+                } else {
+                    let c = CURSOR_FRAMES[(spinner_tick / 2) % CURSOR_FRAMES.len()];
+                    let col = scanner_color(ping_pong(spinner_tick / 2, 3));
+                    (c, col)
+                };
             last_line.spans.push(Span::styled(
                 cursor,
                 Style::default().fg(cursor_color).bg(bg_canvas()),
@@ -2066,6 +2343,109 @@ pub(crate) fn push_card_blank_row(
     }
 }
 
+/// Push one diff row inside a completed tool card: `+` / `-` lines render as
+/// clean inset tinted strips (`diff_add_bg` / `diff_del_bg`) with a bold
+/// sign gutter and crisp `text_primary` code text; `@@` hunks use `cyan_link`;
+/// file headers and context lines stay muted on `bg_surface`.
+fn push_diff_card_row(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    click_target: &TranscriptClickTarget,
+    border_color: Color,
+    width: usize,
+    card_inner_w: usize,
+    raw_diff: &str,
+) {
+    let clean = clean_terminal_text(raw_diff);
+    let trimmed_start = clean.trim_start();
+    let is_add = trimmed_start.starts_with('+') && !trimmed_start.starts_with("+++");
+    let is_del = trimmed_start.starts_with('-') && !trimmed_start.starts_with("---");
+
+    if (!is_add && !is_del) || width < 6 {
+        let color = if trimmed_start.starts_with("@@") {
+            cyan_link()
+        } else if is_add {
+            green_ok()
+        } else if is_del {
+            red_err()
+        } else {
+            text_muted()
+        };
+        push_card_row(
+            out,
+            Some(hit_targets),
+            Some(click_target),
+            border_color,
+            width,
+            vec![Span::styled(
+                truncate_str(&clean, card_inner_w),
+                Style::default().fg(color).bg(bg_surface()),
+            )],
+        );
+        return;
+    }
+
+    let (row_bg, sign_fg) = if is_add {
+        (diff_add_bg(), green_ok())
+    } else {
+        (diff_del_bg(), red_err())
+    };
+    // Inset strip: `│` (1) + `  ` (2) + tinted strip (`width - 4`) + ` ` (1) = `width`.
+    let strip_w = width.saturating_sub(4);
+    let ws_bytes = clean.len() - trimmed_start.len();
+    let sign_end = ws_bytes + 1; // '+' or '-' is 1 ASCII byte
+    let sign_part = &clean[..sign_end];
+    let body_part = &clean[sign_end..];
+
+    let mut used_w = 0usize;
+    let mut take_clamped = |src: &str| -> String {
+        let mut buf = String::new();
+        for ch in src.chars() {
+            let cw = ch.width().unwrap_or(0);
+            if used_w + cw > strip_w {
+                break;
+            }
+            buf.push(ch);
+            used_w += cw;
+        }
+        buf
+    };
+    let clamped_sign = take_clamped(sign_part);
+    let clamped_body = take_clamped(body_part);
+    let strip_pad = strip_w.saturating_sub(used_w);
+
+    let mut spans = vec![
+        Span::styled("│", Style::default().fg(border_color).bg(bg_surface())),
+        Span::styled("  ", Style::default().bg(bg_surface())),
+    ];
+    if !clamped_sign.is_empty() {
+        spans.push(Span::styled(
+            clamped_sign,
+            Style::default()
+                .fg(sign_fg)
+                .bg(row_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    if !clamped_body.is_empty() {
+        spans.push(Span::styled(
+            clamped_body,
+            Style::default().fg(text_primary()).bg(row_bg),
+        ));
+    }
+    if strip_pad > 0 {
+        spans.push(Span::styled(
+            " ".repeat(strip_pad),
+            Style::default().bg(row_bg),
+        ));
+    }
+    spans.push(Span::styled(" ", Style::default().bg(bg_surface())));
+
+    let row_idx = out.len();
+    out.push(Line::from(spans));
+    hit_targets.push((row_idx, click_target.clone()));
+}
+
 /// Short elapsed label for a finished call: sub-50ms runs would round to a misleading
 /// `0.0s` at one decimal, so they read in milliseconds instead.
 fn tool_duration_label(secs: f32) -> String {
@@ -2196,6 +2576,16 @@ pub(crate) fn push_completed_tool_card(
         };
     let hidden_header_lines = total_header_lines.saturating_sub(visible_header_lines);
 
+    let has_diff = !item.diff_lines.is_empty() && !item.is_error;
+    let diff_badge = if has_diff {
+        let (added, deleted) = item
+            .diff_counts
+            .unwrap_or_else(|| crate::commands::chat::render::count_diff_lines(&item.diff_lines));
+        (added > 0 || deleted > 0).then_some((added, deleted))
+    } else {
+        None
+    };
+
     push_card_blank_row(
         out,
         Some(hit_targets),
@@ -2204,6 +2594,7 @@ pub(crate) fn push_completed_tool_card(
         width,
     );
 
+    let last_visible_header = visible_header_lines.saturating_sub(1);
     for (i, hline) in header_lines
         .into_iter()
         .take(visible_header_lines)
@@ -2214,32 +2605,59 @@ pub(crate) fn push_completed_tool_card(
         } else {
             " ".repeat(prefix_w)
         };
+        let used_w = lead.width() + hline.width();
+        let mut row_spans = vec![
+            Span::styled(
+                lead,
+                Style::default()
+                    .fg(if item.is_error {
+                        red_err()
+                    } else {
+                        text_primary()
+                    })
+                    .bg(bg_surface())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                hline,
+                Style::default()
+                    .fg(text_primary())
+                    .bg(bg_surface())
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ];
+        if i == last_visible_header && hidden_header_lines == 0 {
+            if let Some((added, deleted)) = diff_badge {
+                let add_text = format!("+{added}");
+                let del_text = format!("-{deleted}");
+                let badge_w = 2 + add_text.width() + 1 + del_text.width();
+                if used_w + badge_w <= card_inner_w {
+                    row_spans.push(Span::styled("  ", Style::default().bg(bg_surface())));
+                    row_spans.push(Span::styled(
+                        add_text,
+                        Style::default()
+                            .fg(green_ok())
+                            .bg(bg_surface())
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                    row_spans.push(Span::styled(" ", Style::default().bg(bg_surface())));
+                    row_spans.push(Span::styled(
+                        del_text,
+                        Style::default()
+                            .fg(red_err())
+                            .bg(bg_surface())
+                            .add_modifier(Modifier::BOLD),
+                    ));
+                }
+            }
+        }
         push_card_row(
             out,
             Some(hit_targets),
             Some(&click_target),
             border_color,
             width,
-            vec![
-                Span::styled(
-                    lead,
-                    Style::default()
-                        .fg(if item.is_error {
-                            red_err()
-                        } else {
-                            text_primary()
-                        })
-                        .bg(bg_surface())
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    hline,
-                    Style::default()
-                        .fg(text_primary())
-                        .bg(bg_surface())
-                        .add_modifier(Modifier::BOLD),
-                ),
-            ],
+            row_spans,
         );
     }
     if hidden_header_lines > 0 {
@@ -2264,8 +2682,6 @@ pub(crate) fn push_completed_tool_card(
         );
     }
 
-    let has_diff = !item.diff_lines.is_empty() && !item.is_error;
-
     if has_diff {
         push_card_blank_row(
             out,
@@ -2281,24 +2697,14 @@ pub(crate) fn push_completed_tool_card(
             collapsed_limit
         };
         for diff in item.diff_lines.iter().take(max_diff) {
-            let clean = clean_terminal_text(diff);
-            let color = if clean.trim_start().starts_with('+') {
-                green_ok()
-            } else if clean.trim_start().starts_with('-') {
-                red_err()
-            } else {
-                text_muted()
-            };
-            push_card_row(
+            push_diff_card_row(
                 out,
-                Some(hit_targets),
-                Some(&click_target),
+                hit_targets,
+                &click_target,
                 border_color,
                 width,
-                vec![Span::styled(
-                    truncate_str(&clean, card_inner_w),
-                    Style::default().fg(color).bg(bg_surface()),
-                )],
+                card_inner_w,
+                diff,
             );
         }
         let diff_more = (item.diff_lines.len().saturating_sub(max_diff)) + item.output_dropped;
@@ -2725,23 +3131,32 @@ pub(crate) fn push_running_tool_card(
 ) {
     let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
     let is_subagent = matches!(tool_name, "delegate_task" | "subagent");
-    let is_file_edit = matches!(tool_name, "patch" | "edit_file" | "write_file");
+    let is_file_edit = matches!(
+        tool_name,
+        "patch" | "edit" | "apply_patch" | "edit_file" | "write_file" | "write"
+    );
     let (prefix, header_body) = if is_file_edit {
         let target_file = arguments
             .and_then(|a| {
                 a.get("path")
                     .or_else(|| a.get("file_path"))
+                    .or_else(|| a.get("filePath"))
+                    .or_else(|| a.get("filepath"))
+                    .or_else(|| a.get("file"))
                     .and_then(|v| v.as_str())
             })
             .map(shorten_path)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "file".to_string());
+            .filter(|s| !s.is_empty());
         let label = match tool_name {
-            "patch" => "Patch in progress",
-            "edit_file" => "Edit in progress",
+            "patch" | "apply_patch" => "Patch in progress",
+            "edit_file" | "edit" => "Edit in progress",
             _ => "Write in progress",
         };
-        ("", format!("{label} - {target_file}"))
+        let title = match target_file {
+            Some(file) => format!("{label} - {file}"),
+            None => label.to_string(),
+        };
+        ("", title)
     } else {
         format_opencode_tool_header(tool_name, arguments, fallback_call)
     };
@@ -2766,19 +3181,47 @@ pub(crate) fn push_running_tool_card(
         };
     let hidden_header_lines = total_header_lines.saturating_sub(visible_header_lines);
 
-    // Subtle vertical shimmer on the left rail while running, keeping the same
-    // `bg_surface()` card box as completed tool cards so nothing pops in awkwardly.
-    let rail_at = |row: usize| -> Color {
-        let pos = (spinner_tick / 2) % 6;
-        let dist = pos.abs_diff(row % 6).min(3);
-        scanner_color(dist)
+    // Pre-wrap tail rows so we know the exact card height up front and the
+    // ping-pong rail pulse glides smoothly over the full card without wrapping.
+    let collapsed_tail = block_limit.unwrap_or(7);
+    let wrapped_tail: Vec<String> = if !raw_tail.is_empty() {
+        raw_tail
+            .iter()
+            .flat_map(|line| wrap_plain_text(&clean_terminal_text(line), card_inner_w))
+            .collect()
+    } else {
+        Vec::new()
     };
+    let visible_tail = if open {
+        wrapped_tail.len()
+    } else {
+        wrapped_tail.len().min(collapsed_tail)
+    };
+    let has_tail = !raw_tail.is_empty() || hidden_lines > 0;
+    let show_indeterminate_track = !is_subagent && !has_tail;
+    let total_card_rows = 1
+        + visible_header_lines
+        + usize::from(hidden_header_lines > 0)
+        + if has_tail {
+            1 + usize::from(hidden_lines > 0) + visible_tail
+        } else {
+            usize::from(show_indeterminate_track)
+        }
+        + 1;
+
+    let mut rail_row = 0usize;
+    let mut next_rail = || -> Color {
+        let c = running_rail_color(rail_row, total_card_rows, spinner_tick);
+        rail_row += 1;
+        c
+    };
+
     if !is_subagent {
         push_card_blank_row(
             out,
             Some(hit_targets),
             click_target.as_ref(),
-            rail_at(0),
+            next_rail(),
             width,
         );
     }
@@ -2808,7 +3251,7 @@ pub(crate) fn push_running_tool_card(
                     out,
                     Some(hit_targets),
                     click_target.as_ref(),
-                    rail_at(i + 1),
+                    next_rail(),
                     width,
                     vec![
                         Span::styled(
@@ -2848,7 +3291,7 @@ pub(crate) fn push_running_tool_card(
                 out,
                 Some(hit_targets),
                 click_target.as_ref(),
-                rail_at(i + 1),
+                next_rail(),
                 width,
                 vec![
                     Span::styled(" ".repeat(prefix_w), Style::default().bg(bg_surface())),
@@ -2882,7 +3325,7 @@ pub(crate) fn push_running_tool_card(
                 out,
                 Some(hit_targets),
                 click_target.as_ref(),
-                rail_at(2),
+                next_rail(),
                 width,
                 vec![Span::styled(
                     format!(
@@ -2895,13 +3338,13 @@ pub(crate) fn push_running_tool_card(
         }
     }
 
-    if !raw_tail.is_empty() || hidden_lines > 0 {
+    if has_tail {
         if !is_subagent {
             push_card_blank_row(
                 out,
                 Some(hit_targets),
                 click_target.as_ref(),
-                rail_at(3),
+                next_rail(),
                 width,
             );
         }
@@ -2919,7 +3362,7 @@ pub(crate) fn push_running_tool_card(
                     out,
                     Some(hit_targets),
                     click_target.as_ref(),
-                    rail_at(3),
+                    next_rail(),
                     width,
                     vec![Span::styled(
                         format!("({hidden_lines} earlier lines)"),
@@ -2928,19 +3371,7 @@ pub(crate) fn push_running_tool_card(
                 );
             }
         }
-        // Collapsed running tail shows `block_limit` lines (default 7, the
-        // snapshot's previous cap); expanded shows the whole buffered tail.
-        let collapsed_tail = block_limit.unwrap_or(7);
-        let wrapped_rows: Vec<String> = raw_tail
-            .iter()
-            .flat_map(|line| wrap_plain_text(&clean_terminal_text(line), card_inner_w))
-            .collect();
-        let visible_tail = if open {
-            wrapped_rows.len()
-        } else {
-            wrapped_rows.len().min(collapsed_tail)
-        };
-        for (ti, wrapped) in wrapped_rows.into_iter().take(visible_tail).enumerate() {
+        for wrapped in wrapped_tail.into_iter().take(visible_tail) {
             if is_subagent {
                 out.push(Line::from(vec![
                     Span::styled("  ", Style::default().bg(bg_canvas())),
@@ -2951,7 +3382,7 @@ pub(crate) fn push_running_tool_card(
                     out,
                     Some(hit_targets),
                     click_target.as_ref(),
-                    rail_at(4 + ti),
+                    next_rail(),
                     width,
                     vec![Span::styled(
                         wrapped,
@@ -2960,6 +3391,16 @@ pub(crate) fn push_running_tool_card(
                 );
             }
         }
+    } else if show_indeterminate_track {
+        let label = running_tool_progress_label(tool_name);
+        push_card_row(
+            out,
+            Some(hit_targets),
+            click_target.as_ref(),
+            next_rail(),
+            width,
+            build_indeterminate_track_spans(label, spinner_tick, card_inner_w),
+        );
     }
 
     if !is_subagent {
@@ -2967,7 +3408,7 @@ pub(crate) fn push_running_tool_card(
             out,
             Some(hit_targets),
             click_target.as_ref(),
-            rail_at(5),
+            next_rail(),
             width,
         );
     }
@@ -3627,5 +4068,194 @@ mod tests {
         );
         assert!(LUNA_GENERIC_LINES.len() >= 16, "generic pool is varied");
         assert!(LUNA_DELEGATE_LINES.len() >= 6, "delegate pool is varied");
+    }
+
+    #[test]
+    fn ping_pong_and_unfold_curve_are_smooth_and_bounded() {
+        let wave: Vec<usize> = (0..10).map(|s| ping_pong(s, 3)).collect();
+        assert_eq!(wave, vec![0, 1, 2, 3, 2, 1, 0, 1, 2, 3]);
+        assert_eq!(ping_pong(5, 0), 0);
+
+        let curve: Vec<usize> = (0..6).map(|age| unfold_visible_body(age, 12)).collect();
+        assert_eq!(curve, vec![0, 2, 4, 7, 11, 12]);
+        assert_eq!(unfold_visible_body(0, 0), 0);
+    }
+
+    #[test]
+    fn running_patch_card_uses_surface_box_with_progress_track_and_filename() {
+        let mut out = Vec::new();
+        let mut hits = Vec::new();
+        let args = serde_json::json!({ "path": "src/render/cards.rs" });
+        push_running_tool_card(
+            &mut out,
+            &mut hits,
+            Some(TranscriptClickTarget::ToggleLiveToolStep(0)),
+            false,
+            None,
+            "patch",
+            Some(&args),
+            None,
+            None,
+            0.4,
+            0,
+            &[],
+            4,
+            80,
+            76,
+        );
+        let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(
+            joined.contains("Patch in progress - src/render/cards.rs (0.4s)"),
+            "expected patch-in-progress header with filename, got:\n{joined}"
+        );
+        assert!(
+            joined.contains("preparing diff…"),
+            "expected indeterminate diff progress label, got:\n{joined}"
+        );
+        // Boxed card invariant: top & bottom padding rows start with `│` on bg_surface.
+        assert!(is_card_blank_row(&out[0]), "top padding row must be boxed");
+        assert!(
+            is_card_blank_row(&out[out.len() - 2]),
+            "bottom padding row must stay boxed"
+        );
+        assert!(
+            out[0]
+                .spans
+                .iter()
+                .all(|s| s.style.bg == Some(bg_surface())),
+            "running card uses bg_surface consistently"
+        );
+        assert!(
+            hits.iter()
+                .any(|(_, t)| *t == TranscriptClickTarget::ToggleLiveToolStep(0)),
+            "running patch card must remain clickable"
+        );
+    }
+
+    #[test]
+    fn completed_diff_card_unfolds_smoothly_preserving_frame_and_hits() {
+        let diff_item = crate::commands::chat::render::TurnProcessItem {
+            tool_name: "patch".to_string(),
+            call_formatted: "patch(src/app.rs)".to_string(),
+            result_formatted: "✔ applied".to_string(),
+            diff_lines: vec![
+                "@@ -1,4 +1,5 @@".to_string(),
+                " fn main() {".to_string(),
+                "-    old_line();".to_string(),
+                "+    new_line_1();".to_string(),
+                "+    new_line_2();".to_string(),
+                " }".to_string(),
+            ],
+            output: String::new(),
+            output_dropped: 0,
+            arguments: Some(serde_json::json!({ "path": "src/app.rs" })),
+            duration_secs: Some(0.3),
+            is_error: false,
+            diff_counts: None,
+        };
+        let in_flight = vec![diff_item];
+        let snap = idle_snap();
+        let mut content_cache = crate::commands::chat::tui::state::LiveContentCache::default();
+        let mut reasoning_cache = crate::commands::chat::tui::state::LiveReasoningCache::default();
+        let mut active_cache = Vec::new();
+        let empty = std::collections::HashSet::new();
+
+        let mut render_at = |tick: usize| {
+            let mut out = Vec::new();
+            let mut hits = Vec::new();
+            render_active_turn_process(
+                &mut out,
+                &mut hits,
+                &mut content_cache,
+                &mut reasoning_cache,
+                &mut active_cache,
+                &snap,
+                &in_flight,
+                false,
+                false,
+                None,
+                &empty,
+                &empty,
+                LiveThinkingView::Tail,
+                tick,
+                1.0,
+                80,
+                76,
+                false,
+                false,
+            );
+            (out, hits)
+        };
+
+        // Frame 0 (arrival at tick 10): header + badge + closed bottom frame + green rail glow.
+        let (f0, h0) = render_at(10);
+        let text0 = f0.iter().map(line_text).collect::<Vec<_>>().join("\n");
+        assert!(text0.contains("Edit src/app.rs (0.3s)"), "{text0}");
+        assert!(text0.contains("+2 -1"), "header diff badge: {text0}");
+        assert!(is_card_blank_row(&f0[0]), "frame 0 top padding intact");
+        assert!(
+            is_card_blank_row(&f0[f0.len() - 2]),
+            "frame 0 bottom padding intact"
+        );
+        assert_eq!(
+            f0[1].spans[0].style.fg,
+            Some(green_ok()),
+            "arrival frame lights left rail green"
+        );
+        assert!(
+            h0.iter().all(|(row, _)| *row < f0.len()),
+            "all hit targets stay in bounds during unfold"
+        );
+
+        // Mid-unfold (tick 11, age 1): strictly taller than frame 0, still bounded, frame closed.
+        let (f1, h1) = render_at(11);
+        assert!(f1.len() > f0.len(), "card unfolds monotonically");
+        assert!(
+            is_card_blank_row(&f1[f1.len() - 2]),
+            "mid-unfold bottom padding stays intact"
+        );
+        assert!(h1.iter().all(|(row, _)| *row < f1.len()));
+
+        // Settled (tick 16, age 6): full diff visible with tinted add/del strips and subtle rail.
+        let (f_settled, h_settled) = render_at(16);
+        assert!(f_settled.len() >= f1.len());
+        let text_settled = f_settled
+            .iter()
+            .map(line_text)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            text_settled.contains("+    new_line_2();"),
+            "{text_settled}"
+        );
+        assert!(text_settled.contains("-    old_line();"), "{text_settled}");
+        let add_row = f_settled
+            .iter()
+            .find(|l| line_text(l).contains("+    new_line_1();"))
+            .expect("add diff row");
+        assert!(
+            add_row
+                .spans
+                .iter()
+                .any(|s| s.style.bg == Some(diff_add_bg())),
+            "addition row uses diff_add_bg tint"
+        );
+        let del_row = f_settled
+            .iter()
+            .find(|l| line_text(l).contains("-    old_line();"))
+            .expect("del diff row");
+        assert!(
+            del_row
+                .spans
+                .iter()
+                .any(|s| s.style.bg == Some(diff_del_bg())),
+            "deletion row uses diff_del_bg tint"
+        );
+        assert_eq!(
+            f_settled[1].spans[0].style.fg,
+            Some(border_subtle()),
+            "settled card rail returns to border_subtle"
+        );
+        assert!(h_settled.iter().all(|(row, _)| *row < f_settled.len()));
     }
 }

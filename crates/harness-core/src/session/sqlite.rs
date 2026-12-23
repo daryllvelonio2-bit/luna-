@@ -1808,6 +1808,56 @@ mod artifact_tests {
     }
 
     #[tokio::test]
+    async fn working_mode_and_approval_policy_round_trip_and_fork() {
+        let store = SqliteSessionStore::in_memory().expect("store");
+        store.ensure_session("s1").await.expect("session");
+
+        assert_eq!(
+            store.get("s1").await.expect("get").working_mode,
+            crate::work::WorkingMode::Default
+        );
+        assert_eq!(
+            store.get("s1").await.expect("get").approval_policy,
+            SessionApprovalPolicy::Inherited
+        );
+
+        store
+            .set_working_mode("s1", crate::work::WorkingMode::Work)
+            .await
+            .expect("set work");
+        store
+            .set_approval_policy("s1", SessionApprovalPolicy::Yolo)
+            .await
+            .expect("set yolo");
+
+        let rec = store.get("s1").await.expect("get after update");
+        assert_eq!(rec.working_mode, crate::work::WorkingMode::Work);
+        assert_eq!(rec.approval_policy, SessionApprovalPolicy::Yolo);
+
+        let listed = store.list().await.expect("list");
+        let item = listed.iter().find(|r| r.id == "s1").expect("listed");
+        assert_eq!(item.working_mode, crate::work::WorkingMode::Work);
+        assert_eq!(item.approval_policy, SessionApprovalPolicy::Yolo);
+
+        let forked_id = store.fork_session("s1", None).await.expect("fork");
+        let forked = store.get(&forked_id).await.expect("get forked");
+        assert_eq!(forked.working_mode, crate::work::WorkingMode::Work);
+        assert_eq!(forked.approval_policy, SessionApprovalPolicy::Yolo);
+
+        store
+            .set_working_mode("s1", crate::work::WorkingMode::Plan)
+            .await
+            .expect("set plan");
+        store
+            .set_approval_policy("s1", SessionApprovalPolicy::Auto)
+            .await
+            .expect("set auto");
+        let rec2 = store.get("s1").await.expect("get plan/auto");
+        assert_eq!(rec2.working_mode, crate::work::WorkingMode::Plan);
+        assert_eq!(rec2.approval_policy, SessionApprovalPolicy::Auto);
+    }
+
+    #[tokio::test]
     async fn artifacts_dedupe_list_and_delete() {
         let store = SqliteSessionStore::in_memory().expect("store");
         store.ensure_session("s1").await.expect("session");
