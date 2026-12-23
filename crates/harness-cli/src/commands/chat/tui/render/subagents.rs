@@ -338,114 +338,152 @@ fn subagent_status_glyph(status: &str, spinner_tick: usize) -> (&'static str, Co
     }
 }
 
-pub(crate) fn render_subagent_inspector(
+/// Render the subagent inspector in the full TUI layout (no floating popup box):
+/// the main transcript area shows the selected subagent's header + conversation
+/// on the normal `#0e0e0f` canvas, and the bottom input-box area is replaced by
+/// the subagent list drawer + key-hint row. Returns the drawer `Rect` for mouse
+/// click hit-testing.
+pub(crate) fn render_subagent_inspector_full_tui(
     frame: &mut Frame,
-    rect: Rect,
+    area: Rect,
     items: &[SubagentUiEntry],
+    jobs: &[harness_core::tasks::JobSummary],
     current_idx: usize,
     scroll: &mut usize,
     spinner_tick: usize,
-) {
-    let Some(item) = items.get(current_idx) else {
-        return;
+) -> Rect {
+    let margin = if area.width >= 48 { 2 } else { 1 };
+    let content_x = area.x + margin;
+    let content_w = area.width.saturating_sub(margin * 2).max(16);
+
+    let drawer_h = DRAWER_HEIGHT
+        .min(area.height.saturating_sub(7).max(4))
+        .max(4);
+    let hint_h: u16 = 1;
+    let drawer_y = area.y + area.height.saturating_sub(drawer_h + hint_h);
+    let drawer_area = Rect {
+        x: content_x,
+        y: drawer_y,
+        width: content_w,
+        height: drawer_h,
     };
 
-    let title = format!("Subagent: {}", item.agent);
-    let hint = if items.len() > 1 {
-        "tab next · esc back · ↑/↓ scroll · x stop"
-    } else {
-        "esc back · ↑/↓ scroll · x stop"
-    };
-    let inner = draw_modal_frame(frame, rect, &title, hint);
-    if inner.height < 4 || inner.width < 10 {
-        return;
+    if let Some(item) = items.get(current_idx) {
+        let (status_icon, status_color) = subagent_status_glyph(&item.status, spinner_tick);
+        let title_line = format!("{status_icon} {} — {}", item.agent, item.title);
+        let cycle_badge = if items.len() > 1 {
+            format!("Tab: {} of {} ›", current_idx + 1, items.len())
+        } else {
+            String::new()
+        };
+        let avail_title = (content_w as usize).saturating_sub(cycle_badge.len() + 3);
+        let title_trunc = truncate_str(&title_line, avail_title);
+        let hpad = (content_w as usize).saturating_sub(title_trunc.width() + cycle_badge.len() + 2);
+
+        let header_rows = vec![
+            Line::from(vec![
+                Span::styled(
+                    status_icon.to_string(),
+                    Style::default().fg(status_color).bg(bg_canvas()),
+                ),
+                Span::styled(
+                    format!(" {title_trunc}"),
+                    Style::default()
+                        .fg(text_primary())
+                        .add_modifier(Modifier::BOLD)
+                        .bg(bg_canvas()),
+                ),
+                Span::styled(" ".repeat(hpad), Style::default().bg(bg_canvas())),
+                Span::styled(
+                    cycle_badge,
+                    Style::default()
+                        .fg(accent_coral())
+                        .add_modifier(Modifier::BOLD)
+                        .bg(bg_canvas()),
+                ),
+            ]),
+            Line::from(Span::styled(
+                truncate_str(
+                    &format!(
+                        "ID: {} · Status: {} · Duration: {}s · Activity: {}",
+                        item.id, item.status, item.elapsed_secs, item.activity
+                    ),
+                    content_w as usize,
+                ),
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            )),
+            Line::from(Span::styled(
+                "─".repeat(content_w as usize),
+                Style::default().fg(border_subtle()).bg(bg_canvas()),
+            )),
+        ];
+        let header_h = header_rows.len() as u16;
+        let header_rect = Rect {
+            x: content_x,
+            y: area.y,
+            width: content_w,
+            height: header_h.min(drawer_y.saturating_sub(area.y)),
+        };
+        frame.render_widget(Paragraph::new(header_rows), header_rect);
+
+        let body_y = area.y + header_rect.height;
+        let body_h = drawer_y.saturating_sub(body_y);
+        if body_h > 0 {
+            let body_rect = Rect {
+                x: content_x,
+                y: body_y,
+                width: content_w,
+                height: body_h,
+            };
+            let content_lines = build_subagent_inspector_lines(item, content_w as usize);
+            let visible_h = body_h as usize;
+            let max_scroll = content_lines.len().saturating_sub(visible_h);
+            let clamped_scroll = (*scroll).min(max_scroll);
+            *scroll = clamped_scroll;
+            let rows: Vec<Line<'static>> = content_lines
+                .into_iter()
+                .skip(clamped_scroll)
+                .take(visible_h)
+                .collect();
+            frame.render_widget(Paragraph::new(rows), body_rect);
+        }
     }
 
-    // Status glyph/color through the same helpers the settled cards use.
-    let (status_icon, status_color) = subagent_status_glyph(&item.status, spinner_tick);
-
-    let mut header_rows = Vec::new();
-    let title_line = format!("{status_icon} {} — {}", item.agent, item.title);
-    let cycle_badge = if items.len() > 1 {
-        format!("Tab: {} of {} ›", current_idx + 1, items.len())
-    } else {
-        String::new()
-    };
-    let avail_title = (inner.width as usize).saturating_sub(cycle_badge.len() + 3);
-    let title_trunc = truncate_str(&title_line, avail_title);
-    let hpad = (inner.width as usize).saturating_sub(title_trunc.width() + cycle_badge.len() + 2);
-
-    header_rows.push(Line::from(vec![
-        Span::styled(" ", Style::default().bg(bg_elevated())),
-        Span::styled(
-            status_icon.to_string(),
-            Style::default().fg(status_color).bg(bg_elevated()),
-        ),
-        Span::styled(
-            title_trunc,
-            Style::default()
-                .fg(text_primary())
-                .add_modifier(Modifier::BOLD)
-                .bg(bg_elevated()),
-        ),
-        Span::styled(" ".repeat(hpad), Style::default().bg(bg_elevated())),
-        Span::styled(
-            cycle_badge,
-            Style::default()
-                .fg(accent_coral())
-                .add_modifier(Modifier::BOLD)
-                .bg(bg_elevated()),
-        ),
-        Span::styled(" ", Style::default().bg(bg_elevated())),
-    ]));
-
-    let meta_line = format!(
-        " ID: {} · Status: {} · Duration: {}s · Activity: {}",
-        item.id, item.status, item.elapsed_secs, item.activity
-    );
-    header_rows.push(Line::from(Span::styled(
-        truncate_str(&meta_line, inner.width as usize),
-        Style::default().fg(text_muted()).bg(bg_elevated()),
-    )));
-    header_rows.push(Line::from(Span::styled(
-        "─".repeat(inner.width as usize),
-        Style::default().fg(border_subtle()).bg(bg_elevated()),
-    )));
-
-    let header_h = header_rows.len() as u16;
-    frame.render_widget(
-        Paragraph::new(header_rows),
-        Rect {
-            x: inner.x,
-            y: inner.y,
-            width: inner.width,
-            height: header_h,
-        },
+    // Bottom area: subagent list drawer replacing the composer input box.
+    render_drawer(
+        frame,
+        drawer_area,
+        items,
+        jobs,
+        DrawerTab::Subagents,
+        current_idx,
+        false,
+        spinner_tick,
     );
 
-    let body_rect = Rect {
-        x: inner.x,
-        y: inner.y + header_h,
-        width: inner.width,
-        height: inner.height.saturating_sub(header_h),
-    };
-    if body_rect.height == 0 {
-        return;
+    // Bottom 1-row key hint matching the normal TUI footer.
+    let hint_y = drawer_area.y + drawer_area.height;
+    if hint_y < area.y + area.height {
+        let hint = if items.len() > 1 {
+            "esc back · ↑/↓ scroll · tab/click switch subagent · x stop"
+        } else {
+            "esc back · ↑/↓ scroll · x stop"
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_str(hint, content_w as usize),
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            ))),
+            Rect {
+                x: content_x,
+                y: hint_y,
+                width: content_w,
+                height: 1,
+            },
+        );
     }
 
-    let content_lines = build_subagent_inspector_lines(item, body_rect.width as usize);
-    let visible_h = body_rect.height as usize;
-    let max_scroll = content_lines.len().saturating_sub(visible_h);
-    let clamped_scroll = (*scroll).min(max_scroll);
-    *scroll = clamped_scroll;
-
-    let rows: Vec<Line<'static>> = content_lines
-        .into_iter()
-        .skip(clamped_scroll)
-        .take(visible_h)
-        .collect();
-
-    frame.render_widget(Paragraph::new(rows), body_rect);
+    drawer_area
 }
 
 /// Empty-transcript fallback, styled with the main transcript's plain

@@ -230,7 +230,25 @@ pub async fn handle_mouse(
                     } else if matches!(st.modal, ActiveModal::SubagentsModal { .. }) {
                         // Drawer clicks: tab bar row switches tab; list rows move the cursor.
                         let rel_row = mouse.row - r.y;
-                        if let ActiveModal::SubagentsModal {
+                        if let ActiveModal::SubagentInspector {
+                            items,
+                            current_idx,
+                            scroll,
+                            ..
+                        } = &mut st.modal
+                        {
+                            if rel_row >= 1 {
+                                if let Some(idx) = drawer_click_index(
+                                    rel_row as usize,
+                                    *current_idx,
+                                    r.height,
+                                    items.len(),
+                                ) {
+                                    *current_idx = idx;
+                                    *scroll = 0;
+                                }
+                            }
+                        } else if let ActiveModal::SubagentsModal {
                             tab,
                             selected,
                             selected_sub,

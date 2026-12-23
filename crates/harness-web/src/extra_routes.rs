@@ -1328,6 +1328,8 @@ async fn set_session_config(
     ) -> Result<Vec<harness_core::tools::delegate::SubagentPoolEntry>, (StatusCode, String)> {
         let mut entries = Vec::with_capacity(pool.len());
         for item in pool {
+            let (_, sub_quota_hook) =
+                harness_app::runtime::build_zen_free_recovery(cfg_snap, &rt.usage, &item.provider);
             let client = GenericProviderClient::new(
                 item.provider.clone(),
                 item.model.clone(),
@@ -1336,7 +1338,9 @@ async fn set_session_config(
                 cfg_snap.providers.get(&item.provider),
             )
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-            .with_session_id(session_id);
+            .with_session_id(session_id)
+            .with_ip_segment_store(rt.usage.ip_segment_store())
+            .with_quota_hit_callback(sub_quota_hook);
             let effort = parse_reasoning_effort(item.reasoning_effort.as_deref())?;
             entries.push(harness_core::tools::delegate::SubagentPoolEntry {
                 client: Arc::new(client),
