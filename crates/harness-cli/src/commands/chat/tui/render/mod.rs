@@ -269,6 +269,38 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
         height: area.height.saturating_sub(1),
     };
 
+    // Full-TUI subagent view: no floating popup box; renders the subagent
+    // transcript on the main canvas and replaces the bottom input box with the
+    // subagent list drawer.
+    if matches!(st.modal, ActiveModal::SubagentInspector { .. }) {
+        st.transcript_hit_boxes.clear();
+        st.transcript_area = (0, 0, 0, 0);
+        st.transcript_start = 0;
+        st.transcript_visible_text.clear();
+        st.selection = None;
+        st.pending_transcript_click = None;
+        let spinner_tick = st.spinner_tick;
+        if let ActiveModal::SubagentInspector {
+            items,
+            jobs,
+            current_idx,
+            scroll,
+        } = &mut st.modal
+        {
+            let drawer_rect = render_subagent_inspector_full_tui(
+                frame,
+                body_area,
+                items,
+                jobs,
+                *current_idx,
+                scroll,
+                spinner_tick,
+            );
+            st.modal_rect = Some(drawer_rect);
+        }
+        return;
+    }
+
     let turn_active = st.is_turn_active();
 
     let show_landing = st.turns.is_empty()

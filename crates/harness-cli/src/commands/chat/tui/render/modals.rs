@@ -1638,16 +1638,8 @@ pub(crate) fn render_modal(
                 spinner_tick,
             );
         }
-        ActiveModal::SubagentInspector {
-            items,
-            current_idx,
-            scroll,
-            ..
-        } => {
-            let (w, h) = responsive_modal_size(screen, 4, 2, 60, 110, 14, 38);
-            let rect = centered_rect(screen, w, h);
-            st.modal_rect = Some(rect);
-            render_subagent_inspector(frame, rect, items, *current_idx, scroll, spinner_tick);
+        ActiveModal::SubagentInspector { .. } => {
+            // Rendered full-TUI in `render::draw` (no floating popup box).
         }
         ActiveModal::SkillsList { entries, selected } => {
             let (w, h) = responsive_modal_size(screen, 4, 2, 54, 88, 12, 24);

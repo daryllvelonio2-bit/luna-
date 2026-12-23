@@ -2037,11 +2037,37 @@ async fn run_subagent_leg(
     }
     let mut leg_error: Option<HarnessError> = None;
     let run_cancel = sub_cancel.clone();
+    let mut agent = agent;
     let run_future = async move {
         if let Some(ref c) = controls {
             c.wait_if_paused().await;
         }
-        agent.run_turn(&prompt, run_cancel).await
+        let mut leg_cancel = run_cancel.child_token();
+        let mut is_continue = false;
+        loop {
+            let res = if is_continue {
+                agent.continue_turn(leg_cancel.clone()).await
+            } else {
+                agent.run_turn(&prompt, leg_cancel.clone()).await
+            };
+            match res {
+                Err(HarnessError::Cancelled)
+                    if !run_cancel.is_cancelled() && agent.take_resume_after_stop() =>
+                {
+                    // Free-route IP count changed: keep the 1.5s step pace
+                    // before launching one `/continue` turn (same logic as
+                    // daemon `spawn_session_turn`).
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    if run_cancel.is_cancelled() {
+                        return Err(HarnessError::Cancelled);
+                    }
+                    crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_RESUMED);
+                    leg_cancel = run_cancel.child_token();
+                    is_continue = true;
+                }
+                other => return other,
+            }
+        }
     };
     let run = match await_subagent_with_inactivity_timeout(
         run_future,
