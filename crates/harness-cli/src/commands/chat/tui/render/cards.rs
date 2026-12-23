@@ -1360,9 +1360,18 @@ pub(crate) fn render_active_turn_process(
                 .filter(|e| e.fingerprint == Some(fingerprint))
             {
                 let base = out.len();
-                out.extend(entry.lines.iter().cloned());
+                let visible_len = match entry.arrived_at_tick {
+                    Some(start) => {
+                        let age = spinner_tick.saturating_sub(start);
+                        ((age + 1) * 2).min(entry.lines.len())
+                    }
+                    None => entry.lines.len(),
+                };
+                out.extend(entry.lines.iter().take(visible_len).cloned());
                 for (rel, target) in &entry.hit_targets {
-                    hit_targets.push((base + rel, target.clone()));
+                    if *rel < visible_len {
+                        hit_targets.push((base + rel, target.clone()));
+                    }
                 }
                 continue;
             }
@@ -1450,11 +1459,36 @@ pub(crate) fn render_active_turn_process(
                     Some(spinner_tick),
                 );
             }
+            // Preserve arrival tick across re-renders of the same finished tool
+            // step; start the smooth reveal animation on live frames (tick > 0).
+            let is_tool_arrival = !item.is_thinking()
+                && !item.is_assistant_text()
+                && !item.is_user_message()
+                && !item.is_subagent_finished()
+                && !item.is_job_finished()
+                && !item.result_formatted.is_empty();
+            let prev_arrival = active_item_cache
+                .get(step_idx)
+                .and_then(|e| e.arrived_at_tick);
+            let arrived_at_tick = if is_tool_arrival {
+                prev_arrival.or((spinner_tick > 0).then_some(spinner_tick))
+            } else {
+                None
+            };
+            let visible_len = match arrived_at_tick {
+                Some(start) => {
+                    let age = spinner_tick.saturating_sub(start);
+                    ((age + 1) * 2).min(tmp_out.len())
+                }
+                None => tmp_out.len(),
+            };
             let base = out.len();
             for (rel, target) in &tmp_hits {
-                hit_targets.push((base + rel, target.clone()));
+                if *rel < visible_len {
+                    hit_targets.push((base + rel, target.clone()));
+                }
             }
-            out.extend(tmp_out.iter().cloned());
+            out.extend(tmp_out.iter().take(visible_len).cloned());
             while active_item_cache.len() < step_idx {
                 active_item_cache.push(Default::default());
             }
@@ -1462,6 +1496,7 @@ pub(crate) fn render_active_turn_process(
                 fingerprint: Some(fingerprint),
                 lines: tmp_out,
                 hit_targets: tmp_hits,
+                arrived_at_tick,
             };
             if active_item_cache.len() == step_idx {
                 active_item_cache.push(entry);
@@ -1553,6 +1588,7 @@ pub(crate) fn render_active_turn_process(
     // Encrypted reasoning (Zen/OpenRouter `reasoning.encrypted`, e.g. Muse Ember):
     // no readable text exists, but the model is demonstrably thinking — show the
     // elapsed header with no body instead of nothing, while no content/tool is up yet.
+    // Live thinking rail pulse while actively generating reasoning.
     if snap.reasoning.trim().is_empty()
         && snap.thinking_encrypted
         && snap.content.trim().is_empty()
@@ -1560,8 +1596,9 @@ pub(crate) fn render_active_turn_process(
     {
         let secs = snap.reasoning_secs.unwrap_or(turn_secs);
         let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
+        let rail_color = scanner_color((spinner_tick / 2) % 4);
         out.push(Line::from(vec![
-            Span::styled("  │ ", Style::default().fg(border_subtle()).bg(bg_canvas())),
+            Span::styled("  │ ", Style::default().fg(rail_color).bg(bg_canvas())),
             Span::styled(
                 format!("{spinner} Thought: {secs:.1}s (encrypted)"),
                 Style::default().fg(accent_coral()).bg(bg_canvas()),
@@ -1585,9 +1622,10 @@ pub(crate) fn render_active_turn_process(
         let actively_thinking = snap.content.trim().is_empty() && snap.activity_call.is_none();
         if actively_thinking {
             let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
+            let rail_color = scanner_color((spinner_tick / 2) % 4);
             let header_idx = out.len();
             out.push(Line::from(vec![
-                Span::styled("  │ ", Style::default().fg(border_subtle()).bg(bg_canvas())),
+                Span::styled("  │ ", Style::default().fg(rail_color).bg(bg_canvas())),
                 Span::styled(
                     format!("{spinner} Thought: {secs:.1}s"),
                     Style::default().fg(accent_coral()).bg(bg_canvas()),
@@ -1708,6 +1746,17 @@ pub(crate) fn render_active_turn_process(
         }
         let live_base = out.len();
         out.extend(live_content_cache.lines.iter().cloned());
+        // Animated streaming cursor on the last arriving line so incoming
+        // response text visibly flows instead of popping in flatly.
+        if let Some(last_line) = out.last_mut() {
+            const CURSOR_FRAMES: [&str; 4] = ["▍", "▌", "▍", "▏"];
+            let cursor = CURSOR_FRAMES[(spinner_tick / 2) % CURSOR_FRAMES.len()];
+            let cursor_color = scanner_color((spinner_tick / 3) % 4);
+            last_line.spans.push(Span::styled(
+                cursor,
+                Style::default().fg(cursor_color).bg(bg_canvas()),
+            ));
+        }
         for block in &live_content_cache.code_regions {
             hit_targets.push((
                 live_base + block.first_line,
@@ -2671,7 +2720,7 @@ pub(crate) fn push_running_tool_card(
     hidden_lines: usize,
     raw_tail: &[String],
     spinner_tick: usize,
-    width: usize,
+    _width: usize,
     card_inner_w: usize,
 ) {
     let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
@@ -2698,94 +2747,49 @@ pub(crate) fn push_running_tool_card(
         };
     let hidden_header_lines = total_header_lines.saturating_sub(visible_header_lines);
 
-    if !is_subagent {
-        push_card_blank_row(
-            out,
-            Some(hit_targets),
-            click_target.as_ref(),
-            accent_coral(),
-            width,
-        );
-    }
+    // While loading, render every tool call as a compact plain-canvas line
+    // (no background box, no left rail). Once finished, `ActiveTurnItemCache`
+    // reveals the full background card smoothly row-by-row.
+    let spinner_color = scanner_color((spinner_tick / 2) % 4);
+    let header_start = out.len();
     for (i, hline) in header_lines
         .into_iter()
         .take(visible_header_lines)
         .enumerate()
     {
         if i == 0 {
-            if is_subagent {
-                out.push(Line::from(vec![
-                    Span::styled("  ", Style::default().bg(bg_canvas())),
-                    Span::styled(
-                        format!("{spinner} "),
-                        Style::default().fg(accent_coral()).bg(bg_canvas()),
-                    ),
-                    Span::styled(
-                        truncate_str(&clean_terminal_text(&hline), card_inner_w),
-                        Style::default()
-                            .fg(text_primary())
-                            .bg(bg_canvas())
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ]));
-            } else {
-                push_card_row(
-                    out,
-                    Some(hit_targets),
-                    click_target.as_ref(),
-                    accent_coral(),
-                    width,
-                    vec![
-                        Span::styled(
-                            format!("{spinner} "),
-                            Style::default().fg(accent_coral()).bg(bg_surface()),
-                        ),
-                        Span::styled(
-                            prefix.to_string(),
-                            Style::default()
-                                .fg(text_primary())
-                                .bg(bg_surface())
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                        Span::styled(
-                            hline,
-                            Style::default()
-                                .fg(text_primary())
-                                .bg(bg_surface())
-                                .add_modifier(Modifier::BOLD),
-                        ),
-                    ],
-                );
-            }
-        } else if is_subagent {
-            out.push(Line::from(vec![
-                Span::styled("    ", Style::default().bg(bg_canvas())),
+            let mut spans = vec![
+                Span::styled("  ", Style::default().bg(bg_canvas())),
                 Span::styled(
-                    truncate_str(&clean_terminal_text(&hline), card_inner_w),
-                    Style::default()
-                        .fg(text_primary())
-                        .bg(bg_canvas())
-                        .add_modifier(Modifier::BOLD),
+                    format!("{spinner} "),
+                    Style::default().fg(spinner_color).bg(bg_canvas()),
+                ),
+            ];
+            if !is_subagent && !prefix.is_empty() {
+                spans.push(Span::styled(
+                    prefix.to_string(),
+                    Style::default().fg(text_muted()).bg(bg_canvas()),
+                ));
+            }
+            spans.push(Span::styled(
+                truncate_str(&clean_terminal_text(&hline), wrap_w),
+                Style::default()
+                    .fg(text_primary())
+                    .bg(bg_canvas())
+                    .add_modifier(Modifier::BOLD),
+            ));
+            out.push(Line::from(spans));
+        } else {
+            out.push(Line::from(vec![
+                Span::styled(
+                    format!("  {}", " ".repeat(prefix_w)),
+                    Style::default().bg(bg_canvas()),
+                ),
+                Span::styled(
+                    truncate_str(&clean_terminal_text(&hline), wrap_w),
+                    Style::default().fg(text_muted()).bg(bg_canvas()),
                 ),
             ]));
-        } else {
-            push_card_row(
-                out,
-                Some(hit_targets),
-                click_target.as_ref(),
-                accent_coral(),
-                width,
-                vec![
-                    Span::styled(" ".repeat(prefix_w), Style::default().bg(bg_surface())),
-                    Span::styled(
-                        hline,
-                        Style::default()
-                            .fg(text_primary())
-                            .bg(bg_surface())
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                ],
-            );
         }
     }
     if hidden_header_lines > 0 {
@@ -2794,64 +2798,27 @@ pub(crate) fn push_running_tool_card(
         } else {
             "lines"
         };
-        if is_subagent {
-            out.push(Line::from(vec![
-                Span::styled("    ", Style::default().bg(bg_canvas())),
-                Span::styled(
-                    format!("… ({hidden_header_lines} more {noun})"),
-                    Style::default().fg(text_dim()).bg(bg_canvas()),
-                ),
-            ]));
-        } else {
-            push_card_row(
-                out,
-                Some(hit_targets),
-                click_target.as_ref(),
-                accent_coral(),
-                width,
-                vec![Span::styled(
-                    format!(
-                        "{}… ({hidden_header_lines} more {noun}){suffix}",
-                        " ".repeat(prefix_w)
-                    ),
-                    Style::default().fg(text_dim()).bg(bg_surface()),
-                )],
-            );
-        }
+        out.push(Line::from(vec![
+            Span::styled(
+                format!("  {}", " ".repeat(prefix_w)),
+                Style::default().bg(bg_canvas()),
+            ),
+            Span::styled(
+                format!("… ({hidden_header_lines} more {noun})"),
+                Style::default().fg(text_dim()).bg(bg_canvas()),
+            ),
+        ]));
     }
 
     if !raw_tail.is_empty() || hidden_lines > 0 {
-        if !is_subagent {
-            push_card_blank_row(
-                out,
-                Some(hit_targets),
-                click_target.as_ref(),
-                accent_coral(),
-                width,
-            );
-        }
         if hidden_lines > 0 {
-            if is_subagent {
-                out.push(Line::from(vec![
-                    Span::styled("  ", Style::default().bg(bg_canvas())),
-                    Span::styled(
-                        format!("({hidden_lines} earlier lines)"),
-                        Style::default().fg(text_muted()).bg(bg_canvas()),
-                    ),
-                ]));
-            } else {
-                push_card_row(
-                    out,
-                    Some(hit_targets),
-                    click_target.as_ref(),
-                    accent_coral(),
-                    width,
-                    vec![Span::styled(
-                        format!("({hidden_lines} earlier lines)"),
-                        Style::default().fg(text_muted()).bg(bg_surface()),
-                    )],
-                );
-            }
+            out.push(Line::from(vec![
+                Span::styled("    ", Style::default().bg(bg_canvas())),
+                Span::styled(
+                    format!("({hidden_lines} earlier lines)"),
+                    Style::default().fg(text_muted()).bg(bg_canvas()),
+                ),
+            ]));
         }
         // Collapsed running tail shows `block_limit` lines (default 7, the
         // snapshot's previous cap); expanded shows the whole buffered tail.
@@ -2866,35 +2833,15 @@ pub(crate) fn push_running_tool_card(
             wrapped_rows.len().min(collapsed_tail)
         };
         for wrapped in wrapped_rows.into_iter().take(visible_tail) {
-            if is_subagent {
-                out.push(Line::from(vec![
-                    Span::styled("  ", Style::default().bg(bg_canvas())),
-                    Span::styled(wrapped, Style::default().fg(text_muted()).bg(bg_canvas())),
-                ]));
-            } else {
-                push_card_row(
-                    out,
-                    Some(hit_targets),
-                    click_target.as_ref(),
-                    accent_coral(),
-                    width,
-                    vec![Span::styled(
-                        wrapped,
-                        Style::default().fg(text_muted()).bg(bg_surface()),
-                    )],
-                );
-            }
+            out.push(Line::from(vec![
+                Span::styled("    ", Style::default().bg(bg_canvas())),
+                Span::styled(wrapped, Style::default().fg(text_muted()).bg(bg_canvas())),
+            ]));
         }
     }
 
-    if !is_subagent {
-        push_card_blank_row(
-            out,
-            Some(hit_targets),
-            click_target.as_ref(),
-            accent_coral(),
-            width,
-        );
+    if let Some(target) = click_target.as_ref() {
+        push_hit_rows(hit_targets, header_start, out.len() - header_start, target);
     }
     out.push(Line::default());
 }
