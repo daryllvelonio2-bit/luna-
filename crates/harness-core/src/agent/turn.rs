@@ -1718,10 +1718,82 @@ where
             if controls.is_armed() {
                 let this_call_tools = state.executed_tools.len().saturating_sub(tools_before_call);
                 let reply_text = response.content.as_deref().unwrap_or("").trim().to_string();
+                let open_todos = self.todo_block();
                 match controls.on_plain_reply(&reply_text, this_call_tools) {
+                    Ok(crate::work::PersistentYield::Complete) if open_todos.is_some() => {
+                        // Todo-gated completion: never let `<goal_complete>` end
+                        // Work mode while pending/in-progress todos still exist.
+                        let todos = open_todos.unwrap_or_default();
+                        controls.rearm();
+                        controls.reset_stalled();
+                        if !reply_text.is_empty() {
+                            let mut interim_resp = response.clone();
+                            interim_resp.content = Some(reply_text);
+                            self.append(&interim_resp, false).await?;
+                            state.messages.push(interim_resp);
+                        }
+                        self.ensure_user_prompt(
+                            &mut state.messages,
+                            &state.user_message,
+                            &mut state.user_appended,
+                        )
+                        .await?;
+                        let nudge = format!(
+                            "[work mode: completion rejected] You emitted <goal_complete>, \
+                             but open todos remain:\n{todos}\n\nDo NOT stop. Complete and \
+                             verify every remaining todo with tools before emitting \
+                             <goal_complete> (or use <goal_blocked: reason> only for a true \
+                             human-only blocker)."
+                        );
+                        let hint_msg = Message::system(nudge);
+                        self.append(&hint_msg, false).await?;
+                        state.messages.push(hint_msg);
+                        if let Some(ref observer) = self.observer {
+                            observer(AgentEvent::PersistentHint {
+                                text: "Work mode kept open (unfinished todos remain)".to_string(),
+                            });
+                        }
+                        state.loop_rounds = state.loop_rounds.saturating_add(1);
+                        return Ok(None);
+                    }
+                    Ok(crate::work::PersistentYield::Stalled) if open_todos.is_some() => {
+                        // Never silently disarm Work mode on stalls while open
+                        // todos remain: re-arm, reset stall count, and force
+                        // the model to pick the top open todo with a tool call.
+                        let todos = open_todos.unwrap_or_default();
+                        controls.rearm();
+                        controls.reset_stalled();
+                        if !reply_text.is_empty() {
+                            let mut interim_resp = response.clone();
+                            interim_resp.content = Some(reply_text);
+                            self.append(&interim_resp, false).await?;
+                            state.messages.push(interim_resp);
+                        }
+                        self.ensure_user_prompt(
+                            &mut state.messages,
+                            &state.user_message,
+                            &mut state.user_appended,
+                        )
+                        .await?;
+                        let nudge = format!(
+                            "[work mode: do not stop] Stall limit reached while open todos \
+                             remain:\n{todos}\n\nPick the top pending todo and invoke a tool \
+                             right now to make concrete progress."
+                        );
+                        let hint_msg = Message::system(nudge);
+                        self.append(&hint_msg, false).await?;
+                        state.messages.push(hint_msg);
+                        if let Some(ref observer) = self.observer {
+                            observer(AgentEvent::PersistentHint {
+                                text: "Work mode stayed armed (open todos remain)".to_string(),
+                            });
+                        }
+                        state.loop_rounds = state.loop_rounds.saturating_add(1);
+                        return Ok(None);
+                    }
                     Ok(crate::work::PersistentYield::Complete)
                     | Ok(crate::work::PersistentYield::Blocked) => {
-                        // Objective settled: fall through to the normal end.
+                        // Objective settled (no open todos, or genuine blocker).
                     }
                     Ok(yielded) => {
                         // A bound was hit: keep the reply as the final word
