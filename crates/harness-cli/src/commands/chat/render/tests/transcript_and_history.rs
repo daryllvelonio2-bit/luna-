@@ -1184,7 +1184,7 @@ fn bare_base64_block_without_data_prefix_collapses_to_image_marker() {
     let wrapped = [
         "iVBORw0KGgoAAAANSUhEUgAAAcAAAAPoCAYAAACXhZ1ZW50bGF0ZQAAACBnAAAAAAAABldP",
         "Zm5vIHByb2ZpbGUgaW5mbwAAABxWaXR3bWFya2V0ZQAA6e7d8dno/ER7UFF4sQc9bkf9AdCP",
-        "RL+N8BxVFY0sAv6IoAAAAASUVORK5CYII=",
+        "RL+N8BxVFY0sAv6IoAAAAASUVORK5CYIIAAAAAAAAAAAAAAAAAAAAAAAAAAA==",
     ]
     .join("\n");
     let raw = format!("look at this\n\n{wrapped}\n\nwhat broke?");
@@ -1197,9 +1197,8 @@ fn bare_base64_block_without_data_prefix_collapses_to_image_marker() {
 
     // The injected-message card constructor cleans too (single funnel for
     // steer / interrupt / drawer sends).
-    let item = crate::commands::chat::render::TurnProcessItem::user_message(format!(
-        "Steer: {raw}"
-    ));
+    let item =
+        crate::commands::chat::render::TurnProcessItem::user_message(format!("Steer: {raw}"));
     assert!(
         item.output.contains("[image]") && !item.output.contains("iVBORw0KGgo"),
         "user_message card output must be display-clean: {}",
@@ -1207,11 +1206,7 @@ fn bare_base64_block_without_data_prefix_collapses_to_image_marker() {
     );
 
     // A run of only 1–2 base64-looking lines is prose (ids, hashes), kept intact.
-    let prose = format!(
-        "see {}\nand {}",
-        "a".repeat(48),
-        "b".repeat(48)
-    );
+    let prose = format!("see {}\nand {}", "a".repeat(48), "b".repeat(48));
     assert_eq!(clean_user_query_for_transcript(&prose), prose);
 }
 
