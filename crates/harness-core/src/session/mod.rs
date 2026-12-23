@@ -90,6 +90,36 @@ pub struct SessionRecord {
     pub working_mode: crate::work::WorkingMode,
 }
 
+impl SessionRecord {
+    /// True for interactive/user-created sessions; false for internal worker,
+    /// scheduled/watchdog automation (`⚡ ...`), and auto-summary sessions.
+    pub fn is_user_visible(&self) -> bool {
+        !is_internal_session_name(&self.name)
+    }
+}
+
+/// True for synthetic session names created by background workers,
+/// scheduled/watchdog automations (`⚡ <task>`), or summary helpers.
+pub fn is_internal_session_name(name: &str) -> bool {
+    name.starts_with("worker:") || name.starts_with("⚡ ") || name.starts_with("Summary of ")
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+
+    #[test]
+    fn internal_session_names_are_hidden_from_user_pickers() {
+        assert!(is_internal_session_name("⚡ shiina-session-watchdog"));
+        assert!(is_internal_session_name("⚡ shiina-session-daemon"));
+        assert!(is_internal_session_name("worker:agent-1"));
+        assert!(is_internal_session_name("Summary of ses_abc123"));
+        assert!(!is_internal_session_name("read shiina kotlin app"));
+        assert!(!is_internal_session_name("hi"));
+        assert!(!is_internal_session_name(""));
+    }
+}
+
 /// A message as it is stored: the row id and sequence number matter, because compaction marks the
 /// folded rows by id.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

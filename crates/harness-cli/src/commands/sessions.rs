@@ -122,7 +122,7 @@ async fn list_sessions(config: &Config) -> Result<(), HarnessError> {
         .list()
         .await?
         .into_iter()
-        .filter(|s| s.message_count > 0)
+        .filter(|s| s.is_user_visible() && s.message_count > 0)
         .collect();
 
     if sessions.is_empty() {

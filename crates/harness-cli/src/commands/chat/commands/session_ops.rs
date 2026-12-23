@@ -652,7 +652,7 @@ async fn pick_session_target(
             .list()
             .await?
             .into_iter()
-            .filter(|session| !session.name.starts_with("worker:") && session.message_count > 0)
+            .filter(|session| session.is_user_visible() && session.message_count > 0)
             .collect();
         if sessions.is_empty() {
             ui.emit_above(&format!("{} No saved sessions found", "•".cyan()));
