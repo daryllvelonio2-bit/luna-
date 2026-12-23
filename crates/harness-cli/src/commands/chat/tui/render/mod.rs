@@ -1293,15 +1293,24 @@ pub(crate) fn render_conversation(
             }
         }
         // Hover wash over the whole card run: every cell of the row takes the
-        // selected background. Hover is suppressed above while a selection
-        // exists, so this never fights `bg_selection`.
+        // selected background, except diff add/del tint spans, which keep their
+        // green/red tint so the change kind stays readable under the pointer.
+        // Hover is suppressed above while a selection exists, so this never
+        // fights `bg_selection`.
         if let Some(hb) = hovered_box {
             let screen_y = transcript_rect.y + (i - start) as u16;
             if screen_y >= hb.y_start && screen_y <= hb.y_end {
                 line.spans = line
                     .spans
                     .into_iter()
-                    .map(|span| Span::styled(span.content, span.style.bg(bg_selected())))
+                    .map(|span| {
+                        let bg = span.style.bg;
+                        if bg == Some(diff_add_bg()) || bg == Some(diff_del_bg()) {
+                            Span::styled(span.content, span.style)
+                        } else {
+                            Span::styled(span.content, span.style.bg(bg_selected()))
+                        }
+                    })
                     .collect();
             }
         }
