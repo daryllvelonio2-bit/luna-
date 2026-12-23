@@ -1046,6 +1046,9 @@ pub struct ActiveTurnItemCache {
     pub lines: Vec<Line<'static>>,
     /// Hit targets relative to this item's first line.
     pub hit_targets: Vec<(usize, TranscriptClickTarget)>,
+    /// Spinner tick when a finished tool card first appeared, used to reveal
+    /// the card smoothly over a few frames instead of popping in all at once.
+    pub arrived_at_tick: Option<usize>,
 }
 
 /// Cached rendered markdown lines for active streaming reply text.
