@@ -1358,7 +1358,7 @@ pub(crate) fn render_conversation(
         // Compact 1-line "Last message" jump pill at the top-right when scrolled up
         // (same height as "Jump to latest ↓"; hidden automatically at the bottom).
         let last_preview = st.turns.last().and_then(|t| {
-            let reply = t.assistant_text.trim();
+            let reply = t.reply.trim();
             let src = if !reply.is_empty() {
                 reply
             } else {
