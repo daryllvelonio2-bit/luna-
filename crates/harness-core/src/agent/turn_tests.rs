@@ -1239,3 +1239,46 @@ async fn doom_loop_nudges_then_halts_repeated_identical_tool_calls() {
     );
     assert_eq!(provider.attempts.load(AtomicOrdering::SeqCst), 4);
 }
+
+#[tokio::test]
+async fn work_mode_rejects_goal_complete_while_open_todos_remain() {
+    let dir = std::env::temp_dir().join(format!("luna-work-todos-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scope = crate::tools::TodoScope::new(dir.clone(), "sess-work-test");
+    std::fs::write(
+        scope.path(),
+        serde_json::json!({
+            "items": [
+                { "id": 1, "text": "finish migration", "status": "pending" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![
+            ScriptedReply::Answer("all done\n<goal_complete>"),
+            ScriptedReply::Answer("blocked on key\n<goal_blocked: need api key>"),
+        ],
+        attempts: AtomicUsize::new(0),
+    });
+    let mut agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()))
+        .with_todo_scope(scope);
+    let controls = crate::work::PersistentControls::new("ship it", None, 0, 2, 3);
+    agent.set_persistent(Some(controls.clone()));
+
+    let outcome = agent
+        .run_turn("ship it", CancellationToken::new())
+        .await
+        .expect("turn ends on explicit blocker");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        provider.attempts.load(AtomicOrdering::SeqCst),
+        2,
+        "<goal_complete> with open todos must be rejected and retried"
+    );
+    assert!(outcome.reply.contains("<goal_blocked:"));
+}
