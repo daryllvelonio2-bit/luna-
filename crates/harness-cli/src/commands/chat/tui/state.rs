@@ -57,6 +57,7 @@ pub enum SelectAction {
     SettingsMain,
     SettingsBlockLimit,
     SettingsTheme,
+    SettingsThemeVariant,
     SettingsVoice,
     SettingsVoiceList,
     SettingsMemoryCards,
