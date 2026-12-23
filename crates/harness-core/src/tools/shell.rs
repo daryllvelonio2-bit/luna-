@@ -492,39 +492,9 @@ where
                 }
                 if let Some(progress) = &progress {
                     pending.extend_from_slice(chunk);
-                    // Decode everything decodable, lossily replacing invalid sequences.
-                    // The previous guard only drained when `valid_up_to > 0`, so a stream
-                    // starting with an invalid byte accumulated its entire output in
-                    // `pending` (re-validated from scratch on every chunk — unbounded
-                    // memory, quadratic CPU). `error_len() == None` means the tail is an
-                    // incomplete multi-byte char (< 4 bytes); that tail alone is kept.
-                    loop {
-                        match std::str::from_utf8(&pending) {
-                            Ok(text) => {
-                                coalesced.push_str(text);
-                                pending.clear();
-                                break;
-                            }
-                            Err(error) => {
-                                let valid = error.valid_up_to();
-                                if valid > 0 {
-                                    if let Ok(text) = std::str::from_utf8(&pending[..valid]) {
-                                        coalesced.push_str(text);
-                                    }
-                                    pending.drain(..valid);
-                                    continue;
-                                }
-                                match error.error_len() {
-                                    Some(bad_len) => {
-                                        coalesced.push('\u{FFFD}');
-                                        pending.drain(..bad_len.min(pending.len()));
-                                        continue;
-                                    }
-                                    None => break,
-                                }
-                            }
-                        }
-                    }
+                    let (text, rest) = decode_progress_bytes(&pending);
+                    coalesced.push_str(&text);
+                    pending = rest;
                     flush_progress(progress, &mut coalesced, &mut last_flush, false);
                 }
             }
@@ -538,6 +508,45 @@ where
         flush_progress(progress, &mut coalesced, &mut last_flush, true);
     }
     collected
+}
+
+/// Decode everything decodable from `pending`, lossily replacing invalid sequences, and
+/// return the undecoded tail (an incomplete multi-byte char, < 4 bytes) to keep.
+///
+/// A stream starting with an invalid byte must not accumulate its entire output in
+/// `pending` (re-validated from scratch on every chunk — unbounded memory, quadratic CPU):
+/// `error_len() == None` is the only "wait for more bytes" case, and that tail alone is kept.
+fn decode_progress_bytes(pending: &[u8]) -> (String, Vec<u8>) {
+    let mut text = String::new();
+    let mut rest = pending.to_vec();
+    loop {
+        match std::str::from_utf8(&rest) {
+            Ok(valid) => {
+                text.push_str(valid);
+                rest.clear();
+                break;
+            }
+            Err(error) => {
+                let valid_to = error.valid_up_to();
+                if valid_to > 0 {
+                    if let Ok(valid) = std::str::from_utf8(&rest[..valid_to]) {
+                        text.push_str(valid);
+                    }
+                    rest.drain(..valid_to);
+                    continue;
+                }
+                match error.error_len() {
+                    Some(bad_len) => {
+                        text.push('\u{FFFD}');
+                        rest.drain(..bad_len.min(rest.len()));
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    (text, rest)
 }
 
 /// Hand coalesced output to the observer once the interval or size bound is reached, or
@@ -1101,54 +1110,83 @@ impl TerminalTool {
             .checked_sub(Duration::from_secs(1))
             .unwrap_or_else(std::time::SystemTime::now);
         let feed = async move {
-            let mut last_len = 0usize;
+            // Read the job log by file offset, not by diffing `poll_peek`'s
+            // 400-line tail window: once a chatty command passed 400 lines the
+            // window stopped growing, `tail.len()` froze, and the live tail
+            // never forwarded again. Offset reads are exact and O(new bytes).
+            let mut cursor: u64 = 0;
+            let mut pending: Vec<u8> = Vec::new();
+            let mut log_path: Option<std::path::PathBuf> = None;
+            let mut log_handle: Option<std::fs::File> = None;
             let mut idle_ticks = 0u32;
             let mut last_sample: Option<(String, u64, std::time::Instant)> = None;
             loop {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 if let Some(p) = log_progress.as_ref() {
-                    let job = queue.poll_peek(&log_job, 400);
-                    if let Ok(job) = job {
-                        let tail = job.output_tail;
-                        if tail.len() > last_len {
-                            let fresh = &tail[last_len.min(tail.len())..];
-                            if !fresh.is_empty() {
-                                p(fresh);
+                    // Resolve the log path once (the job record knows it), then
+                    // stream fresh bytes from the cursor.
+                    if log_path.is_none() {
+                        if let Ok(job) = queue.poll_peek(&log_job, 1) {
+                            if !job.log_path.is_empty() {
+                                log_path = Some(std::path::PathBuf::from(job.log_path));
                             }
-                            last_len = tail.len();
-                            idle_ticks = 0;
-                        } else {
-                            idle_ticks = idle_ticks.saturating_add(1);
-                            if idle_ticks >= 4 && idle_ticks.is_multiple_of(2) {
-                                if let Some(ref target) = download_target {
-                                    if let Some((name, bytes)) =
-                                        sample_download_file(target, download_started_at)
-                                    {
-                                        let now = std::time::Instant::now();
-                                        let speed = last_sample.as_ref().and_then(
-                                            |(prev_name, prev_bytes, prev_at)| {
-                                                if prev_name != &name || bytes <= *prev_bytes {
-                                                    return None;
-                                                }
-                                                let dt = now.duration_since(*prev_at).as_secs_f64();
-                                                if dt >= 0.2 {
-                                                    Some(((bytes - *prev_bytes) as f64 / dt) as u64)
-                                                } else {
-                                                    None
-                                                }
-                                            },
-                                        );
-                                        let size_str = format_download_bytes(bytes);
-                                        let line = match speed {
-                                            Some(bps) if bps > 0 => format!(
-                                                "\r[download] {name} · {size_str} · {}/s",
-                                                format_download_bytes(bps)
-                                            ),
-                                            _ => format!("\r[download] {name} · {size_str}"),
-                                        };
-                                        p(&line);
-                                        last_sample = Some((name, bytes, now));
-                                    }
+                        }
+                    }
+                    let mut forwarded = false;
+                    if log_handle.is_none() {
+                        if let Some(ref path) = log_path {
+                            log_handle = std::fs::File::open(path).ok();
+                        }
+                    }
+                    if let Some(file) = log_handle.as_mut() {
+                        use std::io::{Read, Seek, SeekFrom};
+                        if file.seek(SeekFrom::Start(cursor)).is_ok() {
+                            let mut buf = Vec::new();
+                            if file.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                                cursor += buf.len() as u64;
+                                pending.extend_from_slice(&buf);
+                                let (text, rest) = decode_progress_bytes(&pending);
+                                pending = rest;
+                                if !text.is_empty() {
+                                    p(&text);
+                                    forwarded = true;
+                                }
+                            }
+                        }
+                    }
+                    if forwarded {
+                        idle_ticks = 0;
+                    } else {
+                        idle_ticks = idle_ticks.saturating_add(1);
+                        if idle_ticks >= 4 && idle_ticks.is_multiple_of(2) {
+                            if let Some(ref target) = download_target {
+                                if let Some((name, bytes)) =
+                                    sample_download_file(target, download_started_at)
+                                {
+                                    let now = std::time::Instant::now();
+                                    let speed = last_sample.as_ref().and_then(
+                                        |(prev_name, prev_bytes, prev_at)| {
+                                            if prev_name != &name || bytes <= *prev_bytes {
+                                                return None;
+                                            }
+                                            let dt = now.duration_since(*prev_at).as_secs_f64();
+                                            if dt >= 0.2 {
+                                                Some(((bytes - *prev_bytes) as f64 / dt) as u64)
+                                            } else {
+                                                None
+                                            }
+                                        },
+                                    );
+                                    let size_str = format_download_bytes(bytes);
+                                    let line = match speed {
+                                        Some(bps) if bps > 0 => format!(
+                                            "\r[download] {name} · {size_str} · {}/s",
+                                            format_download_bytes(bps)
+                                        ),
+                                        _ => format!("\r[download] {name} · {size_str}"),
+                                    };
+                                    p(&line);
+                                    last_sample = Some((name, bytes, now));
                                 }
                             }
                         }
