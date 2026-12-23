@@ -227,7 +227,10 @@ pub async fn handle_mouse(
                         ) {
                             close_modal_with_cancel(st);
                         }
-                    } else if matches!(st.modal, ActiveModal::SubagentsModal { .. }) {
+                    } else if matches!(
+                        st.modal,
+                        ActiveModal::SubagentsModal { .. } | ActiveModal::SubagentInspector { .. }
+                    ) {
                         // Drawer clicks: tab bar row switches tab; list rows move the cursor.
                         let rel_row = mouse.row - r.y;
                         if let ActiveModal::SubagentInspector {
@@ -245,7 +248,7 @@ pub async fn handle_mouse(
                                     items.len(),
                                 ) {
                                     *current_idx = idx;
-                                    *scroll = 0;
+                                    *scroll = usize::MAX;
                                 }
                             }
                         } else if let ActiveModal::SubagentsModal {

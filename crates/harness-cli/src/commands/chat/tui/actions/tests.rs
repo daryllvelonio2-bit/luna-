@@ -66,6 +66,7 @@ fn subagent_ui_entry_state_and_cancellation() {
         status: "running".to_string(),
         activity: "starting".to_string(),
         elapsed_secs: 5,
+        model: String::new(),
         turns: Vec::new(),
         log_tail: Vec::new(),
     };
