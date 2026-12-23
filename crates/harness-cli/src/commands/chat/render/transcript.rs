@@ -90,8 +90,14 @@ impl TurnProcessItem {
     }
 
     /// Construct an injected user message card emitted into an active turn.
+    ///
+    /// Display text is cleaned ([`clean_user_query_for_transcript`]): a steered /
+    /// interrupted message carrying an attached image arrives with its base64 data
+    /// URL, which must never dump as thousands of transcript lines. Cleaning here —
+    /// the single construction funnel for steer/interrupt/drawer cards — keeps
+    /// `output` display-safe while the raw text still goes to the model.
     pub fn user_message(text: impl Into<String>) -> Self {
-        let content = text.into();
+        let content = clean_user_query_for_transcript(text.into().as_str());
         Self {
             tool_name: USER_MESSAGE_TOOL_NAME.to_string(),
             call_formatted: format!("👤 {}", content.trim()),
@@ -748,9 +754,26 @@ pub fn clean_user_query_for_transcript(raw: &str) -> String {
     // 2. Strip saved file paths from markers if present: [image: ... saved to ...] -> [image: ...]
     let text = crate::commands::prompt_images::strip_image_saved_paths(text);
 
-    // If there's no data URL, return trimmed text
+    // If there's no data URL, return trimmed text — unless the payload arrived
+    // with its `data:` prefix already stripped upstream (mid-turn steer/interrupt
+    // submission extracts the base64 body), leaving a bare wrapped-base64 block.
+    // Collapse any run of 3+ consecutive bare-base64 lines to a single `[image]`.
     if !text.contains("data:image/") {
-        return text.trim().to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out: Vec<String> = Vec::with_capacity(lines.len());
+        let mut run = 0usize;
+        for line in &lines {
+            if is_bare_base64_line(line.trim()) {
+                run += 1;
+                if run == 1 {
+                    out.push("[image]".to_string());
+                }
+            } else {
+                run = 0;
+                out.push(line.to_string());
+            }
+        }
+        return collapse_blank_lines(&out.join("\n"));
     }
 
     let has_image_marker = text.contains("[image");
@@ -798,6 +821,18 @@ pub(crate) fn is_base64_continuation(trimmed: &str) -> bool {
     !stripped.is_empty()
         && stripped.len() >= 4
         && stripped
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=')
+}
+
+/// A long whitespace-free token in the base64 alphabet: one wrapped line of a
+/// bare base64 payload whose `data:` prefix was stripped upstream. Run-length
+/// gating in the caller (3+ consecutive) keeps single long tokens (hashes, ids)
+/// intact as prose.
+pub(crate) fn is_bare_base64_line(trimmed: &str) -> bool {
+    trimmed.len() >= 40
+        && !trimmed.chars().any(char::is_whitespace)
+        && trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=')
 }
