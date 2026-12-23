@@ -597,6 +597,46 @@ pub async fn run_select_action(
                 st.live_content_cache = Default::default();
                 st.live_reasoning_cache = Default::default();
                 st.active_item_cache.clear();
+                // Second step: pick the colour variant for the chosen mode.
+                let items: Vec<String> = harness_core::ThemeVariant::all()
+                    .iter()
+                    .map(|v| v.description().to_string())
+                    .collect();
+                let selected = env.config.display.theme_variant.index();
+                st.modal = ActiveModal::SelectModal {
+                    title: "Select Theme Variant".to_string(),
+                    items,
+                    selected,
+                    action: SelectAction::SettingsThemeVariant,
+                };
+            }
+        }
+        SelectAction::SettingsThemeVariant => {
+            let arg = format!(
+                "theme-variant {}",
+                harness_core::ThemeVariant::from_index(choice).label()
+            );
+            if let Err(error) = handle_settings_command(
+                None,
+                &env.ui,
+                env.config,
+                &env.display_settings,
+                &mut st.process_expanded,
+                Some(arg.as_str()),
+            )
+            .await
+            {
+                env.ui
+                    .set_transient_error(Some(format!("Settings failed: {error}")));
+            } else {
+                crate::commands::chat::tui::theme::set_active_theme(
+                    env.config.display.theme,
+                    env.config.display.theme_variant,
+                );
+                st.settled_cache.clear();
+                st.live_content_cache = Default::default();
+                st.live_reasoning_cache = Default::default();
+                st.active_item_cache.clear();
                 open_settings_menu(env, st, 0);
             }
         }
