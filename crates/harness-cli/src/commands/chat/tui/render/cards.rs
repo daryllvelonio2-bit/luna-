@@ -2118,13 +2118,9 @@ fn luna_command_pool(command: &str) -> Option<&'static [&'static str]> {
             .trim_matches(|c: char| c == '"' || c == '\'' || c == '(');
         // Env assignments (`A=1 cmd …`) and `sudo`/`env` wrappers: step past.
         if program.contains('=') || matches!(program, "sudo" | "env" | "time" | "nice" | "xargs") {
-            match rest.find(' ') {
-                Some(i) => {
-                    rest = &rest[i + 1..];
-                    continue;
-                }
-                None => return None,
-            }
+            let i = rest.find(' ')?;
+            rest = &rest[i + 1..];
+            continue;
         }
         return Some(match program {
             "adb" => LUNA_DEVICE_LINES,
@@ -2171,8 +2167,9 @@ fn luna_context_pool(
     match tool_name {
         "terminal" | "shell" | "bash" | "execute" | "process" => {
             let command = arg_str(&["command", "cmd", "script"]);
-            if let Some(pool) =
-                command.and_then(luna_command_pool).or_else(|| call.and_then(luna_command_pool))
+            if let Some(pool) = command
+                .and_then(luna_command_pool)
+                .or_else(|| call.and_then(luna_command_pool))
             {
                 return Some(pool);
             }
@@ -5101,9 +5098,15 @@ mod tests {
         }
         // Context pools (command/path classified) obey the same ceiling.
         for (tool, args) in [
-            ("terminal", serde_json::json!({"command": "adb shell input tap 100 200"})),
+            (
+                "terminal",
+                serde_json::json!({"command": "adb shell input tap 100 200"}),
+            ),
             ("terminal", serde_json::json!({"command": "git diff --stat"})),
-            ("terminal", serde_json::json!({"command": "cargo test --workspace"})),
+            (
+                "terminal",
+                serde_json::json!({"command": "cargo test --workspace"}),
+            ),
             ("terminal", serde_json::json!({"command": "docker ps"})),
             ("terminal", serde_json::json!({"command": "ssh host uptime"})),
             ("terminal", serde_json::json!({"command": "curl -s https://x"})),
