@@ -38,7 +38,7 @@
 
 - **Always commit and push to main:** After any completed task (verification gate passed), commit all changes and push to `main` (`git push origin main`). Do not leave changes uncommitted or stranded in the working tree. Never push unverified or half-finished work.
 
-- **Finish every branch — never leave work forgotten:** Never leave a recent branch uncommitted locally unless the user explicitly says to. Commit, push to the remote tracking branch, and when the CI run on that branch comes back clean, merge it to `main` (ff-merge/PR) and delete it (local + remote + any worktree) — uncommitted or unpushed work on a stray branch is work about to be lost. Only keep a branch open when CI is red, a merge conflict needs resolving, or the user explicitly told you to keep it; state that reason in the handoff.
+- **Finish every branch — never leave work forgotten:** Never leave a recent branch uncommitted locally unless the user explicitly says to. Commit, push to the remote tracking branch, and when the CI run on that branch comes back clean, merge it to `main` (ff-merge/PR) — uncommitted or unpushed work on a stray branch is work about to be lost. Only keep a branch open when CI is red, a merge conflict needs resolving, or the user explicitly told you to keep it; state that reason in the handoff.
 
 ## 4. Fast Builds (this workspace)
 
