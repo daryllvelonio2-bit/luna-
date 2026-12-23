@@ -43,6 +43,7 @@ pub struct ChatUi {
     /// Running background shell jobs for this session, refreshed by the TUI
     /// loop's throttled daemon sync (see `set_background_job_count`).
     pub(super) background_jobs: Arc<AtomicUsize>,
+    pub(super) active_background_jobs: Arc<Mutex<Vec<ActiveBackgroundJob>>>,
     pub(super) box_drawn: Arc<AtomicBool>,
     /// The fresh-session mark while its shower is running. `None` once the transcript starts or
     /// the screen is cleared: the mark then stays in the scrollback as the last frame drawn.
@@ -111,6 +112,13 @@ pub const PTY_PANE_IDLE_SECS: u64 = 600;
 /// which reads as the transcript having been swallowed.
 pub const MAX_CHROME_ROWS: usize = 6;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActiveBackgroundJob {
+    pub id: String,
+    pub elapsed_secs: u64,
+    pub tail_lines: Vec<String>,
+}
+
 /// The live snapshot the TUI paints: data, never ANSI-styled text.
 #[derive(Clone, Debug, Default)]
 pub struct TuiLiveSnapshot {
@@ -156,6 +164,7 @@ pub struct TuiLiveSnapshot {
     /// `↓ N shell ·` hint even after the foreground turn that spawned them
     /// has ended — detached jobs outlive their turn.
     pub background_job_count: usize,
+    pub active_background_jobs: Vec<ActiveBackgroundJob>,
     pub memory_notices: Vec<(String, String, Option<String>, String)>,
     pub memory_distilling: Option<(String, f32)>,
 }
@@ -180,6 +189,7 @@ impl ChatUi {
             memory_notices: Arc::new(Mutex::new(Vec::new())),
             turn_active: Arc::new(AtomicBool::new(false)),
             background_jobs: Arc::new(AtomicUsize::new(0)),
+            active_background_jobs: Arc::new(Mutex::new(Vec::new())),
             box_drawn: Arc::new(AtomicBool::new(false)),
             landing: Arc::new(Mutex::new(None)),
             drawn_metrics: Arc::new(Mutex::new(None)),
@@ -437,6 +447,11 @@ impl ChatUi {
         snap.queue_depth = self.queue_depth.load(Ordering::SeqCst);
         snap.transient_error = self.transient_error();
         snap.background_job_count = self.background_jobs.load(Ordering::SeqCst);
+        snap.active_background_jobs = self
+            .active_background_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         snap.todo_snapshot = self
             .todo_snapshot
             .lock()

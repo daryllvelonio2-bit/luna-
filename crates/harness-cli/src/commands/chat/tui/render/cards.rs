@@ -799,6 +799,49 @@ pub(crate) fn render_single_settled_turn(
     width: usize,
     card_inner_w: usize,
 ) {
+    render_single_settled_turn_with_jobs(
+        out,
+        hit_targets,
+        idx,
+        turn,
+        meta,
+        process_expanded,
+        auto_hide_thinking,
+        block_limit,
+        expanded_thinking,
+        expanded_tools,
+        expanded_turns,
+        collapsed_turns,
+        fallback_mode,
+        fallback_model,
+        width,
+        card_inner_w,
+        &[],
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_single_settled_turn_with_jobs(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    idx: usize,
+    turn: &crate::commands::chat::render::TurnRecord,
+    meta: Option<&TurnMeta>,
+    process_expanded: bool,
+    auto_hide_thinking: bool,
+    block_limit: Option<usize>,
+    expanded_thinking: &std::collections::HashSet<(usize, usize)>,
+    expanded_tools: &std::collections::HashSet<(usize, usize)>,
+    expanded_turns: &std::collections::HashSet<usize>,
+    collapsed_turns: &std::collections::HashSet<usize>,
+    fallback_mode: &str,
+    fallback_model: &str,
+    width: usize,
+    card_inner_w: usize,
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+    spinner_tick: Option<usize>,
+) {
     let is_compaction = turn.user_query == "Compaction" || turn.user_query == "/compact";
     // 1. User message card (`#1e1e20` + coral `▎` left bar). A compaction turn has no
     // user card: it renders below as one card with its summary inside it.
@@ -808,7 +851,7 @@ pub(crate) fn render_single_settled_turn(
     }
 
     // 2 & 3. Chronological reasoning, prose, & OpenCode tool cards (clickable, or Ctrl+O to toggle all)
-    render_completed_turn_process(
+    render_completed_turn_process_with_jobs(
         out,
         hit_targets,
         idx,
@@ -822,6 +865,8 @@ pub(crate) fn render_single_settled_turn(
         collapsed_turns,
         width,
         card_inner_w,
+        active_jobs,
+        spinner_tick,
     );
 
     // 4. Assistant reply (markdown, or verbatim for slash command output). A compaction
@@ -1001,12 +1046,39 @@ pub(crate) fn render_single_settled_turn(
     out.push(Line::default());
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn ensure_settled_transcript(
     st: &mut TuiState,
     info: &FooterInfo<'_>,
     width: usize,
     card_inner_w: usize,
 ) {
+    ensure_settled_transcript_with_jobs(st, info, width, card_inner_w, &[], 0);
+}
+
+fn any_turn_has_active_bg_job(
+    turns: &[crate::commands::chat::render::TurnRecord],
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+) -> bool {
+    if active_jobs.is_empty() {
+        return false;
+    }
+    turns.iter().any(|t| {
+        t.tool_items.iter().any(|item| {
+            parse_backgrounded_job_id(item).is_some_and(|id| active_jobs.iter().any(|j| j.id == id))
+        })
+    })
+}
+
+pub(crate) fn ensure_settled_transcript_with_jobs(
+    st: &mut TuiState,
+    info: &FooterInfo<'_>,
+    width: usize,
+    card_inner_w: usize,
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+    spinner_tick: usize,
+) {
+    let has_active_bg_jobs = any_turn_has_active_bg_job(&st.turns, active_jobs);
     let cache_valid = st.settled_cache.session_id == info.session_id
         && st.settled_cache.width == width
         && st.settled_cache.card_inner_w == card_inner_w
@@ -1017,7 +1089,9 @@ pub(crate) fn ensure_settled_transcript(
         && st.settled_cache.expanded_thinking == st.expanded_thinking
         && st.settled_cache.expanded_tools == st.expanded_tools
         && st.settled_cache.expanded_turns == st.expanded_turns
-        && st.settled_cache.collapsed_turns == st.collapsed_turns;
+        && st.settled_cache.collapsed_turns == st.collapsed_turns
+        && !has_active_bg_jobs
+        && !st.settled_cache.has_active_bg_jobs;
 
     if cache_valid && st.settled_cache.turns_len == st.turns.len() {
         return;
@@ -1037,6 +1111,7 @@ pub(crate) fn ensure_settled_transcript(
         st.settled_cache.expanded_tools = st.expanded_tools.clone();
         st.settled_cache.expanded_turns = st.expanded_turns.clone();
         st.settled_cache.collapsed_turns = st.collapsed_turns.clone();
+        st.settled_cache.has_active_bg_jobs = has_active_bg_jobs;
         st.settled_cache.lines.clear();
         st.settled_cache.hit_targets.clear();
         st.settled_cache.turn_starts.clear();
@@ -1053,7 +1128,7 @@ pub(crate) fn ensure_settled_transcript(
             .push(st.settled_cache.lines.len());
         let turn = &st.turns[idx];
         let meta = st.turn_meta.get(idx).cloned();
-        render_single_settled_turn(
+        render_single_settled_turn_with_jobs(
             &mut st.settled_cache.lines,
             &mut st.settled_cache.hit_targets,
             idx,
@@ -1070,9 +1145,12 @@ pub(crate) fn ensure_settled_transcript(
             &fallback_model,
             width,
             card_inner_w,
+            active_jobs,
+            Some(spinner_tick),
         );
     }
     st.settled_cache.turns_len = st.turns.len();
+    st.settled_cache.has_active_bg_jobs = has_active_bg_jobs;
 }
 
 pub(crate) fn build_active_and_notice_lines(
@@ -1150,6 +1228,43 @@ pub(crate) fn render_completed_turn_process(
     collapsed_turns: &std::collections::HashSet<usize>,
     width: usize,
     card_inner_w: usize,
+) {
+    render_completed_turn_process_with_jobs(
+        out,
+        hit_targets,
+        turn_idx,
+        turn,
+        process_expanded,
+        auto_hide_thinking,
+        block_limit,
+        expanded_thinking,
+        expanded_tools,
+        expanded_turns,
+        collapsed_turns,
+        width,
+        card_inner_w,
+        &[],
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_completed_turn_process_with_jobs(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    turn_idx: usize,
+    turn: &crate::commands::chat::render::TurnRecord,
+    process_expanded: bool,
+    auto_hide_thinking: bool,
+    block_limit: Option<usize>,
+    expanded_thinking: &std::collections::HashSet<(usize, usize)>,
+    expanded_tools: &std::collections::HashSet<(usize, usize)>,
+    expanded_turns: &std::collections::HashSet<usize>,
+    collapsed_turns: &std::collections::HashSet<usize>,
+    width: usize,
+    card_inner_w: usize,
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+    spinner_tick: Option<usize>,
 ) {
     let has_reasoning = turn
         .reasoning
@@ -1379,17 +1494,39 @@ pub(crate) fn render_completed_turn_process(
                         turn_idx,
                         tool_group_idx,
                     ));
-            push_completed_tool_card(
-                out,
-                hit_targets,
-                item,
-                open,
-                click_target,
-                block_limit,
-                width,
-                card_inner_w,
-                None,
-            );
+            if let Some(live_job) = parse_backgrounded_job_id(item)
+                .and_then(|id| active_jobs.iter().find(|j| j.id == id))
+            {
+                push_running_tool_card(
+                    out,
+                    hit_targets,
+                    Some(click_target),
+                    open,
+                    block_limit,
+                    &item.tool_name,
+                    item.arguments.as_ref(),
+                    Some(&item.call_formatted),
+                    Some("background"),
+                    live_job.elapsed_secs as f32,
+                    0,
+                    &live_job.tail_lines,
+                    spinner_tick.unwrap_or(0),
+                    width,
+                    card_inner_w,
+                );
+            } else {
+                push_completed_tool_card(
+                    out,
+                    hit_targets,
+                    item,
+                    open,
+                    click_target,
+                    block_limit,
+                    width,
+                    card_inner_w,
+                    None,
+                );
+            }
             tool_group_idx += 1;
         }
     }
@@ -1915,6 +2052,31 @@ pub(crate) fn render_active_turn_process(
             || item.is_job_finished()
             || !item.result_formatted.is_empty();
         if cacheable {
+            let live_bg_job = parse_backgrounded_job_id(item)
+                .and_then(|id| snap.active_background_jobs.iter().find(|j| j.id == id));
+            if let Some(live_job) = live_bg_job {
+                let click_target =
+                    subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
+                        .unwrap_or(TranscriptClickTarget::ToggleLiveToolStep(step_idx));
+                push_running_tool_card(
+                    out,
+                    hit_targets,
+                    Some(click_target),
+                    open_tool,
+                    block_limit,
+                    &item.tool_name,
+                    item.arguments.as_ref(),
+                    Some(&item.call_formatted),
+                    Some("background"),
+                    live_job.elapsed_secs as f32,
+                    0,
+                    &live_job.tail_lines,
+                    spinner_tick,
+                    width,
+                    card_inner_w,
+                );
+                continue;
+            }
             let fingerprint = active_item_fingerprint(
                 item,
                 open_thinking,
@@ -2773,6 +2935,20 @@ fn tool_duration_label(secs: f32) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
+pub(crate) fn parse_backgrounded_job_id(
+    item: &crate::commands::chat::render::TurnProcessItem,
+) -> Option<String> {
+    let trimmed = item.output.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    if v.get("backgrounded").and_then(|b| b.as_bool()) != Some(true) {
+        return None;
+    }
+    v.get("job_id").and_then(|s| s.as_str()).map(str::to_string)
+}
+
 pub(crate) fn push_completed_tool_card(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,

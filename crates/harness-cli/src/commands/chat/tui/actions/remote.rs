@@ -376,17 +376,44 @@ pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) 
 /// attached (web-only execution host), the local queue otherwise. Only
 /// non-daemon shell jobs count — PTY terminal panes have their own chrome.
 pub(crate) async fn refresh_background_job_count(env: &Env<'_>) {
-    let count = match &env.web_bridge {
+    let active_jobs = match &env.web_bridge {
         Some(bridge) => match bridge.fetch_job_summaries(env.session_id.as_str()).await {
-            Some(jobs) => jobs
-                .iter()
-                .filter(|j| !j.is_daemon && is_job_active_status(&j.status))
-                .count(),
+            Some(jobs) => {
+                let mut active = Vec::new();
+                for j in jobs
+                    .into_iter()
+                    .filter(|j| !j.is_daemon && is_job_active_status(&j.status))
+                {
+                    let mut tail_lines = Vec::new();
+                    if active.len() < 3 {
+                        if let Some(polled) =
+                            bridge.poll_job(env.session_id.as_str(), &j.id, 7).await
+                        {
+                            tail_lines = polled
+                                .output_tail
+                                .lines()
+                                .map(|l| l.trim_end().to_string())
+                                .filter(|l| !l.trim().is_empty())
+                                .collect();
+                            if tail_lines.len() > 7 {
+                                tail_lines.drain(..tail_lines.len() - 7);
+                            }
+                        }
+                    }
+                    active.push(crate::commands::chat::ui::ActiveBackgroundJob {
+                        id: j.id,
+                        elapsed_secs: j.elapsed_secs,
+                        tail_lines,
+                    });
+                }
+                env.ui.set_active_background_jobs(active);
+                return;
+            }
             None => env.bg_queue.list_active_shell_count(),
         },
         None => env.bg_queue.list_active_shell_count(),
     };
-    env.ui.set_background_job_count(count);
+    env.ui.set_background_job_count(active_jobs);
 }
 
 fn is_job_active_status(status: &str) -> bool {
