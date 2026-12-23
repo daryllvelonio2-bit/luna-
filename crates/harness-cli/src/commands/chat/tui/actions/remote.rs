@@ -386,11 +386,13 @@ pub(crate) async fn refresh_background_job_count(env: &Env<'_>) {
                 {
                     let mut tail_lines = Vec::new();
                     if active.len() < 3 {
-                        if let Some(polled) =
-                            bridge.poll_job(env.session_id.as_str(), &j.id, 7).await
+                        if let Ok(polled) = bridge.poll_job(env.session_id.as_str(), &j.id, 7).await
                         {
-                            tail_lines = polled
-                                .output_tail
+                            let tail_str = polled
+                                .get("output_tail")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            tail_lines = tail_str
                                 .lines()
                                 .map(|l| l.trim_end().to_string())
                                 .filter(|l| !l.trim().is_empty())

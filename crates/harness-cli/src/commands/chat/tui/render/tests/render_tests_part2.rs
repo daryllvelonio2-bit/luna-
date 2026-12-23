@@ -2504,6 +2504,7 @@ fn backgrounded_shell_card_renders_live_working_design_while_job_is_active() {
     let turn = crate::commands::chat::render::TurnRecord {
         user_query: "install apk".to_string(),
         reasoning: None,
+        tools: Vec::new(),
         reply: "That install command was backgrounded.".to_string(),
         tool_items: vec![TurnProcessItem {
             tool_name: "terminal".to_string(),
@@ -2525,6 +2526,9 @@ fn backgrounded_shell_card_renders_live_working_design_while_job_is_active() {
             is_error: false,
             diff_counts: None,
         }],
+        duration: std::time::Duration::from_millis(0),
+        command_output: false,
+        stats: None,
     };
     let active_jobs = vec![crate::commands::chat::ui::ActiveBackgroundJob {
         id: "job_bg_1".to_string(),
@@ -2572,8 +2576,12 @@ fn background_job_finished_resume_turn_renders_arrow_down_notice_not_user_box() 
     let turn = crate::commands::chat::render::TurnRecord {
         user_query: "[background job finished]\nBackground shell job(s) finished: job_00000a.\nTheir status and log paths are in the completion notice above; read a log only if you need its output.".to_string(),
         reasoning: None,
+        tools: Vec::new(),
         reply: "Background install finished.".to_string(),
         tool_items: Vec::new(),
+        duration: std::time::Duration::from_millis(0),
+        command_output: false,
+        stats: None,
     };
     let mut out = Vec::new();
     let mut hits = Vec::new();
