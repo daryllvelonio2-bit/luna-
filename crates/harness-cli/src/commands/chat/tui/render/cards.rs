@@ -3044,7 +3044,7 @@ pub(crate) fn format_opencode_tool_header(
             let body = fallback_call
                 .map(strip_ansi)
                 .unwrap_or_else(|| "Todos".to_string());
-            return ("☑ ", body.trim().to_string());
+            return ("✓ ", body.trim().to_string());
         }
         "memory_search" => {
             if let Some(q) = arg_str("query") {
@@ -3786,14 +3786,32 @@ fn todo_changed_row_index(
     item: &crate::commands::chat::render::TurnProcessItem,
     rows: &[(harness_core::tools::todo::TodoStatus, u64, String)],
 ) -> Option<usize> {
-    let args = item.arguments.as_ref()?;
+    let fallback_id = {
+        let c = item.call_formatted.as_str();
+        c.find('#').and_then(|idx| {
+            let digits: String = c[idx + 1..]
+                .chars()
+                .take_while(|ch| ch.is_ascii_digit())
+                .collect();
+            digits.parse::<u64>().ok()
+        })
+    };
+    let Some(args) = item.arguments.as_ref() else {
+        return fallback_id.and_then(|id| rows.iter().position(|(_, rid, _)| *rid == id));
+    };
     let action = args
         .get("action")
         .and_then(|a| a.as_str())
         .unwrap_or("list");
     match action {
         "update" | "remove" => {
-            let id = args.get("id").and_then(|i| i.as_u64())?;
+            let id = args
+                .get("id")
+                .and_then(|i| {
+                    i.as_u64()
+                        .or_else(|| i.as_str()?.trim().parse::<u64>().ok())
+                })
+                .or(fallback_id)?;
             rows.iter().position(|(_, rid, _)| *rid == id)
         }
         "add" => {
@@ -3814,7 +3832,7 @@ fn todo_changed_row_index(
             rows.iter()
                 .position(|(_, _, text)| text.trim() == first.trim())
         }
-        _ => None,
+        _ => fallback_id.and_then(|id| rows.iter().position(|(_, rid, _)| *rid == id)),
     }
 }
 
