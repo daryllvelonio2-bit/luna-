@@ -1193,7 +1193,6 @@ impl TerminalTool {
                         }
                     }
                 }
-            }
         };
         tokio::pin!(feed);
 
