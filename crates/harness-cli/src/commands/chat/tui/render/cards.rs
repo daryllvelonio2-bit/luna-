@@ -843,11 +843,15 @@ pub(crate) fn render_single_settled_turn_with_jobs(
     spinner_tick: Option<usize>,
 ) {
     let is_compaction = turn.user_query == "Compaction" || turn.user_query == "/compact";
-    // 1. User message card (`#1e1e20` + coral `▎` left bar). A compaction turn has no
-    // user card: it renders below as one card with its summary inside it.
+    // 1. User message card (`#1e1e20` + coral `▎` left bar). Harness-owned
+    // background-completion resume turns use the compact arrow-down notice
+    // instead of a user box. A compaction turn has no user card: it renders
+    // below as one card with its summary inside it.
     if !is_compaction && !turn.user_query.trim().is_empty() {
-        push_user_card(out, &turn.user_query, width, card_inner_w);
-        out.push(Line::default());
+        if !push_background_resume_notice_if_sentinel(out, &turn.user_query, width, card_inner_w) {
+            push_user_card(out, &turn.user_query, width, card_inner_w);
+            out.push(Line::default());
+        }
     }
 
     // 2 & 3. Chronological reasoning, prose, & OpenCode tool cards (clickable, or Ctrl+O to toggle all)
@@ -1182,8 +1186,15 @@ pub(crate) fn build_active_and_notice_lines(
 
     if turn_active {
         if !st.current_query.trim().is_empty() {
-            push_user_card(&mut active_lines, &st.current_query, width, card_inner_w);
-            active_lines.push(Line::default());
+            if !push_background_resume_notice_if_sentinel(
+                &mut active_lines,
+                &st.current_query,
+                width,
+                card_inner_w,
+            ) {
+                push_user_card(&mut active_lines, &st.current_query, width, card_inner_w);
+                active_lines.push(Line::default());
+            }
         }
 
         render_active_turn_process(
@@ -2935,6 +2946,43 @@ fn tool_duration_label(secs: f32) -> String {
 }
 
 #[allow(clippy::too_many_arguments)]
+fn push_background_resume_notice_if_sentinel(
+    out: &mut Vec<Line<'static>>,
+    query: &str,
+    width: usize,
+    card_inner_w: usize,
+) -> bool {
+    let trimmed = query.trim();
+    let (title, rest) = if let Some(after) = trimmed.strip_prefix("[background job finished]") {
+        ("↳ Background job finished", after)
+    } else if let Some(after) = trimmed.strip_prefix("[background subagent finished]") {
+        ("↳ Subagent finished", after)
+    } else {
+        return false;
+    };
+    let summary = rest
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            !line.is_empty()
+                && !line.starts_with("Their status and log paths")
+                && !line.starts_with("Status/log paths")
+        })
+        .unwrap_or("");
+    push_subagent_finished_card(
+        out,
+        false,
+        title,
+        summary,
+        width,
+        card_inner_w,
+        Some(4),
+        None,
+    );
+    out.push(Line::default());
+    true
+}
+
 pub(crate) fn parse_backgrounded_job_id(
     item: &crate::commands::chat::render::TurnProcessItem,
 ) -> Option<String> {

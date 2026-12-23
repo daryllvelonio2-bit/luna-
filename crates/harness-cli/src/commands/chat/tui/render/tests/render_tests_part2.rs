@@ -2566,3 +2566,44 @@ fn backgrounded_shell_card_renders_live_working_design_while_job_is_active() {
         "must not render static backgrounded JSON while active:\n{joined}"
     );
 }
+
+#[test]
+fn background_job_finished_resume_turn_renders_arrow_down_notice_not_user_box() {
+    let turn = crate::commands::chat::render::TurnRecord {
+        user_query: "[background job finished]\nBackground shell job(s) finished: job_00000a.\nTheir status and log paths are in the completion notice above; read a log only if you need its output.".to_string(),
+        reasoning: None,
+        reply: "Background install finished.".to_string(),
+        tool_items: Vec::new(),
+    };
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_single_settled_turn(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        None,
+        false,
+        false,
+        None,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        "Work",
+        "test",
+        90,
+        86,
+    );
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        joined.contains("↳ Background job finished")
+            && joined.contains("Background shell job(s) finished: job_00000a."),
+        "expected arrow-down background job finished notice, got:\n{joined}"
+    );
+    assert!(
+        !joined.contains("[background job finished]")
+            && !joined.contains("Their status and log paths"),
+        "raw sentinel and model boilerplate must be hidden, got:\n{joined}"
+    );
+}
