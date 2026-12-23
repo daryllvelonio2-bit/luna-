@@ -1108,6 +1108,9 @@ pub async fn apply_session_load(
                         let obs = crate::commands::chat::observers::agent_observer(
                             ui.clone(),
                             in_flight.clone(),
+                            env.interruptions.clone(),
+                            env.todo_scope.clone(),
+                            env.compacting.clone(),
                         );
                         tokio::spawn(async move {
                             if let Some(snap) = bridge.fetch_active_turn(&sid).await {
