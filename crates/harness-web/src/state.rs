@@ -175,6 +175,14 @@ impl WebState {
             let mut cfg = self.config.write().await;
             *cfg = fresh.clone();
         }
+        harness_core::quota_recovery::set_post_reset_timeout_secs(
+            fresh.usage.ip_reset.post_reset_timeout_secs,
+        );
+        if !fresh.usage.ip_reset.device_serial.trim().is_empty() {
+            harness_core::quota_recovery::set_active_device_serial(
+                &fresh.usage.ip_reset.device_serial,
+            );
+        }
         let sessions: Vec<_> = self.sessions.lock().await.values().cloned().collect();
         for handle in sessions {
             let rt = handle.runtime.lock().await;
@@ -196,6 +204,17 @@ impl WebState {
         static_token: Option<String>,
         cookie_secure: bool,
     ) -> Result<Arc<Self>, HarnessError> {
+        // Restore persisted bypass settings so armed state, timeout, and device
+        // serial survive daemon restarts automatically.
+        harness_core::quota_recovery::global_bypass().set_armed(config.usage.ip_reset.armed);
+        harness_core::quota_recovery::set_post_reset_timeout_secs(
+            config.usage.ip_reset.post_reset_timeout_secs,
+        );
+        if !config.usage.ip_reset.device_serial.trim().is_empty() {
+            harness_core::quota_recovery::set_active_device_serial(
+                &config.usage.ip_reset.device_serial,
+            );
+        }
         let store = Arc::new(open_store(&config)?);
         let cred_manager = CredentialManager::new(Some(config.paths.credentials.clone()))?;
 

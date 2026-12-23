@@ -122,14 +122,19 @@ pub fn build_zen_free_recovery(
     Option<Arc<harness_core::quota_recovery::QuotaRecovery>>,
     Option<harness_providers::client::QuotaHitHook>,
 ) {
-    if !provider.eq_ignore_ascii_case("opencode-free")
-        || config.usage.ip_reset.device_serial.trim().is_empty()
-    {
+    if !provider.eq_ignore_ascii_case("opencode-free") {
         return (None, None);
     }
     harness_core::quota_recovery::set_post_reset_timeout_secs(
         config.usage.ip_reset.post_reset_timeout_secs,
     );
+    if harness_core::quota_recovery::active_device_serial().is_empty()
+        && !config.usage.ip_reset.device_serial.trim().is_empty()
+    {
+        harness_core::quota_recovery::set_active_device_serial(
+            &config.usage.ip_reset.device_serial,
+        );
+    }
     // Fresh connection per IP check (pool_idle_secs = 0): after a mobile-data
     // toggle a pooled connection rides the dead pre-toggle NAT mapping.
     let toggle: Arc<dyn harness_core::quota_recovery::DataToggle> =
