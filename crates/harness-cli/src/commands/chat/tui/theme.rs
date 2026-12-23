@@ -394,8 +394,7 @@ const fn colourful_semantics(mut p: ThemePalette) -> ThemePalette {
 pub const DARK_COLOURFUL_PALETTE: ThemePalette = colourful_semantics(DARK_PALETTE);
 
 /// Transparent + Colourful: dark semantics, still no painted surfaces.
-pub const TRANSPARENT_COLOURFUL_PALETTE: ThemePalette =
-    colourful_semantics(TRANSPARENT_PALETTE);
+pub const TRANSPARENT_COLOURFUL_PALETTE: ThemePalette = colourful_semantics(TRANSPARENT_PALETTE);
 
 /// Light + Colourful: deep, saturated semantics that stay legible on light
 /// surfaces (a dark-mode spectrum would fail contrast here).
@@ -668,8 +667,9 @@ pub fn tool_accent(tool_name: &str) -> Color {
     match tool_name {
         "read_file" | "view_image" | "list_files" | "search_files" | "fetch" | "web_fetch"
         | "web_search" => tool_read_accent(),
-        "patch" | "edit" | "edit_file" | "write_file" | "write" | "create_file"
-        | "apply_patch" => tool_write_accent(),
+        "patch" | "edit" | "edit_file" | "write_file" | "write" | "create_file" | "apply_patch" => {
+            tool_write_accent()
+        }
         "terminal" | "shell" | "bash" | "exec" => tool_exec_accent(),
         "delegate_task" | "subagent" | "spawn_subagent" => tool_agent_accent(),
         "todo_list" => accent_plan(),

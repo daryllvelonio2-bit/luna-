@@ -20,9 +20,9 @@ pub async fn toggle_settings_main_item(env: &mut Env<'_>, st: &mut TuiState, cho
                     .set_transient_error(Some(format!("Settings failed: {error}")));
             } else {
                 crate::commands::chat::tui::theme::set_active_theme(
-                env.config.display.theme,
-                env.config.display.theme_variant,
-            );
+                    env.config.display.theme,
+                    env.config.display.theme_variant,
+                );
                 st.settled_cache.clear();
                 st.live_content_cache = Default::default();
                 st.live_reasoning_cache = Default::default();

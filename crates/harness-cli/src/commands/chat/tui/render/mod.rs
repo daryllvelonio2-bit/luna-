@@ -30,9 +30,9 @@ use crate::commands::chat::tui::theme::{
     diff_del_bg, friendly_model_name, friendly_provider_name, green_ok, heading_h1, heading_h2,
     heading_h3, humanize_tokens, job_accent, logo_gray, mode_accent, note_accent,
     picker_selected_bg, picker_selected_fg, picker_sweep_color, quote_accent, red_err,
-    reply_accent, scanner_color, steer_accent, subagent_accent, text_dim, text_muted,
-    text_primary, thinking_accent, todo_active, todo_done, todo_pending, yellow_warn,
-    LUNA_LOGO_LEFT, LUNA_LOGO_RIGHT,
+    reply_accent, scanner_color, steer_accent, subagent_accent, text_dim, text_muted, text_primary,
+    thinking_accent, todo_active, todo_done, todo_pending, yellow_warn, LUNA_LOGO_LEFT,
+    LUNA_LOGO_RIGHT,
 };
 use ratatui::style::Color;
 
