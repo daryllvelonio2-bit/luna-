@@ -3792,9 +3792,7 @@ pub(crate) fn push_running_tool_card(
     let show_indeterminate_track = !is_subagent && !has_tail && parsed_progress.is_none();
     // A collapsed diff tail adds one `({n} more diff lines)` row past the
     // visible rows; count it so the rail pulse height stays exact.
-    let diff_more_row = usize::from(
-        is_diff_tail && !open && raw_tail.len() > visible_tail,
-    );
+    let diff_more_row = usize::from(is_diff_tail && !open && raw_tail.len() > visible_tail);
     let total_card_rows = 1
         + visible_header_lines
         + usize::from(hidden_header_lines > 0)
