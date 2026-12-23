@@ -1643,7 +1643,7 @@ mod tests {
         assert!(heading
             .spans
             .iter()
-            .any(|s| s.style.fg == Some(accent_auto())
+            .any(|s| s.style.fg == Some(heading_h2())
                 && s.style.add_modifier.contains(Modifier::BOLD)));
 
         let inline = lines
