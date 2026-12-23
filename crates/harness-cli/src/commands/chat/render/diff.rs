@@ -173,10 +173,10 @@ pub fn format_unified_diff(diff_str: &str) -> Vec<String> {
             }
             lines.push(format!("\x1b[2m  {}\x1b[0m", val));
         } else if val.starts_with('+') {
-            let n = new_line.map(|v| {
+            let n = new_line;
+            if let Some(v) = new_line {
                 new_line = Some(v + 1);
-                v
-            });
+            }
             lines.push(diff_row(
                 n,
                 num_w,
@@ -186,10 +186,10 @@ pub fn format_unified_diff(diff_str: &str) -> Vec<String> {
                 super::super::tui::theme::text_primary(),
             ));
         } else if val.starts_with('-') {
-            let n = old_line.map(|v| {
+            let n = old_line;
+            if let Some(v) = old_line {
                 old_line = Some(v + 1);
-                v
-            });
+            }
             lines.push(diff_row(
                 n,
                 num_w,
@@ -200,11 +200,11 @@ pub fn format_unified_diff(diff_str: &str) -> Vec<String> {
             ));
         } else if !val.is_empty() {
             let content = val.strip_prefix(' ').unwrap_or(val);
-            let n = new_line.map(|v| {
+            let n = new_line;
+            if let Some(v) = new_line {
                 new_line = Some(v + 1);
                 old_line = old_line.map(|o| o + 1);
-                v
-            });
+            }
             match n {
                 Some(ln) => lines.push(format!("\x1b[2m  {ln:>num_w$}   {content}\x1b[0m")),
                 None => lines.push(format!("\x1b[2m    {content}\x1b[0m")),
@@ -358,10 +358,10 @@ pub fn format_patch_diff_with_start(
         let val = change.value().trim_end_matches(&['\r', '\n'][..]);
         match change.tag() {
             similar::ChangeTag::Delete => {
-                let n = old_line.map(|v| {
+                let n = old_line;
+                if let Some(v) = old_line {
                     old_line = Some(v + 1);
-                    v
-                });
+                }
                 lines.push(diff_row(
                     n,
                     num_w,
@@ -372,10 +372,10 @@ pub fn format_patch_diff_with_start(
                 ));
             }
             similar::ChangeTag::Insert => {
-                let n = new_line.map(|v| {
+                let n = new_line;
+                if let Some(v) = new_line {
                     new_line = Some(v + 1);
-                    v
-                });
+                }
                 lines.push(diff_row(
                     n,
                     num_w,
@@ -386,11 +386,11 @@ pub fn format_patch_diff_with_start(
                 ));
             }
             similar::ChangeTag::Equal => {
-                let n = new_line.map(|v| {
+                let n = new_line;
+                if let Some(v) = new_line {
                     new_line = Some(v + 1);
                     old_line = old_line.map(|o| o + 1);
-                    v
-                });
+                }
                 match n {
                     Some(ln) => lines.push(format!("\x1b[2m  {ln:>num_w$}   {val}\x1b[0m")),
                     None => lines.push(format!("\x1b[2m    {val}\x1b[0m")),
