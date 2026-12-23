@@ -3050,12 +3050,7 @@ pub(crate) fn format_opencode_tool_header(
             }
         }
         "todo_list" => {
-            // The call line already names the task (`todo::format_call`); the
-            // card body carries the full checklist with checks.
-            let body = fallback_call
-                .map(strip_ansi)
-                .unwrap_or_else(|| "Todos".to_string());
-            return ("✓ ", body.trim().to_string());
+            return format_todo_card_header(arguments, fallback_call);
         }
         "memory_search" => {
             if let Some(q) = arg_str("query") {
@@ -3096,6 +3091,91 @@ pub(crate) fn format_opencode_tool_header(
         ("⋮ ", tool_name.to_string())
     } else {
         ("⋮ ", cleaned.to_string())
+    }
+}
+
+/// Format a `todo_list` card header with one clean semantic glyph and no
+/// duplicated leading action icon or trailing `(success)`/`(failed)` marker.
+fn format_todo_card_header(
+    arguments: Option<&serde_json::Value>,
+    fallback_call: Option<&str>,
+) -> (&'static str, String) {
+    let raw = fallback_call.map(strip_ansi).unwrap_or_default();
+    let trimmed = raw
+        .trim()
+        .trim_end_matches("(success)")
+        .trim_end_matches("(failed)")
+        .trim();
+
+    let (glyph_hint, rest) = if let Some(after) = trimmed.strip_prefix('☰') {
+        (Some("▪ "), after.trim())
+    } else if let Some(after) = trimmed.strip_prefix('✔') {
+        (Some("✓ "), after.trim())
+    } else if let Some(after) = trimmed.strip_prefix('▸') {
+        (Some("▸ "), after.trim())
+    } else if let Some(after) = trimmed.strip_prefix('○') {
+        (Some("○ "), after.trim())
+    } else if let Some(after) = trimmed.strip_prefix('✖') {
+        (Some("× "), after.trim())
+    } else if let Some(after) = trimmed.strip_prefix('⌫') {
+        (Some("✓ "), after.trim())
+    } else {
+        (None, trimmed)
+    };
+
+    let action = arguments
+        .and_then(|a| a.get("action"))
+        .and_then(|a| a.as_str())
+        .unwrap_or("");
+    let status = arguments
+        .and_then(|a| a.get("status"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("");
+
+    let prefix = match action {
+        "update" => match status {
+            "done" | "completed" | "complete" | "finished" | "closed" => "✓ ",
+            "in_progress" | "in-progress" | "inprogress" | "doing" | "working" => "▸ ",
+            "pending" | "todo" | "open" => "○ ",
+            _ => glyph_hint.unwrap_or("▸ "),
+        },
+        "add" => "+ ",
+        "remove" => "× ",
+        "clear_done" => "✓ ",
+        "list" => "▪ ",
+        _ => glyph_hint.unwrap_or("▪ "),
+    };
+
+    let body = if rest.is_empty() || rest == "todo_list" {
+        match action {
+            "list" => "Tasks".to_string(),
+            "clear_done" => "Cleared done tasks".to_string(),
+            _ => "Todos".to_string(),
+        }
+    } else if action == "list" || (action.is_empty() && rest.ends_with("tasks")) {
+        if let Some(count) = rest.strip_suffix("tasks").map(str::trim) {
+            if !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()) {
+                format!("Tasks · {count}")
+            } else {
+                rest.to_string()
+            }
+        } else {
+            rest.to_string()
+        }
+    } else {
+        rest.to_string()
+    };
+
+    (prefix, body)
+}
+
+fn todo_header_prefix_color(prefix: &str) -> Color {
+    match prefix {
+        "✓ " => todo_done(),
+        "▸ " => todo_active(),
+        "× " => red_err(),
+        "○ " => todo_pending(),
+        _ => accent_plan(),
     }
 }
 
@@ -3504,6 +3584,13 @@ pub(crate) fn push_completed_tool_card(
     );
 
     let last_visible_header = visible_header_lines.saturating_sub(1);
+    let lead_color = if item.is_error {
+        red_err()
+    } else if item.tool_name == "todo_list" {
+        todo_header_prefix_color(prefix)
+    } else {
+        text_primary()
+    };
     for (i, hline) in header_lines
         .into_iter()
         .take(visible_header_lines)
@@ -3519,11 +3606,7 @@ pub(crate) fn push_completed_tool_card(
             Span::styled(
                 lead,
                 Style::default()
-                    .fg(if item.is_error {
-                        red_err()
-                    } else {
-                        text_primary()
-                    })
+                    .fg(lead_color)
                     .bg(bg_surface())
                     .add_modifier(Modifier::BOLD),
             ),
@@ -3923,22 +4006,55 @@ pub(crate) fn push_todo_card_body(
         }
         return;
     }
+    let all_done = total > 0 && done == total;
+    let count_label = format!(" {done}/{total} done");
+    let header_left = if all_done { "  Tasks ·" } else { "  Tasks" };
+    let header_used = header_left.width() + count_label.width() + 2;
+    let bar_w = card_inner_w.saturating_sub(header_used).min(18);
+    let mut header_spans = vec![
+        Span::styled(
+            header_left.to_string(),
+            Style::default()
+                .fg(text_muted())
+                .bg(bg_surface())
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            count_label,
+            Style::default()
+                .fg(if all_done {
+                    todo_done()
+                } else {
+                    text_primary()
+                })
+                .bg(bg_surface())
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if bar_w >= 4 && total > 0 {
+        let filled = ((done * bar_w) + (total / 2)) / total;
+        let filled = filled.min(bar_w);
+        header_spans.push(Span::styled("  ", Style::default().bg(bg_surface())));
+        if filled > 0 {
+            header_spans.push(Span::styled(
+                "━".repeat(filled),
+                Style::default().fg(todo_done()).bg(bg_surface()),
+            ));
+        }
+        if filled < bar_w {
+            header_spans.push(Span::styled(
+                "─".repeat(bar_w - filled),
+                Style::default().fg(text_dim()).bg(bg_surface()),
+            ));
+        }
+    }
     push_card_row(
         out,
         Some(hit_targets),
         Some(click_target),
         border_color,
         width,
-        vec![Span::styled(
-            truncate_str(
-                &format!("  To-Do Tasks - [ ] {done}/{total} done"),
-                card_inner_w,
-            ),
-            Style::default()
-                .fg(text_muted())
-                .bg(bg_surface())
-                .add_modifier(Modifier::BOLD),
-        )],
+        header_spans,
     );
     let total_rows = rows.len();
     // Collapsed window anchored at the row this call changed, so the user

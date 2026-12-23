@@ -1355,22 +1355,14 @@ pub(crate) fn render_conversation(
 
     // Scroll-to-latest badge, on its own row just below the transcript when scrolled up.
     if show_badge {
-        // Compact 1-line "Last message" jump pill at the top-right when scrolled up
-        // (same height as "Jump to latest ↓"; hidden automatically at the bottom).
-        let last_preview = st.turns.last().and_then(|t| {
-            let reply = t.reply.trim();
-            let src = if !reply.is_empty() {
-                reply
-            } else {
-                t.user_query.trim()
-            };
-            let first_line = src.lines().find(|l| !l.trim().is_empty())?.trim();
-            Some(first_line.to_string())
-        });
-        if let Some(preview) = last_preview {
+        // Compact 1-line jump pill at the top-right pointing to the last message the
+        // user actually sent (never the assistant's reply, compaction, or background
+        // resume sentinels). Hidden automatically at the bottom.
+        if let Some((target_line, preview)) = last_user_message_target(st, active_base) {
             let max_preview = (transcript_rect.width as usize / 2).clamp(12, 48);
             let short = truncate_str(&preview, max_preview);
-            let top_badge = format!(" Last: {short} ↓ ");
+            let arrow = if target_line < start { "↑" } else { "↓" };
+            let top_badge = format!(" Last: {short} {arrow} ");
             let tw = top_badge.width() as u16;
             if transcript_rect.width > tw && transcript_rect.height > 1 {
                 let top_x = transcript_rect.x + transcript_rect.width - tw;
@@ -1391,7 +1383,7 @@ pub(crate) fn render_conversation(
                     y: top_y,
                     x_start: top_x,
                     x_end: top_x + tw,
-                    target: TranscriptClickTarget::JumpToLatest,
+                    target: TranscriptClickTarget::JumpToLastUserMessage(target_line),
                 });
             }
         }
@@ -1471,6 +1463,48 @@ pub(crate) fn render_conversation(
     }
 
     composer_rect
+}
+
+/// True when `query` is a real message the user sent (not a compaction marker
+/// or a harness-owned background completion notice).
+pub(crate) fn is_real_user_message_query(query: &str) -> bool {
+    let trimmed = query.trim();
+    !trimmed.is_empty()
+        && trimmed != "Compaction"
+        && trimmed != "/compact"
+        && !trimmed.starts_with("[background job finished]")
+        && !trimmed.starts_with("[background subagent finished]")
+}
+
+/// Line index and single-line preview of the last message the user sent.
+/// Checks the active turn first, then walks settled turns backwards.
+pub(crate) fn last_user_message_target(
+    st: &TuiState,
+    active_base: usize,
+) -> Option<(usize, String)> {
+    let first_non_empty = |text: &str| {
+        text.lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .map(str::to_string)
+    };
+    if st.is_turn_active() && is_real_user_message_query(&st.current_query) {
+        if let Some(line) = first_non_empty(&st.current_query) {
+            return Some((active_base, line));
+        }
+    }
+    for (idx, turn) in st.turns.iter().enumerate().rev() {
+        if !is_real_user_message_query(&turn.user_query) {
+            continue;
+        }
+        let Some(&turn_start) = st.settled_cache.turn_starts.get(idx) else {
+            continue;
+        };
+        if let Some(line) = first_non_empty(&turn.user_query) {
+            return Some((turn_start, line));
+        }
+    }
+    None
 }
 
 pub mod cards;
