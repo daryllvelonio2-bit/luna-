@@ -596,8 +596,12 @@ impl AppRuntime {
             effective_approval == harness_core::ApprovalMode::Allow
                 || record.approval_policy.is_allow_all(effective_approval),
         ));
-        let plan_mode = Arc::new(AtomicBool::new(false));
-        let work_mode = Arc::new(AtomicBool::new(false));
+        let plan_mode = Arc::new(AtomicBool::new(
+            record.working_mode == harness_core::WorkingMode::Plan,
+        ));
+        let work_mode = Arc::new(AtomicBool::new(
+            record.working_mode == harness_core::WorkingMode::Work,
+        ));
         // Restore the persisted per-session policy: an explicit `/approvals
         // off` (yolo) recorded on the session row must survive this reopen
         // instead of silently resetting to the config default. Rows from

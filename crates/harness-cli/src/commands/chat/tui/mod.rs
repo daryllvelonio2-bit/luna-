@@ -106,7 +106,7 @@ impl Drop for TuiTerminalGuard {
 
 /// `LUNA_REDUCED_MOTION=1`: freeze spinner glyphs at frame 0. Cached once;
 /// elapsed readouts still advance because they read wall-clock time.
-fn reduced_motion() -> bool {
+pub(crate) fn reduced_motion() -> bool {
     static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *REDUCED.get_or_init(|| std::env::var("LUNA_REDUCED_MOTION").is_ok_and(|v| v == "1"))
 }

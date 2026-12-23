@@ -846,14 +846,20 @@ async fn get_session_state(
     let todos_path =
         harness_core::tools::TodoScope::new(cfg.paths.todos_dir.clone(), &session_id).path();
     let todo_snap = read_todo_snapshot(&todos_path);
-    let mode = "default";
-    // No live handle: report the policy persisted on the session row, not
-    // just config — a session whose approvals were turned off must not read
-    // as on here merely because its runtime has not been opened yet.
-    let persisted_policy = state
-        .store
-        .get(&session_id)
-        .await
+    // No live handle: report persisted working_mode, approval_policy,
+    // reasoning_effort, and model from the session row so reopening or
+    // switching sessions never resets back to defaults.
+    let record = state.store.get(&session_id).await.ok();
+    let mode = record
+        .as_ref()
+        .map(|r| r.working_mode.as_str())
+        .unwrap_or("default");
+    let reasoning_effort = record
+        .as_ref()
+        .and_then(|r| r.reasoning_effort)
+        .map(|e| e.as_str().to_string());
+    let persisted_policy = record
+        .as_ref()
         .map(|r| r.approval_policy)
         .unwrap_or_default();
     let approvals_enabled = persisted_policy.approvals_enabled(cfg.tools.approval);
@@ -861,13 +867,7 @@ async fn get_session_state(
         .effective_level(cfg.tools.approval)
         .as_str()
         .to_string();
-    let (prov, modl) = match state
-        .store
-        .get(&session_id)
-        .await
-        .ok()
-        .and_then(|r| r.model)
-    {
+    let (prov, modl) = match record.and_then(|r| r.model) {
         Some(pair) => pair,
         None => (cfg.model.provider.clone(), cfg.model.default.clone()),
     };
@@ -878,7 +878,7 @@ async fn get_session_state(
         "working_mode": mode,
         "approvals_enabled": approvals_enabled,
         "approval_level": approval_level,
-        "reasoning_effort": null,
+        "reasoning_effort": reasoning_effort,
         "context_tokens": 0,
         "context_window": window,
         "memory_project_filter": null,
@@ -941,6 +941,13 @@ async fn set_session_mode(
             return Err((StatusCode::BAD_REQUEST, format!("unknown mode: {other}")));
         }
     };
+    if let Err(err) = rt
+        .store
+        .set_working_mode(&session_id, rt.working_mode())
+        .await
+    {
+        tracing::warn!("could not persist working mode for {session_id}: {err}");
+    }
     if approvals_changed {
         persist_approval_policy(&rt, &session_id).await?;
     }

@@ -1176,6 +1176,7 @@ fn make_bg_slot(
         model: "gpt-4o".to_string(),
         reasoning_effort: None,
         mode: Default::default(),
+        approval_level: harness_core::ApprovalLevel::Ask,
         turns: Vec::new(),
         turn_meta: Vec::new(),
         settled_cache: Default::default(),

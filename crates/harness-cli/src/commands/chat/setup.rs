@@ -274,15 +274,29 @@ pub(super) async fn web_only(
     ui.set_display_block_limit(config.display.block_limit);
     let display_settings = Arc::new(std::sync::RwLock::new(config.display.clone()));
 
-    // Fresh, inert approval/flag cells. The daemon owns the real approval
-    // policy; these mirror only what the terminal needs for badges/gates.
+    // Restore persisted per-session mode & approval policy (same pattern as
+    // `reasoning_effort`): reopen resumes the exact mode and ask/auto/yolo
+    // level the user last picked instead of resetting to defaults.
+    let session_record = store.get(&session.session_id).await.ok();
+    let initial_mode = session_record
+        .as_ref()
+        .map(|r| r.working_mode)
+        .unwrap_or_default();
+    let initial_policy = session_record
+        .as_ref()
+        .map(|r| r.approval_policy)
+        .unwrap_or(harness_core::SessionApprovalPolicy::Inherited);
     let allow_all_session = Arc::new(AtomicBool::new(
-        config.tools.approval == harness_core::ApprovalMode::Allow,
+        config.tools.approval == harness_core::ApprovalMode::Allow
+            || initial_policy.is_allow_all(config.tools.approval),
     ));
-    let plan_mode = Arc::new(AtomicBool::new(false));
-    let work_mode = Arc::new(AtomicBool::new(false));
-    let approval_policy =
-        harness_core::new_approval_policy_cell(harness_core::SessionApprovalPolicy::Inherited);
+    let plan_mode = Arc::new(AtomicBool::new(
+        initial_mode == harness_core::WorkingMode::Plan,
+    ));
+    let work_mode = Arc::new(AtomicBool::new(
+        initial_mode == harness_core::WorkingMode::Work,
+    ));
+    let approval_policy = harness_core::new_approval_policy_cell(initial_policy);
     let decider_cell: Arc<std::sync::Mutex<Option<Arc<harness_app::AutoDecider>>>> =
         Arc::new(std::sync::Mutex::new(if is_attended {
             build_auto_decider(&config, &cred_manager, &discovery, &session.session_id)
