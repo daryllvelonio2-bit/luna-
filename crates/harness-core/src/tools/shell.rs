@@ -1157,42 +1157,42 @@ impl TerminalTool {
                     if forwarded {
                         idle_ticks = 0;
                     } else {
-                            idle_ticks = idle_ticks.saturating_add(1);
-                            if idle_ticks >= 4 && idle_ticks.is_multiple_of(2) {
-                                if let Some(ref target) = download_target {
-                                    if let Some((name, bytes)) =
-                                        sample_download_file(target, download_started_at)
-                                    {
-                                        let now = std::time::Instant::now();
-                                        let speed = last_sample.as_ref().and_then(
-                                            |(prev_name, prev_bytes, prev_at)| {
-                                                if prev_name != &name || bytes <= *prev_bytes {
-                                                    return None;
-                                                }
-                                                let dt = now.duration_since(*prev_at).as_secs_f64();
-                                                if dt >= 0.2 {
-                                                    Some(((bytes - *prev_bytes) as f64 / dt) as u64)
-                                                } else {
-                                                    None
-                                                }
-                                            },
-                                        );
-                                        let size_str = format_download_bytes(bytes);
-                                        let line = match speed {
-                                            Some(bps) if bps > 0 => format!(
-                                                "\r[download] {name} · {size_str} · {}/s",
-                                                format_download_bytes(bps)
-                                            ),
-                                            _ => format!("\r[download] {name} · {size_str}"),
-                                        };
-                                        p(&line);
-                                        last_sample = Some((name, bytes, now));
-                                    }
+                        idle_ticks = idle_ticks.saturating_add(1);
+                        if idle_ticks >= 4 && idle_ticks.is_multiple_of(2) {
+                            if let Some(ref target) = download_target {
+                                if let Some((name, bytes)) =
+                                    sample_download_file(target, download_started_at)
+                                {
+                                    let now = std::time::Instant::now();
+                                    let speed = last_sample.as_ref().and_then(
+                                        |(prev_name, prev_bytes, prev_at)| {
+                                            if prev_name != &name || bytes <= *prev_bytes {
+                                                return None;
+                                            }
+                                            let dt = now.duration_since(*prev_at).as_secs_f64();
+                                            if dt >= 0.2 {
+                                                Some(((bytes - *prev_bytes) as f64 / dt) as u64)
+                                            } else {
+                                                None
+                                            }
+                                        },
+                                    );
+                                    let size_str = format_download_bytes(bytes);
+                                    let line = match speed {
+                                        Some(bps) if bps > 0 => format!(
+                                            "\r[download] {name} · {size_str} · {}/s",
+                                            format_download_bytes(bps)
+                                        ),
+                                        _ => format!("\r[download] {name} · {size_str}"),
+                                    };
+                                    p(&line);
+                                    last_sample = Some((name, bytes, now));
                                 }
                             }
                         }
                     }
                 }
+            }
         };
         tokio::pin!(feed);
 
