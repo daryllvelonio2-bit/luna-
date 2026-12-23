@@ -209,11 +209,12 @@ async fn queue_backed_terminal_streams_past_the_tail_window() {
         Arc::new(move |chunk: &str| sink.lock().unwrap().push_str(chunk));
 
     // 500 quick lines blow past the old 400-line window, then a late marker
-    // proves the feed is still forwarding after the window would have froze.
+    // (followed by a trailing sleep so a poll lands before exit) proves the
+    // feed is still forwarding after the window would have frozen.
     let res = term
         .execute_with_progress(
             "call_window",
-            &json!({ "command": "for i in $(seq 1 500); do echo \"line $i\"; done; sleep 0.8; echo late-marker" }),
+            &json!({ "command": "for i in $(seq 1 500); do echo \"line $i\"; done; sleep 0.8; echo late-marker; sleep 0.8" }),
             &cancel,
             Some(&progress),
         )
