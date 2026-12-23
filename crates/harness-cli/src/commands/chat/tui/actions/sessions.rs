@@ -1045,7 +1045,14 @@ pub async fn apply_session_load(
                     // field copy, not a query or fetch, so it adds nothing to
                     // load time.
                     st.reasoning_effort = record.reasoning_effort;
-                    st.mode = AgentMode::from(record.working_mode);
+                    let persisted_mode = AgentMode::from(record.working_mode);
+                    st.mode = persisted_mode;
+                    env.plan_mode
+                        .store(persisted_mode == AgentMode::Plan, Ordering::SeqCst);
+                    env.work_mode
+                        .store(persisted_mode == AgentMode::Work, Ordering::SeqCst);
+                    env.ui.set_plan_mode(persisted_mode == AgentMode::Plan);
+                    env.ui.set_work_mode(persisted_mode == AgentMode::Work);
                     env.set_approval_level(
                         record
                             .approval_policy
@@ -1055,7 +1062,6 @@ pub async fn apply_session_load(
                         .set_yolo(env.approval_level() == harness_core::ApprovalLevel::Yolo);
                     env.todo_scope.set_session(&target_id);
                     todo::refresh_panel(&env.ui, &env.todo_scope);
-                    apply_agent_mode(env, st, st.mode);
                     // Spawned, not awaited: delegate wiring is a daemon HTTP
                     // fetch and must never hold the swap (or the flag) hostage.
                     spawn_delegate_sync(env);
@@ -1091,14 +1097,54 @@ pub async fn apply_session_load(
                         st.pending_modals = orphans;
                     }
                     st.promote_pending_modal();
-                    // Hydrate runs while the loading flag is still set: the
-                    // loop paints the loading screen, not a half-swapped
-                    // frame. `hydrate_remote_active_turn` early-returns
-                    // without a bridge and its fetch is bounded by the
-                    // bridge's request timeout — the transcript swap above
-                    // is already committed, so unlike delegate wiring this
-                    // never gates first paint of the new session.
-                    super::hydrate_remote_active_turn(env, st).await;
+                    // Hydrate active turn & tasks in the background so switching
+                    // to a busy long session never freezes the event loop or
+                    // stalls the loading spinner.
+                    clear_switching_if_mine(&mut st.session_switching, &target_id);
+                    if let Some(bridge) = env.web_bridge.clone() {
+                        let sid = target_id.clone();
+                        let ui = env.ui.clone();
+                        let in_flight = env.in_flight_tools.clone();
+                        let obs = crate::commands::chat::observers::agent_observer(
+                            ui.clone(),
+                            in_flight.clone(),
+                        );
+                        tokio::spawn(async move {
+                            if let Some(snap) = bridge.fetch_active_turn(&sid).await {
+                                ui.clear_memory_notices();
+                                ui.clear_live_state();
+                                in_flight.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                ui.set_turn_active(true);
+                                for tool in snap.tool_calls {
+                                    obs(harness_core::AgentEvent::ToolExecuting {
+                                        name: tool.name.clone(),
+                                        arguments: tool.arguments,
+                                    });
+                                    if tool.finished {
+                                        obs(harness_core::AgentEvent::ToolExecuted {
+                                            name: tool.name,
+                                            is_error: tool.is_error.unwrap_or(false),
+                                            output: tool.output,
+                                            elapsed_secs: tool.elapsed_secs.unwrap_or(0.0),
+                                        });
+                                    } else if !tool.output.is_empty() {
+                                        obs(harness_core::AgentEvent::ToolOutput {
+                                            name: tool.name,
+                                            chunk: tool.output,
+                                        });
+                                    }
+                                }
+                                if !snap.reasoning.is_empty() {
+                                    ui.push_reasoning(&snap.reasoning);
+                                }
+                                if !snap.content.is_empty() {
+                                    ui.push_content(&snap.content);
+                                }
+                            } else if let Some(tasks) = bridge.fetch_session_tasks(&sid).await {
+                                ui.sync_remote_delegate_tasks(&tasks);
+                            }
+                        });
+                    }
                     if let Some(bridge) = &env.web_bridge {
                         let ui_tokens = env.ui.clone();
                         let b = bridge.clone();
