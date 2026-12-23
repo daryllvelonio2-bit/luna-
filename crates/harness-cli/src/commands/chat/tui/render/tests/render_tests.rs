@@ -973,7 +973,8 @@ fn finished_todo_update_shows_full_list_and_anchors_changed_row() {
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     // Full list present (the confirmation line repeats ids, so dedupe by
     // requiring every distinct task text and the header count).
-    assert!(joined.contains("To-Do Tasks - [ ]"), "{joined}");
+    assert!(joined.contains("Tasks"), "{joined}");
+    assert!(joined.contains("1/3 done"), "{joined}");
     assert!(joined.contains("write the parser"), "{joined}");
     // Collapsed at 2 rows: the changed row (index 1) is inside the window
     // starting at 0, so both it and row 0 show; row 2 folds to the footer
@@ -1570,4 +1571,98 @@ fn tool_output_with_tabs_and_diffs_never_exceeds_width() {
             "tool card line contains carriage return"
         );
     }
+}
+
+#[test]
+fn todo_card_header_uses_single_clean_icon_and_strips_success() {
+    let list_args = serde_json::json!({"action": "list"});
+    assert_eq!(
+        format_opencode_tool_header("todo_list", Some(&list_args), Some("☰ 488 tasks (success)")),
+        ("▪ ", "Tasks · 488".to_string())
+    );
+    assert_eq!(
+        format_opencode_tool_header("todo_list", None, Some("☰ 12 tasks (success)")),
+        ("▪ ", "Tasks · 12".to_string())
+    );
+    let done_args = serde_json::json!({"action": "update", "id": 3, "status": "done"});
+    assert_eq!(
+        format_opencode_tool_header(
+            "todo_list",
+            Some(&done_args),
+            Some("✔ #3 Ship it (success)")
+        ),
+        ("✓ ", "#3 Ship it".to_string())
+    );
+    let active_args = serde_json::json!({"action": "update", "id": 4, "status": "in_progress"});
+    assert_eq!(
+        format_opencode_tool_header(
+            "todo_list",
+            Some(&active_args),
+            Some("▸ #4 Work on it (success)")
+        ),
+        ("▸ ", "#4 Work on it".to_string())
+    );
+    let add_args = serde_json::json!({"action": "add", "text": "new task"});
+    assert_eq!(
+        format_opencode_tool_header("todo_list", Some(&add_args), Some("○ new task (success)")),
+        ("+ ", "new task".to_string())
+    );
+    let rm_args = serde_json::json!({"action": "remove", "id": 2});
+    assert_eq!(
+        format_opencode_tool_header("todo_list", Some(&rm_args), Some("✖ #2 old task (success)")),
+        ("× ", "#2 old task".to_string())
+    );
+}
+
+#[test]
+fn last_user_message_target_and_scroll_target_sent_message() {
+    let mut st = super::test_dummy_tui_state();
+    st.turns = vec![
+        TurnRecord {
+            user_query: "first prompt\nsecond line".to_string(),
+            reasoning: None,
+            tools: Vec::new(),
+            tool_items: Vec::new(),
+            duration: std::time::Duration::from_millis(50),
+            reply: "assistant reply should be ignored".to_string(),
+            command_output: false,
+            stats: None,
+        },
+        TurnRecord {
+            user_query: "Compaction".to_string(),
+            reasoning: None,
+            tools: Vec::new(),
+            tool_items: Vec::new(),
+            duration: std::time::Duration::from_millis(50),
+            reply: "summary".to_string(),
+            command_output: false,
+            stats: None,
+        },
+        TurnRecord {
+            user_query: "[background job finished]\njob_00001".to_string(),
+            reasoning: None,
+            tools: Vec::new(),
+            tool_items: Vec::new(),
+            duration: std::time::Duration::from_millis(50),
+            reply: "job summary".to_string(),
+            command_output: false,
+            stats: None,
+        },
+    ];
+    st.settled_cache.turn_starts = vec![10, 40, 80];
+    st.max_scroll = 150;
+
+    let target = last_user_message_target(&st, 200);
+    assert_eq!(target, Some((10, "first prompt".to_string())));
+
+    st.scroll_to_line(10);
+    assert_eq!(st.scroll_anchor_top, Some(10));
+    assert_eq!(st.scroll_from_bottom, 140);
+
+    st.remote_turn_active = true;
+    st.current_query = "continue".to_string();
+    assert_eq!(
+        last_user_message_target(&st, 200),
+        Some((200, "continue".to_string()))
+    );
 }

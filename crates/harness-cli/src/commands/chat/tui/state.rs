@@ -912,6 +912,8 @@ pub enum TranscriptClickTarget {
     ToggleLiveToolStep(usize),
     ToggleLiveThinking,
     JumpToLatest,
+    /// Scroll the transcript so the given line (the user's last sent message) sits at the top.
+    JumpToLastUserMessage(usize),
     OpenSubagents,
     OpenSubagent(String),
     OpenCredentialPriority(String),
@@ -1641,6 +1643,17 @@ impl TuiState {
     pub fn jump_to_latest(&mut self) {
         self.scroll_from_bottom = 0;
         self.scroll_anchor_top = None;
+    }
+
+    /// Scroll so `line` sits at the top of the transcript viewport.
+    /// Snaps back to bottom-follow when `line` is already at or past the bottom.
+    pub fn scroll_to_line(&mut self, line: usize) {
+        if self.max_scroll == 0 || line >= self.max_scroll {
+            self.jump_to_latest();
+        } else {
+            self.scroll_anchor_top = Some(line);
+            self.scroll_from_bottom = self.max_scroll.saturating_sub(line).max(1);
+        }
     }
 
     /// Scroll upward by `lines`, pinning the top visible line so bottom updates stay stable.

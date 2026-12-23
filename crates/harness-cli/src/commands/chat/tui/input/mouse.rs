@@ -817,6 +817,10 @@ pub async fn apply_transcript_click(
             st.jump_to_latest();
             clear_selection(st);
         }
+        TranscriptClickTarget::JumpToLastUserMessage(line) => {
+            st.scroll_to_line(line);
+            clear_selection(st);
+        }
         TranscriptClickTarget::OpenCredentialPriority(provider) => {
             super::super::actions::open_connect_priority_credential(env, st, provider).await;
         }
