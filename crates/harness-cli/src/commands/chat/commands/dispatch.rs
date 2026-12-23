@@ -63,6 +63,9 @@ pub(crate) enum SlashOutcome {
     /// `/opencode-free-bypass` arming started in the daemon: the TUI loop opens the
     /// guided setup popups (mobile-data question, then ADB connect).
     OpenBypassSetup,
+    /// Open the quick `/opencode-free-bypass` menu (toggle ON/OFF, timeout picker,
+    /// or re-run device setup) without forcing the full setup flow.
+    OpenBypassMenu { armed: bool, timeout_secs: u64 },
     /// The bypass setup found mobile data off: the TUI loop shows the
     /// "You need data to use this feature" popup.
     BypassNeedsData,
