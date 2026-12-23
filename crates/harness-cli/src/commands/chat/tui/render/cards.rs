@@ -1417,7 +1417,18 @@ pub(crate) fn render_completed_turn_process_with_jobs(
         }
     }
 
-    for item in &turn.tool_items {
+    let mut items_iter = turn.tool_items.iter().peekable();
+    while let Some(item) = items_iter.next() {
+        // Collapse consecutive `todo_list` updates into the latest box so the
+        // checklist updates in place instead of spawning duplicate cards.
+        if item.tool_name == "todo_list"
+            && !item.is_error
+            && items_iter
+                .peek()
+                .is_some_and(|next| next.tool_name == "todo_list" && !next.is_error)
+        {
+            continue;
+        }
         if item.is_thinking() {
             let trimmed = item.output.trim();
             if !trimmed.is_empty() {
@@ -3989,6 +4000,18 @@ pub(crate) fn push_todo_card_body(
         } else {
             glyph.to_string()
         };
+        let row_bg = if changed {
+            bg_selection()
+        } else {
+            bg_surface()
+        };
+        let row_text = format!(" {id_label} {shown_text}");
+        let row_used = 2 + glyph_cell.width() + row_text.width();
+        let trailing_pad = if changed && card_inner_w > row_used {
+            " ".repeat(card_inner_w - row_used)
+        } else {
+            String::new()
+        };
         push_card_row(
             out,
             Some(hit_targets),
@@ -3998,22 +4021,23 @@ pub(crate) fn push_todo_card_body(
             vec![
                 Span::styled(
                     "  ".to_string(),
-                    Style::default().fg(row_text_color).bg(bg_surface()),
+                    Style::default().fg(row_text_color).bg(row_bg),
                 ),
                 Span::styled(
                     glyph_cell,
                     Style::default()
                         .fg(glyph_color)
-                        .bg(bg_surface())
+                        .bg(row_bg)
                         .add_modifier(bold),
                 ),
                 Span::styled(
-                    format!(" {id_label} {shown_text}"),
+                    row_text,
                     Style::default()
                         .fg(row_text_color)
-                        .bg(bg_surface())
+                        .bg(row_bg)
                         .add_modifier(bold),
                 ),
+                Span::styled(trailing_pad, Style::default().bg(row_bg)),
             ],
         );
     }
