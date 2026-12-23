@@ -876,6 +876,73 @@ impl std::str::FromStr for ThemeMode {
     }
 }
 
+/// Colour variant orthogonal to [`ThemeMode`]: `Default` is the shipped
+/// restrained look; `Colourful` paints semantic accents (responses, thinking,
+/// tool categories, todos, markdown structure, picker highlights) through the
+/// active palette's extra slots.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ThemeVariant {
+    #[default]
+    Default,
+    Colourful,
+}
+
+impl ThemeVariant {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Colourful => "colourful",
+        }
+    }
+
+    /// Menu wording for the settings surfaces.
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Default => "Default (current look)",
+            Self::Colourful => "Colourful (rich accents everywhere)",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        match self {
+            Self::Default => 0,
+            Self::Colourful => 1,
+        }
+    }
+
+    pub fn from_index(index: usize) -> Self {
+        match index {
+            1 => Self::Colourful,
+            _ => Self::Default,
+        }
+    }
+
+    pub fn all() -> [Self; 2] {
+        [Self::Default, Self::Colourful]
+    }
+}
+
+impl std::fmt::Display for ThemeVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.label())
+    }
+}
+
+impl std::str::FromStr for ThemeVariant {
+    type Err = HarnessError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "default" => Ok(Self::Default),
+            "colourful" | "colorful" => Ok(Self::Colourful),
+            other => Err(HarnessError::ConfigurationError(format!(
+                "theme_variant must be 'default' or 'colourful', got '{other}'"
+            ))),
+        }
+    }
+}
+
 /// Display preferences for the interactive CLI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -884,6 +951,7 @@ pub struct DisplaySettings {
     pub auto_collapse: bool,
     pub auto_hide_thinking: bool,
     pub theme: ThemeMode,
+    pub theme_variant: ThemeVariant,
 }
 
 impl Default for DisplaySettings {
@@ -893,6 +961,7 @@ impl Default for DisplaySettings {
             auto_collapse: true,
             auto_hide_thinking: true,
             theme: ThemeMode::Dark,
+            theme_variant: ThemeVariant::Default,
         }
     }
 }

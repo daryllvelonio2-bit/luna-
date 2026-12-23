@@ -115,6 +115,18 @@ pub(crate) fn render_modal(
             let sel = (*selected).min(filtered.len().saturating_sub(1));
             let scroll = sel.saturating_sub(list_h.saturating_sub(1));
 
+            let colourful = crate::commands::chat::tui::theme::active_variant()
+                == harness_core::ThemeVariant::Colourful;
+            // Comet centre for the selected row's sweep (Colourful only):
+            // ping-pongs across the full inner width on the spinner tick, so
+            // the highlight visibly travels instead of sitting flat. The main
+            // loop only advances the tick for this modal under Colourful.
+            let sweep_centre = if inner_w > 0 {
+                ping_pong(spinner_tick / 2, inner_w.saturating_sub(1))
+            } else {
+                0
+            };
+
             for (idx, sess) in filtered.iter().enumerate().skip(scroll).take(list_h) {
                 let is_sel = idx == sel;
                 let bg = if is_sel { bg_selected() } else { bg_elevated() };
@@ -140,20 +152,63 @@ pub(crate) fn render_modal(
                 let max_name = inner_w.saturating_sub(right.width() + 4);
                 let left = format!(" {marker} {}", truncate_str(&label, max_name));
                 let pad = inner_w.saturating_sub(left.width() + right.width());
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        left,
-                        Style::default()
-                            .fg(if is_cur {
-                                accent_coral()
-                            } else {
-                                text_primary()
-                            })
-                            .bg(bg),
-                    ),
-                    Span::styled(" ".repeat(pad), Style::default().bg(bg)),
-                    Span::styled(right, Style::default().fg(text_muted()).bg(bg)),
-                ]));
+                if is_sel && colourful {
+                    let fg = picker_selected_fg();
+                    let mut spans: Vec<Span<'static>> = Vec::new();
+                    // Per-cell sweep: walk the row text, painting the comet
+                    // over the base highlight; merge adjacent equal-bgs.
+                    let row_text = format!("{left}{}{right}", " ".repeat(pad));
+                    let mut cells: Vec<(char, Color)> =
+                        Vec::with_capacity(row_text.chars().count());
+                    let mut col = 0usize;
+                    for ch in row_text.chars() {
+                        let dist = col.abs_diff(sweep_centre);
+                        let cell_bg = if dist == 0 {
+                            picker_sweep_color(0)
+                        } else if dist == 1 {
+                            picker_sweep_color(1)
+                        } else if dist <= 3 {
+                            picker_sweep_color(2)
+                        } else {
+                            picker_selected_bg()
+                        };
+                        cells.push((ch, cell_bg));
+                        col += ch.width().unwrap_or(0);
+                    }
+                    let mut run_text = String::new();
+                    let mut run_bg: Option<Color> = None;
+                    for (ch, cell_bg) in cells {
+                        if run_bg != Some(cell_bg) {
+                            if let Some(b) = run_bg.take() {
+                                spans.push(Span::styled(
+                                    std::mem::take(&mut run_text),
+                                    Style::default().fg(fg).bg(b),
+                                ));
+                            }
+                            run_bg = Some(cell_bg);
+                        }
+                        run_text.push(ch);
+                    }
+                    if let Some(b) = run_bg {
+                        spans.push(Span::styled(run_text, Style::default().fg(fg).bg(b)));
+                    }
+                    lines.push(Line::from(spans));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            left,
+                            Style::default()
+                                .fg(if is_cur {
+                                    accent_coral()
+                                } else {
+                                    text_primary()
+                                })
+                                .bg(bg),
+                        ),
+                        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+                        Span::styled(right, Style::default().fg(text_muted()).bg(bg)),
+                    ]));
+                }
             }
             if filtered.is_empty() {
                 lines.push(Line::from(Span::styled(
