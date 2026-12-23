@@ -20,6 +20,8 @@ pub const DEFAULT_PROFILE: &str = "default";
 const PROFILES_FILE: &str = include_str!("../profiles.md");
 /// The marker that names the single built-in section in `profiles.md`.
 const PROFILE_DEFAULT_SECTION: &str = "PROFILE_DEFAULT";
+const PROFILE_WORK_SECTION: &str = "PROFILE_WORK";
+pub const WORK_PROFILE: &str = "work";
 /// The file that describes a custom profile inside its directory.
 pub const PROFILE_FILE: &str = "profile.md";
 
@@ -238,6 +240,38 @@ pub fn default_profile() -> Result<Profile, HarnessError> {
         .unwrap_or_else(|| first_line(&persona).to_string());
     Ok(Profile {
         name: DEFAULT_PROFILE.to_string(),
+        summary,
+        persona,
+        behavior,
+        builtin: true,
+        dir: None,
+    })
+}
+
+/// The compiled-in `work` profile used automatically whenever persistent Work
+/// mode is armed (decisive, no confirmation prompts, no 3-5 line cap).
+pub fn work_profile() -> Result<Profile, HarnessError> {
+    let raw = section_from(
+        PROFILES_FILE,
+        PROFILE_WORK_SECTION,
+        "crates/harness-core/profiles.md",
+    )?;
+    let text = ProfileText::parse(&raw)?;
+    let persona = text.persona.ok_or_else(|| {
+        HarnessError::ConfigurationError(
+            "the built-in work profile has no '# Persona' section".to_string(),
+        )
+    })?;
+    let behavior = text.behavior.ok_or_else(|| {
+        HarnessError::ConfigurationError(
+            "the built-in work profile has no '# Behavior' section".to_string(),
+        )
+    })?;
+    let summary = text
+        .summary
+        .unwrap_or_else(|| first_line(&persona).to_string());
+    Ok(Profile {
+        name: WORK_PROFILE.to_string(),
         summary,
         persona,
         behavior,
