@@ -2804,7 +2804,7 @@ pub(crate) fn push_running_tool_card(
                 Style::default().bg(bg_canvas()),
             ),
             Span::styled(
-                format!("… ({hidden_header_lines} more {noun})"),
+                format!("… ({hidden_header_lines} more {noun}){suffix}"),
                 Style::default().fg(text_dim()).bg(bg_canvas()),
             ),
         ]));
