@@ -2037,7 +2037,6 @@ async fn run_subagent_leg(
     }
     let mut leg_error: Option<HarnessError> = None;
     let run_cancel = sub_cancel.clone();
-    let mut agent = agent;
     let run_future = async move {
         if let Some(ref c) = controls {
             c.wait_if_paused().await;
