@@ -134,18 +134,54 @@ pub fn set_post_reset_timeout_secs(secs: u64) -> u64 {
     clamped
 }
 
+/// Process-wide active bypass ADB device serial, updated dynamically on setup,
+/// config reload, or auto-discovery so already-open sessions and subagents pick
+/// up device changes immediately without a restart.
+static ACTIVE_DEVICE_SERIAL: std::sync::OnceLock<std::sync::RwLock<String>> =
+    std::sync::OnceLock::new();
+
+fn device_serial_cell() -> &'static std::sync::RwLock<String> {
+    ACTIVE_DEVICE_SERIAL.get_or_init(|| std::sync::RwLock::new(String::new()))
+}
+
+/// Current active bypass device serial (may be empty if not yet discovered).
+pub fn active_device_serial() -> String {
+    device_serial_cell()
+        .read()
+        .map(|s| s.clone())
+        .unwrap_or_default()
+}
+
+/// Update the process-wide active bypass device serial.
+pub fn set_active_device_serial(serial: &str) {
+    if let Ok(mut guard) = device_serial_cell().write() {
+        *guard = serial.trim().to_string();
+    }
+}
+
+/// Process-wide flag indicating that a `QuotaRecovery::recover` cycle (data toggle
+/// and IP poll) is currently executing. Checked by the post-reset watchdog so it
+/// never cancels an active data toggle mid-flight.
+static RECOVERY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Whether any `QuotaRecovery` cycle is currently running in this process.
+pub fn is_recovery_in_flight() -> bool {
+    RECOVERY_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
 /// Record that one IP reset succeeded and incremented the persistent reset count.
 pub fn note_ip_reset_changed() -> u64 {
     IP_RESET_GENERATION.fetch_add(1, Ordering::SeqCst) + 1
 }
 
-/// RAII guard that releases `QuotaRecovery::in_flight` even if the recovery
-/// future is cancelled or dropped mid-toggle (e.g. user Esc x2 during a toggle).
+/// RAII guard that releases both per-coordinator and process-wide `in_flight`
+/// flags even if the recovery future is cancelled or dropped mid-toggle.
 struct InFlightGuard<'a>(&'a AtomicBool);
 
 impl Drop for InFlightGuard<'_> {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
+        RECOVERY_IN_FLIGHT.store(false, Ordering::SeqCst);
     }
 }
 
@@ -165,24 +201,16 @@ pub enum RecoveryOutcome {
 /// How often the recovery loop re-reads the public IP while waiting for it to change.
 /// Short enough that a fresh lease is caught within a second of appearing — the retry
 /// then fires immediately, with no fixed wait sat out in between.
-pub const IP_POLL_INTERVAL_MS: u64 = 500;
+pub const IP_POLL_INTERVAL_MS: u64 = 200;
 /// How long the recovery loop polls for the IP to change before giving up on this hit
 /// and falling through to the normal bounded retries. Measured carrier re-lease
 /// after an off/on toggle is ~1s (and the manual toggle→wait→continue ritual
-/// that works in seconds uses ~5s), so 5s is generous headroom; the old 30s
-/// window just parked the turn. The client re-sends after every cycle anyway
-/// (rotation loop), so an unconfirmed poll still ends in a resend — the window
-/// only decides how long to *wait* for the new lease before resending.
+/// that works in seconds uses ~5s), so 5s is generous headroom.
 pub const IP_CHANGE_WINDOW_SECS: u64 = 5;
-/// How long a segment stays suppressed after a recovery cycle finishes on it.
-/// Short by design: the working manual ritual is toggle → resend, and if that
-/// resend hits the limit again, toggle → resend again (bounded spam the client
-/// rotation loop drives). 5s debounces truly simultaneous hits while letting
-/// consecutive rotations re-toggle. Suppression is a cooldown, not a life
-/// sentence: the old permanent per-segment block meant one failed cycle
-/// disabled the bypass for that IP forever (ledger showed segments with 16
-/// quota hits and no further toggles).
-pub const SEGMENT_COOLDOWN_SECS: u64 = 5;
+/// Zero artificial segment cooldown: only the `in_flight` lock deduplicates
+/// concurrent hits at the same instant; subsequent hits re-toggle immediately
+/// with no waiting time.
+pub const SEGMENT_COOLDOWN_SECS: u64 = 0;
 
 /// The recovery coordinator: awaited inline by the send path on a free-limit hit,
 /// drives at most one cycle at a time, and reports each cycle once. There is no
@@ -248,6 +276,7 @@ impl QuotaRecovery {
         {
             return None;
         }
+        RECOVERY_IN_FLIGHT.store(true, Ordering::SeqCst);
         let _in_flight_guard = InFlightGuard(&self.in_flight);
         {
             // Cooldown suppression: the same hit's immediate retries (session
@@ -412,23 +441,29 @@ mod tests {
         recovery
     }
 
-    /// Default 5s segment cooldown (production dedup semantics) with a short
-    /// poll window, for the cooldown assertions.
-    fn coordinator_default_cooldown(toggle: Arc<FakeToggle>) -> Arc<QuotaRecovery> {
+    /// Explicit cooldown (used only by the cooldown test) with a short poll window.
+    fn coordinator_with_cooldown(
+        toggle: Arc<FakeToggle>,
+        cooldown: std::time::Duration,
+    ) -> Arc<QuotaRecovery> {
         let armed = Arc::new(QuotaBypass::new());
         armed.toggle();
         let mut recovery = QuotaRecovery::new(toggle, armed);
         let r = Arc::get_mut(&mut recovery).expect("freshly built coordinator is unique");
+        r.segment_cooldown = cooldown;
         r.poll_window = std::time::Duration::from_secs(3);
         recovery
     }
 
-    /// The actual-limit rule: one hit triggers one cycle; the same segment's retries
-    /// never re-fire it; the cycle only proceeds when the IP actually changed, and then
-    /// the caller re-sends the original request (no message is injected).
+    /// The actual-limit rule: one hit triggers one cycle; when a cooldown is configured
+    /// the same segment's immediate retries never re-fire it; the cycle only proceeds
+    /// when the IP actually changed, and then the caller re-sends the original request.
     #[tokio::test]
     async fn one_hit_one_cycle_and_only_on_real_ip_change() {
-        let recovery = coordinator_default_cooldown(fake(Some("203.0.113.9"), 0));
+        let recovery = coordinator_with_cooldown(
+            fake(Some("203.0.113.9"), 0),
+            std::time::Duration::from_secs(5),
+        );
 
         let first = recovery.recover("seg-a", Some("203.0.113.7".into())).await;
         assert_eq!(

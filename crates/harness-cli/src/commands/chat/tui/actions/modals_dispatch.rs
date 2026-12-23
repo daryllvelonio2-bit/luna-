@@ -284,7 +284,7 @@ fn open_bypass_adb_input(env: &Env<'_>, st: &mut TuiState) {
         prompt: "Device address for `adb connect` (IP:port)".to_string(),
         value: String::new(),
         placeholder: Some(if configured.is_empty() {
-            "192.168.43.1:5555".to_string()
+            "<phone-lan-ip>:5555".to_string()
         } else {
             configured
         }),
@@ -327,6 +327,13 @@ async fn run_bypass_connect(env: &mut Env<'_>, st: &mut TuiState, serial: &str) 
     };
     match outcome {
         Ok(state) if state.get("connected").and_then(|v| v.as_bool()) == Some(true) => {
+            if let Some(resolved) = state
+                .get("device_serial")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                env.config.usage.ip_reset.device_serial = resolved.to_string();
+            }
             let detail = state
                 .get("detail")
                 .and_then(|v| v.as_str())

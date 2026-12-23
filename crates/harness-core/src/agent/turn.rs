@@ -2105,17 +2105,23 @@ where
         // normally: a 429 FreeUsageLimitError runs `QuotaRecovery::recover`
         // (mobile-data toggle + up to 5s IP poll) inline inside `stream()`.
         // When the post-reset watchdog IS armed, bound the open by the user's
-        // configured `post_reset_timeout_secs` so a hung post-reset connection
-        // stops and retries `/continue` immediately.
+        // configured `post_reset_timeout_secs` — UNLESS a quota recovery cycle
+        // is actively in flight, in which case we never cancel it mid-toggle.
         let mut stream = tokio::select! {
             biased;
             _ = cancel_token.cancelled() => return Err(HarnessError::Cancelled),
             _ = call_token.cancelled() => return Ok(Streamed::cut()),
             open = async {
                 if let Some(deadline) = watch_deadline {
-                    tokio::time::timeout_at(deadline, self.provider.stream(messages, tools, options))
-                        .await
-                        .ok()
+                    let mut open_fut =
+                        std::pin::pin!(self.provider.stream(messages, tools, options));
+                    match tokio::time::timeout_at(deadline, &mut open_fut).await {
+                        Ok(res) => Some(res),
+                        Err(_) if crate::quota_recovery::is_recovery_in_flight() => {
+                            Some(open_fut.await)
+                        }
+                        Err(_) => None,
+                    }
                 } else {
                     Some(self.provider.stream(messages, tools, options).await)
                 }
