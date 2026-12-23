@@ -2269,9 +2269,15 @@ async fn get_bypass_state(
         Ok(ledger) => ledger.bypass_reset_count().await.unwrap_or(0),
         Err(_) => 0,
     };
+    let live_serial = harness_core::quota_recovery::active_device_serial();
+    let device_serial = if !live_serial.is_empty() {
+        live_serial
+    } else {
+        cfg.usage.ip_reset.device_serial.clone()
+    };
     Ok(Json(serde_json::json!({
         "armed": harness_core::quota_recovery::global_bypass().is_armed(),
-        "device_serial": cfg.usage.ip_reset.device_serial,
+        "device_serial": device_serial,
         "off_seconds": cfg.usage.ip_reset.off_seconds,
         "post_reset_timeout_secs": cfg.usage.ip_reset.post_reset_timeout_secs,
         "reset_count": reset_count,
@@ -2279,19 +2285,25 @@ async fn get_bypass_state(
     })))
 }
 
-/// Toggle the bypass in the daemon process (where recovery runs). The TUI's
-/// `/opencode-free-bypass` forwards here in web-only mode.
+/// Toggle the bypass in the daemon process (where recovery runs). Persisted so
+/// the armed flag survives daemon restarts.
 async fn toggle_bypass(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
     let armed = harness_core::quota_recovery::global_bypass().toggle();
+    let mut cfg = state.config.write().await;
+    cfg.usage.ip_reset.armed = armed;
+    let _ = persist_config(&cfg);
+    let device_serial = cfg.usage.ip_reset.device_serial.clone();
+    let off_seconds = cfg.usage.ip_reset.off_seconds;
+    let post_reset_timeout_secs = cfg.usage.ip_reset.post_reset_timeout_secs;
+    drop(cfg);
     tracing::info!(armed, "opencode-free bypass toggled via web API");
     Ok(Json(serde_json::json!({
         "armed": armed,
-        "device_serial": cfg.usage.ip_reset.device_serial,
-        "off_seconds": cfg.usage.ip_reset.off_seconds,
-        "post_reset_timeout_secs": cfg.usage.ip_reset.post_reset_timeout_secs,
+        "device_serial": device_serial,
+        "off_seconds": off_seconds,
+        "post_reset_timeout_secs": post_reset_timeout_secs,
     })))
 }
 
@@ -2300,21 +2312,26 @@ struct BypassSetReq {
     armed: bool,
 }
 
-/// Set the bypass arm flag explicitly in the daemon (setup arms only after a
-/// verified+confirmed device; the slash command disarms with `armed: false`).
-/// Explicit set — never toggle — so setup can never accidentally flip it off.
+/// Set the bypass arm flag explicitly in the daemon and persist it so restarts
+/// keep the bypass armed.
 async fn set_bypass(
     State(state): State<Arc<WebState>>,
     Json(req): Json<BypassSetReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
     let armed = harness_core::quota_recovery::global_bypass().set_armed(req.armed);
+    let mut cfg = state.config.write().await;
+    cfg.usage.ip_reset.armed = armed;
+    let _ = persist_config(&cfg);
+    let device_serial = cfg.usage.ip_reset.device_serial.clone();
+    let off_seconds = cfg.usage.ip_reset.off_seconds;
+    let post_reset_timeout_secs = cfg.usage.ip_reset.post_reset_timeout_secs;
+    drop(cfg);
     tracing::info!(armed, "opencode-free bypass set via web API");
     Ok(Json(serde_json::json!({
         "armed": armed,
-        "device_serial": cfg.usage.ip_reset.device_serial,
-        "off_seconds": cfg.usage.ip_reset.off_seconds,
-        "post_reset_timeout_secs": cfg.usage.ip_reset.post_reset_timeout_secs,
+        "device_serial": device_serial,
+        "off_seconds": off_seconds,
+        "post_reset_timeout_secs": post_reset_timeout_secs,
     })))
 }
 
@@ -2394,10 +2411,19 @@ async fn connect_bypass_device(
         &serial,
     )
     .await;
+    let final_serial = outcome.tcp_serial.clone().unwrap_or_else(|| serial.clone());
+    if outcome.connected {
+        harness_core::quota_recovery::set_active_device_serial(&final_serial);
+        let mut wcfg = state.config.write().await;
+        if wcfg.usage.ip_reset.device_serial != final_serial {
+            wcfg.usage.ip_reset.device_serial = final_serial.clone();
+            let _ = persist_config(&wcfg);
+        }
+    }
     Ok(Json(serde_json::json!({
         "connected": outcome.connected,
         "detail": outcome.detail,
-        "device_serial": serial,
+        "device_serial": final_serial,
         "manufacturer": outcome.manufacturer,
         "model": outcome.model,
         "mobile_data_on": outcome.mobile_data_on,

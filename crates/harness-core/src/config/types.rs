@@ -731,8 +731,10 @@ impl Default for UsageSettings {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct IpResetSettings {
-    /// adb serial of the phone whose mobile data is toggled (e.g. "192.168.43.1:5555").
-    /// Empty disables the toggle driver entirely.
+    /// Whether `/opencode-free-bypass` is armed (persisted so bypass survives restarts).
+    pub armed: bool,
+    /// adb serial of the phone whose mobile data is toggled (e.g. a local LAN `IP:port`
+    /// or USB serial). Empty lets Luna discover a reachable device dynamically.
     pub device_serial: String,
     /// Path to the adb binary (PATH lookup when empty).
     pub adb_path: String,
@@ -746,6 +748,7 @@ pub struct IpResetSettings {
 impl Default for IpResetSettings {
     fn default() -> Self {
         Self {
+            armed: false,
             device_serial: String::new(),
             adb_path: String::new(),
             off_seconds: 0.5,
