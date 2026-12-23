@@ -114,6 +114,7 @@ pub struct BackgroundSession {
     pub model: String,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub mode: AgentMode,
+    pub approval_level: harness_core::ApprovalLevel,
     pub turns: Vec<TurnRecord>,
     pub turn_meta: Vec<TurnMeta>,
     pub settled_cache: SettledTranscriptCache,
