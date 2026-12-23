@@ -446,7 +446,11 @@ impl ObserverState {
         // the cleaned form too, or a repeat steer would stack a second card.
         let shown = clean_user_query_for_transcript(text);
         let steer = format!("Steer: {shown}");
-        let line = format!("{} Delivered steer into turn: {}", "⏩".cyan().bold(), shown);
+        let line = format!(
+            "{} Delivered steer into turn: {}",
+            "⏩".cyan().bold(),
+            shown
+        );
         let mut tools = self
             .in_flight_tools
             .lock()
