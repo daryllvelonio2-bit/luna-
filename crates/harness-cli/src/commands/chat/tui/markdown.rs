@@ -6,9 +6,9 @@ use ratatui::text::{Line, Span};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::{
-    accent_auto, accent_coral, bg_code, bg_surface, border_subtle, code_comment, code_function,
-    code_inline, code_key, code_keyword, code_number, code_string, cyan_link, heading_h1,
-    heading_h2, heading_h3, quote_accent, text_dim, text_muted, text_primary,
+    accent_coral, bg_code, bg_surface, border_subtle, code_comment, code_function, code_inline,
+    code_key, code_keyword, code_number, code_string, cyan_link, heading_h1, heading_h2,
+    heading_h3, quote_accent, text_dim, text_muted, text_primary,
 };
 
 /// One fenced code block in rendered Markdown: which lines it spans and the raw code text, so a
