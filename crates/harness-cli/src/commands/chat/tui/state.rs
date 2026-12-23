@@ -1007,6 +1007,9 @@ pub struct SettledTranscriptCache {
     /// order. Lets a single turn's update (a subagent's elapsed-seconds text) invalidate
     /// only that turn onward instead of rebuilding the whole transcript.
     pub turn_starts: Vec<usize>,
+    /// True when the cached settled transcript rendered at least one active
+    /// backgrounded tool card; invalidated while that job keeps ticking.
+    pub has_active_bg_jobs: bool,
 }
 
 impl SettledTranscriptCache {

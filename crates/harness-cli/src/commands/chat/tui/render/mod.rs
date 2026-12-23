@@ -1122,7 +1122,14 @@ pub(crate) fn render_conversation(
         }
         _ => None,
     };
-    ensure_settled_transcript(st, info, content_w as usize, card_inner_w);
+    ensure_settled_transcript_with_jobs(
+        st,
+        info,
+        content_w as usize,
+        card_inner_w,
+        &snap.active_background_jobs,
+        st.spinner_tick,
+    );
     if let Some((turn_idx, offset_in_turn)) = anchor_turn_pos {
         if let Some(&new_start) = st.settled_cache.turn_starts.get(turn_idx) {
             st.scroll_anchor_top = Some(new_start + offset_in_turn);

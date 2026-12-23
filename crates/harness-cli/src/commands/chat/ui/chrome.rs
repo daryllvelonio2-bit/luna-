@@ -17,6 +17,28 @@ impl ChatUi {
         }
     }
 
+    /// Record the active background shell jobs (with live elapsed + output tail)
+    /// so detached/backgrounded tool cards keep animating while running.
+    pub fn set_active_background_jobs(&self, jobs: Vec<super::view::ActiveBackgroundJob>) {
+        let count = jobs.len();
+        let prev_count = self.background_jobs.swap(count, Ordering::SeqCst);
+        let changed = {
+            let mut guard = self
+                .active_background_jobs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *guard != jobs {
+                *guard = jobs;
+                true
+            } else {
+                false
+            }
+        };
+        if changed || prev_count != count {
+            self.notify_tui();
+        }
+    }
+
     /// The rows the todo panel is drawn from.
     ///
     /// Todos are conversation entries now (`todo_list` tool cards), not a

@@ -50,6 +50,322 @@ fn running_tool_progress_label(tool_name: &str) -> &'static str {
     }
 }
 
+fn is_download_command(
+    tool_name: &str,
+    arguments: Option<&serde_json::Value>,
+    fallback_call: Option<&str>,
+) -> bool {
+    if !matches!(tool_name, "terminal" | "shell" | "bash") {
+        return false;
+    }
+    let cmd = arguments
+        .and_then(|a| {
+            a.get("command")
+                .or_else(|| a.get("cmd"))
+                .and_then(|v| v.as_str())
+        })
+        .or(fallback_call)
+        .unwrap_or("");
+    let lower = cmd.to_ascii_lowercase();
+    lower.contains("gh release download")
+        || lower.contains("gh run download")
+        || lower.contains("curl ")
+        || lower.contains("wget ")
+        || lower.contains("aria2c ")
+        || lower.contains("pip download")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ParsedToolProgress {
+    pub(crate) percent: Option<f32>,
+    pub(crate) bytes: Option<String>,
+    pub(crate) speed: Option<String>,
+    pub(crate) eta: Option<String>,
+}
+
+fn parse_size_unit_bytes(num_str: &str, unit: &str) -> Option<f64> {
+    let val: f64 = num_str.parse().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    let mult = match unit.to_ascii_lowercase().as_str() {
+        "b" => 1.0,
+        "k" | "kb" => 1_000.0,
+        "kib" => 1_024.0,
+        "m" | "mb" => 1_000_000.0,
+        "mib" => 1_048_576.0,
+        "g" | "gb" => 1_000_000_000.0,
+        "gib" => 1_073_741_824.0,
+        _ => return None,
+    };
+    Some(val * mult)
+}
+
+fn split_num_and_unit(token: &str) -> Option<(&str, &str)> {
+    let t = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+    let idx = t.find(|c: char| c.is_ascii_alphabetic())?;
+    let (num, unit) = t.split_at(idx);
+    if num.is_empty() || unit.is_empty() {
+        return None;
+    }
+    Some((num, unit))
+}
+
+fn is_size_unit(u: &str) -> bool {
+    matches!(
+        u.to_ascii_lowercase().as_str(),
+        "b" | "k" | "kb" | "kib" | "m" | "mb" | "mib" | "g" | "gb" | "gib"
+    )
+}
+
+pub(crate) fn parse_tool_progress(raw_tail: &[String]) -> Option<ParsedToolProgress> {
+    for raw in raw_tail.iter().rev() {
+        let line = clean_terminal_text(raw);
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let mut percent: Option<f32> = None;
+        let mut bytes: Option<String> = None;
+        let mut speed: Option<String> = None;
+        let mut eta: Option<String> = None;
+
+        for (i, tok) in tokens.iter().enumerate() {
+            let clean_tok =
+                tok.trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+
+            // 1. Explicit percentage: `62%`, `62.5%`, `[ 62%]`, `(62%)`
+            if percent.is_none() {
+                if let Some(num_str) = clean_tok.strip_suffix('%') {
+                    if let Ok(p) = num_str.parse::<f32>() {
+                        if (0.0..=100.0).contains(&p) {
+                            percent = Some(p);
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 2. Speed: `2.1MB/s`, `2.1 MB/s`, `450kB/s`
+            if speed.is_none() {
+                if let Some(prefix) = clean_tok.strip_suffix("/s") {
+                    if let Some((num, unit)) = split_num_and_unit(prefix) {
+                        if is_size_unit(unit) && num.parse::<f64>().is_ok() {
+                            speed = Some(format!("{num} {unit}/s"));
+                            continue;
+                        }
+                    } else if clean_tok.parse::<f64>().is_err() && num_like(prefix) && i > 0 {
+                        // handled below
+                    } else if num_like(prefix) && i + 1 < tokens.len() {
+                        // e.g. unlikely `2.1/s MB`
+                    }
+                } else if i + 1 < tokens.len() && num_like(clean_tok) {
+                    let next = tokens[i + 1]
+                        .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                    if let Some(unit) = next.strip_suffix("/s") {
+                        if is_size_unit(unit) {
+                            speed = Some(format!("{clean_tok} {unit}/s"));
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 3. Byte ratio: `14.2MB/22.8MB` or `14.2/22.8 MB` or `14.2 MB / 22.8 MB`
+            if bytes.is_none() && clean_tok.contains('/') && !clean_tok.ends_with("/s") {
+                if let Some((lhs, rhs)) = clean_tok.split_once('/') {
+                    if let (Some((ln, lu)), Some((rn, ru))) =
+                        (split_num_and_unit(lhs), split_num_and_unit(rhs))
+                    {
+                        if let (Some(lb), Some(rb)) =
+                            (parse_size_unit_bytes(ln, lu), parse_size_unit_bytes(rn, ru))
+                        {
+                            if rb > 0.0 && lb <= rb * 1.05 {
+                                bytes = Some(format!("{ln} {lu} / {rn} {ru}"));
+                                if percent.is_none() {
+                                    percent = Some(((lb / rb) * 100.0).clamp(0.0, 100.0) as f32);
+                                }
+                            }
+                        }
+                    } else if num_like(lhs) && num_like(rhs) && i + 1 < tokens.len() {
+                        let unit = tokens[i + 1]
+                            .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                        if is_size_unit(unit) {
+                            if let (Ok(lv), Ok(rv)) = (lhs.parse::<f64>(), rhs.parse::<f64>()) {
+                                if rv > 0.0 && lv <= rv * 1.05 {
+                                    bytes = Some(format!("{lhs} / {rhs} {unit}"));
+                                    if percent.is_none() {
+                                        percent =
+                                            Some(((lv / rv) * 100.0).clamp(0.0, 100.0) as f32);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if bytes.is_none()
+                && i + 4 < tokens.len()
+                && num_like(clean_tok)
+                && is_size_unit(tokens[i + 1])
+                && tokens[i + 2] == "/"
+                && num_like(tokens[i + 3])
+            {
+                let u1 = tokens[i + 1];
+                let u2 = tokens[i + 4]
+                    .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                if let (Some(lb), Some(rb)) = (
+                    parse_size_unit_bytes(clean_tok, u1),
+                    parse_size_unit_bytes(tokens[i + 3], u2),
+                ) {
+                    if rb > 0.0 && lb <= rb * 1.05 {
+                        bytes = Some(format!("{clean_tok} {u1} / {} {u2}", tokens[i + 3]));
+                        if percent.is_none() {
+                            percent = Some(((lb / rb) * 100.0).clamp(0.0, 100.0) as f32);
+                        }
+                    }
+                }
+            }
+
+            // 4. ETA: `eta 6s`, `ETA 00:12`
+            if eta.is_none() && clean_tok.eq_ignore_ascii_case("eta") && i + 1 < tokens.len() {
+                let val = tokens[i + 1]
+                    .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                if !val.is_empty() {
+                    eta = Some(format!("eta {val}"));
+                }
+            }
+        }
+
+        // 5. Fallback single byte count from `[download] file · 14.2 MB · 2.1 MB/s`
+        if bytes.is_none() && trimmed.contains("[download]") {
+            for i in 0..tokens.len().saturating_sub(1) {
+                let n = tokens[i]
+                    .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                let u = tokens[i + 1]
+                    .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                if num_like(n) && is_size_unit(u) {
+                    bytes = Some(format!("{n} {u}"));
+                    break;
+                }
+            }
+        }
+
+        if percent.is_some()
+            || (bytes.is_some() && (speed.is_some() || trimmed.contains("[download]")))
+        {
+            return Some(ParsedToolProgress {
+                percent,
+                bytes,
+                speed,
+                eta,
+            });
+        }
+    }
+    None
+}
+
+fn num_like(s: &str) -> bool {
+    !s.is_empty() && s.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.0)
+}
+
+fn build_determinate_progress_spans(
+    progress: &ParsedToolProgress,
+    fallback_label: &str,
+    spinner_tick: usize,
+    card_inner_w: usize,
+) -> Vec<Span<'static>> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(ref b) = progress.bytes {
+        parts.push(b.clone());
+    }
+    if let Some(ref s) = progress.speed {
+        parts.push(s.clone());
+    }
+    if let Some(ref e) = progress.eta {
+        parts.push(e.clone());
+    }
+
+    let Some(pct) = progress.percent else {
+        let mut label = fallback_label.trim_end_matches('…').to_string();
+        if !parts.is_empty() {
+            label.push_str(" · ");
+            label.push_str(&parts.join(" · "));
+        }
+        return build_indeterminate_track_spans(&label, spinner_tick, card_inner_w);
+    };
+
+    let pct_text = format!("{:.0}%", pct.clamp(0.0, 100.0));
+    let tail_meta = if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", parts.join(" · "))
+    };
+    let full_meta = format!("{pct_text}{tail_meta}");
+    let meta_w = full_meta.width();
+
+    if card_inner_w < pct_text.width() + 12 {
+        return vec![Span::styled(
+            truncate_str(&full_meta, card_inner_w),
+            Style::default()
+                .fg(text_primary())
+                .bg(bg_surface())
+                .add_modifier(Modifier::BOLD),
+        )];
+    }
+
+    let track_len = card_inner_w.saturating_sub(meta_w + 2).clamp(10, 28);
+    let filled = ((pct.clamp(0.0, 100.0) / 100.0) * track_len as f32).round() as usize;
+    let filled = filled.min(track_len);
+    let pulse_frontier = filled > 0
+        && filled < track_len
+        && spinner_tick > 0
+        && !crate::commands::chat::tui::reduced_motion();
+
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(5);
+    if filled > 0 {
+        if pulse_frontier && filled > 1 {
+            spans.push(Span::styled(
+                "━".repeat(filled - 1),
+                Style::default().fg(scanner_color(0)).bg(bg_surface()),
+            ));
+            spans.push(Span::styled(
+                "━",
+                Style::default().fg(scanner_color(1)).bg(bg_surface()),
+            ));
+        } else {
+            spans.push(Span::styled(
+                "━".repeat(filled),
+                Style::default().fg(scanner_color(0)).bg(bg_surface()),
+            ));
+        }
+    }
+    if filled < track_len {
+        spans.push(Span::styled(
+            "─".repeat(track_len - filled),
+            Style::default().fg(border_subtle()).bg(bg_surface()),
+        ));
+    }
+    spans.push(Span::styled(
+        format!("  {pct_text}"),
+        Style::default()
+            .fg(text_primary())
+            .bg(bg_surface())
+            .add_modifier(Modifier::BOLD),
+    ));
+    if !tail_meta.is_empty() {
+        let used_w = track_len + 2 + pct_text.width();
+        let rem_w = card_inner_w.saturating_sub(used_w);
+        if rem_w > 0 {
+            spans.push(Span::styled(
+                truncate_str(&tail_meta, rem_w),
+                Style::default().fg(text_dim()).bg(bg_surface()),
+            ));
+        }
+    }
+    spans
+}
+
 /// Low-noise indeterminate shimmer bar (`────━━━─────────────  preparing diff…`)
 /// rendered inside a running tool card when no stdout tail has arrived yet.
 fn build_indeterminate_track_spans(
@@ -483,16 +799,64 @@ pub(crate) fn render_single_settled_turn(
     width: usize,
     card_inner_w: usize,
 ) {
+    render_single_settled_turn_with_jobs(
+        out,
+        hit_targets,
+        idx,
+        turn,
+        meta,
+        process_expanded,
+        auto_hide_thinking,
+        block_limit,
+        expanded_thinking,
+        expanded_tools,
+        expanded_turns,
+        collapsed_turns,
+        fallback_mode,
+        fallback_model,
+        width,
+        card_inner_w,
+        &[],
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_single_settled_turn_with_jobs(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    idx: usize,
+    turn: &crate::commands::chat::render::TurnRecord,
+    meta: Option<&TurnMeta>,
+    process_expanded: bool,
+    auto_hide_thinking: bool,
+    block_limit: Option<usize>,
+    expanded_thinking: &std::collections::HashSet<(usize, usize)>,
+    expanded_tools: &std::collections::HashSet<(usize, usize)>,
+    expanded_turns: &std::collections::HashSet<usize>,
+    collapsed_turns: &std::collections::HashSet<usize>,
+    fallback_mode: &str,
+    fallback_model: &str,
+    width: usize,
+    card_inner_w: usize,
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+    spinner_tick: Option<usize>,
+) {
     let is_compaction = turn.user_query == "Compaction" || turn.user_query == "/compact";
-    // 1. User message card (`#1e1e20` + coral `▎` left bar). A compaction turn has no
-    // user card: it renders below as one card with its summary inside it.
-    if !is_compaction && !turn.user_query.trim().is_empty() {
+    // 1. User message card (`#1e1e20` + coral `▎` left bar). Harness-owned
+    // background-completion resume turns use the compact arrow-down notice
+    // instead of a user box. A compaction turn has no user card: it renders
+    // below as one card with its summary inside it.
+    if !is_compaction
+        && !turn.user_query.trim().is_empty()
+        && !push_background_resume_notice_if_sentinel(out, &turn.user_query, width, card_inner_w)
+    {
         push_user_card(out, &turn.user_query, width, card_inner_w);
         out.push(Line::default());
     }
 
     // 2 & 3. Chronological reasoning, prose, & OpenCode tool cards (clickable, or Ctrl+O to toggle all)
-    render_completed_turn_process(
+    render_completed_turn_process_with_jobs(
         out,
         hit_targets,
         idx,
@@ -506,6 +870,8 @@ pub(crate) fn render_single_settled_turn(
         collapsed_turns,
         width,
         card_inner_w,
+        active_jobs,
+        spinner_tick,
     );
 
     // 4. Assistant reply (markdown, or verbatim for slash command output). A compaction
@@ -685,12 +1051,39 @@ pub(crate) fn render_single_settled_turn(
     out.push(Line::default());
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn ensure_settled_transcript(
     st: &mut TuiState,
     info: &FooterInfo<'_>,
     width: usize,
     card_inner_w: usize,
 ) {
+    ensure_settled_transcript_with_jobs(st, info, width, card_inner_w, &[], 0);
+}
+
+fn any_turn_has_active_bg_job(
+    turns: &[crate::commands::chat::render::TurnRecord],
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+) -> bool {
+    if active_jobs.is_empty() {
+        return false;
+    }
+    turns.iter().any(|t| {
+        t.tool_items.iter().any(|item| {
+            parse_backgrounded_job_id(item).is_some_and(|id| active_jobs.iter().any(|j| j.id == id))
+        })
+    })
+}
+
+pub(crate) fn ensure_settled_transcript_with_jobs(
+    st: &mut TuiState,
+    info: &FooterInfo<'_>,
+    width: usize,
+    card_inner_w: usize,
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+    spinner_tick: usize,
+) {
+    let has_active_bg_jobs = any_turn_has_active_bg_job(&st.turns, active_jobs);
     let cache_valid = st.settled_cache.session_id == info.session_id
         && st.settled_cache.width == width
         && st.settled_cache.card_inner_w == card_inner_w
@@ -701,7 +1094,9 @@ pub(crate) fn ensure_settled_transcript(
         && st.settled_cache.expanded_thinking == st.expanded_thinking
         && st.settled_cache.expanded_tools == st.expanded_tools
         && st.settled_cache.expanded_turns == st.expanded_turns
-        && st.settled_cache.collapsed_turns == st.collapsed_turns;
+        && st.settled_cache.collapsed_turns == st.collapsed_turns
+        && !has_active_bg_jobs
+        && !st.settled_cache.has_active_bg_jobs;
 
     if cache_valid && st.settled_cache.turns_len == st.turns.len() {
         return;
@@ -721,6 +1116,7 @@ pub(crate) fn ensure_settled_transcript(
         st.settled_cache.expanded_tools = st.expanded_tools.clone();
         st.settled_cache.expanded_turns = st.expanded_turns.clone();
         st.settled_cache.collapsed_turns = st.collapsed_turns.clone();
+        st.settled_cache.has_active_bg_jobs = has_active_bg_jobs;
         st.settled_cache.lines.clear();
         st.settled_cache.hit_targets.clear();
         st.settled_cache.turn_starts.clear();
@@ -737,7 +1133,7 @@ pub(crate) fn ensure_settled_transcript(
             .push(st.settled_cache.lines.len());
         let turn = &st.turns[idx];
         let meta = st.turn_meta.get(idx).cloned();
-        render_single_settled_turn(
+        render_single_settled_turn_with_jobs(
             &mut st.settled_cache.lines,
             &mut st.settled_cache.hit_targets,
             idx,
@@ -754,9 +1150,12 @@ pub(crate) fn ensure_settled_transcript(
             &fallback_model,
             width,
             card_inner_w,
+            active_jobs,
+            Some(spinner_tick),
         );
     }
     st.settled_cache.turns_len = st.turns.len();
+    st.settled_cache.has_active_bg_jobs = has_active_bg_jobs;
 }
 
 pub(crate) fn build_active_and_notice_lines(
@@ -787,7 +1186,14 @@ pub(crate) fn build_active_and_notice_lines(
     let mut active_hit_targets: Vec<(usize, TranscriptClickTarget)> = Vec::new();
 
     if turn_active {
-        if !st.current_query.trim().is_empty() {
+        if !st.current_query.trim().is_empty()
+            && !push_background_resume_notice_if_sentinel(
+                &mut active_lines,
+                &st.current_query,
+                width,
+                card_inner_w,
+            )
+        {
             push_user_card(&mut active_lines, &st.current_query, width, card_inner_w);
             active_lines.push(Line::default());
         }
@@ -819,6 +1225,7 @@ pub(crate) fn build_active_and_notice_lines(
     (notice_lines, active_lines, active_hit_targets)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_completed_turn_process(
     out: &mut Vec<Line<'static>>,
@@ -834,6 +1241,43 @@ pub(crate) fn render_completed_turn_process(
     collapsed_turns: &std::collections::HashSet<usize>,
     width: usize,
     card_inner_w: usize,
+) {
+    render_completed_turn_process_with_jobs(
+        out,
+        hit_targets,
+        turn_idx,
+        turn,
+        process_expanded,
+        auto_hide_thinking,
+        block_limit,
+        expanded_thinking,
+        expanded_tools,
+        expanded_turns,
+        collapsed_turns,
+        width,
+        card_inner_w,
+        &[],
+        None,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_completed_turn_process_with_jobs(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    turn_idx: usize,
+    turn: &crate::commands::chat::render::TurnRecord,
+    process_expanded: bool,
+    auto_hide_thinking: bool,
+    block_limit: Option<usize>,
+    expanded_thinking: &std::collections::HashSet<(usize, usize)>,
+    expanded_tools: &std::collections::HashSet<(usize, usize)>,
+    expanded_turns: &std::collections::HashSet<usize>,
+    collapsed_turns: &std::collections::HashSet<usize>,
+    width: usize,
+    card_inner_w: usize,
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+    spinner_tick: Option<usize>,
 ) {
     let has_reasoning = turn
         .reasoning
@@ -852,7 +1296,11 @@ pub(crate) fn render_completed_turn_process(
         return;
     }
 
-    let is_turn_expanded = if process_expanded {
+    let has_active_bg_job = !active_jobs.is_empty()
+        && tool_items.iter().any(|item| {
+            parse_backgrounded_job_id(item).is_some_and(|id| active_jobs.iter().any(|j| j.id == id))
+        });
+    let is_turn_expanded = if process_expanded || has_active_bg_job {
         !collapsed_turns.contains(&turn_idx)
     } else {
         expanded_turns.contains(&turn_idx)
@@ -1063,17 +1511,39 @@ pub(crate) fn render_completed_turn_process(
                         turn_idx,
                         tool_group_idx,
                     ));
-            push_completed_tool_card(
-                out,
-                hit_targets,
-                item,
-                open,
-                click_target,
-                block_limit,
-                width,
-                card_inner_w,
-                None,
-            );
+            if let Some(live_job) = parse_backgrounded_job_id(item)
+                .and_then(|id| active_jobs.iter().find(|j| j.id == id))
+            {
+                push_running_tool_card(
+                    out,
+                    hit_targets,
+                    Some(click_target),
+                    open,
+                    block_limit,
+                    &item.tool_name,
+                    item.arguments.as_ref(),
+                    Some(&item.call_formatted),
+                    Some("background"),
+                    live_job.elapsed_secs as f32,
+                    0,
+                    &live_job.tail_lines,
+                    spinner_tick.unwrap_or(0),
+                    width,
+                    card_inner_w,
+                );
+            } else {
+                push_completed_tool_card(
+                    out,
+                    hit_targets,
+                    item,
+                    open,
+                    click_target,
+                    block_limit,
+                    width,
+                    card_inner_w,
+                    None,
+                );
+            }
             tool_group_idx += 1;
         }
     }
@@ -1599,6 +2069,31 @@ pub(crate) fn render_active_turn_process(
             || item.is_job_finished()
             || !item.result_formatted.is_empty();
         if cacheable {
+            let live_bg_job = parse_backgrounded_job_id(item)
+                .and_then(|id| snap.active_background_jobs.iter().find(|j| j.id == id));
+            if let Some(live_job) = live_bg_job {
+                let click_target =
+                    subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
+                        .unwrap_or(TranscriptClickTarget::ToggleLiveToolStep(step_idx));
+                push_running_tool_card(
+                    out,
+                    hit_targets,
+                    Some(click_target),
+                    open_tool,
+                    block_limit,
+                    &item.tool_name,
+                    item.arguments.as_ref(),
+                    Some(&item.call_formatted),
+                    Some("background"),
+                    live_job.elapsed_secs as f32,
+                    0,
+                    &live_job.tail_lines,
+                    spinner_tick,
+                    width,
+                    card_inner_w,
+                );
+                continue;
+            }
             let fingerprint = active_item_fingerprint(
                 item,
                 open_thinking,
@@ -2358,8 +2853,22 @@ fn push_diff_card_row(
 ) {
     let clean = clean_terminal_text(raw_diff);
     let trimmed_start = clean.trim_start();
-    let is_add = trimmed_start.starts_with('+') && !trimmed_start.starts_with("+++");
-    let is_del = trimmed_start.starts_with('-') && !trimmed_start.starts_with("---");
+    // Optional `<digits> ` line-number gutter before `+` / `-` (e.g. `  100 + code`).
+    let (num_bytes, marker_rest) = {
+        let digits_len = trimmed_start
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits_len > 0 && trimmed_start.as_bytes().get(digits_len) == Some(&b' ') {
+            let after_num = &trimmed_start[digits_len + 1..];
+            let ws_len = clean.len() - trimmed_start.len();
+            (ws_len + digits_len + 1, after_num)
+        } else {
+            (0, trimmed_start)
+        }
+    };
+    let is_add = marker_rest.starts_with('+') && !marker_rest.starts_with("+++");
+    let is_del = marker_rest.starts_with('-') && !marker_rest.starts_with("---");
 
     if (!is_add && !is_del) || width < 6 {
         let color = if trimmed_start.starts_with("@@") {
@@ -2392,10 +2901,18 @@ fn push_diff_card_row(
     };
     // Inset strip: `│` (1) + `  ` (2) + tinted strip (`width - 4`) + ` ` (1) = `width`.
     let strip_w = width.saturating_sub(4);
-    let ws_bytes = clean.len() - trimmed_start.len();
-    let sign_end = ws_bytes + 1; // '+' or '-' is 1 ASCII byte
-    let sign_part = &clean[..sign_end];
-    let body_part = &clean[sign_end..];
+    let (num_part, sign_part, body_part) = if num_bytes > 0 {
+        let sign_end = num_bytes + 1;
+        (
+            &clean[..num_bytes],
+            &clean[num_bytes..sign_end],
+            &clean[sign_end..],
+        )
+    } else {
+        let ws_bytes = clean.len() - trimmed_start.len();
+        let sign_end = ws_bytes + 1;
+        ("", &clean[..sign_end], &clean[sign_end..])
+    };
 
     let mut used_w = 0usize;
     let mut take_clamped = |src: &str| -> String {
@@ -2410,6 +2927,7 @@ fn push_diff_card_row(
         }
         buf
     };
+    let clamped_num = take_clamped(num_part);
     let clamped_sign = take_clamped(sign_part);
     let clamped_body = take_clamped(body_part);
     let strip_pad = strip_w.saturating_sub(used_w);
@@ -2418,6 +2936,12 @@ fn push_diff_card_row(
         Span::styled("│", Style::default().fg(border_color).bg(bg_surface())),
         Span::styled("  ", Style::default().bg(bg_surface())),
     ];
+    if !clamped_num.is_empty() {
+        spans.push(Span::styled(
+            clamped_num,
+            Style::default().fg(text_dim()).bg(row_bg),
+        ));
+    }
     if !clamped_sign.is_empty() {
         spans.push(Span::styled(
             clamped_sign,
@@ -2454,6 +2978,58 @@ fn tool_duration_label(secs: f32) -> String {
     } else {
         format!("{secs:.1}s")
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_background_resume_notice_if_sentinel(
+    out: &mut Vec<Line<'static>>,
+    query: &str,
+    width: usize,
+    card_inner_w: usize,
+) -> bool {
+    let trimmed = query.trim();
+    let (title, rest) = if let Some(after) = trimmed.strip_prefix("[background job finished]") {
+        ("↳ Background job finished", after)
+    } else if let Some(after) = trimmed.strip_prefix("[background subagent finished]") {
+        ("↳ Subagent finished", after)
+    } else {
+        return false;
+    };
+    let summary = rest
+        .lines()
+        .map(str::trim)
+        .find(|line| {
+            !line.is_empty()
+                && !line.starts_with("Their status and log paths")
+                && !line.starts_with("Status/log paths")
+        })
+        .unwrap_or("");
+    push_subagent_finished_card(
+        out,
+        false,
+        title,
+        summary,
+        width,
+        card_inner_w,
+        Some(4),
+        None,
+    );
+    out.push(Line::default());
+    true
+}
+
+pub(crate) fn parse_backgrounded_job_id(
+    item: &crate::commands::chat::render::TurnProcessItem,
+) -> Option<String> {
+    let trimmed = item.output.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
+    if v.get("backgrounded").and_then(|b| b.as_bool()) != Some(true) {
+        return None;
+    }
+    v.get("job_id").and_then(|s| s.as_str()).map(str::to_string)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3198,14 +3774,21 @@ pub(crate) fn push_running_tool_card(
         wrapped_tail.len().min(collapsed_tail)
     };
     let has_tail = !raw_tail.is_empty() || hidden_lines > 0;
-    let show_indeterminate_track = !is_subagent && !has_tail;
+    let parsed_progress = if !is_subagent {
+        parse_tool_progress(raw_tail)
+    } else {
+        None
+    };
+    let show_indeterminate_track = !is_subagent && !has_tail && parsed_progress.is_none();
     let total_card_rows = 1
         + visible_header_lines
         + usize::from(hidden_header_lines > 0)
         + if has_tail {
-            1 + usize::from(hidden_lines > 0) + visible_tail
+            1 + usize::from(parsed_progress.is_some())
+                + usize::from(hidden_lines > 0)
+                + visible_tail
         } else {
-            usize::from(show_indeterminate_track)
+            usize::from(show_indeterminate_track || parsed_progress.is_some())
         }
         + 1;
 
@@ -3338,6 +3921,12 @@ pub(crate) fn push_running_tool_card(
         }
     }
 
+    let progress_label = if is_download_command(tool_name, arguments, fallback_call) {
+        "downloading…"
+    } else {
+        running_tool_progress_label(tool_name)
+    };
+
     if has_tail {
         if !is_subagent {
             push_card_blank_row(
@@ -3346,6 +3935,16 @@ pub(crate) fn push_running_tool_card(
                 click_target.as_ref(),
                 next_rail(),
                 width,
+            );
+        }
+        if let Some(ref prog) = parsed_progress {
+            push_card_row(
+                out,
+                Some(hit_targets),
+                click_target.as_ref(),
+                next_rail(),
+                width,
+                build_determinate_progress_spans(prog, progress_label, spinner_tick, card_inner_w),
             );
         }
         if hidden_lines > 0 {
@@ -3391,15 +3990,23 @@ pub(crate) fn push_running_tool_card(
                 );
             }
         }
-    } else if show_indeterminate_track {
-        let label = running_tool_progress_label(tool_name);
+    } else if let Some(ref prog) = parsed_progress {
         push_card_row(
             out,
             Some(hit_targets),
             click_target.as_ref(),
             next_rail(),
             width,
-            build_indeterminate_track_spans(label, spinner_tick, card_inner_w),
+            build_determinate_progress_spans(prog, progress_label, spinner_tick, card_inner_w),
+        );
+    } else if show_indeterminate_track {
+        push_card_row(
+            out,
+            Some(hit_targets),
+            click_target.as_ref(),
+            next_rail(),
+            width,
+            build_indeterminate_track_spans(progress_label, spinner_tick, card_inner_w),
         );
     }
 
