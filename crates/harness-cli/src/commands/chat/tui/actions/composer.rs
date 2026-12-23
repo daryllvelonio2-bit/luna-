@@ -1443,35 +1443,6 @@ pub async fn run_slash_command(
             };
             Ok(Flow::Continue)
         }
-        SlashOutcome::OpenBypassSetup => {
-            // The modal owns the conversation now; close the capture so the command's
-            // `emit_above` lines are not left recording over whatever runs next
-            // (in TUI mode uncaptured lines are dropped, as before).
-            let _ = env.ui.end_command_capture();
-            let configured = env.config.usage.ip_reset.device_serial.clone();
-            st.modal = ActiveModal::SelectModal {
-                title: "OpenCode Free Bypass".to_string(),
-                items: vec!["Yes — I am using mobile data".to_string(), "No".to_string()],
-                selected: 0,
-                action: SelectAction::BypassUsesMobileData,
-            };
-            let _ = configured;
-            Ok(Flow::Continue)
-        }
-        SlashOutcome::BypassNeedsData => {
-            let _ = env.ui.end_command_capture();
-            st.modal = ActiveModal::TextModal {
-                title: "OpenCode Free Bypass".to_string(),
-                lines: vec![
-                    "You need data to use this feature.".to_string(),
-                    String::new(),
-                    "The bypass toggles mobile data off for 0.5s and back on to mint a fresh public IP and a fresh free-tier bucket — without mobile data there is nothing to toggle.".to_string(),
-                    "Turn mobile data on, then run /opencode-free-bypass again.".to_string(),
-                ],
-                scroll: 0,
-            };
-            Ok(Flow::Continue)
-        }
         SlashOutcome::Exit => Ok(Flow::Break),
     }
 }
