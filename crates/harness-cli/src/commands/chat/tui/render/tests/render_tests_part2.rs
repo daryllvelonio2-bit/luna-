@@ -16,6 +16,7 @@ fn test_subagent_inspector_lines_formatting() {
         status: "completed".to_string(),
         activity: "done".to_string(),
         elapsed_secs: 14,
+        model: String::new(),
         turns: vec![TurnRecord {
             user_query: "Map the system architecture".to_string(),
             reasoning: Some("Inspecting source tree and entrypoints".to_string()),
@@ -67,6 +68,7 @@ fn test_subagent_inspector_renders_live_worker_log_tail_and_worker_header() {
         status: "running".to_string(),
         activity: "terminal running".to_string(),
         elapsed_secs: 3,
+        model: String::new(),
         turns: Vec::new(),
         log_tail: vec![
             "▶ Tool Call: terminal {\"command\":\"cargo test\"}".to_string(),

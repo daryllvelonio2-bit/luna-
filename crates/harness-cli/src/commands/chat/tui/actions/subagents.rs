@@ -122,6 +122,15 @@ pub async fn collect_subagent_entries(
             });
         }
 
+        let model = resolve_subagent_model(
+            env.store.as_ref(),
+            &task.id,
+            env.session_id.as_str(),
+            &env.config.model.provider,
+            &env.config.model.default,
+        )
+        .await;
+
         entries.push(SubagentUiEntry {
             id: task.id,
             agent,
@@ -129,6 +138,7 @@ pub async fn collect_subagent_entries(
             status: task.status,
             activity,
             elapsed_secs: task.elapsed_secs,
+            model,
             turns,
             log_tail,
         });
@@ -148,6 +158,14 @@ pub async fn collect_subagent_entries(
         } else {
             Vec::new()
         };
+        let model = resolve_subagent_model(
+            env.store.as_ref(),
+            &rec.id,
+            env.session_id.as_str(),
+            &env.config.model.provider,
+            &env.config.model.default,
+        )
+        .await;
         entries.push(SubagentUiEntry {
             id: rec.id,
             agent,
@@ -155,12 +173,42 @@ pub async fn collect_subagent_entries(
             status: rec.status,
             activity: rec.activity,
             elapsed_secs: rec.elapsed_secs,
+            model,
             turns,
             log_tail: rec.log_tail,
         });
     }
 
     (entries, sub_records)
+}
+
+async fn resolve_subagent_model(
+    store: &dyn harness_core::session::SessionStore,
+    child_id: &str,
+    parent_id: &str,
+    default_provider: &str,
+    default_model: &str,
+) -> String {
+    for sid in [child_id, parent_id] {
+        if let Ok(rec) = store.get(sid).await {
+            if let Some((prov, model)) = rec.model {
+                if !model.is_empty() {
+                    return if prov.is_empty() {
+                        model
+                    } else {
+                        format!("{prov}/{model}")
+                    };
+                }
+            }
+        }
+    }
+    if default_model.is_empty() {
+        String::new()
+    } else if default_provider.is_empty() {
+        default_model.to_string()
+    } else {
+        format!("{default_provider}/{default_model}")
+    }
 }
 
 fn parse_delegate_goal(goal: &str) -> (String, String) {
@@ -413,7 +461,7 @@ pub async fn open_subagent_inspector(env: &Env<'_>, st: &mut TuiState, target_id
         items,
         jobs: drawer_jobs(env, st).await,
         current_idx,
-        scroll: 0,
+        scroll: usize::MAX,
     };
 }
 
@@ -683,6 +731,7 @@ mod tests {
             status: status.to_string(),
             activity: status.to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         }
