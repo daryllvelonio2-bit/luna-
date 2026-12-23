@@ -12,11 +12,23 @@ use super::render::{
     bounded_tool_output_for, clean_user_query_for_transcript, extract_tool_diff,
     format_live_tool_output, format_tool_call, format_tool_result_for, has_verdict,
     is_diff_or_write_tool, is_non_tool_event, is_pty_tool, right_aligned_user_message,
-    OutputBlockKind, TurnProcessItem, LUNA_LABEL,
+    OutputBlockKind, TurnProcessItem, BACKGROUND_JOB_RESUME_PREFIX,
+    BACKGROUND_SUBAGENT_RESUME_PREFIX, LUNA_LABEL,
 };
 use super::todo;
 use super::turn;
 use super::ui::{get_terminal_width, ChatUi};
+
+/// Whether a steer is a harness-owned resume prompt (background job / subagent
+/// finished) rather than something the user typed. Those carry a sentinel
+/// prefix, are dropped on replay by [`clean_user_query_for_transcript`], and
+/// already showed the user a completion notice card — rendering them again as
+/// a steer card duplicates that notice with the entire output tail.
+pub(crate) fn is_harness_resume_steer(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with(BACKGROUND_JOB_RESUME_PREFIX)
+        || trimmed.starts_with(BACKGROUND_SUBAGENT_RESUME_PREFIX)
+}
 
 /// The observer the agent calls while a turn runs.
 ///
@@ -441,6 +453,14 @@ impl ObserverState {
     }
 
     fn handle_steered(&self, text: &str) {
+        // Harness-owned resume steers (background job/subagent finished) carry a
+        // sentinel prefix: `clean_user_query_for_transcript` drops them on replay,
+        // and the completion's own notice card already told the user. Rendering
+        // the full payload as a steer card would duplicate that notice with the
+        // entire output tail. The model still receives the steer text.
+        if is_harness_resume_steer(text) {
+            return;
+        }
         self.settle_reasoning_for_next_step();
         // Display text is cleaned at `user_message` construction; dedupe against
         // the cleaned form too, or a repeat steer would stack a second card.
