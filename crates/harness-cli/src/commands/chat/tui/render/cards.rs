@@ -3587,7 +3587,7 @@ pub(crate) fn push_completed_tool_card(
     let lead_color = if item.is_error {
         red_err()
     } else if item.tool_name == "todo_list" {
-        todo_header_prefix_color(&prefix)
+        todo_header_prefix_color(prefix)
     } else {
         text_primary()
     };

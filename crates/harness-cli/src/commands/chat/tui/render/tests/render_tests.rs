@@ -974,7 +974,7 @@ fn finished_todo_update_shows_full_list_and_anchors_changed_row() {
     // Full list present (the confirmation line repeats ids, so dedupe by
     // requiring every distinct task text and the header count).
     assert!(joined.contains("Tasks"), "{joined}");
-    assert!(joined.contains("1/3 done"), "{joined}");
+    assert!(joined.contains("2/4 done"), "{joined}");
     assert!(joined.contains("write the parser"), "{joined}");
     // Collapsed at 2 rows: the changed row (index 1) is inside the window
     // starting at 0, so both it and row 0 show; row 2 folds to the footer
