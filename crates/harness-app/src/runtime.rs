@@ -516,8 +516,15 @@ impl AppRuntime {
                 discovery.clone(),
                 config.providers.get(&selection.provider),
             ) {
+                let (_, sub_quota_hook) =
+                    build_zen_free_recovery(&config, &usage, &selection.provider);
                 fallback_entries.push(harness_core::tools::SubagentPoolEntry {
-                    client: Arc::new(client.with_session_id(session_id.as_str())),
+                    client: Arc::new(
+                        client
+                            .with_session_id(session_id.as_str())
+                            .with_ip_segment_store(usage.ip_segment_store())
+                            .with_quota_hit_callback(sub_quota_hook),
+                    ),
                     effort: selection.thinking,
                     provider_id: selection.provider.clone(),
                     model: selection.model.clone(),
