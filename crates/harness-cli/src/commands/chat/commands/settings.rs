@@ -627,13 +627,32 @@ fn apply_theme(
     display_settings: &Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
 ) -> Result<(), HarnessError> {
     config.display.theme = theme;
-    set_active_theme(theme);
+    set_active_theme(theme, config.display.theme_variant);
     if let Ok(mut lock) = display_settings.write() {
         lock.theme = theme;
     }
 
     let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
     harness_core::config::set_in_file(&layers, "display.theme", theme.label())?;
+
+    Ok(())
+}
+
+/// Persist the colour variant alongside the mode; the active palette switches
+/// immediately so the settings menu re-renders in the new look.
+fn apply_theme_variant(
+    variant: harness_core::ThemeVariant,
+    config: &mut Config,
+    display_settings: &Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
+) -> Result<(), HarnessError> {
+    config.display.theme_variant = variant;
+    set_active_theme(config.display.theme, variant);
+    if let Ok(mut lock) = display_settings.write() {
+        lock.theme_variant = variant;
+    }
+
+    let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
+    harness_core::config::set_in_file(&layers, "display.theme_variant", variant.label())?;
 
     Ok(())
 }

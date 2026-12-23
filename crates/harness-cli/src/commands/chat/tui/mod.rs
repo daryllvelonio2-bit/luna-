@@ -145,7 +145,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     terminal.clear()?;
 
     let mut env = Env::new(runtime);
-    theme::set_active_theme(env.config.display.theme);
+    theme::set_active_theme(env.config.display.theme, env.config.display.theme_variant);
     crate::startup_trace::mark("tui_terminal_entered");
     let mut st = init_tui_state(&mut env).await?;
     st.session_lock = Some(initial_lock);
@@ -329,7 +329,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             st.auto_hide_thinking = env.config.display.auto_hide_thinking;
             st.block_limit = env.config.display.block_limit;
             st.voice_auto_send = env.config.voice.auto_send;
-            theme::set_active_theme(env.config.display.theme);
+            theme::set_active_theme(env.config.display.theme, env.config.display.theme_variant);
             let w = terminal.size().map(|s| s.width as usize).unwrap_or(100);
             // Skip the snapshot clone when nothing the snapshot contains has
             // changed since the last frame (e.g. a redraw forced by the 1 Hz
@@ -499,6 +499,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     | ActiveModal::SubagentsModal { .. }
                     | ActiveModal::Approval { asking: true, .. }
             )
+            // The Colourful session picker sweeps its highlight; Default is
+            // static, so only then does the open picker count as activity.
+            || (matches!(st.modal, ActiveModal::SessionPicker { .. })
+                && crate::commands::chat::tui::theme::active_variant()
+                    == harness_core::ThemeVariant::Colourful)
             || st.voice_speaking_detected
             || st.voice_transcribing
             || st.voice_is_playing.load(Ordering::SeqCst)

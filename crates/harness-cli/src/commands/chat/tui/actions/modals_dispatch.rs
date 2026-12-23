@@ -589,7 +589,10 @@ pub async fn run_select_action(
                 env.ui
                     .set_transient_error(Some(format!("Settings failed: {error}")));
             } else {
-                crate::commands::chat::tui::theme::set_active_theme(env.config.display.theme);
+                crate::commands::chat::tui::theme::set_active_theme(
+                    env.config.display.theme,
+                    env.config.display.theme_variant,
+                );
                 st.settled_cache.clear();
                 st.live_content_cache = Default::default();
                 st.live_reasoning_cache = Default::default();

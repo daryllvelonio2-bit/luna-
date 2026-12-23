@@ -3,7 +3,7 @@
 use std::path::Path;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-use harness_core::ThemeMode;
+use harness_core::{ThemeMode, ThemeVariant};
 use ratatui::style::Color;
 
 /// Complete color palette for the full-screen TUI.
@@ -42,6 +42,40 @@ pub struct ThemePalette {
     pub diff_add_bg: Color,
     /// Background tint behind diff deletion lines (paired with `text_primary`).
     pub diff_del_bg: Color,
+    // ---- Colourful-variant semantic slots ---------------------------------
+    // Under `ThemeVariant::Default` every slot below aliases the colour the
+    // surface already used, so the shipped look is pixel-identical. The
+    // Colourful palettes override them; views only ever call the accessors.
+    /// Assistant reply label/rail accent.
+    pub reply_accent: Color,
+    /// Thinking block label/rail accent.
+    pub thinking_accent: Color,
+    /// Tool-call category accents (header glyph + card rail).
+    pub tool_read_accent: Color,
+    pub tool_write_accent: Color,
+    pub tool_exec_accent: Color,
+    pub tool_search_accent: Color,
+    pub tool_agent_accent: Color,
+    pub tool_generic_accent: Color,
+    /// Todo status colours (done / in-progress / pending glyphs + changed row).
+    pub todo_done: Color,
+    pub todo_active: Color,
+    pub todo_pending: Color,
+    /// Mid-turn steer / redirect card accent.
+    pub steer_accent: Color,
+    /// Background-job notice accent.
+    pub job_accent: Color,
+    /// Subagent lifecycle accent.
+    pub subagent_accent: Color,
+    /// Markdown structure: headings by level and blockquote bar/text.
+    pub heading_h1: Color,
+    pub heading_h2: Color,
+    pub heading_h3: Color,
+    pub quote_accent: Color,
+    /// Picker selection: highlighted row pair + animated tick sweep stops.
+    pub picker_selected_bg: Color,
+    pub picker_selected_fg: Color,
+    pub picker_sweep: [Color; 3],
 }
 
 pub const DARK_PALETTE: ThemePalette = ThemePalette {
@@ -80,6 +114,31 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
     ],
     diff_add_bg: Color::Rgb(16, 84, 38),
     diff_del_bg: Color::Rgb(96, 28, 36),
+    reply_accent: Color::Rgb(255, 116, 72),
+    thinking_accent: Color::Rgb(255, 116, 72),
+    tool_read_accent: Color::Rgb(82, 196, 246),
+    tool_write_accent: Color::Rgb(74, 214, 128),
+    tool_exec_accent: Color::Rgb(255, 116, 72),
+    tool_search_accent: Color::Rgb(72, 206, 220),
+    tool_agent_accent: Color::Rgb(224, 134, 248),
+    tool_generic_accent: Color::Rgb(158, 166, 182),
+    todo_done: Color::Rgb(74, 214, 128),
+    todo_active: Color::Rgb(245, 196, 88),
+    todo_pending: Color::Rgb(128, 136, 152),
+    steer_accent: Color::Rgb(82, 196, 246),
+    job_accent: Color::Rgb(245, 196, 88),
+    subagent_accent: Color::Rgb(224, 134, 248),
+    heading_h1: Color::Rgb(255, 116, 72),
+    heading_h2: Color::Rgb(250, 188, 72),
+    heading_h3: Color::Rgb(246, 247, 250),
+    quote_accent: Color::Rgb(158, 166, 182),
+    picker_selected_bg: Color::Rgb(30, 34, 46),
+    picker_selected_fg: Color::Rgb(246, 247, 250),
+    picker_sweep: [
+        Color::Rgb(196, 82, 50),
+        Color::Rgb(118, 48, 32),
+        Color::Rgb(60, 26, 18),
+    ],
 };
 
 /// Monochrome palette for `NO_COLOR` / `TERM=dumb`: every fg/bg is
@@ -117,6 +176,27 @@ pub const MONO_PALETTE: ThemePalette = ThemePalette {
     scanner_trail: [Color::Reset, Color::Reset, Color::Reset],
     diff_add_bg: Color::Reset,
     diff_del_bg: Color::Reset,
+    reply_accent: Color::Reset,
+    thinking_accent: Color::Reset,
+    tool_read_accent: Color::Reset,
+    tool_write_accent: Color::Reset,
+    tool_exec_accent: Color::Reset,
+    tool_search_accent: Color::Reset,
+    tool_agent_accent: Color::Reset,
+    tool_generic_accent: Color::Reset,
+    todo_done: Color::Reset,
+    todo_active: Color::Reset,
+    todo_pending: Color::Reset,
+    steer_accent: Color::Reset,
+    job_accent: Color::Reset,
+    subagent_accent: Color::Reset,
+    heading_h1: Color::Reset,
+    heading_h2: Color::Reset,
+    heading_h3: Color::Reset,
+    quote_accent: Color::Reset,
+    picker_selected_bg: Color::Reset,
+    picker_selected_fg: Color::Reset,
+    picker_sweep: [Color::Reset, Color::Reset, Color::Reset],
 };
 
 pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
@@ -157,6 +237,31 @@ pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
     ],
     diff_add_bg: Color::Rgb(196, 236, 206),
     diff_del_bg: Color::Rgb(247, 206, 212),
+    reply_accent: Color::Rgb(198, 62, 24),
+    thinking_accent: Color::Rgb(198, 62, 24),
+    tool_read_accent: Color::Rgb(12, 104, 168),
+    tool_write_accent: Color::Rgb(18, 122, 54),
+    tool_exec_accent: Color::Rgb(198, 62, 24),
+    tool_search_accent: Color::Rgb(8, 114, 130),
+    tool_agent_accent: Color::Rgb(132, 34, 168),
+    tool_generic_accent: Color::Rgb(66, 72, 86),
+    todo_done: Color::Rgb(18, 122, 54),
+    todo_active: Color::Rgb(154, 92, 0),
+    todo_pending: Color::Rgb(92, 98, 112),
+    steer_accent: Color::Rgb(12, 104, 168),
+    job_accent: Color::Rgb(154, 92, 0),
+    subagent_accent: Color::Rgb(132, 34, 168),
+    heading_h1: Color::Rgb(198, 62, 24),
+    heading_h2: Color::Rgb(164, 96, 0),
+    heading_h3: Color::Rgb(12, 14, 18),
+    quote_accent: Color::Rgb(66, 72, 86),
+    picker_selected_bg: Color::Rgb(204, 214, 234),
+    picker_selected_fg: Color::Rgb(12, 14, 18),
+    picker_sweep: [
+        Color::Rgb(208, 108, 76),
+        Color::Rgb(218, 152, 130),
+        Color::Rgb(228, 192, 180),
+    ],
 };
 
 /// Dark accents and no painted background: every full-area surface is [`Color::Reset`], so the
@@ -199,9 +304,35 @@ pub const TRANSPARENT_PALETTE: ThemePalette = ThemePalette {
     ],
     diff_add_bg: Color::Rgb(16, 84, 38),
     diff_del_bg: Color::Rgb(96, 28, 36),
+    reply_accent: Color::Rgb(255, 116, 72),
+    thinking_accent: Color::Rgb(255, 116, 72),
+    tool_read_accent: Color::Rgb(82, 196, 246),
+    tool_write_accent: Color::Rgb(74, 214, 128),
+    tool_exec_accent: Color::Rgb(255, 116, 72),
+    tool_search_accent: Color::Rgb(72, 206, 220),
+    tool_agent_accent: Color::Rgb(224, 134, 248),
+    tool_generic_accent: Color::Rgb(158, 166, 182),
+    todo_done: Color::Rgb(74, 214, 128),
+    todo_active: Color::Rgb(245, 196, 88),
+    todo_pending: Color::Rgb(128, 136, 152),
+    steer_accent: Color::Rgb(82, 196, 246),
+    job_accent: Color::Rgb(245, 196, 88),
+    subagent_accent: Color::Rgb(224, 134, 248),
+    heading_h1: Color::Rgb(255, 116, 72),
+    heading_h2: Color::Rgb(250, 188, 72),
+    heading_h3: Color::Rgb(246, 247, 250),
+    quote_accent: Color::Rgb(158, 166, 182),
+    picker_selected_bg: Color::Rgb(30, 34, 46),
+    picker_selected_fg: Color::Rgb(246, 247, 250),
+    picker_sweep: [
+        Color::Rgb(196, 82, 50),
+        Color::Rgb(118, 48, 32),
+        Color::Rgb(60, 26, 18),
+    ],
 };
 
 static ACTIVE_THEME: AtomicU8 = AtomicU8::new(0);
+static ACTIVE_VARIANT: AtomicU8 = AtomicU8::new(0);
 
 /// `NO_COLOR` (any value, per spec) or `TERM=dumb` requests the mono
 /// palette. Checked once and cached: env vars do not change mid-run.
@@ -212,29 +343,111 @@ fn mono_requested() -> bool {
     })
 }
 
-pub fn set_active_theme(mode: ThemeMode) {
+pub fn set_active_theme(mode: ThemeMode, variant: ThemeVariant) {
     ACTIVE_THEME.store(mode.index() as u8, Ordering::Relaxed);
+    ACTIVE_VARIANT.store(variant.index() as u8, Ordering::Relaxed);
 }
 
 pub fn active_theme() -> ThemeMode {
     ThemeMode::from_index(ACTIVE_THEME.load(Ordering::Relaxed) as usize)
 }
 
+pub fn active_variant() -> ThemeVariant {
+    ThemeVariant::from_index(ACTIVE_VARIANT.load(Ordering::Relaxed) as usize)
+}
+
+/// Colourful semantic overrides applied over a mode's base palette: surfaces
+/// and accents keep their hue family, semantic slots get saturated, distinct
+/// colours. `Default` palettes never pass through here.
+const fn colourful_semantics(mut p: ThemePalette) -> ThemePalette {
+    // Reply / thinking get their own identities instead of sharing coral.
+    p.reply_accent = Color::Rgb(126, 231, 135);
+    p.thinking_accent = Color::Rgb(180, 140, 255);
+    p.tool_read_accent = Color::Rgb(82, 196, 246);
+    p.tool_write_accent = Color::Rgb(74, 214, 128);
+    p.tool_exec_accent = Color::Rgb(255, 116, 72);
+    p.tool_search_accent = Color::Rgb(72, 206, 220);
+    p.tool_agent_accent = Color::Rgb(224, 134, 248);
+    p.tool_generic_accent = Color::Rgb(250, 188, 72);
+    p.todo_done = Color::Rgb(74, 214, 128);
+    p.todo_active = Color::Rgb(255, 184, 72);
+    p.todo_pending = Color::Rgb(140, 150, 170);
+    p.steer_accent = Color::Rgb(82, 196, 246);
+    p.job_accent = Color::Rgb(250, 188, 72);
+    p.subagent_accent = Color::Rgb(224, 134, 248);
+    p.heading_h1 = Color::Rgb(255, 116, 72);
+    p.heading_h2 = Color::Rgb(126, 231, 135);
+    p.heading_h3 = Color::Rgb(82, 196, 246);
+    p.quote_accent = Color::Rgb(180, 140, 255);
+    p.picker_selected_bg = Color::Rgb(52, 68, 108);
+    p.bg_selected = p.picker_selected_bg;
+    p.picker_selected_fg = Color::Rgb(255, 255, 255);
+    p.picker_sweep = [
+        Color::Rgb(255, 116, 72),
+        Color::Rgb(250, 188, 72),
+        Color::Rgb(82, 196, 246),
+    ];
+    p
+}
+
+/// Dark + Colourful: saturated semantics on the shipped dark surfaces.
+pub const DARK_COLOURFUL_PALETTE: ThemePalette = colourful_semantics(DARK_PALETTE);
+
+/// Transparent + Colourful: dark semantics, still no painted surfaces.
+pub const TRANSPARENT_COLOURFUL_PALETTE: ThemePalette =
+    colourful_semantics(TRANSPARENT_PALETTE);
+
+/// Light + Colourful: deep, saturated semantics that stay legible on light
+/// surfaces (a dark-mode spectrum would fail contrast here).
+pub const LIGHT_COLOURFUL_PALETTE: ThemePalette = {
+    let mut p = LIGHT_PALETTE;
+    p.reply_accent = Color::Rgb(14, 116, 44);
+    p.thinking_accent = Color::Rgb(109, 40, 217);
+    p.tool_read_accent = Color::Rgb(12, 104, 168);
+    p.tool_write_accent = Color::Rgb(18, 122, 54);
+    p.tool_exec_accent = Color::Rgb(198, 62, 24);
+    p.tool_search_accent = Color::Rgb(8, 114, 130);
+    p.tool_agent_accent = Color::Rgb(162, 28, 175);
+    p.tool_generic_accent = Color::Rgb(154, 92, 0);
+    p.todo_done = Color::Rgb(18, 122, 54);
+    p.todo_active = Color::Rgb(180, 83, 9);
+    p.todo_pending = Color::Rgb(92, 98, 112);
+    p.steer_accent = Color::Rgb(12, 104, 168);
+    p.job_accent = Color::Rgb(154, 92, 0);
+    p.subagent_accent = Color::Rgb(162, 28, 175);
+    p.heading_h1 = Color::Rgb(198, 62, 24);
+    p.heading_h2 = Color::Rgb(14, 116, 44);
+    p.heading_h3 = Color::Rgb(12, 104, 168);
+    p.quote_accent = Color::Rgb(109, 40, 217);
+    p.picker_selected_bg = Color::Rgb(59, 91, 219);
+    p.bg_selected = p.picker_selected_bg;
+    p.picker_selected_fg = Color::Rgb(255, 255, 255);
+    p.picker_sweep = [
+        Color::Rgb(198, 62, 24),
+        Color::Rgb(154, 92, 0),
+        Color::Rgb(12, 104, 168),
+    ];
+    p
+};
+
 #[inline]
-pub fn palette_for(mode: ThemeMode) -> &'static ThemePalette {
+pub fn palette_for(mode: ThemeMode, variant: ThemeVariant) -> &'static ThemePalette {
     if mono_requested() {
         return &MONO_PALETTE;
     }
-    match mode {
-        ThemeMode::Light => &LIGHT_PALETTE,
-        ThemeMode::Transparent => &TRANSPARENT_PALETTE,
-        ThemeMode::Dark => &DARK_PALETTE,
+    match (mode, variant) {
+        (ThemeMode::Light, ThemeVariant::Colourful) => &LIGHT_COLOURFUL_PALETTE,
+        (ThemeMode::Transparent, ThemeVariant::Colourful) => &TRANSPARENT_COLOURFUL_PALETTE,
+        (ThemeMode::Dark, ThemeVariant::Colourful) => &DARK_COLOURFUL_PALETTE,
+        (ThemeMode::Light, ThemeVariant::Default) => &LIGHT_PALETTE,
+        (ThemeMode::Transparent, ThemeVariant::Default) => &TRANSPARENT_PALETTE,
+        (ThemeMode::Dark, ThemeVariant::Default) => &DARK_PALETTE,
     }
 }
 
 #[inline]
 pub fn palette() -> &'static ThemePalette {
-    palette_for(active_theme())
+    palette_for(active_theme(), active_variant())
 }
 
 #[inline]
@@ -356,6 +569,112 @@ pub fn diff_add_bg() -> Color {
 #[inline]
 pub fn diff_del_bg() -> Color {
     palette().diff_del_bg
+}
+#[inline]
+pub fn reply_accent() -> Color {
+    palette().reply_accent
+}
+#[inline]
+pub fn thinking_accent() -> Color {
+    palette().thinking_accent
+}
+#[inline]
+pub fn tool_read_accent() -> Color {
+    palette().tool_read_accent
+}
+#[inline]
+pub fn tool_write_accent() -> Color {
+    palette().tool_write_accent
+}
+#[inline]
+pub fn tool_exec_accent() -> Color {
+    palette().tool_exec_accent
+}
+#[inline]
+pub fn tool_search_accent() -> Color {
+    palette().tool_search_accent
+}
+#[inline]
+pub fn tool_agent_accent() -> Color {
+    palette().tool_agent_accent
+}
+#[inline]
+pub fn tool_generic_accent() -> Color {
+    palette().tool_generic_accent
+}
+#[inline]
+pub fn todo_done() -> Color {
+    palette().todo_done
+}
+#[inline]
+pub fn todo_active() -> Color {
+    palette().todo_active
+}
+#[inline]
+pub fn todo_pending() -> Color {
+    palette().todo_pending
+}
+#[inline]
+pub fn steer_accent() -> Color {
+    palette().steer_accent
+}
+#[inline]
+pub fn job_accent() -> Color {
+    palette().job_accent
+}
+#[inline]
+pub fn subagent_accent() -> Color {
+    palette().subagent_accent
+}
+#[inline]
+pub fn heading_h1() -> Color {
+    palette().heading_h1
+}
+#[inline]
+pub fn heading_h2() -> Color {
+    palette().heading_h2
+}
+#[inline]
+pub fn heading_h3() -> Color {
+    palette().heading_h3
+}
+#[inline]
+pub fn quote_accent() -> Color {
+    palette().quote_accent
+}
+#[inline]
+pub fn picker_selected_bg() -> Color {
+    palette().picker_selected_bg
+}
+#[inline]
+pub fn picker_selected_fg() -> Color {
+    palette().picker_selected_fg
+}
+#[inline]
+pub fn picker_sweep_color(dist: usize) -> Color {
+    let sweep = palette().picker_sweep;
+    match dist {
+        0 => sweep[0],
+        1 => sweep[1],
+        _ => sweep[2],
+    }
+}
+
+/// Accent for a tool by category: reads/searches cool, writes green, exec
+/// coral, subagents magenta. Under `Default` this still resolves through the
+/// palette (aliased to the previous per-surface colours), so views never
+/// hardcode a category colour.
+pub fn tool_accent(tool_name: &str) -> Color {
+    match tool_name {
+        "read_file" | "view_image" | "list_files" | "search_files" | "fetch" | "web_fetch"
+        | "web_search" => tool_read_accent(),
+        "patch" | "edit" | "edit_file" | "write_file" | "write" | "create_file"
+        | "apply_patch" => tool_write_accent(),
+        "terminal" | "shell" | "bash" | "exec" => tool_exec_accent(),
+        "delegate_task" | "subagent" | "spawn_subagent" => tool_agent_accent(),
+        "todo_list" => accent_plan(),
+        _ => tool_generic_accent(),
+    }
 }
 /// SGR reverse-video escapes for the legacy string renderers (landing banner), which build
 /// plain `String`s rather than ratatui spans. Centralized here so raw escape literals never
@@ -521,7 +840,7 @@ mod tests {
 
     #[test]
     fn transparent_palette_paints_no_background_but_keeps_text_and_selection() {
-        let t = palette_for(ThemeMode::Transparent);
+        let t = palette_for(ThemeMode::Transparent, ThemeVariant::Default);
         // Nothing full-area is painted, so the terminal's own background survives.
         assert_eq!(t.bg_canvas, Color::Reset);
         assert_eq!(t.bg_surface, Color::Reset);
@@ -533,6 +852,10 @@ mod tests {
         assert_ne!(t.bg_selection, Color::Reset);
         // Text and accents are the dark palette's, so it stays legible on a dark terminal.
         assert_eq!(t.text_primary, DARK_PALETTE.text_primary);
+        // Colourful transparent keeps the no-paint surfaces.
+        let tc = palette_for(ThemeMode::Transparent, ThemeVariant::Colourful);
+        assert_eq!(tc.bg_canvas, Color::Reset);
+        assert_ne!(tc.picker_selected_bg, Color::Reset);
         assert_eq!(t.accent_coral, DARK_PALETTE.accent_coral);
         assert_eq!(
             ThemeMode::from_index(ThemeMode::Transparent.index()),
@@ -542,8 +865,8 @@ mod tests {
 
     #[test]
     fn dark_and_light_palettes_have_distinct_canvas_and_readable_text() {
-        let dark = palette_for(ThemeMode::Dark);
-        let light = palette_for(ThemeMode::Light);
+        let dark = palette_for(ThemeMode::Dark, ThemeVariant::Default);
+        let light = palette_for(ThemeMode::Light, ThemeVariant::Default);
         assert_ne!(dark.bg_canvas, light.bg_canvas);
         assert_ne!(dark.text_primary, light.text_primary);
 

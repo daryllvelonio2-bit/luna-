@@ -46,8 +46,8 @@ pub use types::{
     DisplaySettings, FeatureSettings, GatewaySettings, GoalSettings, HooksSettings,
     IpResetSettings, McpServerConfig, McpSettings, MemoryMode, MemorySettings, MemoryStoreSettings,
     ModelSettings, OrchestratorConfig, OrchestratorModelSpec, PathsSettings, ProviderOverride,
-    SessionSettings, Source, SubagentModelSpec, TelemetrySettings, ThemeMode, ToolsSettings,
-    UpdateSettings, UsageSettings, VoiceSettings, WorkSettings, WorkerProfile,
+    SessionSettings, Source, SubagentModelSpec, TelemetrySettings, ThemeMode, ThemeVariant,
+    ToolsSettings, UpdateSettings, UsageSettings, VoiceSettings, WorkSettings, WorkerProfile,
     SUBAGENT_MAX_SELECTIONS, WORKER_NAME_MAX_CHARS,
 };
 pub use web::{

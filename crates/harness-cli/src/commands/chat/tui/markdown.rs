@@ -7,8 +7,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::theme::{
     accent_auto, accent_coral, bg_code, bg_surface, border_subtle, code_comment, code_function,
-    code_inline, code_key, code_keyword, code_number, code_string, cyan_link, text_dim, text_muted,
-    text_primary,
+    code_inline, code_key, code_keyword, code_number, code_string, cyan_link, heading_h1,
+    heading_h2, heading_h3, quote_accent, text_dim, text_muted, text_primary,
 };
 
 /// One fenced code block in rendered Markdown: which lines it spans and the raw code text, so a
@@ -161,9 +161,10 @@ fn render_md(
                         out.push(Line::default());
                     }
                     let color = match level {
-                        HeadingLevel::H1 => accent_coral(),
-                        HeadingLevel::H2 => accent_auto(),
-                        _ => text_primary(),
+                        HeadingLevel::H1 => heading_h1(),
+                        HeadingLevel::H2 => heading_h2(),
+                        HeadingLevel::H3 => heading_h3(),
+                        _ => heading_h3(),
                     };
                     style_stack.push(Style::default().fg(color).add_modifier(Modifier::BOLD));
                 }
@@ -183,7 +184,7 @@ fn render_md(
                     blockquote_depth += 1;
                     style_stack.push(
                         Style::default()
-                            .fg(text_muted())
+                            .fg(quote_accent())
                             .add_modifier(Modifier::ITALIC),
                     );
                 }

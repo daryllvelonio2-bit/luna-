@@ -27,9 +27,12 @@ use crate::commands::chat::tui::state::{
 use crate::commands::chat::tui::theme::{
     accent_auto, accent_coral, accent_plan, bg_approval, bg_approval_selected, bg_canvas, bg_code,
     bg_elevated, bg_selected, bg_selection, bg_surface, border_subtle, cyan_link, diff_add_bg,
-    diff_del_bg, friendly_model_name, friendly_provider_name, green_ok, humanize_tokens, logo_gray,
-    mode_accent, note_accent, red_err, scanner_color, text_dim, text_muted, text_primary,
-    yellow_warn, LUNA_LOGO_LEFT, LUNA_LOGO_RIGHT,
+    diff_del_bg, friendly_model_name, friendly_provider_name, green_ok, heading_h1, heading_h2,
+    heading_h3, humanize_tokens, job_accent, logo_gray, mode_accent, note_accent,
+    picker_selected_bg, picker_selected_fg, picker_sweep_color, quote_accent, red_err,
+    reply_accent, scanner_color, steer_accent, subagent_accent, text_dim, text_muted,
+    text_primary, thinking_accent, todo_active, todo_done, todo_pending, yellow_warn,
+    LUNA_LOGO_LEFT, LUNA_LOGO_RIGHT,
 };
 use ratatui::style::Color;
 
@@ -1109,6 +1112,8 @@ pub(crate) fn render_conversation(
                 || st.settled_cache.auto_hide_thinking != st.auto_hide_thinking
                 || st.settled_cache.block_limit != st.block_limit
                 || st.settled_cache.theme != crate::commands::chat::tui::theme::active_theme()
+                || st.settled_cache.theme_variant
+                    != crate::commands::chat::tui::theme::active_variant()
                 || st.settled_cache.expanded_thinking != st.expanded_thinking
                 || st.settled_cache.expanded_tools != st.expanded_tools
                 || st.settled_cache.expanded_turns != st.expanded_turns
