@@ -5124,7 +5124,10 @@ mod tests {
                 serde_json::json!({"path": "src/MainActivity.kt"}),
             ),
             ("read_file", serde_json::json!({"path": "src/lib.rs"})),
-            ("view_image", serde_json::json!({"path": "shots/screen.png"})),
+            (
+                "view_image",
+                serde_json::json!({"path": "shots/screen.png"}),
+            ),
             ("read_file", serde_json::json!({"path": "README.md"})),
         ] {
             let pool = luna_context_pool(tool, Some(&args), None).expect("context mapped");
