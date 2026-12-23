@@ -1091,8 +1091,7 @@ pub(crate) fn ensure_settled_transcript_with_jobs(
         && st.settled_cache.auto_hide_thinking == st.auto_hide_thinking
         && st.settled_cache.block_limit == st.block_limit
         && st.settled_cache.theme == crate::commands::chat::tui::theme::active_theme()
-        && st.settled_cache.theme_variant
-            == crate::commands::chat::tui::theme::active_variant()
+        && st.settled_cache.theme_variant == crate::commands::chat::tui::theme::active_variant()
         && st.settled_cache.expanded_thinking == st.expanded_thinking
         && st.settled_cache.expanded_tools == st.expanded_tools
         && st.settled_cache.expanded_turns == st.expanded_turns
@@ -2567,8 +2566,14 @@ pub(crate) fn push_settled_thinking_block(
     if open {
         let header_idx = out.len();
         out.push(Line::from(vec![
-            Span::styled("  │ ", Style::default().fg(thinking_accent()).bg(bg_canvas())),
-            Span::styled(label, Style::default().fg(thinking_accent()).bg(bg_canvas())),
+            Span::styled(
+                "  │ ",
+                Style::default().fg(thinking_accent()).bg(bg_canvas()),
+            ),
+            Span::styled(
+                label,
+                Style::default().fg(thinking_accent()).bg(bg_canvas()),
+            ),
         ]));
         hit_targets.push((header_idx, click_target.clone()));
         let spacer_idx = out.len();
