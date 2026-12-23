@@ -57,6 +57,15 @@ impl WorkingMode {
         }
     }
 
+    /// Parse a stored `sessions.working_mode` value, falling back to `Default`.
+    pub fn parse_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "work" | "continuous" => WorkingMode::Work,
+            "plan" => WorkingMode::Plan,
+            _ => WorkingMode::Default,
+        }
+    }
+
     /// Tab order: Default -> Work -> Plan -> Default.
     pub fn cycle(self) -> Self {
         match self {

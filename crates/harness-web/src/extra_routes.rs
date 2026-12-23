@@ -941,6 +941,13 @@ async fn set_session_mode(
             return Err((StatusCode::BAD_REQUEST, format!("unknown mode: {other}")));
         }
     };
+    if let Err(err) = rt
+        .store
+        .set_working_mode(&session_id, rt.working_mode())
+        .await
+    {
+        tracing::warn!("could not persist working mode for {session_id}: {err}");
+    }
     if approvals_changed {
         persist_approval_policy(&rt, &session_id).await?;
     }

@@ -84,6 +84,10 @@ pub struct SessionRecord {
     /// explicitly off) — resume follows the config default path.
     #[serde(default)]
     pub reasoning_effort: Option<crate::types::ReasoningEffort>,
+    /// Working mode this session last ran with (`default`/`work`/`plan`).
+    /// Persisted with the session row so reopening resumes the same mode.
+    #[serde(default)]
+    pub working_mode: crate::work::WorkingMode,
 }
 
 /// A message as it is stored: the row id and sequence number matter, because compaction marks the
@@ -179,6 +183,14 @@ pub trait SessionStore: Send + Sync {
         &self,
         id: &str,
         effort: Option<crate::types::ReasoningEffort>,
+    ) -> Result<(), HarnessError>;
+
+    /// Record the per-session working mode (`default`/`work`/`plan`). Persisted
+    /// with the session row so the last mode survives restarts/reopens.
+    async fn set_working_mode(
+        &self,
+        id: &str,
+        mode: crate::work::WorkingMode,
     ) -> Result<(), HarnessError>;
 
     /// Read the per-session approval policy; sessions written before the
