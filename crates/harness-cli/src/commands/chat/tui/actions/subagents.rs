@@ -126,8 +126,8 @@ pub async fn collect_subagent_entries(
             env.store.as_ref(),
             &task.id,
             env.session_id.as_str(),
-            &env.config.agent.provider,
-            &env.config.agent.model,
+            &env.config.model.provider,
+            &env.config.model.default,
         )
         .await;
 
@@ -162,8 +162,8 @@ pub async fn collect_subagent_entries(
             env.store.as_ref(),
             &rec.id,
             env.session_id.as_str(),
-            &env.config.agent.provider,
-            &env.config.agent.model,
+            &env.config.model.provider,
+            &env.config.model.default,
         )
         .await;
         entries.push(SubagentUiEntry {
