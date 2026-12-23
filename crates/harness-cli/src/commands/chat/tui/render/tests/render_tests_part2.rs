@@ -2424,3 +2424,77 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
     );
     assert!(!l_joined.contains("Spawned in background"), "{l_joined}");
 }
+
+#[test]
+fn running_download_tool_card_renders_determinate_progress_bar_and_byte_fallback() {
+    let args = serde_json::json!({
+        "command": "gh release download v0.1.308 -R owner/repo --dir /tmp/opencode"
+    });
+
+    // 1. Determinate percentage + bytes + speed + eta
+    let tail_pct =
+        vec!["shiina.apk  62%[=========>      ]  14.2 MB / 22.8 MB  3.1 MB/s  eta 3s".to_string()];
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    push_running_tool_card(
+        &mut out,
+        &mut hits,
+        None,
+        false,
+        None,
+        "terminal",
+        Some(&args),
+        None,
+        None,
+        4.2,
+        0,
+        &tail_pct,
+        3,
+        90,
+        86,
+    );
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        joined.contains("62%")
+            && joined.contains("14.2 MB / 22.8 MB")
+            && joined.contains("3.1 MB/s"),
+        "expected determinate download progress row, got:\n{joined}"
+    );
+    assert!(
+        joined.contains('━') && joined.contains('─'),
+        "expected filled and unfilled progress bar track, got:\n{joined}"
+    );
+
+    // 2. Byte-only fallback from silent/piped download watcher
+    let tail_bytes = vec!["[download] shiina-v0.1.308.apk · 14.2 MB · 2.1 MB/s".to_string()];
+    let mut out_bytes = Vec::new();
+    let mut hits_bytes = Vec::new();
+    push_running_tool_card(
+        &mut out_bytes,
+        &mut hits_bytes,
+        None,
+        false,
+        None,
+        "terminal",
+        Some(&args),
+        None,
+        None,
+        5.0,
+        0,
+        &tail_bytes,
+        3,
+        90,
+        86,
+    );
+    let joined_bytes = out_bytes
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined_bytes.contains("downloading")
+            && joined_bytes.contains("14.2 MB")
+            && joined_bytes.contains("2.1 MB/s"),
+        "expected byte-only download progress row, got:\n{joined_bytes}"
+    );
+}

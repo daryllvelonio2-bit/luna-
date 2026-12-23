@@ -50,6 +50,322 @@ fn running_tool_progress_label(tool_name: &str) -> &'static str {
     }
 }
 
+fn is_download_command(
+    tool_name: &str,
+    arguments: Option<&serde_json::Value>,
+    fallback_call: Option<&str>,
+) -> bool {
+    if !matches!(tool_name, "terminal" | "shell" | "bash") {
+        return false;
+    }
+    let cmd = arguments
+        .and_then(|a| {
+            a.get("command")
+                .or_else(|| a.get("cmd"))
+                .and_then(|v| v.as_str())
+        })
+        .or(fallback_call)
+        .unwrap_or("");
+    let lower = cmd.to_ascii_lowercase();
+    lower.contains("gh release download")
+        || lower.contains("gh run download")
+        || lower.contains("curl ")
+        || lower.contains("wget ")
+        || lower.contains("aria2c ")
+        || lower.contains("pip download")
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ParsedToolProgress {
+    pub(crate) percent: Option<f32>,
+    pub(crate) bytes: Option<String>,
+    pub(crate) speed: Option<String>,
+    pub(crate) eta: Option<String>,
+}
+
+fn parse_size_unit_bytes(num_str: &str, unit: &str) -> Option<f64> {
+    let val: f64 = num_str.parse().ok()?;
+    if !val.is_finite() || val < 0.0 {
+        return None;
+    }
+    let mult = match unit.to_ascii_lowercase().as_str() {
+        "b" => 1.0,
+        "k" | "kb" => 1_000.0,
+        "kib" => 1_024.0,
+        "m" | "mb" => 1_000_000.0,
+        "mib" => 1_048_576.0,
+        "g" | "gb" => 1_000_000_000.0,
+        "gib" => 1_073_741_824.0,
+        _ => return None,
+    };
+    Some(val * mult)
+}
+
+fn split_num_and_unit(token: &str) -> Option<(&str, &str)> {
+    let t = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.');
+    let idx = t.find(|c: char| c.is_ascii_alphabetic())?;
+    let (num, unit) = t.split_at(idx);
+    if num.is_empty() || unit.is_empty() {
+        return None;
+    }
+    Some((num, unit))
+}
+
+fn is_size_unit(u: &str) -> bool {
+    matches!(
+        u.to_ascii_lowercase().as_str(),
+        "b" | "k" | "kb" | "kib" | "m" | "mb" | "mib" | "g" | "gb" | "gib"
+    )
+}
+
+pub(crate) fn parse_tool_progress(raw_tail: &[String]) -> Option<ParsedToolProgress> {
+    for raw in raw_tail.iter().rev() {
+        let line = clean_terminal_text(raw);
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+        let mut percent: Option<f32> = None;
+        let mut bytes: Option<String> = None;
+        let mut speed: Option<String> = None;
+        let mut eta: Option<String> = None;
+
+        for (i, tok) in tokens.iter().enumerate() {
+            let clean_tok =
+                tok.trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+
+            // 1. Explicit percentage: `62%`, `62.5%`, `[ 62%]`, `(62%)`
+            if percent.is_none() {
+                if let Some(num_str) = clean_tok.strip_suffix('%') {
+                    if let Ok(p) = num_str.parse::<f32>() {
+                        if (0.0..=100.0).contains(&p) {
+                            percent = Some(p);
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 2. Speed: `2.1MB/s`, `2.1 MB/s`, `450kB/s`
+            if speed.is_none() {
+                if let Some(prefix) = clean_tok.strip_suffix("/s") {
+                    if let Some((num, unit)) = split_num_and_unit(prefix) {
+                        if is_size_unit(unit) && num.parse::<f64>().is_ok() {
+                            speed = Some(format!("{num} {unit}/s"));
+                            continue;
+                        }
+                    } else if clean_tok.parse::<f64>().is_err() && num_like(prefix) && i > 0 {
+                        // handled below
+                    } else if num_like(prefix) && i + 1 < tokens.len() {
+                        // e.g. unlikely `2.1/s MB`
+                    }
+                } else if i + 1 < tokens.len() && num_like(clean_tok) {
+                    let next = tokens[i + 1]
+                        .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                    if let Some(unit) = next.strip_suffix("/s") {
+                        if is_size_unit(unit) {
+                            speed = Some(format!("{clean_tok} {unit}/s"));
+                            continue;
+                        }
+                    }
+                }
+            }
+
+            // 3. Byte ratio: `14.2MB/22.8MB` or `14.2/22.8 MB` or `14.2 MB / 22.8 MB`
+            if bytes.is_none() && clean_tok.contains('/') && !clean_tok.ends_with("/s") {
+                if let Some((lhs, rhs)) = clean_tok.split_once('/') {
+                    if let (Some((ln, lu)), Some((rn, ru))) =
+                        (split_num_and_unit(lhs), split_num_and_unit(rhs))
+                    {
+                        if let (Some(lb), Some(rb)) =
+                            (parse_size_unit_bytes(ln, lu), parse_size_unit_bytes(rn, ru))
+                        {
+                            if rb > 0.0 && lb <= rb * 1.05 {
+                                bytes = Some(format!("{ln} {lu} / {rn} {ru}"));
+                                if percent.is_none() {
+                                    percent = Some(((lb / rb) * 100.0).clamp(0.0, 100.0) as f32);
+                                }
+                            }
+                        }
+                    } else if num_like(lhs) && num_like(rhs) && i + 1 < tokens.len() {
+                        let unit = tokens[i + 1]
+                            .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                        if is_size_unit(unit) {
+                            if let (Ok(lv), Ok(rv)) = (lhs.parse::<f64>(), rhs.parse::<f64>()) {
+                                if rv > 0.0 && lv <= rv * 1.05 {
+                                    bytes = Some(format!("{lhs} / {rhs} {unit}"));
+                                    if percent.is_none() {
+                                        percent =
+                                            Some(((lv / rv) * 100.0).clamp(0.0, 100.0) as f32);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if bytes.is_none()
+                && i + 4 < tokens.len()
+                && num_like(clean_tok)
+                && is_size_unit(tokens[i + 1])
+                && tokens[i + 2] == "/"
+                && num_like(tokens[i + 3])
+            {
+                let u1 = tokens[i + 1];
+                let u2 = tokens[i + 4]
+                    .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                if let (Some(lb), Some(rb)) = (
+                    parse_size_unit_bytes(clean_tok, u1),
+                    parse_size_unit_bytes(tokens[i + 3], u2),
+                ) {
+                    if rb > 0.0 && lb <= rb * 1.05 {
+                        bytes = Some(format!("{clean_tok} {u1} / {} {u2}", tokens[i + 3]));
+                        if percent.is_none() {
+                            percent = Some(((lb / rb) * 100.0).clamp(0.0, 100.0) as f32);
+                        }
+                    }
+                }
+            }
+
+            // 4. ETA: `eta 6s`, `ETA 00:12`
+            if eta.is_none() && clean_tok.eq_ignore_ascii_case("eta") && i + 1 < tokens.len() {
+                let val = tokens[i + 1]
+                    .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                if !val.is_empty() {
+                    eta = Some(format!("eta {val}"));
+                }
+            }
+        }
+
+        // 5. Fallback single byte count from `[download] file · 14.2 MB · 2.1 MB/s`
+        if bytes.is_none() && trimmed.contains("[download]") {
+            for i in 0..tokens.len().saturating_sub(1) {
+                let n = tokens[i]
+                    .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                let u = tokens[i + 1]
+                    .trim_matches(|c: char| matches!(c, '[' | ']' | '(' | ')' | ',' | ';'));
+                if num_like(n) && is_size_unit(u) {
+                    bytes = Some(format!("{n} {u}"));
+                    break;
+                }
+            }
+        }
+
+        if percent.is_some()
+            || (bytes.is_some() && (speed.is_some() || trimmed.contains("[download]")))
+        {
+            return Some(ParsedToolProgress {
+                percent,
+                bytes,
+                speed,
+                eta,
+            });
+        }
+    }
+    None
+}
+
+fn num_like(s: &str) -> bool {
+    !s.is_empty() && s.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.0)
+}
+
+fn build_determinate_progress_spans(
+    progress: &ParsedToolProgress,
+    fallback_label: &str,
+    spinner_tick: usize,
+    card_inner_w: usize,
+) -> Vec<Span<'static>> {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(ref b) = progress.bytes {
+        parts.push(b.clone());
+    }
+    if let Some(ref s) = progress.speed {
+        parts.push(s.clone());
+    }
+    if let Some(ref e) = progress.eta {
+        parts.push(e.clone());
+    }
+
+    let Some(pct) = progress.percent else {
+        let mut label = fallback_label.trim_end_matches('…').to_string();
+        if !parts.is_empty() {
+            label.push_str(" · ");
+            label.push_str(&parts.join(" · "));
+        }
+        return build_indeterminate_track_spans(&label, spinner_tick, card_inner_w);
+    };
+
+    let pct_text = format!("{:.0}%", pct.clamp(0.0, 100.0));
+    let tail_meta = if parts.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", parts.join(" · "))
+    };
+    let full_meta = format!("{pct_text}{tail_meta}");
+    let meta_w = full_meta.width();
+
+    if card_inner_w < pct_text.width() + 12 {
+        return vec![Span::styled(
+            truncate_str(&full_meta, card_inner_w),
+            Style::default()
+                .fg(text_primary())
+                .bg(bg_surface())
+                .add_modifier(Modifier::BOLD),
+        )];
+    }
+
+    let track_len = card_inner_w.saturating_sub(meta_w + 2).clamp(10, 28);
+    let filled = ((pct.clamp(0.0, 100.0) / 100.0) * track_len as f32).round() as usize;
+    let filled = filled.min(track_len);
+    let pulse_frontier = filled > 0
+        && filled < track_len
+        && spinner_tick > 0
+        && !crate::commands::chat::tui::reduced_motion();
+
+    let mut spans: Vec<Span<'static>> = Vec::with_capacity(5);
+    if filled > 0 {
+        if pulse_frontier && filled > 1 {
+            spans.push(Span::styled(
+                "━".repeat(filled - 1),
+                Style::default().fg(scanner_color(0)).bg(bg_surface()),
+            ));
+            spans.push(Span::styled(
+                "━",
+                Style::default().fg(scanner_color(1)).bg(bg_surface()),
+            ));
+        } else {
+            spans.push(Span::styled(
+                "━".repeat(filled),
+                Style::default().fg(scanner_color(0)).bg(bg_surface()),
+            ));
+        }
+    }
+    if filled < track_len {
+        spans.push(Span::styled(
+            "─".repeat(track_len - filled),
+            Style::default().fg(border_subtle()).bg(bg_surface()),
+        ));
+    }
+    spans.push(Span::styled(
+        format!("  {pct_text}"),
+        Style::default()
+            .fg(text_primary())
+            .bg(bg_surface())
+            .add_modifier(Modifier::BOLD),
+    ));
+    if !tail_meta.is_empty() {
+        let used_w = track_len + 2 + pct_text.width();
+        let rem_w = card_inner_w.saturating_sub(used_w);
+        if rem_w > 0 {
+            spans.push(Span::styled(
+                truncate_str(&tail_meta, rem_w),
+                Style::default().fg(text_dim()).bg(bg_surface()),
+            ));
+        }
+    }
+    spans
+}
+
 /// Low-noise indeterminate shimmer bar (`────━━━─────────────  preparing diff…`)
 /// rendered inside a running tool card when no stdout tail has arrived yet.
 fn build_indeterminate_track_spans(
@@ -3198,14 +3514,21 @@ pub(crate) fn push_running_tool_card(
         wrapped_tail.len().min(collapsed_tail)
     };
     let has_tail = !raw_tail.is_empty() || hidden_lines > 0;
-    let show_indeterminate_track = !is_subagent && !has_tail;
+    let parsed_progress = if !is_subagent {
+        parse_tool_progress(raw_tail)
+    } else {
+        None
+    };
+    let show_indeterminate_track = !is_subagent && !has_tail && parsed_progress.is_none();
     let total_card_rows = 1
         + visible_header_lines
         + usize::from(hidden_header_lines > 0)
         + if has_tail {
-            1 + usize::from(hidden_lines > 0) + visible_tail
+            1 + usize::from(parsed_progress.is_some())
+                + usize::from(hidden_lines > 0)
+                + visible_tail
         } else {
-            usize::from(show_indeterminate_track)
+            usize::from(show_indeterminate_track || parsed_progress.is_some())
         }
         + 1;
 
@@ -3338,6 +3661,12 @@ pub(crate) fn push_running_tool_card(
         }
     }
 
+    let progress_label = if is_download_command(tool_name, arguments, fallback_call) {
+        "downloading…"
+    } else {
+        running_tool_progress_label(tool_name)
+    };
+
     if has_tail {
         if !is_subagent {
             push_card_blank_row(
@@ -3346,6 +3675,16 @@ pub(crate) fn push_running_tool_card(
                 click_target.as_ref(),
                 next_rail(),
                 width,
+            );
+        }
+        if let Some(ref prog) = parsed_progress {
+            push_card_row(
+                out,
+                Some(hit_targets),
+                click_target.as_ref(),
+                next_rail(),
+                width,
+                build_determinate_progress_spans(prog, progress_label, spinner_tick, card_inner_w),
             );
         }
         if hidden_lines > 0 {
@@ -3391,15 +3730,23 @@ pub(crate) fn push_running_tool_card(
                 );
             }
         }
-    } else if show_indeterminate_track {
-        let label = running_tool_progress_label(tool_name);
+    } else if let Some(ref prog) = parsed_progress {
         push_card_row(
             out,
             Some(hit_targets),
             click_target.as_ref(),
             next_rail(),
             width,
-            build_indeterminate_track_spans(label, spinner_tick, card_inner_w),
+            build_determinate_progress_spans(prog, progress_label, spinner_tick, card_inner_w),
+        );
+    } else if show_indeterminate_track {
+        push_card_row(
+            out,
+            Some(hit_targets),
+            click_target.as_ref(),
+            next_rail(),
+            width,
+            build_indeterminate_track_spans(progress_label, spinner_tick, card_inner_w),
         );
     }
 
