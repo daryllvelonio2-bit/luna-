@@ -3759,8 +3759,12 @@ pub(crate) fn push_running_tool_card(
 
     // Pre-wrap tail rows so we know the exact card height up front and the
     // ping-pong rail pulse glides smoothly over the full card without wrapping.
+    // File-edit tails are diff rows (numbered, ANSI-tinted): they render via
+    // `push_diff_card_row` below — one physical row per diff line, truncated
+    // not wrapped — so they skip the plain wrap entirely.
+    let is_diff_tail = is_file_edit && !is_subagent && !raw_tail.is_empty();
     let collapsed_tail = block_limit.unwrap_or(7);
-    let wrapped_tail: Vec<String> = if !raw_tail.is_empty() {
+    let wrapped_tail: Vec<String> = if !raw_tail.is_empty() && !is_diff_tail {
         raw_tail
             .iter()
             .flat_map(|line| wrap_plain_text(&clean_terminal_text(line), card_inner_w))
@@ -3768,7 +3772,13 @@ pub(crate) fn push_running_tool_card(
     } else {
         Vec::new()
     };
-    let visible_tail = if open {
+    let visible_tail = if is_diff_tail {
+        if open {
+            raw_tail.len()
+        } else {
+            raw_tail.len().min(collapsed_tail)
+        }
+    } else if open {
         wrapped_tail.len()
     } else {
         wrapped_tail.len().min(collapsed_tail)
@@ -3780,6 +3790,11 @@ pub(crate) fn push_running_tool_card(
         None
     };
     let show_indeterminate_track = !is_subagent && !has_tail && parsed_progress.is_none();
+    // A collapsed diff tail adds one `({n} more diff lines)` row past the
+    // visible rows; count it so the rail pulse height stays exact.
+    let diff_more_row = usize::from(
+        is_diff_tail && !open && raw_tail.len() > visible_tail,
+    );
     let total_card_rows = 1
         + visible_header_lines
         + usize::from(hidden_header_lines > 0)
@@ -3787,6 +3802,7 @@ pub(crate) fn push_running_tool_card(
             1 + usize::from(parsed_progress.is_some())
                 + usize::from(hidden_lines > 0)
                 + visible_tail
+                + diff_more_row
         } else {
             usize::from(show_indeterminate_track || parsed_progress.is_some())
         }
@@ -3988,6 +4004,39 @@ pub(crate) fn push_running_tool_card(
                         Style::default().fg(text_muted()).bg(bg_surface()),
                     )],
                 );
+            }
+        }
+        // Diff preview for a running file edit: the same numbered, tinted
+        // rows the completed card shows, so the change is readable (and its
+        // green/red design survives hover) while the tool is still in flight.
+        if is_diff_tail {
+            if let Some(target) = click_target.as_ref() {
+                let shown = raw_tail.iter().take(visible_tail);
+                for raw in shown {
+                    push_diff_card_row(
+                        out,
+                        hit_targets,
+                        target,
+                        next_rail(),
+                        width,
+                        card_inner_w,
+                        raw,
+                    );
+                }
+                let diff_more = raw_tail.len().saturating_sub(visible_tail);
+                if diff_more > 0 {
+                    push_card_row(
+                        out,
+                        Some(hit_targets),
+                        click_target.as_ref(),
+                        next_rail(),
+                        width,
+                        vec![Span::styled(
+                            format!("({diff_more} more diff lines)"),
+                            Style::default().fg(text_dim()).bg(bg_surface()),
+                        )],
+                    );
+                }
             }
         }
     } else if let Some(ref prog) = parsed_progress {
