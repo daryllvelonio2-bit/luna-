@@ -2847,8 +2847,22 @@ fn push_diff_card_row(
 ) {
     let clean = clean_terminal_text(raw_diff);
     let trimmed_start = clean.trim_start();
-    let is_add = trimmed_start.starts_with('+') && !trimmed_start.starts_with("+++");
-    let is_del = trimmed_start.starts_with('-') && !trimmed_start.starts_with("---");
+    // Optional `<digits> ` line-number gutter before `+` / `-` (e.g. `  100 + code`).
+    let (num_bytes, marker_rest) = {
+        let digits_len = trimmed_start
+            .bytes()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        if digits_len > 0 && trimmed_start.as_bytes().get(digits_len) == Some(&b' ') {
+            let after_num = &trimmed_start[digits_len + 1..];
+            let ws_len = clean.len() - trimmed_start.len();
+            (ws_len + digits_len + 1, after_num)
+        } else {
+            (0, trimmed_start)
+        }
+    };
+    let is_add = marker_rest.starts_with('+') && !marker_rest.starts_with("+++");
+    let is_del = marker_rest.starts_with('-') && !marker_rest.starts_with("---");
 
     if (!is_add && !is_del) || width < 6 {
         let color = if trimmed_start.starts_with("@@") {
@@ -2881,10 +2895,18 @@ fn push_diff_card_row(
     };
     // Inset strip: `│` (1) + `  ` (2) + tinted strip (`width - 4`) + ` ` (1) = `width`.
     let strip_w = width.saturating_sub(4);
-    let ws_bytes = clean.len() - trimmed_start.len();
-    let sign_end = ws_bytes + 1; // '+' or '-' is 1 ASCII byte
-    let sign_part = &clean[..sign_end];
-    let body_part = &clean[sign_end..];
+    let (num_part, sign_part, body_part) = if num_bytes > 0 {
+        let sign_end = num_bytes + 1;
+        (
+            &clean[..num_bytes],
+            &clean[num_bytes..sign_end],
+            &clean[sign_end..],
+        )
+    } else {
+        let ws_bytes = clean.len() - trimmed_start.len();
+        let sign_end = ws_bytes + 1;
+        ("", &clean[..sign_end], &clean[sign_end..])
+    };
 
     let mut used_w = 0usize;
     let mut take_clamped = |src: &str| -> String {
@@ -2899,6 +2921,7 @@ fn push_diff_card_row(
         }
         buf
     };
+    let clamped_num = take_clamped(num_part);
     let clamped_sign = take_clamped(sign_part);
     let clamped_body = take_clamped(body_part);
     let strip_pad = strip_w.saturating_sub(used_w);
@@ -2907,6 +2930,12 @@ fn push_diff_card_row(
         Span::styled("│", Style::default().fg(border_color).bg(bg_surface())),
         Span::styled("  ", Style::default().bg(bg_surface())),
     ];
+    if !clamped_num.is_empty() {
+        spans.push(Span::styled(
+            clamped_num,
+            Style::default().fg(text_dim()).bg(row_bg),
+        ));
+    }
     if !clamped_sign.is_empty() {
         spans.push(Span::styled(
             clamped_sign,

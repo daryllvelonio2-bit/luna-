@@ -16,9 +16,11 @@ pub fn extract_patch_diff(arguments: &serde_json::Value) -> Vec<String> {
 
     let old_str = text_any(&["old_string", "oldString", "old_str", "old"]);
     let new_str = text_any(&["new_string", "newString", "new_str", "new"]);
+    let path = text_any(&["path", "file_path", "filePath", "filepath", "file"]);
 
     if let (Some(old), Some(new)) = (old_str, new_str) {
-        return format_patch_diff(old, new);
+        let start_line = path.and_then(|p| find_patch_start_line(p, old, new));
+        return format_patch_diff_with_start(old, new, start_line);
     }
 
     if let Some(diff_str) = text_any(&["diff", "patch", "patchText"]) {
@@ -26,13 +28,54 @@ pub fn extract_patch_diff(arguments: &serde_json::Value) -> Vec<String> {
     }
 
     if let Some(old) = old_str {
-        return format_patch_diff(old, "");
+        let start_line = path.and_then(|p| find_patch_start_line(p, old, ""));
+        return format_patch_diff_with_start(old, "", start_line);
     }
     if let Some(new) = new_str {
-        return format_patch_diff("", new);
+        let start_line = path.and_then(|p| find_patch_start_line(p, "", new));
+        return format_patch_diff_with_start("", new, start_line);
     }
 
     Vec::new()
+}
+
+fn read_target_file_on_disk(p: &str) -> Option<String> {
+    let path_obj = std::path::Path::new(p);
+    let expanded = if let Some(stripped) = p.strip_prefix("~/") {
+        if let Some(home) = std::env::var_os("HOME") {
+            std::path::PathBuf::from(home).join(stripped)
+        } else {
+            path_obj.to_path_buf()
+        }
+    } else {
+        path_obj.to_path_buf()
+    };
+    if expanded.is_file() {
+        std::fs::read_to_string(&expanded).ok()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        let joined = cwd.join(&expanded);
+        if joined.is_file() {
+            std::fs::read_to_string(joined).ok()
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+fn find_patch_start_line(path: &str, old_str: &str, new_str: &str) -> Option<usize> {
+    let content = read_target_file_on_disk(path)?;
+    for needle in [old_str, new_str] {
+        if needle.is_empty() {
+            continue;
+        }
+        if let Some(byte_idx) = content.find(needle) {
+            let line = 1 + content[..byte_idx].bytes().filter(|&b| b == b'\n').count();
+            return Some(line);
+        }
+    }
+    None
 }
 
 /// SGR truecolor escape sequences (protocol constants; the color *values* always resolve through
@@ -51,46 +94,121 @@ fn sgr_color(color: ratatui::style::Color) -> String {
     }
 }
 
-/// One styled diff row: themed background + bold themed foreground.
+/// One styled diff row: themed background + optional line number + bold themed foreground.
 fn diff_row(
+    line_num: Option<usize>,
+    num_w: usize,
     marker: &str,
     line: &str,
     bg: ratatui::style::Color,
     fg: ratatui::style::Color,
 ) -> String {
+    let gutter = match line_num {
+        Some(n) => format!("  {n:>num_w$} {marker}"),
+        None => format!("  {marker}"),
+    };
     format!(
-        "{SGR_BG_TRUECOLOR}{}{SGR_FG_TRUECOLOR}{}{SGR_BOLD}  {marker} {line}{SGR_RESET}",
+        "{SGR_BG_TRUECOLOR}{}{SGR_FG_TRUECOLOR}{}{SGR_BOLD}{gutter} {line}{SGR_RESET}",
         sgr_color(bg),
         sgr_color(fg)
     )
 }
 
-/// Formats a unified diff string with red deletions and green additions.
+fn parse_hunk_starts(header: &str) -> Option<(usize, usize)> {
+    // Format: `@@ -old_start[,old_len] +new_start[,new_len] @@`
+    let inner = header.strip_prefix("@@")?.trim_start();
+    let mut old_start = None;
+    let mut new_start = None;
+    for tok in inner.split_whitespace() {
+        if tok == "@@" {
+            break;
+        }
+        if let Some(rest) = tok.strip_prefix('-') {
+            let num = rest.split(',').next()?;
+            old_start = num.parse::<usize>().ok();
+        } else if let Some(rest) = tok.strip_prefix('+') {
+            let num = rest.split(',').next()?;
+            new_start = num.parse::<usize>().ok();
+        }
+    }
+    Some((old_start.unwrap_or(1), new_start.unwrap_or(1)))
+}
+
+/// Formats a unified diff string with red deletions, green additions, and 1-based line numbers.
 pub fn format_unified_diff(diff_str: &str) -> Vec<String> {
     let mut lines = Vec::new();
+    let mut old_line: Option<usize> = None;
+    let mut new_line: Option<usize> = None;
+    // Estimate max line number for consistent gutter alignment.
+    let mut max_line = 1usize;
+    let mut cur_old = 1usize;
+    let mut cur_new = 1usize;
+    for raw in diff_str.lines() {
+        if let Some((os, ns)) = parse_hunk_starts(raw) {
+            cur_old = os;
+            cur_new = ns;
+            max_line = max_line.max(cur_old).max(cur_new);
+        } else if raw.starts_with('+') && !raw.starts_with("+++") {
+            cur_new += 1;
+            max_line = max_line.max(cur_new);
+        } else if raw.starts_with('-') && !raw.starts_with("---") {
+            cur_old += 1;
+            max_line = max_line.max(cur_old);
+        } else if raw.starts_with(' ') {
+            cur_old += 1;
+            cur_new += 1;
+            max_line = max_line.max(cur_old).max(cur_new);
+        }
+    }
+    let num_w = max_line.to_string().len().max(3);
+
     for line in diff_str.lines() {
         let val = line.trim_end_matches(&['\r', '\n'][..]);
         if val.starts_with("+++") || val.starts_with("---") {
             lines.push(format!("\x1b[2m    {}\x1b[0m", val));
+        } else if val.starts_with("@@") {
+            if let Some((os, ns)) = parse_hunk_starts(val) {
+                old_line = Some(os);
+                new_line = Some(ns);
+            }
+            lines.push(format!("\x1b[2m  {}\x1b[0m", val));
         } else if val.starts_with('+') {
+            let n = new_line.map(|v| {
+                new_line = Some(v + 1);
+                v
+            });
             lines.push(diff_row(
+                n,
+                num_w,
                 "+",
                 val.strip_prefix('+').unwrap_or(val),
                 super::super::tui::theme::diff_add_bg(),
                 super::super::tui::theme::text_primary(),
             ));
         } else if val.starts_with('-') {
+            let n = old_line.map(|v| {
+                old_line = Some(v + 1);
+                v
+            });
             lines.push(diff_row(
+                n,
+                num_w,
                 "-",
                 val.strip_prefix('-').unwrap_or(val),
                 super::super::tui::theme::diff_del_bg(),
                 super::super::tui::theme::text_primary(),
             ));
-        } else if val.starts_with("@@") {
-            lines.push(format!("\x1b[2m  {}\x1b[0m", val));
         } else if !val.is_empty() {
             let content = val.strip_prefix(' ').unwrap_or(val);
-            lines.push(format!("\x1b[2m    {}\x1b[0m", content));
+            let n = new_line.map(|v| {
+                new_line = Some(v + 1);
+                old_line = old_line.map(|o| o + 1);
+                v
+            });
+            match n {
+                Some(ln) => lines.push(format!("\x1b[2m  {ln:>num_w$}   {content}\x1b[0m")),
+                None => lines.push(format!("\x1b[2m    {content}\x1b[0m")),
+            }
         }
     }
     lines
@@ -156,30 +274,7 @@ fn extract_write_diff_impl(arguments: &serde_json::Value, read_from_disk: bool) 
 
     if read_from_disk {
         if let Some(p) = path {
-            let path_obj = std::path::Path::new(p);
-            let expanded = if let Some(stripped) = p.strip_prefix("~/") {
-                if let Some(home) = std::env::var_os("HOME") {
-                    std::path::PathBuf::from(home).join(stripped)
-                } else {
-                    path_obj.to_path_buf()
-                }
-            } else {
-                path_obj.to_path_buf()
-            };
-            let on_disk = if expanded.is_file() {
-                std::fs::read_to_string(&expanded).ok()
-            } else if let Ok(cwd) = std::env::current_dir() {
-                let joined = cwd.join(&expanded);
-                if joined.is_file() {
-                    std::fs::read_to_string(joined).ok()
-                } else {
-                    None
-                }
-            } else {
-                None
-            };
-
-            if let Some(old) = on_disk {
+            if let Some(old) = read_target_file_on_disk(p) {
                 if old != new {
                     let diff_str = similar::TextDiff::from_lines(old.as_str(), new)
                         .unified_diff()
@@ -239,17 +334,37 @@ pub fn extract_tool_diff_no_disk(name: &str, arguments: &serde_json::Value) -> V
 
 /// Deletions are styled with a red background; additions are styled with a green background.
 pub fn format_patch_diff(old_string: &str, new_string: &str) -> Vec<String> {
+    format_patch_diff_with_start(old_string, new_string, None)
+}
+
+/// Same as [`format_patch_diff`], with an optional 1-based starting line number in the file.
+pub fn format_patch_diff_with_start(
+    old_string: &str,
+    new_string: &str,
+    start_line: Option<usize>,
+) -> Vec<String> {
     if old_string.is_empty() && new_string.is_empty() {
         return Vec::new();
     }
     let diff = similar::TextDiff::from_lines(old_string, new_string);
-    let mut lines = Vec::new();
+    let changes: Vec<_> = diff.iter_all_changes().collect();
+    let max_line = start_line.map(|s| s + changes.len()).unwrap_or(1);
+    let num_w = max_line.to_string().len().max(3);
+    let mut old_line = start_line;
+    let mut new_line = start_line;
+    let mut lines = Vec::with_capacity(changes.len());
 
-    for change in diff.iter_all_changes() {
+    for change in changes {
         let val = change.value().trim_end_matches(&['\r', '\n'][..]);
         match change.tag() {
             similar::ChangeTag::Delete => {
+                let n = old_line.map(|v| {
+                    old_line = Some(v + 1);
+                    v
+                });
                 lines.push(diff_row(
+                    n,
+                    num_w,
                     "-",
                     val,
                     super::super::tui::theme::diff_del_bg(),
@@ -257,7 +372,13 @@ pub fn format_patch_diff(old_string: &str, new_string: &str) -> Vec<String> {
                 ));
             }
             similar::ChangeTag::Insert => {
+                let n = new_line.map(|v| {
+                    new_line = Some(v + 1);
+                    v
+                });
                 lines.push(diff_row(
+                    n,
+                    num_w,
                     "+",
                     val,
                     super::super::tui::theme::diff_add_bg(),
@@ -265,7 +386,15 @@ pub fn format_patch_diff(old_string: &str, new_string: &str) -> Vec<String> {
                 ));
             }
             similar::ChangeTag::Equal => {
-                lines.push(format!("\x1b[2m    {}\x1b[0m", val));
+                let n = new_line.map(|v| {
+                    new_line = Some(v + 1);
+                    old_line = old_line.map(|o| o + 1);
+                    v
+                });
+                match n {
+                    Some(ln) => lines.push(format!("\x1b[2m  {ln:>num_w$}   {val}\x1b[0m")),
+                    None => lines.push(format!("\x1b[2m    {val}\x1b[0m")),
+                }
             }
         }
     }
@@ -274,16 +403,14 @@ pub fn format_patch_diff(old_string: &str, new_string: &str) -> Vec<String> {
 
 /// Count additions and deletions from formatted or unified diff lines.
 ///
-/// Matches formatted diff markers (`"  + "` / `"  - "`) and raw unified diff markers at column 0
-/// (`"+"` / `"-"`, excluding `"+++"` / `"---"`), without miscounting indented context lines whose
-/// content starts with `+` or `-`.
+/// Matches formatted diff markers (`"  + "` / `"  - "`, with optional line-number gutter
+/// `"  100 + "` / `"  100 - "`) and raw unified diff markers at column 0 (`"+"` / `"-"`,
+/// excluding `"+++"` / `"---"`), without miscounting indented context lines.
 pub fn count_diff_lines(diff_lines: &[String]) -> (usize, usize) {
     let mut added = 0;
     let mut deleted = 0;
     for line in diff_lines {
-        // Only the first four visible characters decide the marker, so collect those
-        // (skipping ANSI sequences) instead of building a stripped copy of every line.
-        let mut prefix = [0u8; 4];
+        let mut prefix = [0u8; 24];
         let mut prefix_len = 0;
         let mut in_esc = false;
         for c in line.chars() {
@@ -298,16 +425,36 @@ pub fn count_diff_lines(diff_lines: &[String]) -> (usize, usize) {
                     prefix[prefix_len] = c as u8;
                 }
                 prefix_len += 1;
-                if prefix_len >= 4 {
+                if prefix_len >= prefix.len() {
                     break;
                 }
             }
         }
-        let starts = |pat: &[u8]| prefix_len >= pat.len() && &prefix[..pat.len()] == pat;
-        if starts(b"  + ") || (starts(b"+") && !starts(b"+++")) {
+        let s = &prefix[..prefix_len];
+        if (s.starts_with(b"+") && !s.starts_with(b"+++")) || s.starts_with(b"  + ") {
             added += 1;
-        } else if starts(b"  - ") || (starts(b"-") && !starts(b"---")) {
+            continue;
+        }
+        if (s.starts_with(b"-") && !s.starts_with(b"---")) || s.starts_with(b"  - ") {
             deleted += 1;
+            continue;
+        }
+        // Check optional `<spaces><digits><space><+|-> `
+        let mut idx = 0;
+        while idx < s.len() && s[idx] == b' ' {
+            idx += 1;
+        }
+        let digit_start = idx;
+        while idx < s.len() && s[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        if idx > digit_start && idx + 1 < s.len() && s[idx] == b' ' {
+            let after = &s[idx + 1..];
+            if after.starts_with(b"+ ") {
+                added += 1;
+            } else if after.starts_with(b"- ") {
+                deleted += 1;
+            }
         }
     }
     (added, deleted)
@@ -365,5 +512,40 @@ mod tests {
         let (added, deleted) = count_diff_lines(&lines);
         assert_eq!(added, 3);
         assert_eq!(deleted, 2);
+    }
+
+    #[test]
+    fn test_unified_and_patch_diff_line_numbers_and_count() {
+        let udiff = "\
+@@ -200,3 +200,3 @@
+ ctx_a
+-old_line
++new_line
+ ctx_b
+";
+        let formatted = format_unified_diff(udiff);
+        assert!(
+            formatted.iter().any(|l| l.contains("200   ctx_a")),
+            "{formatted:?}"
+        );
+        assert!(
+            formatted.iter().any(|l| l.contains("201 - old_line")),
+            "{formatted:?}"
+        );
+        assert!(
+            formatted.iter().any(|l| l.contains("201 + new_line")),
+            "{formatted:?}"
+        );
+        assert!(
+            formatted.iter().any(|l| l.contains("202   ctx_b")),
+            "{formatted:?}"
+        );
+        assert_eq!(count_diff_lines(&formatted), (1, 1));
+
+        let patched = format_patch_diff_with_start("a\nb\n", "a\nc\n", Some(300));
+        assert!(patched.iter().any(|l| l.contains("300   a")), "{patched:?}");
+        assert!(patched.iter().any(|l| l.contains("301 - b")), "{patched:?}");
+        assert!(patched.iter().any(|l| l.contains("301 + c")), "{patched:?}");
+        assert_eq!(count_diff_lines(&patched), (1, 1));
     }
 }
