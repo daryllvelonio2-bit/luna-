@@ -43,6 +43,18 @@ pub(crate) async fn handle_settings_command(
                 apply_theme(theme, config, display_settings)?;
                 return Ok(());
             }
+            ["theme", mode, variant] => {
+                let theme = parse_theme(mode)?;
+                let variant = parse_theme_variant(variant)?;
+                apply_theme(theme, config, display_settings)?;
+                apply_theme_variant(variant, config, display_settings)?;
+                return Ok(());
+            }
+            ["theme-variant" | "variant", val] => {
+                let variant = parse_theme_variant(val)?;
+                apply_theme_variant(variant, config, display_settings)?;
+                return Ok(());
+            }
             ["voice" | "audio" | "talk", val] => {
                 apply_voice_setting(val, ui, config)?;
                 return Ok(());
@@ -74,7 +86,7 @@ pub(crate) async fn handle_settings_command(
             }
             _ => {
                 ui.emit_above(&format!(
-                    "{} Unknown settings option: {}\nUsage: /settings [theme <dark|light|transparent>] [limit <1-10|all>] [collapse <on|off>] [thinking <on|off>] [voice <on|off|antigravity|openai|groq>] [show]",
+                    "{} Unknown settings option: {}\nUsage: /settings [theme <dark|light|transparent> [colourful|default]] [theme-variant <colourful|default>] [limit <1-10|all>] [collapse <on|off>] [thinking <on|off>] [voice <on|off|antigravity|openai|groq>] [show]",
                     "•".cyan(),
                     arg_str
                 ));
@@ -125,6 +137,16 @@ fn parse_theme(val: &str) -> Result<ThemeMode, HarnessError> {
     }
 }
 
+fn parse_theme_variant(val: &str) -> Result<harness_core::ThemeVariant, HarnessError> {
+    match val.trim().to_ascii_lowercase().as_str() {
+        "default" => Ok(harness_core::ThemeVariant::Default),
+        "colourful" | "colorful" | "colour" | "color" => Ok(harness_core::ThemeVariant::Colourful),
+        _ => Err(HarnessError::ConfigurationError(
+            "theme variant must be 'default' or 'colourful'".to_string(),
+        )),
+    }
+}
+
 async fn run_settings_wizard(
     rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppKey>,
     ui: &ChatUi,
@@ -147,7 +169,11 @@ async fn run_settings_wizard(
     } else {
         "Disabled (keep thinking visible)"
     };
-    let current_theme_desc = config.display.theme.description();
+    let current_theme_desc = format!(
+        "{} · {}",
+        config.display.theme.description(),
+        config.display.theme_variant.description()
+    );
     let current_voice_desc = if config.voice.enabled {
         format!(
             "Enabled ({} · {})",
@@ -263,6 +289,28 @@ async fn run_settings_wizard(
             .await;
             if let Some(idx) = theme_choice {
                 apply_theme(ThemeMode::from_index(idx), config, display_settings)?;
+                let variant_items: Vec<String> = harness_core::ThemeVariant::all()
+                    .iter()
+                    .map(|v| v.description().to_string())
+                    .collect();
+                let variant_default = config.display.theme_variant.index();
+                let variant_choice = select_from_rx(
+                    rx,
+                    ui,
+                    "Select Theme Variant",
+                    &variant_items,
+                    variant_default,
+                    true,
+                    false,
+                )
+                .await;
+                if let Some(vidx) = variant_choice {
+                    apply_theme_variant(
+                        harness_core::ThemeVariant::from_index(vidx),
+                        config,
+                        display_settings,
+                    )?;
+                }
             }
         }
         Some(4) => {
@@ -627,13 +675,32 @@ fn apply_theme(
     display_settings: &Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
 ) -> Result<(), HarnessError> {
     config.display.theme = theme;
-    set_active_theme(theme);
+    set_active_theme(theme, config.display.theme_variant);
     if let Ok(mut lock) = display_settings.write() {
         lock.theme = theme;
     }
 
     let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
     harness_core::config::set_in_file(&layers, "display.theme", theme.label())?;
+
+    Ok(())
+}
+
+/// Persist the colour variant alongside the mode; the active palette switches
+/// immediately so the settings menu re-renders in the new look.
+fn apply_theme_variant(
+    variant: harness_core::ThemeVariant,
+    config: &mut Config,
+    display_settings: &Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
+) -> Result<(), HarnessError> {
+    config.display.theme_variant = variant;
+    set_active_theme(config.display.theme, variant);
+    if let Ok(mut lock) = display_settings.write() {
+        lock.theme_variant = variant;
+    }
+
+    let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
+    harness_core::config::set_in_file(&layers, "display.theme_variant", variant.label())?;
 
     Ok(())
 }
