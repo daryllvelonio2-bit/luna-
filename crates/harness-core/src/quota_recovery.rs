@@ -160,7 +160,7 @@ pub fn set_active_device_serial(serial: &str) {
 }
 
 /// Process-wide flag indicating that a `QuotaRecovery::recover` cycle (data toggle
-/// + IP poll) is currently executing. Checked by the post-reset watchdog so it
+/// and IP poll) is currently executing. Checked by the post-reset watchdog so it
 /// never cancels an active data toggle mid-flight.
 static RECOVERY_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
 
