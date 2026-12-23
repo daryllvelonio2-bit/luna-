@@ -2720,12 +2720,31 @@ pub(crate) fn push_running_tool_card(
     hidden_lines: usize,
     raw_tail: &[String],
     spinner_tick: usize,
-    _width: usize,
+    width: usize,
     card_inner_w: usize,
 ) {
     let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
     let is_subagent = matches!(tool_name, "delegate_task" | "subagent");
-    let (prefix, header_body) = format_opencode_tool_header(tool_name, arguments, fallback_call);
+    let is_file_edit = matches!(tool_name, "patch" | "edit_file" | "write_file");
+    let (prefix, header_body) = if is_file_edit {
+        let target_file = arguments
+            .and_then(|a| {
+                a.get("path")
+                    .or_else(|| a.get("file_path"))
+                    .and_then(|v| v.as_str())
+            })
+            .map(shorten_path)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "file".to_string());
+        let label = match tool_name {
+            "patch" => "Patch in progress",
+            "edit_file" => "Edit in progress",
+            _ => "Write in progress",
+        };
+        ("", format!("{label} - {target_file}"))
+    } else {
+        format_opencode_tool_header(tool_name, arguments, fallback_call)
+    };
     let suffix = if is_subagent {
         String::new()
     } else {
@@ -2747,49 +2766,101 @@ pub(crate) fn push_running_tool_card(
         };
     let hidden_header_lines = total_header_lines.saturating_sub(visible_header_lines);
 
-    // While loading, render every tool call as a compact plain-canvas line
-    // (no background box, no left rail). Once finished, `ActiveTurnItemCache`
-    // reveals the full background card smoothly row-by-row.
-    let spinner_color = scanner_color((spinner_tick / 2) % 4);
-    let header_start = out.len();
+    // Subtle vertical shimmer on the left rail while running, keeping the same
+    // `bg_surface()` card box as completed tool cards so nothing pops in awkwardly.
+    let rail_at = |row: usize| -> Color {
+        let pos = (spinner_tick / 2) % 6;
+        let dist = pos.abs_diff(row % 6).min(3);
+        scanner_color(dist)
+    };
+    if !is_subagent {
+        push_card_blank_row(
+            out,
+            Some(hit_targets),
+            click_target.as_ref(),
+            rail_at(0),
+            width,
+        );
+    }
     for (i, hline) in header_lines
         .into_iter()
         .take(visible_header_lines)
         .enumerate()
     {
         if i == 0 {
-            let mut spans = vec![
-                Span::styled("  ", Style::default().bg(bg_canvas())),
-                Span::styled(
-                    format!("{spinner} "),
-                    Style::default().fg(spinner_color).bg(bg_canvas()),
-                ),
-            ];
-            if !is_subagent && !prefix.is_empty() {
-                spans.push(Span::styled(
-                    prefix.to_string(),
-                    Style::default().fg(text_muted()).bg(bg_canvas()),
-                ));
+            if is_subagent {
+                out.push(Line::from(vec![
+                    Span::styled("  ", Style::default().bg(bg_canvas())),
+                    Span::styled(
+                        format!("{spinner} "),
+                        Style::default().fg(accent_coral()).bg(bg_canvas()),
+                    ),
+                    Span::styled(
+                        truncate_str(&clean_terminal_text(&hline), card_inner_w),
+                        Style::default()
+                            .fg(text_primary())
+                            .bg(bg_canvas())
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ]));
+            } else {
+                push_card_row(
+                    out,
+                    Some(hit_targets),
+                    click_target.as_ref(),
+                    rail_at(i + 1),
+                    width,
+                    vec![
+                        Span::styled(
+                            format!("{spinner} "),
+                            Style::default().fg(accent_coral()).bg(bg_surface()),
+                        ),
+                        Span::styled(
+                            prefix.to_string(),
+                            Style::default()
+                                .fg(text_primary())
+                                .bg(bg_surface())
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(
+                            hline,
+                            Style::default()
+                                .fg(text_primary())
+                                .bg(bg_surface())
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                    ],
+                );
             }
-            spans.push(Span::styled(
-                truncate_str(&clean_terminal_text(&hline), wrap_w),
-                Style::default()
-                    .fg(text_primary())
-                    .bg(bg_canvas())
-                    .add_modifier(Modifier::BOLD),
-            ));
-            out.push(Line::from(spans));
-        } else {
+        } else if is_subagent {
             out.push(Line::from(vec![
+                Span::styled("    ", Style::default().bg(bg_canvas())),
                 Span::styled(
-                    format!("  {}", " ".repeat(prefix_w)),
-                    Style::default().bg(bg_canvas()),
-                ),
-                Span::styled(
-                    truncate_str(&clean_terminal_text(&hline), wrap_w),
-                    Style::default().fg(text_muted()).bg(bg_canvas()),
+                    truncate_str(&clean_terminal_text(&hline), card_inner_w),
+                    Style::default()
+                        .fg(text_primary())
+                        .bg(bg_canvas())
+                        .add_modifier(Modifier::BOLD),
                 ),
             ]));
+        } else {
+            push_card_row(
+                out,
+                Some(hit_targets),
+                click_target.as_ref(),
+                rail_at(i + 1),
+                width,
+                vec![
+                    Span::styled(" ".repeat(prefix_w), Style::default().bg(bg_surface())),
+                    Span::styled(
+                        hline,
+                        Style::default()
+                            .fg(text_primary())
+                            .bg(bg_surface())
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                ],
+            );
         }
     }
     if hidden_header_lines > 0 {
@@ -2798,27 +2869,64 @@ pub(crate) fn push_running_tool_card(
         } else {
             "lines"
         };
-        out.push(Line::from(vec![
-            Span::styled(
-                format!("  {}", " ".repeat(prefix_w)),
-                Style::default().bg(bg_canvas()),
-            ),
-            Span::styled(
-                format!("… ({hidden_header_lines} more {noun}){suffix}"),
-                Style::default().fg(text_dim()).bg(bg_canvas()),
-            ),
-        ]));
-    }
-
-    if !raw_tail.is_empty() || hidden_lines > 0 {
-        if hidden_lines > 0 {
+        if is_subagent {
             out.push(Line::from(vec![
                 Span::styled("    ", Style::default().bg(bg_canvas())),
                 Span::styled(
-                    format!("({hidden_lines} earlier lines)"),
-                    Style::default().fg(text_muted()).bg(bg_canvas()),
+                    format!("… ({hidden_header_lines} more {noun})"),
+                    Style::default().fg(text_dim()).bg(bg_canvas()),
                 ),
             ]));
+        } else {
+            push_card_row(
+                out,
+                Some(hit_targets),
+                click_target.as_ref(),
+                rail_at(2),
+                width,
+                vec![Span::styled(
+                    format!(
+                        "{}… ({hidden_header_lines} more {noun}){suffix}",
+                        " ".repeat(prefix_w)
+                    ),
+                    Style::default().fg(text_dim()).bg(bg_surface()),
+                )],
+            );
+        }
+    }
+
+    if !raw_tail.is_empty() || hidden_lines > 0 {
+        if !is_subagent {
+            push_card_blank_row(
+                out,
+                Some(hit_targets),
+                click_target.as_ref(),
+                rail_at(3),
+                width,
+            );
+        }
+        if hidden_lines > 0 {
+            if is_subagent {
+                out.push(Line::from(vec![
+                    Span::styled("  ", Style::default().bg(bg_canvas())),
+                    Span::styled(
+                        format!("({hidden_lines} earlier lines)"),
+                        Style::default().fg(text_muted()).bg(bg_canvas()),
+                    ),
+                ]));
+            } else {
+                push_card_row(
+                    out,
+                    Some(hit_targets),
+                    click_target.as_ref(),
+                    rail_at(3),
+                    width,
+                    vec![Span::styled(
+                        format!("({hidden_lines} earlier lines)"),
+                        Style::default().fg(text_muted()).bg(bg_surface()),
+                    )],
+                );
+            }
         }
         // Collapsed running tail shows `block_limit` lines (default 7, the
         // snapshot's previous cap); expanded shows the whole buffered tail.
@@ -2832,16 +2940,36 @@ pub(crate) fn push_running_tool_card(
         } else {
             wrapped_rows.len().min(collapsed_tail)
         };
-        for wrapped in wrapped_rows.into_iter().take(visible_tail) {
-            out.push(Line::from(vec![
-                Span::styled("    ", Style::default().bg(bg_canvas())),
-                Span::styled(wrapped, Style::default().fg(text_muted()).bg(bg_canvas())),
-            ]));
+        for (ti, wrapped) in wrapped_rows.into_iter().take(visible_tail).enumerate() {
+            if is_subagent {
+                out.push(Line::from(vec![
+                    Span::styled("  ", Style::default().bg(bg_canvas())),
+                    Span::styled(wrapped, Style::default().fg(text_muted()).bg(bg_canvas())),
+                ]));
+            } else {
+                push_card_row(
+                    out,
+                    Some(hit_targets),
+                    click_target.as_ref(),
+                    rail_at(4 + ti),
+                    width,
+                    vec![Span::styled(
+                        wrapped,
+                        Style::default().fg(text_muted()).bg(bg_surface()),
+                    )],
+                );
+            }
         }
     }
 
-    if let Some(target) = click_target.as_ref() {
-        push_hit_rows(hit_targets, header_start, out.len() - header_start, target);
+    if !is_subagent {
+        push_card_blank_row(
+            out,
+            Some(hit_targets),
+            click_target.as_ref(),
+            rail_at(5),
+            width,
+        );
     }
     out.push(Line::default());
 }
