@@ -5102,15 +5102,27 @@ mod tests {
                 "terminal",
                 serde_json::json!({"command": "adb shell input tap 100 200"}),
             ),
-            ("terminal", serde_json::json!({"command": "git diff --stat"})),
+            (
+                "terminal",
+                serde_json::json!({"command": "git diff --stat"}),
+            ),
             (
                 "terminal",
                 serde_json::json!({"command": "cargo test --workspace"}),
             ),
             ("terminal", serde_json::json!({"command": "docker ps"})),
-            ("terminal", serde_json::json!({"command": "ssh host uptime"})),
-            ("terminal", serde_json::json!({"command": "curl -s https://x"})),
-            ("read_file", serde_json::json!({"path": "src/MainActivity.kt"})),
+            (
+                "terminal",
+                serde_json::json!({"command": "ssh host uptime"}),
+            ),
+            (
+                "terminal",
+                serde_json::json!({"command": "curl -s https://x"}),
+            ),
+            (
+                "read_file",
+                serde_json::json!({"path": "src/MainActivity.kt"}),
+            ),
             ("read_file", serde_json::json!({"path": "src/lib.rs"})),
             ("view_image", serde_json::json!({"path": "shots/screen.png"})),
             ("read_file", serde_json::json!({"path": "README.md"})),
