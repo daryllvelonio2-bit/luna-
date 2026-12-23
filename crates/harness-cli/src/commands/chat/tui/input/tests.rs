@@ -186,6 +186,7 @@ fn drawer_visible_lists_use_the_render_filters() {
         status: status.to_string(),
         activity: String::new(),
         elapsed_secs: 0,
+        model: String::new(),
         turns: Vec::new(),
         log_tail: Vec::new(),
     };

@@ -1848,7 +1848,7 @@ pub async fn handle_modal_key(
                                 items,
                                 jobs,
                                 current_idx: orig_idx,
-                                scroll: 0,
+                                scroll: usize::MAX,
                             };
                         } else {
                             rebuild(
@@ -2175,7 +2175,7 @@ pub async fn handle_modal_key(
                 KeyCode::Tab => {
                     if !items.is_empty() {
                         current_idx = (current_idx + 1) % items.len();
-                        scroll = 0;
+                        scroll = usize::MAX;
                     }
                     st.modal = ActiveModal::SubagentInspector {
                         items,
@@ -2187,7 +2187,7 @@ pub async fn handle_modal_key(
                 KeyCode::BackTab => {
                     if !items.is_empty() {
                         current_idx = (current_idx + items.len().saturating_sub(1)) % items.len();
-                        scroll = 0;
+                        scroll = usize::MAX;
                     }
                     st.modal = ActiveModal::SubagentInspector {
                         items,
