@@ -1036,14 +1036,22 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 st.jump_to_latest();
             } else if let Some(pending) = st.settle_replay.as_mut() {
                 // Relaunch during settle replay: the daemon already drained
-                // the preserved steer/queue prompt into a fresh turn, but
-                // the settle gate keeps `remote_turn_active` up, so the
-                // guard above would drop this start. Stash the query;
-                // `apply_settle_replay` re-adopts it (gate stays up, UI bit
-                // restored) instead of settling to idle while the daemon
-                // progresses. Latest start wins (at most one relaunch can
-                // be in flight behind one settle).
-                pending.relaunched_query = Some(query);
+                // the preserved steer/queue prompt into a fresh turn. Render it
+                // right away instead of hiding it behind the background SQLite
+                // replay, while still stashing `relaunched_query` so
+                // `apply_settle_replay` keeps the gate up when replay lands.
+                pending.relaunched_query = Some(query.clone());
+                st.current_query = query;
+                st.turn_start = std::time::Instant::now();
+                env.ui.set_transient_error(None);
+                env.ui.clear_memory_notices();
+                env.ui.clear_live_state();
+                env.in_flight_tools
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clear();
+                env.ui.set_turn_active(true);
+                st.jump_to_latest();
             }
         }
         AppEvent::TurnFinished { .. } | AppEvent::TurnFailed { .. } => {

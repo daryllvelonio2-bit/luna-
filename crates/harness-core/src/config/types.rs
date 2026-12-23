@@ -738,6 +738,9 @@ pub struct IpResetSettings {
     pub adb_path: String,
     /// Seconds to leave mobile data off during the toggle (0.5 as specified).
     pub off_seconds: f64,
+    /// Seconds to wait after a post-IP-reset `/continue` for real model output
+    /// (text/reasoning delta or tool call) before stopping and retrying `/continue`.
+    pub post_reset_timeout_secs: u64,
 }
 
 impl Default for IpResetSettings {
@@ -746,6 +749,7 @@ impl Default for IpResetSettings {
             device_serial: String::new(),
             adb_path: String::new(),
             off_seconds: 0.5,
+            post_reset_timeout_secs: crate::quota_recovery::DEFAULT_POST_RESET_TIMEOUT_SECS,
         }
     }
 }

@@ -2094,19 +2094,37 @@ where
         } else {
             0
         };
+        let watch_armed = is_free_route && self.is_post_reset_watch_armed();
+        let watch_deadline = watch_armed.then(|| {
+            tokio::time::Instant::now()
+                + std::time::Duration::from_secs(crate::quota_recovery::post_reset_timeout_secs())
+        });
         let call = self.interrupt.begin_call();
         let call_token = call.token();
-        // Do not wrap `provider.stream` in a short timeout on the free route:
-        // a 429 FreeUsageLimitError runs `QuotaRecovery::recover` (mobile-data
-        // toggle + up to 5s IP poll) inline inside `stream()`, and killing it
-        // mid-flight prevented `reset_count` from incrementing.
+        // Do not wrap `provider.stream` in a short timeout on the free route
+        // normally: a 429 FreeUsageLimitError runs `QuotaRecovery::recover`
+        // (mobile-data toggle + up to 5s IP poll) inline inside `stream()`.
+        // When the post-reset watchdog IS armed, bound the open by the user's
+        // configured `post_reset_timeout_secs` so a hung post-reset connection
+        // stops and retries `/continue` immediately.
         let mut stream = tokio::select! {
             biased;
             _ = cancel_token.cancelled() => return Err(HarnessError::Cancelled),
             _ = call_token.cancelled() => return Ok(Streamed::cut()),
-            open = self.provider.stream(messages, tools, options) => match open {
-                Ok(stream) => stream,
-                Err(error) => {
+            open = async {
+                if let Some(deadline) = watch_deadline {
+                    tokio::time::timeout_at(deadline, self.provider.stream(messages, tools, options))
+                        .await
+                        .ok()
+                } else {
+                    Some(self.provider.stream(messages, tools, options).await)
+                }
+            } => match open {
+                None => {
+                    return self.ip_reset_stop_and_continue(cancel_token, &call_token);
+                }
+                Some(Ok(stream)) => stream,
+                Some(Err(error)) => {
                     let ip_count_changed = is_free_route
                         && crate::quota_recovery::ip_reset_generation() != ip_reset_gen_before;
                     if ip_count_changed {
@@ -2134,6 +2152,7 @@ where
                 tools_before,
                 cancel_token,
                 &call_token,
+                watch_deadline,
             )
             .await
         {
@@ -2179,6 +2198,11 @@ where
             // A tool call is only usable once its arguments are complete; fragments collected so
             // far describe a request the provider never finished. Drop them and keep the prose.
             StreamEnd::Interrupted => return Ok(acc.into_interrupted()),
+            StreamEnd::FirstEventTimeout if watch_armed => {
+                // Post-reset watchdog expired before any real text/reasoning/tool
+                // output arrived: stop immediately and resend `/continue`.
+                return self.ip_reset_stop_and_continue(cancel_token, &call_token);
+            }
             StreamEnd::Fallback | StreamEnd::FirstEventTimeout if is_free_route => {
                 // Free route never falls back to buffered (which hangs silently
                 // for minutes), and never triggers stop/continue unless the IP
@@ -2214,6 +2238,7 @@ where
     ///
     /// A stream that errors before producing anything is not the turn's failure: the caller gets
     /// `Fallback` and asks the buffered path instead.
+    #[allow(clippy::too_many_arguments)]
     async fn consume_stream(
         &self,
         stream: &mut futures_util::stream::BoxStream<'static, Result<StreamEvent, HarnessError>>,
@@ -2222,6 +2247,7 @@ where
         tools_before: usize,
         cancel_token: &CancellationToken,
         call_token: &CancellationToken,
+        mut watch_deadline: Option<tokio::time::Instant>,
     ) -> Result<StreamEnd, HarnessError> {
         // First-event deadline: a stream that produces nothing at all hangs
         // here until the HTTP client's 600s timeout. Only the wait for the
@@ -2240,7 +2266,13 @@ where
                 _ = cancel_token.cancelled() => return Ok(StreamEnd::Cancelled),
                 _ = call_token.cancelled() => return Ok(StreamEnd::Interrupted),
                 ev = async {
-                    if seen_any_event {
+                    if let Some(deadline) = watch_deadline {
+                        match tokio::time::timeout_at(deadline, stream.next()).await {
+                            Ok(Some(e)) => FirstEvent::Event(e),
+                            Ok(None) => FirstEvent::Ended,
+                            Err(_) => FirstEvent::TimedOut,
+                        }
+                    } else if seen_any_event {
                         match stream.next().await {
                             Some(e) => FirstEvent::Event(e),
                             None => FirstEvent::Ended,
@@ -2283,6 +2315,11 @@ where
                     return Err(error);
                 }
             };
+
+            if watch_deadline.is_some() && is_real_model_output(&event) {
+                self.clear_post_reset_watch();
+                watch_deadline = None;
+            }
 
             acc.apply(self.observer.as_ref(), event, executed_tools);
         }
@@ -2453,6 +2490,26 @@ fn is_skill_activated_for(
                     })
         })
     })
+}
+
+/// Whether a stream event proves the model is actively responding (used to clear
+/// the post-IP-reset watchdog; empty deltas, usage, and keepalives do not).
+fn is_real_model_output(event: &StreamEvent) -> bool {
+    match event {
+        StreamEvent::ContentDelta(s) | StreamEvent::ReasoningDelta(s) => !s.is_empty(),
+        StreamEvent::ThinkingEncrypted | StreamEvent::ToolExecuting { .. } => true,
+        StreamEvent::ToolCallDelta {
+            id,
+            name,
+            arguments_delta,
+            ..
+        } => {
+            id.is_some()
+                || name.is_some()
+                || arguments_delta.as_deref().is_some_and(|s| !s.is_empty())
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

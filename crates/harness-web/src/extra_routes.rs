@@ -141,6 +141,10 @@ pub fn extra_router() -> Router<Arc<WebState>> {
         )
         .route("/api/opencode-free/bypass/set", post(set_bypass))
         .route(
+            "/api/opencode-free/bypass/timeout",
+            post(set_bypass_timeout),
+        )
+        .route(
             "/api/opencode-free/bypass/inspect",
             post(inspect_bypass_device),
         )
@@ -2269,6 +2273,7 @@ async fn get_bypass_state(
         "armed": harness_core::quota_recovery::global_bypass().is_armed(),
         "device_serial": cfg.usage.ip_reset.device_serial,
         "off_seconds": cfg.usage.ip_reset.off_seconds,
+        "post_reset_timeout_secs": cfg.usage.ip_reset.post_reset_timeout_secs,
         "reset_count": reset_count,
         "stage": harness_core::quota_recovery::recovery_stage(),
     })))
@@ -2286,6 +2291,7 @@ async fn toggle_bypass(
         "armed": armed,
         "device_serial": cfg.usage.ip_reset.device_serial,
         "off_seconds": cfg.usage.ip_reset.off_seconds,
+        "post_reset_timeout_secs": cfg.usage.ip_reset.post_reset_timeout_secs,
     })))
 }
 
@@ -2308,6 +2314,37 @@ async fn set_bypass(
         "armed": armed,
         "device_serial": cfg.usage.ip_reset.device_serial,
         "off_seconds": cfg.usage.ip_reset.off_seconds,
+        "post_reset_timeout_secs": cfg.usage.ip_reset.post_reset_timeout_secs,
+    })))
+}
+
+#[derive(Deserialize)]
+struct BypassTimeoutReq {
+    post_reset_timeout_secs: u64,
+}
+
+/// Persist and apply the post-IP-reset response-watch timeout (seconds).
+async fn set_bypass_timeout(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<BypassTimeoutReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let secs =
+        harness_core::quota_recovery::set_post_reset_timeout_secs(req.post_reset_timeout_secs);
+    let mut cfg = state.config.write().await;
+    cfg.usage.ip_reset.post_reset_timeout_secs = secs;
+    persist_config(&cfg)?;
+    let device_serial = cfg.usage.ip_reset.device_serial.clone();
+    let off_seconds = cfg.usage.ip_reset.off_seconds;
+    drop(cfg);
+    tracing::info!(
+        post_reset_timeout_secs = secs,
+        "opencode-free bypass timeout updated"
+    );
+    Ok(Json(serde_json::json!({
+        "armed": harness_core::quota_recovery::global_bypass().is_armed(),
+        "device_serial": device_serial,
+        "off_seconds": off_seconds,
+        "post_reset_timeout_secs": secs,
     })))
 }
 

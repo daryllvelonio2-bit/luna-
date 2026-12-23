@@ -115,6 +115,25 @@ pub fn ip_reset_generation() -> u64 {
     IP_RESET_GENERATION.load(Ordering::SeqCst)
 }
 
+/// Default seconds to scan for real model output after an IP reset before
+/// stopping and resending `/continue`. Configurable via `/opencode-free-bypass`.
+pub const DEFAULT_POST_RESET_TIMEOUT_SECS: u64 = 10;
+
+static POST_RESET_TIMEOUT_SECS: AtomicU64 = AtomicU64::new(DEFAULT_POST_RESET_TIMEOUT_SECS);
+
+/// Configured post-reset response-watch timeout in seconds (minimum 1s to avoid
+/// a zero-duration spin loop).
+pub fn post_reset_timeout_secs() -> u64 {
+    POST_RESET_TIMEOUT_SECS.load(Ordering::SeqCst).max(1)
+}
+
+/// Update the process-wide post-reset response-watch timeout in seconds.
+pub fn set_post_reset_timeout_secs(secs: u64) -> u64 {
+    let clamped = secs.max(1);
+    POST_RESET_TIMEOUT_SECS.store(clamped, Ordering::SeqCst);
+    clamped
+}
+
 /// Record that one IP reset succeeded and incremented the persistent reset count.
 pub fn note_ip_reset_changed() -> u64 {
     IP_RESET_GENERATION.fetch_add(1, Ordering::SeqCst) + 1

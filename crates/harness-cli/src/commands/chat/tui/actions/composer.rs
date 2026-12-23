@@ -1421,32 +1421,25 @@ pub async fn run_slash_command(
             st.jump_to_latest();
             Ok(Flow::Continue)
         }
-        SlashOutcome::OpenBypassSetup => {
-            // The modal owns the conversation now; close the capture so the command's
-            // `emit_above` lines are not left recording over whatever runs next
-            // (in TUI mode uncaptured lines are dropped, as before).
+        SlashOutcome::OpenBypassMenu {
+            armed,
+            timeout_secs,
+        } => {
             let _ = env.ui.end_command_capture();
-            let configured = env.config.usage.ip_reset.device_serial.clone();
+            let toggle_label = if armed {
+                "Turn bypass OFF".to_string()
+            } else {
+                "Turn bypass ON (setup device)".to_string()
+            };
             st.modal = ActiveModal::SelectModal {
                 title: "OpenCode Free Bypass".to_string(),
-                items: vec!["Yes — I am using mobile data".to_string(), "No".to_string()],
-                selected: 0,
-                action: SelectAction::BypassUsesMobileData,
-            };
-            let _ = configured;
-            Ok(Flow::Continue)
-        }
-        SlashOutcome::BypassNeedsData => {
-            let _ = env.ui.end_command_capture();
-            st.modal = ActiveModal::TextModal {
-                title: "OpenCode Free Bypass".to_string(),
-                lines: vec![
-                    "You need data to use this feature.".to_string(),
-                    String::new(),
-                    "The bypass toggles mobile data off for 0.5s and back on to mint a fresh public IP and a fresh free-tier bucket — without mobile data there is nothing to toggle.".to_string(),
-                    "Turn mobile data on, then run /opencode-free-bypass again.".to_string(),
+                items: vec![
+                    toggle_label,
+                    format!("Post-reset wait timeout ({timeout_secs}s)"),
+                    "Re-run device setup".to_string(),
                 ],
-                scroll: 0,
+                selected: 0,
+                action: SelectAction::BypassMenu { armed },
             };
             Ok(Flow::Continue)
         }

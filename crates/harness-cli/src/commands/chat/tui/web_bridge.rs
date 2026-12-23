@@ -738,6 +738,30 @@ impl WebBridge {
         resp.json().await.map_err(|e| e.to_string())
     }
 
+    /// POST the post-IP-reset response-watch timeout (seconds) to the daemon.
+    pub async fn set_opencode_free_bypass_timeout(
+        &self,
+        secs: u64,
+    ) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/timeout");
+        let body = serde_json::json!({ "post_reset_timeout_secs": secs });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
     /// POST read-only device details (name/model, serial, state, mobile-data)
     /// for the setup confirmation popup.
     pub async fn inspect_bypass_device(&self, serial: &str) -> Result<serde_json::Value, String> {
