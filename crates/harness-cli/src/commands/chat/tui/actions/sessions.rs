@@ -33,9 +33,7 @@ pub(crate) async fn apply_session_tabs(
 ) {
     let non_worker: Vec<_> = sessions
         .into_iter()
-        .filter(|s| {
-            !s.name.starts_with("worker:") && (s.message_count > 0 || s.id == *env.session_id)
-        })
+        .filter(|s| (s.is_user_visible() && s.message_count > 0) || s.id == *env.session_id)
         .collect();
     st.total_sessions_count = non_worker.len();
 
@@ -1256,7 +1254,7 @@ pub async fn open_session_picker(env: &Env<'_>, st: &mut TuiState) {
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter(|s| !s.name.starts_with("worker:") && s.message_count > 0)
+        .filter(|s| s.is_user_visible() && s.message_count > 0)
         .collect();
     let selected = sessions
         .iter()
