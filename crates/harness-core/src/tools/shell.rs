@@ -1090,12 +1090,20 @@ impl TerminalTool {
         };
 
         // Feed the live tail to the progress observer while waiting, the
-        // same way the inline drain does, by polling the job log.
+        // same way the inline drain does, by polling the job log. When a
+        // silent/piped download command produces no stdout yet, also watch
+        // the destination file/dir so the TUI can surface live byte progress.
         let progress = progress.cloned();
         let log_progress = progress.clone();
         let log_job = job_id.clone();
+        let download_target = detect_download_watch_target(effective_command, resolved_workdir);
+        let download_started_at = std::time::SystemTime::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(std::time::SystemTime::now);
         let feed = async move {
             let mut last_len = 0usize;
+            let mut idle_ticks = 0u32;
+            let mut last_sample: Option<(String, u64, std::time::Instant)> = None;
             loop {
                 tokio::time::sleep(Duration::from_millis(250)).await;
                 if let Some(p) = log_progress.as_ref() {
@@ -1108,6 +1116,41 @@ impl TerminalTool {
                                 p(fresh);
                             }
                             last_len = tail.len();
+                            idle_ticks = 0;
+                        } else {
+                            idle_ticks = idle_ticks.saturating_add(1);
+                            if idle_ticks >= 4 && idle_ticks % 2 == 0 {
+                                if let Some(ref target) = download_target {
+                                    if let Some((name, bytes)) =
+                                        sample_download_file(target, download_started_at)
+                                    {
+                                        let now = std::time::Instant::now();
+                                        let speed = last_sample.as_ref().and_then(
+                                            |(prev_name, prev_bytes, prev_at)| {
+                                                if prev_name != &name || bytes <= *prev_bytes {
+                                                    return None;
+                                                }
+                                                let dt = now.duration_since(*prev_at).as_secs_f64();
+                                                if dt >= 0.2 {
+                                                    Some(((bytes - *prev_bytes) as f64 / dt) as u64)
+                                                } else {
+                                                    None
+                                                }
+                                            },
+                                        );
+                                        let size_str = format_download_bytes(bytes);
+                                        let line = match speed {
+                                            Some(bps) if bps > 0 => format!(
+                                                "\r[download] {name} · {size_str} · {}/s",
+                                                format_download_bytes(bps)
+                                            ),
+                                            _ => format!("\r[download] {name} · {size_str}"),
+                                        };
+                                        p(&line);
+                                        last_sample = Some((name, bytes, now));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1305,5 +1348,190 @@ impl TerminalTool {
                 }
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DownloadWatchTarget {
+    path: std::path::PathBuf,
+    is_dir: bool,
+}
+
+fn detect_download_watch_target(command: &str, workdir: &Path) -> Option<DownloadWatchTarget> {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let mut has_download = false;
+    let mut dir_arg: Option<&str> = None;
+    let mut file_arg: Option<&str> = None;
+
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i].trim_matches(|c| c == '"' || c == '\'');
+        let base = tok.rsplit('/').next().unwrap_or(tok);
+        match base {
+            "curl" | "wget" | "aria2c" => has_download = true,
+            "gh" => {
+                if i + 2 < tokens.len()
+                    && matches!(tokens[i + 1], "release" | "run")
+                    && tokens[i + 2] == "download"
+                {
+                    has_download = true;
+                }
+            }
+            _ => {}
+        }
+        if matches!(tok, "--dir" | "-D" | "-P" | "--directory-prefix") {
+            if let Some(next) = tokens.get(i + 1) {
+                let val = next.trim_matches(|c| c == '"' || c == '\'');
+                if !val.is_empty() && !val.starts_with('-') {
+                    dir_arg = Some(val);
+                    i += 1;
+                }
+            }
+        } else if let Some(val) = tok
+            .strip_prefix("--dir=")
+            .or_else(|| tok.strip_prefix("--directory-prefix="))
+        {
+            let val = val.trim_matches(|c| c == '"' || c == '\'');
+            if !val.is_empty() {
+                dir_arg = Some(val);
+            }
+        } else if matches!(tok, "-o" | "--output" | "-O" | "--output-document") {
+            if let Some(next) = tokens.get(i + 1) {
+                let val = next.trim_matches(|c| c == '"' || c == '\'');
+                if !val.is_empty()
+                    && val != "-"
+                    && !val.starts_with('-')
+                    && !val.contains("://")
+                    && !matches!(val, ";" | "&&" | "||" | "|")
+                {
+                    file_arg = Some(val);
+                    i += 1;
+                }
+            }
+        } else if let Some(val) = tok
+            .strip_prefix("--output=")
+            .or_else(|| tok.strip_prefix("--output-document="))
+        {
+            let val = val.trim_matches(|c| c == '"' || c == '\'');
+            if !val.is_empty() && val != "-" {
+                file_arg = Some(val);
+            }
+        }
+        i += 1;
+    }
+
+    if !has_download {
+        return None;
+    }
+
+    if let Some(file) = file_arg {
+        let p = Path::new(file);
+        return Some(DownloadWatchTarget {
+            path: if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                workdir.join(p)
+            },
+            is_dir: false,
+        });
+    }
+
+    let dir = dir_arg.map(Path::new).unwrap_or(workdir);
+    Some(DownloadWatchTarget {
+        path: if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            workdir.join(dir)
+        },
+        is_dir: true,
+    })
+}
+
+fn sample_download_file(
+    target: &DownloadWatchTarget,
+    since: std::time::SystemTime,
+) -> Option<(String, u64)> {
+    if !target.is_dir {
+        let meta = std::fs::metadata(&target.path).ok()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return None;
+        }
+        let modified = meta.modified().ok()?;
+        if modified < since {
+            return None;
+        }
+        let name = target
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("download")
+            .to_string();
+        return Some((name, meta.len()));
+    }
+
+    let entries = std::fs::read_dir(&target.path).ok()?;
+    let mut best: Option<(std::time::SystemTime, String, u64)> = None;
+    for entry in entries.take(256).flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if modified < since {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if best
+            .as_ref()
+            .is_none_or(|(best_time, _, _)| modified > *best_time)
+        {
+            best = Some((modified, name, meta.len()));
+        }
+    }
+    best.map(|(_, name, len)| (name, len))
+}
+
+fn format_download_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod download_watch_tests {
+    use super::*;
+
+    #[test]
+    fn detects_gh_release_download_dir_and_curl_output() {
+        let workdir = Path::new("/tmp/work");
+        let gh = detect_download_watch_target(
+            "rm -f /tmp/opencode/shiina-*.apk; gh release download v0.1.308 -R owner/repo -p \"*.apk\" --dir /tmp/opencode 2>&1 | tail -2",
+            workdir,
+        )
+        .expect("should detect gh release download");
+        assert_eq!(gh.path, Path::new("/tmp/opencode"));
+        assert!(gh.is_dir);
+
+        let curl =
+            detect_download_watch_target("curl -sL https://example.com/a.bin -o out.bin", workdir)
+                .expect("should detect curl -o");
+        assert_eq!(curl.path, Path::new("/tmp/work/out.bin"));
+        assert!(!curl.is_dir);
+
+        assert!(detect_download_watch_target("cargo test --all", workdir).is_none());
     }
 }
