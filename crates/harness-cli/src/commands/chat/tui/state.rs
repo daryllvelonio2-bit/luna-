@@ -997,6 +997,7 @@ pub struct SettledTranscriptCache {
     pub auto_hide_thinking: bool,
     pub block_limit: Option<usize>,
     pub theme: harness_core::ThemeMode,
+    pub theme_variant: harness_core::ThemeVariant,
     pub expanded_thinking: HashSet<(usize, usize)>,
     pub expanded_tools: HashSet<(usize, usize)>,
     pub expanded_turns: HashSet<usize>,

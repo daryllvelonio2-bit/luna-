@@ -8,7 +8,7 @@ const COMMAND_HEADER_COLLAPSED_LINES: usize = 3;
 const TODO_ACTIVE_FRAMES: [&str; 4] = ["|", "/", "-", r"\"];
 
 /// Smooth triangle wave in `0..=max_pos` (no abrupt wrap-around jump).
-fn ping_pong(step: usize, max_pos: usize) -> usize {
+pub(crate) fn ping_pong(step: usize, max_pos: usize) -> usize {
     if max_pos == 0 {
         return 0;
     }
@@ -773,7 +773,7 @@ pub(crate) fn build_chrome_lines(
             Span::styled("  │ ", Style::default().fg(rail_color).bg(bg_canvas())),
             Span::styled(
                 format!("{spinner} {status}"),
-                Style::default().fg(accent_coral()).bg(bg_canvas()),
+                Style::default().fg(thinking_accent()).bg(bg_canvas()),
             ),
         ]));
     }
@@ -1091,6 +1091,8 @@ pub(crate) fn ensure_settled_transcript_with_jobs(
         && st.settled_cache.auto_hide_thinking == st.auto_hide_thinking
         && st.settled_cache.block_limit == st.block_limit
         && st.settled_cache.theme == crate::commands::chat::tui::theme::active_theme()
+        && st.settled_cache.theme_variant
+            == crate::commands::chat::tui::theme::active_variant()
         && st.settled_cache.expanded_thinking == st.expanded_thinking
         && st.settled_cache.expanded_tools == st.expanded_tools
         && st.settled_cache.expanded_turns == st.expanded_turns
@@ -1112,6 +1114,7 @@ pub(crate) fn ensure_settled_transcript_with_jobs(
         st.settled_cache.auto_hide_thinking = st.auto_hide_thinking;
         st.settled_cache.block_limit = st.block_limit;
         st.settled_cache.theme = crate::commands::chat::tui::theme::active_theme();
+        st.settled_cache.theme_variant = crate::commands::chat::tui::theme::active_variant();
         st.settled_cache.expanded_thinking = st.expanded_thinking.clone();
         st.settled_cache.expanded_tools = st.expanded_tools.clone();
         st.settled_cache.expanded_turns = st.expanded_turns.clone();
@@ -2344,7 +2347,7 @@ pub(crate) fn render_active_turn_process(
             Span::styled("  │ ", Style::default().fg(rail_color).bg(bg_canvas())),
             Span::styled(
                 format!("{spinner} Thought: {secs:.1}s (encrypted)"),
-                Style::default().fg(accent_coral()).bg(bg_canvas()),
+                Style::default().fg(thinking_accent()).bg(bg_canvas()),
             ),
         ]));
     }
@@ -2413,7 +2416,7 @@ pub(crate) fn render_active_turn_process(
                     ),
                     Span::styled(
                         format!("{spinner} Thought: {secs:.1}s"),
-                        Style::default().fg(accent_coral()).bg(bg_canvas()),
+                        Style::default().fg(thinking_accent()).bg(bg_canvas()),
                     ),
                 ]));
                 hit_targets.push((header_idx, TranscriptClickTarget::ToggleLiveThinking));
@@ -2450,7 +2453,7 @@ pub(crate) fn render_active_turn_process(
                     ),
                     Span::styled(
                         format!("{spinner} Thought: {secs:.1}s"),
-                        Style::default().fg(accent_coral()).bg(bg_canvas()),
+                        Style::default().fg(thinking_accent()).bg(bg_canvas()),
                     ),
                 ]));
                 hit_targets.push((header_idx, TranscriptClickTarget::ToggleLiveThinking));
@@ -2518,7 +2521,7 @@ pub(crate) fn render_active_turn_process(
             const CURSOR_FRAMES: [&str; 4] = ["▍", "▌", "▍", "▏"];
             let (cursor, cursor_color) =
                 if spinner_tick == 0 || crate::commands::chat::tui::reduced_motion() {
-                    ("▍", accent_coral())
+                    ("▍", reply_accent())
                 } else {
                     let c = CURSOR_FRAMES[(spinner_tick / 2) % CURSOR_FRAMES.len()];
                     let col = scanner_color(ping_pong(spinner_tick / 2, 3));
@@ -2564,14 +2567,14 @@ pub(crate) fn push_settled_thinking_block(
     if open {
         let header_idx = out.len();
         out.push(Line::from(vec![
-            Span::styled("  │ ", Style::default().fg(border_subtle()).bg(bg_canvas())),
-            Span::styled(label, Style::default().fg(accent_coral()).bg(bg_canvas())),
+            Span::styled("  │ ", Style::default().fg(thinking_accent()).bg(bg_canvas())),
+            Span::styled(label, Style::default().fg(thinking_accent()).bg(bg_canvas())),
         ]));
         hit_targets.push((header_idx, click_target.clone()));
         let spacer_idx = out.len();
         out.push(Line::from(Span::styled(
             "  │",
-            Style::default().fg(border_subtle()).bg(bg_canvas()),
+            Style::default().fg(thinking_accent()).bg(bg_canvas()),
         )));
         hit_targets.push((spacer_idx, click_target.clone()));
         // Only the first `block_limit` lines are shown, so a huge thought only needs its
@@ -2627,7 +2630,7 @@ pub(crate) fn push_settled_thinking_block(
             Span::styled("  │ ", Style::default().fg(border_subtle()).bg(bg_canvas())),
             Span::styled(
                 format!("▸ {label} ({line_count} {unit})"),
-                Style::default().fg(accent_coral()).bg(bg_canvas()),
+                Style::default().fg(thinking_accent()).bg(bg_canvas()),
             ),
         ]));
         hit_targets.push((row_idx, click_target));
@@ -3125,6 +3128,10 @@ pub(crate) fn push_completed_tool_card(
 
     let border_color = if item.is_error {
         red_err()
+    } else if crate::commands::chat::tui::theme::active_variant()
+        == harness_core::ThemeVariant::Colourful
+    {
+        crate::commands::chat::tui::theme::tool_accent(&item.tool_name)
     } else {
         border_subtle()
     };
@@ -3613,14 +3620,14 @@ pub(crate) fn push_todo_card_body(
     {
         let changed = changed_at == Some(idx);
         let (glyph, glyph_color, text_color) = match status {
-            TodoStatus::Done => ("[✓]", green_ok(), text_muted()),
+            TodoStatus::Done => ("[✓]", todo_done(), text_muted()),
             TodoStatus::InProgress => {
                 let frame = spinner_tick
                     .map(|t| TODO_ACTIVE_FRAMES[t % TODO_ACTIVE_FRAMES.len()])
                     .unwrap_or("|");
-                (frame, yellow_warn(), text_primary())
+                (frame, todo_active(), text_primary())
             }
-            TodoStatus::Pending => ("[ ]", text_muted(), text_primary()),
+            TodoStatus::Pending => ("[ ]", todo_pending(), text_primary()),
         };
         let bold = if status == TodoStatus::InProgress || changed {
             Modifier::BOLD
@@ -3833,7 +3840,9 @@ pub(crate) fn push_running_tool_card(
                     Span::styled("  ", Style::default().bg(bg_canvas())),
                     Span::styled(
                         format!("{spinner} "),
-                        Style::default().fg(accent_coral()).bg(bg_canvas()),
+                        Style::default()
+                            .fg(crate::commands::chat::tui::theme::tool_accent(tool_name))
+                            .bg(bg_canvas()),
                     ),
                     Span::styled(
                         truncate_str(&clean_terminal_text(&hline), card_inner_w),
@@ -3853,7 +3862,9 @@ pub(crate) fn push_running_tool_card(
                     vec![
                         Span::styled(
                             format!("{spinner} "),
-                            Style::default().fg(accent_coral()).bg(bg_surface()),
+                            Style::default()
+                                .fg(crate::commands::chat::tui::theme::tool_accent(tool_name))
+                                .bg(bg_surface()),
                         ),
                         Span::styled(
                             prefix.to_string(),
@@ -4191,7 +4202,13 @@ pub(crate) fn push_subagent_finished_card(
 ) {
     let _ = width;
     let start_rows = out.len();
-    let title_color = if failed { red_err() } else { cyan_link() };
+    let title_color = if failed {
+        red_err()
+    } else if title.trim_start().starts_with("↳ Background job") {
+        job_accent()
+    } else {
+        subagent_accent()
+    };
     let title_owned: String = if title.trim().is_empty() {
         (if failed {
             "↳ General failed"
@@ -4294,9 +4311,12 @@ pub(crate) fn push_user_card_capped(
     )>,
 ) {
     let start_rows = out.len();
+    // Rail takes the delivery tag's colour (steer/interrupt states), falling
+    // back to the plain user-message coral.
+    let rail_color = tag.map(|(_, c)| c).unwrap_or_else(accent_coral);
     let blank_fill = " ".repeat(width.saturating_sub(1));
     out.push(Line::from(vec![
-        Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
+        Span::styled("▎", Style::default().fg(rail_color).bg(bg_surface())),
         Span::styled(blank_fill.clone(), Style::default().bg(bg_surface())),
     ]));
 
@@ -4308,7 +4328,7 @@ pub(crate) fn push_user_card_capped(
     for line in wrapped.into_iter().take(show) {
         let pad = width.saturating_sub(3 + line.width());
         let mut spans = vec![
-            Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
+            Span::styled("▎", Style::default().fg(rail_color).bg(bg_surface())),
             Span::styled("  ", Style::default().bg(bg_surface())),
         ];
         spans.extend(styled_composer_line_spans(&line));
@@ -4324,7 +4344,7 @@ pub(crate) fn push_user_card_capped(
         let note = format!("… ({hidden} more {noun})");
         let pad = width.saturating_sub(3 + note.width());
         out.push(Line::from(vec![
-            Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
+            Span::styled("▎", Style::default().fg(rail_color).bg(bg_surface())),
             Span::styled("  ", Style::default().bg(bg_surface())),
             Span::styled(note, Style::default().fg(text_dim()).bg(bg_surface())),
             Span::styled(" ".repeat(pad), Style::default().bg(bg_surface())),
@@ -4341,7 +4361,7 @@ pub(crate) fn push_user_card_capped(
                 let clipped = truncate_str(tag_text, avail);
                 let pad = width.saturating_sub(3 + clipped.width());
                 out.push(Line::from(vec![
-                    Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
+                    Span::styled("▎", Style::default().fg(rail_color).bg(bg_surface())),
                     Span::styled("  ", Style::default().bg(bg_surface())),
                     Span::styled(
                         clipped,
@@ -4357,7 +4377,7 @@ pub(crate) fn push_user_card_capped(
     }
 
     out.push(Line::from(vec![
-        Span::styled("▎", Style::default().fg(accent_coral()).bg(bg_surface())),
+        Span::styled("▎", Style::default().fg(rail_color).bg(bg_surface())),
         Span::styled(blank_fill, Style::default().bg(bg_surface())),
     ]));
 
@@ -4382,13 +4402,13 @@ fn user_message_card_tag(
         return None;
     }
     if status.contains("redirect") {
-        Some(("↳ redirecting now", cyan_link()))
+        Some(("↳ redirecting now", steer_accent()))
     } else if status.contains("held until the subagent finishes") {
         Some(("⏸ held until the subagent finishes", yellow_warn()))
     } else if status.contains("held") {
         Some(("⏸ held until the running tool finishes", yellow_warn()))
     } else if item.output.trim_start().starts_with("Steer:") {
-        Some(("⏩ steer · delivered into this turn", cyan_link()))
+        Some(("⏩ steer · delivered into this turn", steer_accent()))
     } else {
         None
     }
