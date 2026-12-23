@@ -1230,8 +1230,8 @@ fn harness_resume_steers_never_render_as_user_cards() {
     // The harness injects these into the steer queue mid-turn; the completion
     // notice card already told the user, so no second steer card may render.
     assert!(is_harness_resume_steer(&format!(
-        "{BACKGROUND_JOB_RESUME_PREFIX}\nBackground job j1 stopped: failed\n\nOutput tail:\n..."))
-    );
+        "{BACKGROUND_JOB_RESUME_PREFIX}\nBackground job j1 stopped: failed\n\nOutput tail:\n..."
+    )));
     assert!(is_harness_resume_steer(&format!(
         "{BACKGROUND_SUBAGENT_RESUME_PREFIX}\nSubagent sub_1 completed: audit"
     )));
@@ -1241,6 +1241,8 @@ fn harness_resume_steers_never_render_as_user_cards() {
 
     // Genuine user steers still render.
     assert!(!is_harness_resume_steer("focus on tests"));
-    assert!(!is_harness_resume_steer("the background job finished, check its log"));
+    assert!(!is_harness_resume_steer(
+        "the background job finished, check its log"
+    ));
     assert!(!is_harness_resume_steer(""));
 }
