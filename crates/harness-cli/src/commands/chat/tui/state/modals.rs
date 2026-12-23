@@ -565,6 +565,7 @@ pub struct SubagentUiEntry {
     pub status: String,
     pub activity: String,
     pub elapsed_secs: u64,
+    pub model: String,
     pub turns: Vec<TurnRecord>,
     pub log_tail: Vec<String>,
 }

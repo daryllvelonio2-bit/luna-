@@ -315,34 +315,12 @@ pub(crate) fn render_drawer(
     frame.render_widget(Paragraph::new(rows), inner);
 }
 
-/// Canonical status glyph + color for a subagent, shared with the settled
-/// transcript cards (`✓`/`✖`/`⏸` family + green/yellow/red helpers).
-fn subagent_status_glyph(status: &str, spinner_tick: usize) -> (&'static str, Color) {
-    if status == "running" {
-        let frames: &[&str] = &SPINNER_FRAMES;
-        let glyph: &'static str = match frames.get(spinner_tick % frames.len()) {
-            Some(g) => g,
-            None => "⠋",
-        };
-        (glyph, accent_coral())
-    } else if status == "completed" {
-        ("✓", green_ok())
-    } else if status == "paused" {
-        ("⏸", yellow_warn())
-    } else if status == "cancelled" {
-        ("○", text_muted())
-    } else if status.starts_with("failed") {
-        ("✖", red_err())
-    } else {
-        ("○", text_muted())
-    }
-}
-
 /// Render the subagent inspector in the full TUI layout (no floating popup box):
-/// the main transcript area shows the selected subagent's header + conversation
-/// on the normal `#0e0e0f` canvas, and the bottom input-box area is replaced by
-/// the subagent list drawer + key-hint row. Returns the drawer `Rect` for mouse
-/// click hit-testing.
+/// the main transcript area shows the selected subagent's conversation
+/// on the normal `#0e0e0f` canvas (starting from `area.y`, with no top header
+/// since the drawer already lists titles/status), and the bottom input-box area
+/// is replaced by the subagent list drawer + model/key-hint row. Returns the
+/// drawer `Rect` for mouse click hit-testing.
 pub(crate) fn render_subagent_inspector_full_tui(
     frame: &mut Frame,
     area: Rect,
@@ -369,64 +347,7 @@ pub(crate) fn render_subagent_inspector_full_tui(
     };
 
     if let Some(item) = items.get(current_idx) {
-        let (status_icon, status_color) = subagent_status_glyph(&item.status, spinner_tick);
-        let title_line = format!("{status_icon} {} — {}", item.agent, item.title);
-        let cycle_badge = if items.len() > 1 {
-            format!("Tab: {} of {} ›", current_idx + 1, items.len())
-        } else {
-            String::new()
-        };
-        let avail_title = (content_w as usize).saturating_sub(cycle_badge.len() + 3);
-        let title_trunc = truncate_str(&title_line, avail_title);
-        let hpad = (content_w as usize).saturating_sub(title_trunc.width() + cycle_badge.len() + 2);
-
-        let header_rows = vec![
-            Line::from(vec![
-                Span::styled(
-                    status_icon.to_string(),
-                    Style::default().fg(status_color).bg(bg_canvas()),
-                ),
-                Span::styled(
-                    format!(" {title_trunc}"),
-                    Style::default()
-                        .fg(text_primary())
-                        .add_modifier(Modifier::BOLD)
-                        .bg(bg_canvas()),
-                ),
-                Span::styled(" ".repeat(hpad), Style::default().bg(bg_canvas())),
-                Span::styled(
-                    cycle_badge,
-                    Style::default()
-                        .fg(accent_coral())
-                        .add_modifier(Modifier::BOLD)
-                        .bg(bg_canvas()),
-                ),
-            ]),
-            Line::from(Span::styled(
-                truncate_str(
-                    &format!(
-                        "ID: {} · Status: {} · Duration: {}s · Activity: {}",
-                        item.id, item.status, item.elapsed_secs, item.activity
-                    ),
-                    content_w as usize,
-                ),
-                Style::default().fg(text_muted()).bg(bg_canvas()),
-            )),
-            Line::from(Span::styled(
-                "─".repeat(content_w as usize),
-                Style::default().fg(border_subtle()).bg(bg_canvas()),
-            )),
-        ];
-        let header_h = header_rows.len() as u16;
-        let header_rect = Rect {
-            x: content_x,
-            y: area.y,
-            width: content_w,
-            height: header_h.min(drawer_y.saturating_sub(area.y)),
-        };
-        frame.render_widget(Paragraph::new(header_rows), header_rect);
-
-        let body_y = area.y + header_rect.height;
+        let body_y = area.y;
         let body_h = drawer_y.saturating_sub(body_y);
         if body_h > 0 {
             let body_rect = Rect {
@@ -461,19 +382,45 @@ pub(crate) fn render_subagent_inspector_full_tui(
         spinner_tick,
     );
 
-    // Bottom 1-row key hint matching the normal TUI footer.
+    // Bottom 1-row footer: active subagent model + key hints matching normal TUI chrome.
     let hint_y = drawer_area.y + drawer_area.height;
     if hint_y < area.y + area.height {
-        let hint = if items.len() > 1 {
+        let base_hint = if items.len() > 1 {
             "esc back · ↑/↓ scroll · tab/click switch subagent · x stop"
         } else {
             "esc back · ↑/↓ scroll · x stop"
         };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                truncate_str(hint, content_w as usize),
+        let model_label = items
+            .get(current_idx)
+            .map(|i| i.model.trim())
+            .filter(|m| !m.is_empty());
+        let spans = if let Some(model) = model_label {
+            let max_w = content_w as usize;
+            let model_part = truncate_str(model, max_w / 2);
+            let sep = " · ";
+            let rem = max_w.saturating_sub(model_part.width() + sep.len());
+            vec![
+                Span::styled(
+                    model_part,
+                    Style::default()
+                        .fg(accent_coral())
+                        .add_modifier(Modifier::BOLD)
+                        .bg(bg_canvas()),
+                ),
+                Span::styled(sep, Style::default().fg(text_muted()).bg(bg_canvas())),
+                Span::styled(
+                    truncate_str(base_hint, rem),
+                    Style::default().fg(text_muted()).bg(bg_canvas()),
+                ),
+            ]
+        } else {
+            vec![Span::styled(
+                truncate_str(base_hint, content_w as usize),
                 Style::default().fg(text_muted()).bg(bg_canvas()),
-            ))),
+            )]
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)),
             Rect {
                 x: content_x,
                 y: hint_y,
@@ -575,8 +522,8 @@ pub(crate) fn build_subagent_inspector_lines(
             &empty_tools,
             &empty_turns,
             &empty_turns,
-            "Build",
-            "",
+            "Subagent",
+            item.model.as_str(),
             width,
             card_inner_w,
         );
@@ -967,6 +914,7 @@ mod tests {
             status: "running".to_string(),
             activity: "running".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1015,6 +963,7 @@ mod tests {
             status: "failed: boom".to_string(),
             activity: "failed: boom".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1043,6 +992,7 @@ mod tests {
             status: "cancelled".to_string(),
             activity: "cancelled by user".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1076,6 +1026,7 @@ mod tests {
             status: "stopped".to_string(),
             activity: "stopped".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1109,6 +1060,7 @@ mod tests {
             status: "paused".to_string(),
             activity: "paused".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1143,6 +1095,7 @@ mod tests {
             status: "failed".to_string(),
             activity: "failed".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1181,6 +1134,7 @@ mod tests {
                 status: "running".to_string(),
                 activity: "running".to_string(),
                 elapsed_secs: 5,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             },
@@ -1191,6 +1145,7 @@ mod tests {
                 status: "completed".to_string(),
                 activity: "completed".to_string(),
                 elapsed_secs: 7,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             },
@@ -1242,6 +1197,7 @@ mod tests {
                 status: status.to_string(),
                 activity: status.to_string(),
                 elapsed_secs: 3,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             };
@@ -1277,6 +1233,7 @@ mod tests {
                 status: status.to_string(),
                 activity: status.to_string(),
                 elapsed_secs: 3,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             };
@@ -1311,6 +1268,7 @@ mod tests {
                 status: status.to_string(),
                 activity: status.to_string(),
                 elapsed_secs: 3,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             };
@@ -1392,6 +1350,7 @@ mod tests {
                 status: status.to_string(),
                 activity: status.to_string(),
                 elapsed_secs: 3,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             };
@@ -1474,6 +1433,7 @@ mod tests {
             status: "completed".to_string(),
             activity: "completed".to_string(),
             elapsed_secs: 2,
+            model: String::new(),
             turns: vec![crate::commands::chat::render::TurnRecord {
                 user_query: "Map it".to_string(),
                 reasoning: None,
@@ -1540,5 +1500,69 @@ mod tests {
             // The verbatim lowercase producer word must not survive.
             assert!(!finished.contains(status), "{status} {finished}");
         }
+    }
+
+    #[test]
+    fn inspector_omits_top_header_starts_at_latest_and_shows_model() {
+        let mut turns = Vec::new();
+        for i in 0..8 {
+            turns.push(crate::commands::chat::render::TurnRecord {
+                user_query: format!("Step {i}"),
+                reasoning: None,
+                tools: Vec::new(),
+                tool_items: Vec::new(),
+                duration: std::time::Duration::from_secs(1),
+                reply: format!("Reply {i}"),
+                command_output: false,
+                stats: None,
+            });
+        }
+        let entry = SubagentUiEntry {
+            id: "sub_model_1".to_string(),
+            agent: "Explore".to_string(),
+            title: "Long run".to_string(),
+            status: "running".to_string(),
+            activity: "reading".to_string(),
+            elapsed_secs: 12,
+            model: "opencode-free/muse-ember-1.1-free".to_string(),
+            turns,
+            log_tail: Vec::new(),
+        };
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut scroll = usize::MAX;
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                let _ = render_subagent_inspector_full_tui(
+                    f,
+                    area,
+                    std::slice::from_ref(&entry),
+                    &[],
+                    0,
+                    &mut scroll,
+                    0,
+                );
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let mut screen = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                screen.push_str(buf[(x, y)].symbol());
+            }
+            screen.push('\n');
+        }
+        // Top header removed: no `ID:` / `Activity:` / `Tab: 1 of` banner.
+        assert!(!screen.contains("ID: sub_model_1"), "{screen}");
+        assert!(!screen.contains("Activity: reading"), "{screen}");
+        // Starts at latest (bottom): Reply 7 is visible, Step 0 is scrolled past.
+        assert!(screen.contains("Reply 7"), "{screen}");
+        assert!(!screen.contains("Step 0"), "{screen}");
+        // Model is displayed transparently.
+        assert!(
+            screen.contains("opencode-free/muse-ember-1.1-free"),
+            "{screen}"
+        );
     }
 }
