@@ -214,11 +214,13 @@ pub fn persistent_controls_for(
 }
 
 /// Set the approval level for this session (`/approvals`, popup `[a]`,
-/// `/yolo`, Tab). Approval-only: never touches the working mode, and never
-/// persisted — `yolo` must not survive a restart silently. Silent on
-/// success: the level token beside the thinking level already shows the
-/// new level, so no status text is spawned into the conversation. An error
-/// is returned when a hard config deny keeps the gate on regardless.
+/// `/yolo`, Tab). Approval-only: never touches the working mode. Callers
+/// sync the change to the daemon via `sync_approval_level_remote`, which
+/// persists it on the session row so it restores on reopen/switch like
+/// thinking level and working mode. Silent on success: the level token beside
+/// the thinking level already shows the new level, so no status text is
+/// spawned into the conversation. An error is returned when a hard config
+/// deny keeps the gate on regardless.
 pub fn set_approval_level(env: &Env<'_>, level: harness_core::ApprovalLevel) -> Result<(), String> {
     use harness_core::{ApprovalLevel, ApprovalMode};
     if level == ApprovalLevel::Yolo && env.config.tools.approval == ApprovalMode::Deny {
@@ -350,6 +352,7 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         model: env.current_model.clone(),
         reasoning_effort: st.reasoning_effort,
         mode: st.mode,
+        approval_level: env.approval_level(),
         turns: std::mem::take(&mut st.turns),
         turn_meta: std::mem::take(&mut st.turn_meta),
         settled_cache: std::mem::take(&mut st.settled_cache),
@@ -432,6 +435,9 @@ pub(crate) async fn restore_background_session(
     *env.current_model = slot.model;
     st.reasoning_effort = slot.reasoning_effort;
     st.mode = slot.mode;
+    env.set_approval_level(slot.approval_level);
+    env.ui
+        .set_yolo(slot.approval_level == harness_core::ApprovalLevel::Yolo);
     st.turns = slot.turns;
     st.turn_meta = slot.turn_meta;
     st.settled_cache = slot.settled_cache;
@@ -964,6 +970,22 @@ pub async fn apply_session_load(
                 PreparedAction::RefreshSameSession => {
                     *env.current_provider = target_provider;
                     *env.current_model = target_model.clone();
+                    st.reasoning_effort = record.reasoning_effort;
+                    let persisted_mode = AgentMode::from(record.working_mode);
+                    st.mode = persisted_mode;
+                    env.plan_mode
+                        .store(persisted_mode == AgentMode::Plan, Ordering::SeqCst);
+                    env.work_mode
+                        .store(persisted_mode == AgentMode::Work, Ordering::SeqCst);
+                    env.ui.set_plan_mode(persisted_mode == AgentMode::Plan);
+                    env.ui.set_work_mode(persisted_mode == AgentMode::Work);
+                    env.set_approval_level(
+                        record
+                            .approval_policy
+                            .effective_level(env.config.tools.approval),
+                    );
+                    env.ui
+                        .set_yolo(env.approval_level() == harness_core::ApprovalLevel::Yolo);
                     st.turns = turns;
                     st.turn_meta = turn_meta;
                     st.settled_cache.clear();
@@ -1021,9 +1043,18 @@ pub async fn apply_session_load(
                     *env.current_provider = target_provider.clone();
                     *env.current_model = target_model.clone();
                     // `record` is already loaded for this switch; hydrating
-                    // the thinking readout from it is a field copy, not a
-                    // query or fetch, so it adds nothing to load time.
+                    // thinking, working mode, and approval level from it is a
+                    // field copy, not a query or fetch, so it adds nothing to
+                    // load time.
                     st.reasoning_effort = record.reasoning_effort;
+                    st.mode = AgentMode::from(record.working_mode);
+                    env.set_approval_level(
+                        record
+                            .approval_policy
+                            .effective_level(env.config.tools.approval),
+                    );
+                    env.ui
+                        .set_yolo(env.approval_level() == harness_core::ApprovalLevel::Yolo);
                     env.todo_scope.set_session(&target_id);
                     todo::refresh_panel(&env.ui, &env.todo_scope);
                     apply_agent_mode(env, st, st.mode);
@@ -1169,6 +1200,7 @@ pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<
     env.todo_scope.set_session(&new_id);
     env.ui.set_todo_panel(None);
     apply_agent_mode(env, st, st.mode);
+    sync_approval_level_remote(env, st);
     sync_delegate_wiring(env, st).await;
 
     st.turns.clear();

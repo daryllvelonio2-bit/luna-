@@ -1046,9 +1046,18 @@ pub struct ActiveTurnItemCache {
     pub lines: Vec<Line<'static>>,
     /// Hit targets relative to this item's first line.
     pub hit_targets: Vec<(usize, TranscriptClickTarget)>,
-    /// Spinner tick when a finished tool card first appeared, used to reveal
+    /// Spinner tick when a finished tool card first appeared, used to unfold
     /// the card smoothly over a few frames instead of popping in all at once.
     pub arrived_at_tick: Option<usize>,
+    /// Number of leading rows (top padding + header) kept visible from frame 0
+    /// of the unfold animation so the card title stays anchored.
+    pub unfold_header_rows: usize,
+    /// Number of trailing rows (bottom padding + canvas gap) kept pinned to
+    /// the bottom of the unfolding card so the card frame stays closed.
+    pub unfold_footer_rows: usize,
+    /// Brief settlement accent color for the left rail on arrival
+    /// (`green_ok` on success, `red_err` on error, `accent_plan` on todo).
+    pub arrival_accent: Option<Color>,
 }
 
 /// Cached rendered markdown lines for active streaming reply text.
