@@ -1355,6 +1355,46 @@ pub(crate) fn render_conversation(
 
     // Scroll-to-latest badge, on its own row just below the transcript when scrolled up.
     if show_badge {
+        // Compact 1-line "Last message" jump pill at the top-right when scrolled up
+        // (same height as "Jump to latest ↓"; hidden automatically at the bottom).
+        let last_preview = st.turns.last().and_then(|t| {
+            let reply = t.reply.trim();
+            let src = if !reply.is_empty() {
+                reply
+            } else {
+                t.user_query.trim()
+            };
+            let first_line = src.lines().find(|l| !l.trim().is_empty())?.trim();
+            Some(first_line.to_string())
+        });
+        if let Some(preview) = last_preview {
+            let max_preview = (transcript_rect.width as usize / 2).clamp(12, 48);
+            let short = truncate_str(&preview, max_preview);
+            let top_badge = format!(" Last: {short} ↓ ");
+            let tw = top_badge.width() as u16;
+            if transcript_rect.width > tw && transcript_rect.height > 1 {
+                let top_x = transcript_rect.x + transcript_rect.width - tw;
+                let top_y = transcript_rect.y;
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        top_badge,
+                        Style::default().fg(text_primary()).bg(bg_canvas()),
+                    ))),
+                    Rect {
+                        x: top_x,
+                        y: top_y,
+                        width: tw,
+                        height: 1,
+                    },
+                );
+                st.transcript_hit_boxes.push(TranscriptHitBox {
+                    y: top_y,
+                    x_start: top_x,
+                    x_end: top_x + tw,
+                    target: TranscriptClickTarget::JumpToLatest,
+                });
+            }
+        }
         let badge = " Jump to latest ↓ ";
         let bw = badge.width() as u16;
         if transcript_rect.width > bw {
