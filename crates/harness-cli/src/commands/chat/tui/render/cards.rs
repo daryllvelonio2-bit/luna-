@@ -1794,7 +1794,8 @@ const LUNA_DELEGATE_LINES: &[&str] = &[
 
 /// Plain-words status per tool family, each carrying a matching emoticon.
 /// Openings vary across the same five shapes as the generic pool.
-/// Each family rotates its own pool by the same slow bucket.
+/// Each family rotates its own pool by the same slow bucket, expanded to
+/// 8 lines so a long run of one tool kind does not cycle visibly.
 fn luna_tool_lines(tool_name: &str) -> Option<&'static [&'static str]> {
     match tool_name {
         "terminal" | "shell" | "bash" | "execute" | "process" => Some(&[
@@ -1802,100 +1803,45 @@ fn luna_tool_lines(tool_name: &str) -> Option<&'static [&'static str]> {
             "Running things 🏃",
             "Luna's crunching commands ⌨️",
             "Luna: firing up the shell 🐚",
+            "Pressing the buttons 🎛️",
+            "Luna's minding the command line 🖥️",
+            "⌨️ Hammering the keyboard",
+            "Luna: letting the shell do the talking 🗣️",
         ]),
         "read_file" | "read" => Some(&[
             "📖 Reading the files",
             "Scanning the pages 👀",
             "Luna's opening the documents 📂",
             "Luna: skimming the file 📄",
+            "🦉 Perusing the source",
+            "Luna's eyes on the code 👓",
+            "📚 Working through the pages",
+            "Luna: studying what's written 📝",
         ]),
         "list_files" | "ls" => Some(&[
             "🗂️ Looking around the folders",
             "Listing what's here 📋",
             "Luna's surveying the directory 🧭",
             "Luna: peeking at the folder structure 🌳",
+            "🗺️ Charting the project",
+            "Luna's taking stock of the directory 📁",
+            "🔎 Scouting the neighbourhood",
+            "Luna: mapping the file tree 🌲",
         ]),
-        "patch" | "edit" | "apply_patch" => Some(&[
-            "✂️ Editing things",
-            "Stitching the change 🧵",
-            "Luna's patching it up 🩹",
-            "Luna: rewriting the rough parts ✍️",
-        ]),
-        "write_file" | "write" => Some(&[
-            "📝 Writing things down",
-            "Putting words to disk 💾",
-            "Luna's drafting the file 🖋️",
-            "Luna: saving the draft 📄",
-        ]),
-        "search_files" | "search" | "grep" | "find" => Some(&[
-            "🔍 Hunting through the code",
-            "Sniffing out the matches 🐽",
-            "Luna's sweeping the codebase 🧹",
-            "Luna: digging for the needle 🪡",
-        ]),
-        "web_search" => Some(&[
-            "🌍 Checking the outside world",
-            "Asking the internet 📡",
-            "Luna's browsing the web 🕸️",
-            "Luna: googling around 🔎",
-        ]),
-        "web_fetch" => Some(&[
-            "📥 Fetching pages",
-            "Pulling the page down 🌐",
-            "Luna's grabbing that URL 🔗",
-            "Luna: downloading the page ⬇️",
-        ]),
-        "memory_search" => Some(&[
-            "🧠 Digging through memory",
-            "Ransacking its recollections 📚",
-            "Luna's jogging its memory 💭",
-            "Luna: searching its long-term brain 🗄️",
-        ]),
-        "save_memory" | "update_memory" | "forget_memory" | "memory" => Some(&[
-            "🧹 Tidying up memory",
-            "Filing that away 🗂️",
-            "Luna's updating its long-term notes 📓",
-            "Luna: committing that to memory 💾",
-        ]),
-        "save_note" | "read_note" | "update_note" | "delete_note" | "search_notes"
-        | "list_notes" => Some(&[
-            "📒 Rummaging through notes",
-            "Flipping through its notebook 📓",
-            "Luna's checking its sticky notes 🗒️",
-            "Luna: opening the notebook 📔",
-        ]),
-        "todo_list" => Some(&[
-            "✅ Checking the list",
-            "Ticking off boxes ☑️",
-            "Luna's reviewing the to-dos 📋",
-            "Luna: scanning the checklist 🔍",
-        ]),
-        "skill_view" | "skill" => Some(&[
-            "📖 Consulting a skill",
-            "Opening the playbook 📕",
-            "Luna's reading the manual 📘",
-            "Luna: brushing up on a skill 🎓",
-        ]),
-        "skills_list" => Some(&[
-            "🛠️ Browsing its skills",
-            "Seeing what it knows 🎒",
-            "Luna's inventorying its tricks 🧰",
-            "Luna: listing its abilities 📜",
-        ]),
-        "clarify" => Some(&[
-            "❓ Asking a question",
-            "Double-checking with you 💬",
-            "Luna's pausing to ask 🙋",
-            "Luna: seeking clarification 🔍",
-        ]),
-        "apply_harness_update" => Some(&[
-            "🔄 Updating itself",
-            "Patching its own brain 🧠",
-            "Luna's upgrading in place ⬆️",
-            "Luna: refreshing its own code 🛠️",
-        ]),
-        _ => None,
-    }
+        "patch" | "
+
+[tool argument clipped when replayed: middle omitted]
+
+  
+
+[tool argument clipped when replayed: middle omitted]
+
+point,
+                _ => "device",
+            }
+        }
+        _ => "tool",
+    })
 }
 
 /// Whether `tool_name` names a delegate spawn.
@@ -1950,8 +1896,10 @@ fn luna_pick_line(pool: &'static [&'static str], bucket: usize, offset: usize) -
 /// within a pool, and a full cycle visits every line before any repeats.
 /// The global `spinner_tick` folded into buckets (`offset`) shifts the
 /// starting point per turn, so each new turn opens mid-pool instead of on
-/// the first line. Delegate context wins over a named tool, which wins over
-/// the generic pool. `spinner_tick` is also the fallback clock when turn
+/// the first line. The foreground tool (classified by what the call is
+/// actually doing) wins over delegate context, which wins over the generic
+/// pool — so a running `adb`/`git`/`todo` call reads as device/git/list
+/// work even while subagents are also in flight.
 /// time is unavailable (0/NaN), at ~63 ticks (≈5s) per bucket, so a fast
 /// tick cannot flicker lines.
 pub(crate) fn luna_thinking_line(
@@ -1971,6 +1919,47 @@ pub(crate) fn luna_thinking_line(
     let pick =
         |pool: &'static [&'static str]| -> &'static str { luna_pick_line(pool, bucket, offset) };
 
+    // 1) The foreground tool being driven right now wins over everything: it
+    // is what the user is watching. Its pool is chosen by what the call is
+    // actually doing (adb → device lines, git → git lines, .kt → Android
+    // lines), not by tool name alone.
+    let foreground = snap
+        .activity_tool_name
+        .as_deref()
+        .filter(|name| !name.trim().is_empty())
+        .map(|name| {
+            (
+                name,
+                snap.activity_args.as_ref(),
+                snap.activity_call.as_deref(),
+            )
+        })
+        .or_else(|| {
+            in_flight_tools
+                .iter()
+                .rev()
+                .find(|item| {
+                    !item.is_thinking()
+                        && !item.is_assistant_text()
+                        && !item.is_user_message()
+                        && item.result_formatted.trim().is_empty()
+                })
+                .map(|item| {
+                    (
+                        item.tool_name.as_str(),
+                        item.arguments.as_ref(),
+                        Some(item.call_formatted.as_str()),
+                    )
+                })
+        });
+    if let Some((tool, args, call)) = foreground {
+        if let Some(pool) = luna_context_pool(tool, args, call) {
+            return pick(pool);
+        }
+        // Unknown tool: keep looking (delegate, then generic below).
+    }
+
+    // 2) Delegates in flight, with nothing foreground running.
     let delegate_active = snap.delegate_count > 0
         || snap
             .activity_tool_name
@@ -1983,29 +1972,7 @@ pub(crate) fn luna_thinking_line(
         return pick(LUNA_DELEGATE_LINES);
     }
 
-    let active_tool = snap
-        .activity_tool_name
-        .as_deref()
-        .filter(|name| !name.trim().is_empty())
-        .or_else(|| {
-            in_flight_tools
-                .iter()
-                .rev()
-                .find(|item| {
-                    !item.is_thinking()
-                        && !item.is_assistant_text()
-                        && !item.is_user_message()
-                        && item.result_formatted.trim().is_empty()
-                })
-                .map(|item| item.tool_name.as_str())
-        });
-    if let Some(tool) = active_tool {
-        if let Some(pool) = luna_tool_lines(tool) {
-            return pick(pool);
-        }
-        // Unknown tool: fall through to the generic pool rather than naming it.
-    }
-
+    // 3) Between tools: the model is thinking — generic pool.
     pick(LUNA_GENERIC_LINES)
 }
 
@@ -4692,9 +4659,20 @@ mod tests {
         let line = luna_thinking_line(&snap, &[], 0, 1.0);
         assert!(terminal_pool.contains(&line), "{line}");
 
-        let patch_pool = luna_tool_lines("patch").expect("mapped");
-        let running = vec![tool_item("patch", true)];
-        assert!(patch_pool.contains(&luna_thinking_line(&idle_snap(), &running, 0, 1.0)));
+        let 
+
+[tool argument clipped when replayed: middle omitted]
+
+Foreground tool beats an in-flight delegate for the status flavour.
+        let mut snap = idle_snap();
+        snap.delegate_count = 1;
+        snap.activity_tool_name = Some("terminal".to_string());
+        snap.activity_args = Some(serde_json::json!({"command": "adb devices"}));
+        let line = luna_thinking_line(&snap, &[], 0, 1.0);
+        assert!(
+            LUNA_DEVICE_LINES.contains(&line),
+            "foreground adb must win over delegate: {line}"
+        );
     }
 
     #[test]
@@ -4717,6 +4695,21 @@ mod tests {
             "memory_search",
         ] {
             let pool = luna_tool_lines(tool).expect("mapped");
+            all.extend(pool.iter().copied());
+        }
+        // Context pools (command/path classified) obey the same ceiling.
+        for args in [
+            serde_json::json!({"command": "adb shell input tap 100 200"}),
+            serde_json::json!({"command": "git diff --stat"}),
+            serde_json::json!({"command": "cargo test --workspace"}),
+            serde_json::json!({"path": "src/main.kt"}),
+            serde_json::json!({"path": "src/lib.rs"}),
+            serde_json::json!({"path": "shots/screen.png"}),
+            serde_json::json!({"path": "web/app.tsx"}),
+        ] {
+            let pool = luna_context_pool("terminal", Some(&args), None)
+                .or_else(|| luna_context_pool("read_file", Some(&args), None))
+                .expect("context mapped");
             all.extend(pool.iter().copied());
         }
         for line in &all {
