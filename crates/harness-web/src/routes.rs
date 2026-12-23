@@ -1056,42 +1056,32 @@ fn spawn_session_turn(
                             .unwrap_or_else(|e| e.into_inner())
                             .clear();
                     }
-                    handle.turn_running.store(false, Ordering::SeqCst);
                     if plugin_changed {
                         state.sync_plugins_after_change().await;
                     }
-                    if cancelled {
-                        // IP count changed on the free route: the turn just stopped
-                        // hard above (`STAGE_STOPPED`). Pre-warm the fresh Bun
-                        // transport and pace the resend handoff inside 1 second,
-                        // then launch exactly one `/continue` turn (nothing new
-                        // written to the transcript; no repeating). Any prompt the
-                        // user queued during the stop stays queued for the turn
-                        // after the resumed one.
-                        if resume {
-                            let stopped_at = std::time::Instant::now();
-                            let _ = tokio::time::timeout(
-                                std::time::Duration::from_millis(750),
-                                harness_providers::opencode::get_or_start_zen_transport(),
-                            )
-                            .await;
-                            let pace = std::time::Duration::from_millis(250);
-                            if let Some(remaining) = pace.checked_sub(stopped_at.elapsed()) {
-                                tokio::time::sleep(remaining).await;
-                            }
-                            if handle
-                                .turn_running
-                                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-                                .is_ok()
-                            {
-                                harness_core::quota_recovery::set_recovery_stage(
-                                    harness_core::quota_recovery::STAGE_RESUMED,
-                                );
-                                next_msg = Some(SessionTurnInput::Continue);
-                                continue;
-                            }
-                            break;
+                    if cancelled && resume {
+                        // IP count changed on the free route: keep `turn_running` held
+                        // continuously across the stop -> 1.5s pace -> `/continue`
+                        // handoff so no concurrent caller or settle drain can steal the
+                        // slot and leave the session stopped at STAGE_STOPPED.
+                        let stopped_at = std::time::Instant::now();
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_millis(1500),
+                            harness_providers::opencode::get_or_start_zen_transport(),
+                        )
+                        .await;
+                        let pace = std::time::Duration::from_millis(1500);
+                        if let Some(remaining) = pace.checked_sub(stopped_at.elapsed()) {
+                            tokio::time::sleep(remaining).await;
                         }
+                        harness_core::quota_recovery::set_recovery_stage(
+                            harness_core::quota_recovery::STAGE_RESUMED,
+                        );
+                        next_msg = Some(SessionTurnInput::Continue);
+                        continue;
+                    }
+                    handle.turn_running.store(false, Ordering::SeqCst);
+                    if cancelled {
                         if let Some(next) = crate::state::pop_next_turn_prompt(&handle).await {
                             if handle
                                 .turn_running
