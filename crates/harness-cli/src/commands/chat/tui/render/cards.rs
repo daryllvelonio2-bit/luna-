@@ -3963,22 +3963,36 @@ pub(crate) fn push_todo_card_body(
         .take(window_end - window_start)
     {
         let changed = changed_at == Some(idx);
+        let anim_tick = spinner_tick.unwrap_or_else(|| {
+            let ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as usize)
+                .unwrap_or(0);
+            ms / 160
+        });
         let (glyph, glyph_color, text_color) = match status {
-            TodoStatus::Done => ("[✓]", todo_done(), text_muted()),
-            TodoStatus::InProgress => {
-                let frame = match spinner_tick {
-                    Some(t) => TODO_ACTIVE_FRAMES[t % TODO_ACTIVE_FRAMES.len()],
-                    None => {
-                        let ms = std::time::SystemTime::now()
-                            .duration_since(std::time::UNIX_EPOCH)
-                            .map(|d| d.as_millis() as usize)
-                            .unwrap_or(0);
-                        TODO_ACTIVE_FRAMES[(ms / 160) % TODO_ACTIVE_FRAMES.len()]
-                    }
+            TodoStatus::Done => {
+                let g = if changed {
+                    const DONE_FRAMES: [&str; 4] = ["[·]", "[•]", "[✓]", "[✓]"];
+                    DONE_FRAMES[anim_tick % DONE_FRAMES.len()]
+                } else {
+                    "[✓]"
                 };
+                (g, todo_done(), text_muted())
+            }
+            TodoStatus::InProgress => {
+                let frame = TODO_ACTIVE_FRAMES[anim_tick % TODO_ACTIVE_FRAMES.len()];
                 (frame, todo_active(), text_primary())
             }
-            TodoStatus::Pending => ("[ ]", todo_pending(), text_primary()),
+            TodoStatus::Pending => {
+                let g = if changed {
+                    const PENDING_FRAMES: [&str; 4] = ["[·]", "[ ]", "[•]", "[ ]"];
+                    PENDING_FRAMES[anim_tick % PENDING_FRAMES.len()]
+                } else {
+                    "[ ]"
+                };
+                (g, todo_pending(), text_primary())
+            }
         };
         let bold = if status == TodoStatus::InProgress || changed {
             Modifier::BOLD
