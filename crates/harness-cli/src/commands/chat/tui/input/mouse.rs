@@ -6,7 +6,8 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use super::super::super::interactive::state::{Env, Flow};
 use super::super::actions::{
-    create_new_session, open_session_picker, switch_to_session, sync_slash_popup,
+    create_new_session, open_ban_context_menu, open_session_picker, switch_to_session,
+    sync_slash_popup,
 };
 use super::super::render::subagents::{
     drawer_click_index, drawer_visible_jobs, drawer_visible_subs,
@@ -310,6 +311,41 @@ pub async fn handle_mouse(
         MouseEventKind::ScrollDown => {
             st.scroll_transcript_down(3);
             clear_selection(st);
+        }
+        MouseEventKind::Down(MouseButton::Right) => {
+            let (tx, ty, tw, th) = st.transcript_area;
+            let in_transcript = tw > 0
+                && th > 0
+                && mouse.column >= tx
+                && mouse.column < tx.saturating_add(tw)
+                && mouse.row >= ty
+                && mouse.row < ty.saturating_add(th);
+            if in_transcript {
+                let target = st
+                    .transcript_hit_boxes
+                    .iter()
+                    .find(|hb| {
+                        hb.y == mouse.row && mouse.column >= hb.x_start && mouse.column < hb.x_end
+                    })
+                    .map(|hb| hb.target.clone());
+                if let Some(TranscriptClickTarget::ToggleLiveToolStep(step_idx)) = target {
+                    let command = env
+                        .in_flight_tools
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .get(step_idx)
+                        .and_then(|item| {
+                            item.arguments
+                                .as_ref()
+                                .and_then(|args| args.get("command"))
+                                .and_then(|v| v.as_str())
+                                .map(str::to_string)
+                        });
+                    if let Some(command) = command {
+                        open_ban_context_menu(env, st, command).await;
+                    }
+                }
+            }
         }
         MouseEventKind::Down(MouseButton::Left) if mouse.row == 0 => {
             clear_selection(st);

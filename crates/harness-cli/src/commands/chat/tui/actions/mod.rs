@@ -36,6 +36,7 @@ use super::trace_event;
 use crate::commands::context_window::context_window;
 
 pub mod approval;
+pub mod bans;
 pub mod composer;
 pub mod decision_gate;
 pub mod instructions;
@@ -56,6 +57,7 @@ pub mod voice_actions;
 mod tests;
 
 pub use approval::*;
+pub use bans::*;
 pub use composer::*;
 pub(crate) use decision_gate::*;
 pub use mcp::*;

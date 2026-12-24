@@ -283,6 +283,14 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         details: "Fold or unfold the todo list (Ctrl+T)",
     },
     SlashCommand {
+        name: "/ban",
+        details: "Ban a shell command fragment for this session (/ban <fragment>), or list and unban",
+    },
+    SlashCommand {
+        name: "/unban",
+        details: "Remove a shell command ban (/unban <fragment>)",
+    },
+    SlashCommand {
         name: "/clear",
         details: "Clear terminal screen",
     },

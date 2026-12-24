@@ -297,6 +297,8 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
                 *current_idx,
                 scroll,
                 spinner_tick,
+                &mut st.subagent_inspector_cache,
+                st.subagent_inspector_revision,
             );
             st.modal_rect = Some(drawer_rect);
         }
