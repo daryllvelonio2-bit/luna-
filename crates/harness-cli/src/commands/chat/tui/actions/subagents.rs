@@ -702,9 +702,7 @@ pub fn apply_subagent_refresh(
         jobs: fresh_jobs,
         ..
     } = snapshot;
-    let changed: bool;
-    let inspector_relevant: bool;
-    match &mut st.modal {
+    let (changed, inspector_relevant) = match &mut st.modal {
         ActiveModal::SubagentsModal {
             items,
             jobs,
@@ -722,7 +720,7 @@ pub fn apply_subagent_refresh(
             let old_active_only = *active_only;
             let items_changed = *items != fresh_items;
             let jobs_changed = !job_summaries_equal(jobs, &fresh_jobs);
-            inspector_relevant = inspector_relevant_changed(items, &fresh_items);
+            let inspector_relevant = inspector_relevant_changed(items, &fresh_items);
             *items = fresh_items;
             *jobs = fresh_jobs;
             // Decide after the authoritative record rewrite in the snapshot:
@@ -742,12 +740,15 @@ pub fn apply_subagent_refresh(
                 DrawerTab::Subagents => *selected_sub,
                 _ => *selected_job,
             };
-            changed = items_changed
-                || jobs_changed
-                || *selected_sub != old_sel_sub
-                || *selected_job != old_sel_job
-                || *selected != old_selected
-                || *active_only != old_active_only;
+            (
+                items_changed
+                    || jobs_changed
+                    || *selected_sub != old_sel_sub
+                    || *selected_job != old_sel_job
+                    || *selected != old_selected
+                    || *active_only != old_active_only,
+                inspector_relevant,
+            )
         }
         ActiveModal::SubagentInspector {
             items,
@@ -758,7 +759,7 @@ pub fn apply_subagent_refresh(
             let old_id = items.get(*current_idx).map(|i| i.id.clone());
             let old_idx = *current_idx;
             let items_changed = *items != fresh_items;
-            inspector_relevant = inspector_relevant_changed(items, &fresh_items);
+            let inspector_relevant = inspector_relevant_changed(items, &fresh_items);
             *items = fresh_items;
             *jobs = fresh_jobs;
             if let Some(id) = old_id {
@@ -769,10 +770,10 @@ pub fn apply_subagent_refresh(
             if *current_idx >= items.len() {
                 *current_idx = items.len().saturating_sub(1);
             }
-            changed = items_changed || *current_idx != old_idx;
+            (items_changed || *current_idx != old_idx, inspector_relevant)
         }
         _ => return false,
-    }
+    };
     if inspector_relevant {
         st.subagent_inspector_revision = st.subagent_inspector_revision.wrapping_add(1);
     }
