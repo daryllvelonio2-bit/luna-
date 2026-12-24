@@ -119,7 +119,6 @@ impl ChatUi {
     }
     pub fn start_activity(&self, call: &str, name: &str, arguments: &serde_json::Value) {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
-        live.tool_output.clear();
         live.tool_output_expanded = false;
         live.activities.push(Activity {
             call: call.to_string(),
@@ -128,6 +127,7 @@ impl ChatUi {
             detail: tool_activity_detail(name, arguments),
             started: std::time::Instant::now(),
             frame: 0,
+            output: super::tail::ToolTail::default(),
         });
         drop(live);
         self.notify_tui();
@@ -146,7 +146,6 @@ impl ChatUi {
     pub fn stop_activity(&self) {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.activities.clear();
-        live.tool_output.clear();
         live.tool_output_expanded = false;
         // A call that ends without reporting a screen (an interrupt, say) must not leave the mirror
         // claiming to be busy forever: clearing the flag starts its idle countdown.
@@ -157,8 +156,8 @@ impl ChatUi {
         self.notify_tui();
     }
     /// Finish one in-flight call by tool name (oldest match). Parallel siblings keep
-    /// running — with their own timers — when one call lands; the shared tail and pty
-    /// mirror are only cleared when the last one finishes, via [`Self::stop_activity`].
+    /// running — with their own timers and output tails — when one call lands; the pty
+    /// mirror is only cleared when the last one finishes, via [`Self::stop_activity`].
     pub fn finish_activity(&self, tool_name: &str) {
         let emptied = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
@@ -223,17 +222,24 @@ impl ChatUi {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.block_limit = limit;
     }
-    /// Add a chunk of a running tool's output to the tail under its activity row.
+    /// Add a chunk of a running tool's output to the tail under that call's activity row.
     ///
     /// Called from the agent's observer, which fires on the tool's reader task: this only buffers
-    /// text and takes a short lock. The animation tick is what draws it, so a fast stream cannot
-    /// turn every chunk into a repaint.
-    pub fn push_tool_output(&self, chunk: &str) {
-        self.live
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .tool_output
-            .push(chunk);
+    /// text and takes a short lock. Calls are matched FIFO by tool name, so parallel batches keep
+    /// one sibling's output from landing under another sibling's card.
+    pub fn push_tool_output_for(&self, tool_name: &str, chunk: &str) {
+        {
+            let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(activity) = live
+                .activities
+                .iter_mut()
+                .find(|activity| activity.tool_name == tool_name)
+            {
+                activity.output.push(chunk);
+            } else if let Some(activity) = live.activities.last_mut() {
+                activity.output.push(chunk);
+            }
+        }
         self.notify_tui();
     }
     /// A fold of the oldest turns has started: animate it until [`Self::finish_compaction`].

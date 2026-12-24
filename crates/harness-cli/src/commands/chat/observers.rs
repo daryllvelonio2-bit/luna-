@@ -134,8 +134,7 @@ impl ObserverState {
             harness_core::AgentEvent::ToolOutput { name, chunk } => {
                 // The tail under the running call; `todo_list` streams here too,
                 // like every other tool — its card is a conversation entry now.
-                let _ = name;
-                self.ui.push_tool_output(&chunk);
+                self.ui.push_tool_output_for(&name, &chunk);
             }
             harness_core::AgentEvent::ToolExecuted {
                 name,

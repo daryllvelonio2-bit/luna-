@@ -192,6 +192,7 @@ impl ChatUi {
         let rows = {
             let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
             let mut rows = reasoning_window(&live, width, chrome);
+            let tail_limit = tool_tail_limit(&live);
 
             if let Some(activity) = live.activities.last_mut() {
                 activity.frame = activity.frame.wrapping_add(1);
@@ -202,8 +203,8 @@ impl ChatUi {
                     activity.started.elapsed(),
                     width,
                 ));
-                // The newest lines of what the call is printing, under the call itself.
-                rows.extend(live.tool_output.rows(width, tool_tail_limit(&live)));
+                // The newest lines of what this call is printing, under its own call line.
+                rows.extend(activity.output.rows(width, tail_limit));
             }
 
             if let Some(compaction) = &mut live.compaction {

@@ -393,6 +393,16 @@ pub async fn run_select_action(
     choice: usize,
 ) {
     match action {
+        SelectAction::BanToolCommand { command } => {
+            st.modal = ActiveModal::None;
+            super::bans::ban_command(env, st, &command).await;
+        }
+        SelectAction::BanListUnban { bans } => {
+            st.modal = ActiveModal::None;
+            if let Some(command) = bans.get(choice) {
+                super::bans::unban_command(env, st, command).await;
+            }
+        }
         SelectAction::SettingsMain => match choice {
             0 => {
                 let items: Vec<String> = [

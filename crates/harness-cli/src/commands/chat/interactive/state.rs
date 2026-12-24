@@ -50,6 +50,7 @@ pub(in crate::commands::chat) struct Env<'a> {
     pub(in crate::commands::chat) feature_toggles: &'a FeatureToggles,
     pub(in crate::commands::chat) bg_queue: Arc<harness_core::tasks::BackgroundTaskQueue>,
     pub(in crate::commands::chat) delegate_tool: Arc<harness_core::tools::DelegateTaskTool>,
+    pub(in crate::commands::chat) command_bans: Arc<harness_core::CommandBans>,
     pub(in crate::commands::chat) plan_mode: Arc<AtomicBool>,
     pub(in crate::commands::chat) allow_all_session: Arc<AtomicBool>,
     /// True exactly while the working mode is `WorkingMode::Work`.
@@ -179,6 +180,7 @@ impl<'a> Env<'a> {
             feature_toggles: &rt.feature_toggles,
             bg_queue: rt.bg_queue.clone(),
             delegate_tool: rt.delegate_tool.clone(),
+            command_bans: rt.command_bans.clone(),
             plan_mode: rt.plan_mode.clone(),
             allow_all_session: rt.allow_all_session.clone(),
             work_mode: rt.work_mode.clone(),

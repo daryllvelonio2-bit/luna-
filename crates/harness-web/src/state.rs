@@ -111,6 +111,8 @@ pub struct WebState {
     pub session_profiles: RwLock<BTreeMap<String, String>>,
     pub session_subagents:
         std::sync::Mutex<HashMap<String, harness_core::tools::SharedSubagentRegistry>>,
+    /// Per-session shell command bans, shared with the session runtime when it is built.
+    pub session_command_bans: std::sync::Mutex<HashMap<String, Arc<harness_core::CommandBans>>>,
     pub memory_store: Mutex<Option<(Arc<harness_memory::MemoryStore>, std::time::Instant)>>,
     pub event_tx: broadcast::Sender<AppEvent>,
     pub shutdown_token: CancellationToken,
@@ -273,6 +275,7 @@ impl WebState {
             session_agents: RwLock::new(BTreeMap::new()),
             session_profiles: RwLock::new(BTreeMap::new()),
             session_subagents: std::sync::Mutex::new(HashMap::new()),
+            session_command_bans: std::sync::Mutex::new(HashMap::new()),
             memory_store: Mutex::new(None),
             event_tx,
             shutdown_token: CancellationToken::new(),
@@ -398,6 +401,17 @@ impl WebState {
             (Some((session_id, handle)), None) => Some((session_id.clone(), handle.clone())),
             _ => None,
         }
+    }
+
+    /// The shared command-ban list for `session_id`, creating it on first use.
+    pub fn session_command_bans(&self, session_id: &str) -> Arc<harness_core::CommandBans> {
+        let mut map = self
+            .session_command_bans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(harness_core::CommandBans::new()))
+            .clone()
     }
 
     pub fn active_turn_snapshot(&self, session_id: &str) -> ActiveTurnSnapshot {
@@ -781,6 +795,7 @@ impl WebState {
                 extra_tools,
                 approval_mode_override,
                 shared_subagent_registry: Some(shared_subagent_registry),
+                command_bans: Some(self.session_command_bans(session_id)),
             };
 
             let event_tx = self.event_tx.clone();
