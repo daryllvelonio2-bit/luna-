@@ -543,6 +543,17 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             if let Some(wake_at) = st.work_wake_at {
                 consider(wake_at);
             }
+            // Watchdog sweep deadline: wake at true idle once per sweep
+            // interval so missed job/delegate completions are re-polled
+            // from daemon ground truth (the idle arm below runs the sweep
+            // + pending-completion drain on this wake).
+            if env.web_bridge.is_some() {
+                let next_sweep = match st.last_watchdog_sweep {
+                    Some(t) => t + actions::WATCHDOG_SWEEP_INTERVAL,
+                    None => std::time::Instant::now(),
+                };
+                consider(next_sweep);
+            }
             // One-shot idle memory pass after the transcript goes quiet.
             if !main_activity {
                 if let Some(at) = st
@@ -643,6 +654,26 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     actions::apply_compaction_completed(&env, &mut st).await;
                 }
                 actions::drain_active_queue(&env, &mut st);
+                // Completion wake: a job/subagent that finished while this
+                // session sat idle (or whose event was lost to a dead
+                // socket) pends a reacting turn; start it now that the
+                // composer is quiet.
+                if actions::drain_pending_completion_turn(&env, &mut st) {
+                    needs_redraw = true;
+                }
+                // Watchdog: poll daemon ground truth on the sweep cadence
+                // so a completion missed by the event stream is still
+                // detected (bounded reads make the stream itself recover
+                // fast; this is the safety net).
+                let sweep_due = st
+                    .last_watchdog_sweep
+                    .is_none_or(|t| t.elapsed() >= actions::WATCHDOG_SWEEP_INTERVAL);
+                if sweep_due && env.web_bridge.is_some() {
+                    actions::watchdog_sweep(&env, &mut st).await;
+                    if actions::drain_pending_completion_turn(&env, &mut st) {
+                        needs_redraw = true;
+                    }
+                }
             }
 
             turn_res = async {
@@ -869,6 +900,26 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     actions::apply_compaction_completed(&env, &mut st).await;
                 }
                 actions::drain_active_queue(&env, &mut st);
+                // Completion wake: a job/subagent that finished while this
+                // session sat idle (or whose event was lost to a dead
+                // socket) pends a reacting turn; start it now that the
+                // composer is quiet.
+                if actions::drain_pending_completion_turn(&env, &mut st) {
+                    needs_redraw = true;
+                }
+                // Watchdog: poll daemon ground truth on the sweep cadence
+                // so a completion missed by the event stream is still
+                // detected (bounded reads make the stream itself recover
+                // fast; this is the safety net).
+                let sweep_due = st
+                    .last_watchdog_sweep
+                    .is_none_or(|t| t.elapsed() >= actions::WATCHDOG_SWEEP_INTERVAL);
+                if sweep_due && env.web_bridge.is_some() {
+                    actions::watchdog_sweep(&env, &mut st).await;
+                    if actions::drain_pending_completion_turn(&env, &mut st) {
+                        needs_redraw = true;
+                    }
+                }
             }
 
             _ = async {
@@ -899,6 +950,18 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     actions::refresh_background_job_count(&env).await;
                 }
                 if maybe_wake_work(&env, &mut st) {
+                    needs_redraw = true;
+                }
+                // Watchdog sweep at idle (see the deadline computation):
+                // re-poll daemon ground truth and drain any completion
+                // pend so a lost event never strands the session.
+                let sweep_due = st
+                    .last_watchdog_sweep
+                    .is_none_or(|t| now.duration_since(t) >= actions::WATCHDOG_SWEEP_INTERVAL);
+                if sweep_due && env.web_bridge.is_some() {
+                    actions::watchdog_sweep(&env, &mut st).await;
+                }
+                if actions::drain_pending_completion_turn(&env, &mut st) {
                     needs_redraw = true;
                 }
                 let busy = st.active_turn.is_some()
@@ -1149,6 +1212,9 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         idle_pass: IdleMemoryPass::new(initial_turns_len),
         pending_job_turn: None,
         pending_delegate_turn: None,
+        last_watchdog_sweep: None,
+        watchdog_known_jobs: std::collections::HashSet::new(),
+        watchdog_known_subs: std::collections::HashSet::new(),
         pending_images: Arc::new(Mutex::new(Vec::new())),
         history_path,
         ctrl_c_armed: None,

@@ -1339,6 +1339,13 @@ pub struct TuiState {
     /// The delegate twin of `pending_job_turn`: a subagent finished while this session was
     /// busy (or parked in another tab), so its reacting turn waits for an idle moment here.
     pub pending_delegate_turn: Option<(String, std::time::Instant)>,
+    /// Last watchdog sweep instant (job/delegate completion poll). `None`
+    /// until the first sweep seeds the known-running sets.
+    pub last_watchdog_sweep: Option<std::time::Instant>,
+    /// Job ids seen running at the last sweep / event.
+    pub watchdog_known_jobs: std::collections::HashSet<String>,
+    /// Delegate ids seen running at the last sweep / event.
+    pub watchdog_known_subs: std::collections::HashSet<String>,
     pub pending_images: Arc<Mutex<Vec<String>>>,
     pub history_path: Option<std::path::PathBuf>,
     pub ctrl_c_armed: Option<std::time::Instant>,
