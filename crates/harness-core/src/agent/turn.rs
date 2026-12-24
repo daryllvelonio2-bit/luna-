@@ -30,10 +30,10 @@ const FAILED_REPLY_MARKER: &str = "\n\n[reply cut off: model request failed]";
 
 /// How many times one model call is re-sent after a retryable failure.
 ///
-/// Four retries ride out the fixed 5/10/15/20s wait schedule (see
-/// `agent::retry_delay_secs`): long enough for a network reset to land a retry on a fresh
-/// IP bucket on its own, bounded enough that a genuinely down provider still surfaces its
-/// error within a minute instead of parking the turn.
+/// Four retries, each waiting exactly 5 seconds (see `agent::retry_delay_secs`): long
+/// enough for a network reset to land a retry on a fresh IP bucket on its own, bounded
+/// enough that a genuinely down provider still surfaces its error quickly instead of
+/// parking the turn.
 const MODEL_RETRY_LIMIT: u32 = 4;
 
 /// One model call's output, and whether a soft interrupt cut it short.
@@ -90,6 +90,9 @@ enum StreamEnd {
     Interrupted,
     /// The stream errored before producing anything usable; the buffered call can retry.
     Fallback,
+    /// No first event arrived within the deadline (dead post-toggle send on
+    /// the free route); the caller soft-cancels and resends.
+    FirstEventTimeout,
     /// The turn itself was cancelled.
     Cancelled,
 }
@@ -579,6 +582,19 @@ struct OpenedTurn {
     history: Vec<StoredMessage>,
     messages: Vec<Message>,
     replay_notice: Option<ReplayNotice>,
+    /// The user prompt this turn answers. For `/continue` this is the last
+    /// user message already stored in the session, never a newly written row.
+    user_message: Message,
+}
+
+/// How a turn gets its opening prompt.
+#[derive(Clone, Copy)]
+enum TurnInput<'a> {
+    /// A fresh user prompt: appended to the store at turn open, as before.
+    Prompt(&'a str),
+    /// `/continue`: wake the agent on the transcript already stored. Nothing
+    /// new is written as a user row, and no prompt-submit hook fires.
+    Continue,
 }
 
 /// The transcript and tallies a turn's loop carries from round to round.
@@ -598,6 +614,7 @@ struct TurnState {
     /// Provider-internal transport retries below this loop are not counted.
     model_retries: u32,
     loop_rounds: usize,
+    doom_loop: super::doom_loop::DoomLoopDetector,
     /// The newest fold this turn starts from. A fold that lands while the turn runs rewrites the
     /// stored transcript, and the checks use this to tell "still over the bar" from "over the bar
     /// a fold has already answered".
@@ -655,6 +672,32 @@ where
         user_input: &str,
         cancel_token: CancellationToken,
     ) -> Result<TurnOutcome, HarnessError> {
+        self.run_turn_with_input(TurnInput::Prompt(user_input), cancel_token)
+            .await
+    }
+
+    /// Continue the session's last exchange without sending anything new.
+    ///
+    /// This is the turn a user asks for after stopping (or losing) a turn
+    /// mid-work: replay the stored transcript exactly as the next normal turn
+    /// would see it, then let the model pick up from its last turn. No new
+    /// user row is written — the request's tail is whatever the session
+    /// already ends with — and no prompt-submit hook fires, because there is
+    /// no new prompt. An empty session has nothing to continue and errors
+    /// instead of calling the model on an empty conversation.
+    pub async fn continue_turn(
+        &self,
+        cancel_token: CancellationToken,
+    ) -> Result<TurnOutcome, HarnessError> {
+        self.run_turn_with_input(TurnInput::Continue, cancel_token)
+            .await
+    }
+
+    async fn run_turn_with_input(
+        &self,
+        input: TurnInput<'_>,
+        cancel_token: CancellationToken,
+    ) -> Result<TurnOutcome, HarnessError> {
         // Tool calls carry no session argument, so the turn's session rides in a task-local: a
         // background job started here belongs to this session and must be reported to it, not
         // to whichever session the user happens to be looking at when the job stops. The
@@ -668,18 +711,18 @@ where
                     Some(self.steer_queue.clone()),
                     self.observer.clone(),
                     self.persistent.clone(),
-                    self.run_turn_inner(user_input, cancel_token),
+                    self.run_turn_inner(input, cancel_token),
                 )
                 .await
             }
-            None => self.run_turn_inner(user_input, cancel_token).await,
+            None => self.run_turn_inner(input, cancel_token).await,
         }
     }
 
     /// The turn itself, run under the session scope [`Agent::run_turn`] sets.
     async fn run_turn_inner(
         &self,
-        user_input: &str,
+        input: TurnInput<'_>,
         cancel_token: CancellationToken,
     ) -> Result<TurnOutcome, HarnessError> {
         self.completed_fold
@@ -693,7 +736,7 @@ where
         // queued for it rather than reported as idle.
         let _interrupt_guard = self.interrupt.begin_turn();
         // 1. Replay, bound the context, open the checkpoint and collect the turn's tools.
-        let setup = self.begin_turn(user_input).await?;
+        let setup = self.begin_turn(input).await?;
         let system_text = setup.system_text;
         let active_memories = setup.active_memories;
         let mut state = setup.state;
@@ -733,20 +776,25 @@ where
     /// they are on, else `compact_at_tokens`), and `run_fold` is the only place a fold is written —
     /// a fold that marked rows without writing a summary would replace the turns it removed with
     /// nothing, which reads as the agent losing the conversation.
-    async fn begin_turn(&self, user_input: &str) -> Result<TurnSetup<'_>, HarnessError> {
-        let opened = self.open_turn(user_input).await?;
+    async fn begin_turn(&self, input: TurnInput<'_>) -> Result<TurnSetup<'_>, HarnessError> {
+        let opened = self.open_turn(input).await?;
         let system_text = opened.system_text;
         let active_memories = opened.active_memories;
         let history = opened.history;
         let replay_notice = opened.replay_notice;
         let mut messages = opened.messages;
+        let user_message = opened.user_message;
 
-        // Persist the prompt before anything else in the turn can fail: a turn that dies on it
-        // (dropped connection, exhausted retries) must still leave the prompt in the store, or a
-        // resumed session replays a transcript missing the latest chat.
-        let user_message = Message::user(user_input);
-        self.append(&user_message, false).await?;
-        self.record_user_artifacts(user_input).await;
+        // A fresh prompt is persisted before anything else in the turn can fail: a turn that dies
+        // on it (dropped connection, exhausted retries) must still leave the prompt in the store,
+        // or a resumed session replays a transcript missing the latest chat. A continued turn
+        // (`/continue`) has no new prompt to write — its last user row is already stored.
+        if matches!(input, TurnInput::Prompt(_)) {
+            self.append(&user_message, false).await?;
+            if let Some(content) = user_message.content.as_deref() {
+                self.record_user_artifacts(content).await;
+            }
+        }
 
         let fold_policy = self.fold_policy();
         // The newest fold this turn starts from. A fold that lands while the turn runs rewrites the
@@ -765,7 +813,7 @@ where
 
         // Open this turn's file snapshot after the fold: every return path closes it, including
         // the error ones, so a later turn cannot silently capture into the wrong checkpoint.
-        let checkpoint = self.begin_checkpoint_guard(user_input);
+        let checkpoint = self.begin_checkpoint_guard(user_message.content.as_deref());
 
         // Already appended to the store at turn start, above.
         // A turn can be several model calls (tool loop, retries); the ledger wants the turn's
@@ -776,7 +824,10 @@ where
         // request outright.
         let tools = self.turn_tools(&messages).await?;
 
-        debug!("Starting agent task loop for query: '{}'", user_input);
+        debug!(
+            "Starting agent task loop for query: '{}'",
+            user_message.content.as_deref().unwrap_or("")
+        );
 
         Ok(TurnSetup {
             system_text,
@@ -792,6 +843,7 @@ where
                 model_calls: 0,
                 model_retries: 0,
                 loop_rounds: 0,
+                doom_loop: super::doom_loop::DoomLoopDetector::default(),
                 fold_watermark,
                 fold_policy,
                 handoff: None,
@@ -1016,6 +1068,30 @@ where
                 successful_handoff(&round_calls, &state.executed_tools[executed_before..]);
         }
 
+        // Progress-based doom-loop guard: catch repeated identical calls + outputs
+        // across the sliding window before they burn the context window.
+        if state.handoff.is_none() {
+            match state
+                .doom_loop
+                .observe_round(&state.executed_tools[executed_before..])
+            {
+                super::doom_loop::LoopVerdict::Ok => {}
+                super::doom_loop::LoopVerdict::Nudge(calls) => {
+                    warn!(calls = %calls, "Doom-loop Strike 1: injecting system nudge");
+                    let nudge = Message::system(format!(
+                        "[doom-loop warning] You already ran {calls} with the same output. \
+                         Change approach, edit, or report what is blocking you."
+                    ));
+                    self.append(&nudge, false).await?;
+                    state.messages.push(nudge);
+                }
+                super::doom_loop::LoopVerdict::Stop { repeats, calls } => {
+                    warn!(repeats, calls = %calls, "Doom-loop Strike 2: halting turn");
+                    return Err(HarnessError::DoomLoopDetected { repeats, calls });
+                }
+            }
+        }
+
         // Check for mid-turn steering queued while tools were executing —
         // unless the hard cancel already landed (the batch was cut short).
         // Consuming the steer now would append it to a turn that dies at the
@@ -1038,21 +1114,54 @@ where
     ///    would otherwise be the size of the folded transcript.
     ///
     /// 1.5 Hooks see the prompt before the model does; a refusal ends the turn unspent.
-    async fn open_turn(&self, user_input: &str) -> Result<OpenedTurn, HarnessError> {
-        let (system_text, active_memories) = self.system_prompt_with_memories(user_input).await?;
+    /// A continued turn (`/continue`) skips both the new user row and the
+    /// prompt-submit hook: the request is the stored transcript as-is, and
+    /// its last user message (already in the store) stands in as the turn's
+    /// prompt for the loop's bookkeeping.
+    async fn open_turn(&self, input: TurnInput<'_>) -> Result<OpenedTurn, HarnessError> {
+        let memory_query = match input {
+            TurnInput::Prompt(text) => text.to_string(),
+            TurnInput::Continue => String::new(),
+        };
+        let (system_text, active_memories) =
+            self.system_prompt_with_memories(&memory_query).await?;
         let (history, replay_notice) = self.load_history().await?;
         let mut messages = Vec::with_capacity(history.len() + 3);
         messages.push(Message::system(system_text.clone()));
         messages.extend(self.replay_messages(&history));
-        messages.push(Message::user(user_input));
-        self.emit_hook_event(HookEvent::UserPromptSubmit, Some(user_input))
-            .await?;
+        let user_message = match input {
+            TurnInput::Prompt(text) => {
+                messages.push(Message::user(text));
+                self.emit_hook_event(HookEvent::UserPromptSubmit, Some(text))
+                    .await?;
+                Message::user(text)
+            }
+            TurnInput::Continue => {
+                let last_user = history
+                    .iter()
+                    .rev()
+                    .find(|stored| stored.message.role == Role::User)
+                    .map(|stored| stored.message.clone())
+                    .ok_or_else(|| {
+                        HarnessError::SessionError(
+                            "nothing to continue: this session has no user message yet".to_string(),
+                        )
+                    })?;
+                if messages.len() <= 1 {
+                    return Err(HarnessError::SessionError(
+                        "nothing to continue: this session has no history yet".to_string(),
+                    ));
+                }
+                last_user
+            }
+        };
         Ok(OpenedTurn {
             system_text,
             active_memories,
             history,
             messages,
             replay_notice,
+            user_message,
         })
     }
 
@@ -1081,14 +1190,14 @@ where
 
     /// Open this turn's file snapshot. Every return path closes it, including the error ones, so a
     /// later turn cannot silently capture into the wrong checkpoint.
-    fn begin_checkpoint_guard(&self, user_input: &str) -> super::CheckpointGuard<'_> {
+    fn begin_checkpoint_guard(&self, user_input: Option<&str>) -> super::CheckpointGuard<'_> {
         if let Some(controller) = self.checkpoints.as_ref() {
             controller.begin(
                 self.session
                     .as_ref()
                     .map(|binding| binding.session_id.as_str())
                     .unwrap_or("unbound"),
-                Some(user_input),
+                user_input,
             );
         }
         super::CheckpointGuard {
@@ -1365,13 +1474,28 @@ where
                         delay.as_secs_f64()
                     );
                     if let Some(ref observer) = self.observer {
-                        observer(AgentEvent::ReasoningDelta(format!(
-                            "\n[Model busy/overloaded: {}. Retrying in {}s (attempt {}/{})]…\n",
-                            e,
-                            delay_secs,
-                            attempt + 1,
-                            max_retries
-                        )));
+                        if self
+                            .provider
+                            .provider_id()
+                            .eq_ignore_ascii_case("opencode-free")
+                        {
+                            // Dedicated exact-state notice for the free route — the
+                            // generic busy/overloaded line (and its Retry-After dump)
+                            // tells the user nothing true about this provider.
+                            observer(AgentEvent::QuotaRetryNotice {
+                                attempt: attempt + 1,
+                                max_retries,
+                                wait_secs: delay_secs,
+                            });
+                        } else {
+                            observer(AgentEvent::ReasoningDelta(format!(
+                                "\n[Model busy/overloaded: {}. Retrying in {}s (attempt {}/{})]…\n",
+                                e,
+                                delay_secs,
+                                attempt + 1,
+                                max_retries
+                            )));
+                        }
                     }
                     tokio::select! {
                         _ = tokio::time::sleep(delay) => {},
@@ -1594,10 +1718,82 @@ where
             if controls.is_armed() {
                 let this_call_tools = state.executed_tools.len().saturating_sub(tools_before_call);
                 let reply_text = response.content.as_deref().unwrap_or("").trim().to_string();
+                let open_todos = self.todo_block();
                 match controls.on_plain_reply(&reply_text, this_call_tools) {
+                    Ok(crate::work::PersistentYield::Complete) if open_todos.is_some() => {
+                        // Todo-gated completion: never let `<goal_complete>` end
+                        // Work mode while pending/in-progress todos still exist.
+                        let todos = open_todos.unwrap_or_default();
+                        controls.rearm();
+                        controls.reset_stalled();
+                        if !reply_text.is_empty() {
+                            let mut interim_resp = response.clone();
+                            interim_resp.content = Some(reply_text);
+                            self.append(&interim_resp, false).await?;
+                            state.messages.push(interim_resp);
+                        }
+                        self.ensure_user_prompt(
+                            &mut state.messages,
+                            &state.user_message,
+                            &mut state.user_appended,
+                        )
+                        .await?;
+                        let nudge = format!(
+                            "[work mode: completion rejected] You emitted <goal_complete>, \
+                             but open todos remain:\n{todos}\n\nDo NOT stop. Complete and \
+                             verify every remaining todo with tools before emitting \
+                             <goal_complete> (or use <goal_blocked: reason> only for a true \
+                             human-only blocker)."
+                        );
+                        let hint_msg = Message::system(nudge);
+                        self.append(&hint_msg, false).await?;
+                        state.messages.push(hint_msg);
+                        if let Some(ref observer) = self.observer {
+                            observer(AgentEvent::PersistentHint {
+                                text: "Work mode kept open (unfinished todos remain)".to_string(),
+                            });
+                        }
+                        state.loop_rounds = state.loop_rounds.saturating_add(1);
+                        return Ok(None);
+                    }
+                    Ok(crate::work::PersistentYield::Stalled) if open_todos.is_some() => {
+                        // Never silently disarm Work mode on stalls while open
+                        // todos remain: re-arm, reset stall count, and force
+                        // the model to pick the top open todo with a tool call.
+                        let todos = open_todos.unwrap_or_default();
+                        controls.rearm();
+                        controls.reset_stalled();
+                        if !reply_text.is_empty() {
+                            let mut interim_resp = response.clone();
+                            interim_resp.content = Some(reply_text);
+                            self.append(&interim_resp, false).await?;
+                            state.messages.push(interim_resp);
+                        }
+                        self.ensure_user_prompt(
+                            &mut state.messages,
+                            &state.user_message,
+                            &mut state.user_appended,
+                        )
+                        .await?;
+                        let nudge = format!(
+                            "[work mode: do not stop] Stall limit reached while open todos \
+                             remain:\n{todos}\n\nPick the top pending todo and invoke a tool \
+                             right now to make concrete progress."
+                        );
+                        let hint_msg = Message::system(nudge);
+                        self.append(&hint_msg, false).await?;
+                        state.messages.push(hint_msg);
+                        if let Some(ref observer) = self.observer {
+                            observer(AgentEvent::PersistentHint {
+                                text: "Work mode stayed armed (open todos remain)".to_string(),
+                            });
+                        }
+                        state.loop_rounds = state.loop_rounds.saturating_add(1);
+                        return Ok(None);
+                    }
                     Ok(crate::work::PersistentYield::Complete)
                     | Ok(crate::work::PersistentYield::Blocked) => {
-                        // Objective settled: fall through to the normal end.
+                        // Objective settled (no open todos, or genuine blocker).
                     }
                     Ok(yielded) => {
                         // A bound was hit: keep the reply as the final word
@@ -1850,12 +2046,30 @@ where
         Ok(())
     }
 
-    /// One model call, taken through the provider's streaming API so reasoning reaches the
-    /// observer while the model is still producing it. The stream is assembled into the same
-    /// `Message` the buffered call returns, so tool execution and persistence are unchanged.
-    ///
-    /// A provider that cannot stream (or fails before producing anything) falls back to the
-    /// buffered call — the turn is worth more than the live view of it.
+    /// One-shot recovery when the `opencode-free` bypass actually changed the
+    /// public IP and incremented the persistent reset count: immediately stop
+    /// this session turn (`STAGE_STOPPED`, cancel both tokens) and arm the
+    /// one-shot host `/continue` respawn so the daemon flushes/pre-warms the
+    /// fresh transport and resumes inside 1 second with nothing new written to
+    /// the transcript. Never repeats and never triggers unless the IP count
+    /// actually changed.
+    fn ip_reset_stop_and_continue(
+        &self,
+        cancel_token: &CancellationToken,
+        call_token: &CancellationToken,
+    ) -> Result<Streamed, HarnessError> {
+        warn!(
+            provider = %self.provider.provider_id(),
+            "Free-route IP count changed; stopping session for one-shot resend -> /continue"
+        );
+        crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_STOPPED);
+        call_token.cancel();
+        self.request_resume_after_stop();
+        cancel_token.cancel();
+        Err(HarnessError::Cancelled)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     async fn stream_completion(
         &self,
         messages: &[Message],
@@ -1871,15 +2085,62 @@ where
         let tools_before = executed_tools.len();
         // The soft-interrupt token belongs to this one call. While it is published, a message
         // typed at the composer stops the call but not the turn.
+        let is_free_route = self
+            .provider
+            .provider_id()
+            .eq_ignore_ascii_case("opencode-free");
+        let ip_reset_gen_before = if is_free_route {
+            crate::quota_recovery::ip_reset_generation()
+        } else {
+            0
+        };
+        let watch_armed = is_free_route && self.is_post_reset_watch_armed();
+        let watch_deadline = watch_armed.then(|| {
+            tokio::time::Instant::now()
+                + std::time::Duration::from_secs(crate::quota_recovery::post_reset_timeout_secs())
+        });
         let call = self.interrupt.begin_call();
         let call_token = call.token();
+        // Do not wrap `provider.stream` in a short timeout on the free route
+        // normally: a 429 FreeUsageLimitError runs `QuotaRecovery::recover`
+        // (mobile-data toggle + up to 5s IP poll) inline inside `stream()`.
+        // When the post-reset watchdog IS armed, bound the open by the user's
+        // configured `post_reset_timeout_secs` — UNLESS a quota recovery cycle
+        // is actively in flight, in which case we never cancel it mid-toggle.
         let mut stream = tokio::select! {
             biased;
             _ = cancel_token.cancelled() => return Err(HarnessError::Cancelled),
             _ = call_token.cancelled() => return Ok(Streamed::cut()),
-            res = self.provider.stream(messages, tools, options) => match res {
-                Ok(stream) => stream,
-                Err(error) => {
+            open = async {
+                if let Some(deadline) = watch_deadline {
+                    let mut open_fut =
+                        std::pin::pin!(self.provider.stream(messages, tools, options));
+                    match tokio::time::timeout_at(deadline, &mut open_fut).await {
+                        Ok(res) => Some(res),
+                        Err(_) if crate::quota_recovery::is_recovery_in_flight() => {
+                            Some(open_fut.await)
+                        }
+                        Err(_) => None,
+                    }
+                } else {
+                    Some(self.provider.stream(messages, tools, options).await)
+                }
+            } => match open {
+                None => {
+                    return self.ip_reset_stop_and_continue(cancel_token, &call_token);
+                }
+                Some(Ok(stream)) => stream,
+                Some(Err(error)) => {
+                    let ip_count_changed = is_free_route
+                        && crate::quota_recovery::ip_reset_generation() != ip_reset_gen_before;
+                    if ip_count_changed {
+                        return self.ip_reset_stop_and_continue(cancel_token, &call_token);
+                    }
+                    if is_free_route {
+                        // Free route never falls back to buffered (which hangs silently
+                        // for minutes); surface the error directly.
+                        return Err(error);
+                    }
                     debug!("Provider stream unavailable ({}), falling back to a buffered call", error);
                     return self
                         .buffered_completion(messages, tools, options, cancel_token, &call_token)
@@ -1897,6 +2158,7 @@ where
                 tools_before,
                 cancel_token,
                 &call_token,
+                watch_deadline,
             )
             .await
         {
@@ -1942,7 +2204,21 @@ where
             // A tool call is only usable once its arguments are complete; fragments collected so
             // far describe a request the provider never finished. Drop them and keep the prose.
             StreamEnd::Interrupted => return Ok(acc.into_interrupted()),
-            StreamEnd::Fallback => {
+            StreamEnd::FirstEventTimeout if watch_armed => {
+                // Post-reset watchdog expired before any real text/reasoning/tool
+                // output arrived: stop immediately and resend `/continue`.
+                return self.ip_reset_stop_and_continue(cancel_token, &call_token);
+            }
+            StreamEnd::Fallback | StreamEnd::FirstEventTimeout if is_free_route => {
+                // Free route never falls back to buffered (which hangs silently
+                // for minutes), and never triggers stop/continue unless the IP
+                // reset count actually changed. Surface a retryable stream error.
+                return Err(HarnessError::ProviderError {
+                    provider: self.provider.provider_id().to_string(),
+                    message: "stream error: free route produced no response".to_string(),
+                });
+            }
+            StreamEnd::Fallback | StreamEnd::FirstEventTimeout => {
                 return self
                     .buffered_completion(messages, tools, options, cancel_token, &call_token)
                     .await;
@@ -1968,6 +2244,7 @@ where
     ///
     /// A stream that errors before producing anything is not the turn's failure: the caller gets
     /// `Fallback` and asks the buffered path instead.
+    #[allow(clippy::too_many_arguments)]
     async fn consume_stream(
         &self,
         stream: &mut futures_util::stream::BoxStream<'static, Result<StreamEvent, HarnessError>>,
@@ -1976,17 +2253,55 @@ where
         tools_before: usize,
         cancel_token: &CancellationToken,
         call_token: &CancellationToken,
+        mut watch_deadline: Option<tokio::time::Instant>,
     ) -> Result<StreamEnd, HarnessError> {
+        // First-event deadline: a stream that produces nothing at all hangs
+        // here until the HTTP client's 600s timeout. Only the wait for the
+        // *first* event is bounded (30s) — long generations are untouched once
+        // the first chunk arrives.
+        let first_event_timeout_secs = 30;
+        enum FirstEvent {
+            Event(Result<StreamEvent, HarnessError>),
+            Ended,
+            TimedOut,
+        }
+        let mut seen_any_event = false;
         loop {
             let event = tokio::select! {
                 biased;
                 _ = cancel_token.cancelled() => return Ok(StreamEnd::Cancelled),
                 _ = call_token.cancelled() => return Ok(StreamEnd::Interrupted),
-                ev = stream.next() => match ev {
-                    Some(event) => event,
-                    None => return Ok(StreamEnd::Ended),
+                ev = async {
+                    if let Some(deadline) = watch_deadline {
+                        match tokio::time::timeout_at(deadline, stream.next()).await {
+                            Ok(Some(e)) => FirstEvent::Event(e),
+                            Ok(None) => FirstEvent::Ended,
+                            Err(_) => FirstEvent::TimedOut,
+                        }
+                    } else if seen_any_event {
+                        match stream.next().await {
+                            Some(e) => FirstEvent::Event(e),
+                            None => FirstEvent::Ended,
+                        }
+                    } else {
+                        match tokio::time::timeout(
+                            std::time::Duration::from_secs(first_event_timeout_secs),
+                            stream.next(),
+                        )
+                        .await
+                        {
+                            Ok(Some(e)) => FirstEvent::Event(e),
+                            Ok(None) => FirstEvent::Ended,
+                            Err(_) => FirstEvent::TimedOut,
+                        }
+                    }
+                } => match ev {
+                    FirstEvent::Event(e) => e,
+                    FirstEvent::Ended => return Ok(StreamEnd::Ended),
+                    FirstEvent::TimedOut => return Ok(StreamEnd::FirstEventTimeout),
                 }
             };
+            seen_any_event = true;
 
             let event = match event {
                 Ok(event) => event,
@@ -2006,6 +2321,11 @@ where
                     return Err(error);
                 }
             };
+
+            if watch_deadline.is_some() && is_real_model_output(&event) {
+                self.clear_post_reset_watch();
+                watch_deadline = None;
+            }
 
             acc.apply(self.observer.as_ref(), event, executed_tools);
         }
@@ -2063,6 +2383,13 @@ where
                 },
                 context_usage,
             ));
+        }
+        if self
+            .provider
+            .provider_id()
+            .eq_ignore_ascii_case("opencode-free")
+        {
+            return Err(empty_answer_error(self.provider.provider_id()));
         }
         debug!(
             "Stream produced empty content and no tool calls, falling back to buffered completion"
@@ -2169,6 +2496,26 @@ fn is_skill_activated_for(
                     })
         })
     })
+}
+
+/// Whether a stream event proves the model is actively responding (used to clear
+/// the post-IP-reset watchdog; empty deltas, usage, and keepalives do not).
+fn is_real_model_output(event: &StreamEvent) -> bool {
+    match event {
+        StreamEvent::ContentDelta(s) | StreamEvent::ReasoningDelta(s) => !s.is_empty(),
+        StreamEvent::ThinkingEncrypted | StreamEvent::ToolExecuting { .. } => true,
+        StreamEvent::ToolCallDelta {
+            id,
+            name,
+            arguments_delta,
+            ..
+        } => {
+            id.is_some()
+                || name.is_some()
+                || arguments_delta.as_deref().is_some_and(|s| !s.is_empty())
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

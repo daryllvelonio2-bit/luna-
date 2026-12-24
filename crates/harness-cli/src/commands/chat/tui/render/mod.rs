@@ -19,16 +19,19 @@ use super::markdown::{
     render_verbatim, strip_ansi, wrap_plain_text, wrap_spans,
 };
 use crate::commands::chat::tui::state::{
-    fnv_mix, fnv_str, ActiveModal, ComposerHitBox, ImagePreview, LiveThinkingView, ModelPickerItem,
-    PaletteAction, PaletteItem, ProviderPickerItem, SubagentUiEntry, TabHitBox, TabHitTarget,
-    TranscriptClickTarget, TranscriptHitBox, TuiState, TurnMeta, FNV_SEED,
+    fnv_mix, fnv_str, ActiveModal, ComposerHitBox, HintHitBox, HoverHitBox, ImagePreview,
+    LiveThinkingView, ModelPickerItem, PaletteAction, PaletteItem, ProviderPickerItem,
+    SubagentUiEntry, TabHitBox, TabHitTarget, TranscriptClickTarget, TranscriptHitBox, TuiState,
+    TurnMeta, FNV_SEED,
 };
 use crate::commands::chat::tui::theme::{
-    accent_auto, accent_coral, bg_approval, bg_approval_selected, bg_canvas, bg_code, bg_elevated,
-    bg_selected, bg_selection, bg_surface, border_subtle, cyan_link, friendly_model_name,
-    friendly_provider_name, green_ok, humanize_tokens, logo_gray, mode_accent, note_accent,
-    red_err, scanner_color, text_dim, text_muted, text_primary, yellow_warn, LUNA_LOGO_LEFT,
-    LUNA_LOGO_RIGHT,
+    accent_auto, accent_coral, accent_plan, bg_approval, bg_approval_selected, bg_canvas, bg_code,
+    bg_elevated, bg_selected, bg_selection, bg_surface, border_subtle, cyan_link, diff_add_bg,
+    diff_del_bg, friendly_model_name, friendly_provider_name, green_ok, humanize_tokens,
+    job_accent, logo_gray, mode_accent, note_accent, picker_selected_bg, picker_selected_fg,
+    picker_sweep_color, red_err, reply_accent, scanner_color, steer_accent, subagent_accent,
+    text_dim, text_muted, text_primary, thinking_accent, todo_active, todo_done, todo_pending,
+    yellow_warn, LUNA_LOGO_LEFT, LUNA_LOGO_RIGHT,
 };
 use ratatui::style::Color;
 
@@ -57,6 +60,18 @@ pub struct LandingFeaturesStatus {
     pub pinned_skills: Vec<String>,
 }
 
+/// `opencode-free` bypass indicator state for the footer: arm flag plus the
+/// persistent global reset total (successful data-toggle IP resets across all
+/// sessions/restarts, from the usage ledger).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BypassIndicator {
+    pub armed: bool,
+    pub resets: u64,
+    /// Last recovery stage reached (harness_core::quota_recovery STAGE_*):
+    /// 1=toggled down, 2=back up/IP changed, 3=session stopped, 4=resumed.
+    pub stage: u8,
+}
+
 pub struct FooterInfo<'a> {
     pub provider: &'a str,
     pub model: &'a str,
@@ -65,6 +80,9 @@ pub struct FooterInfo<'a> {
     /// every frame (never cached in `TuiState`, so Tab/`/approvals` changes
     /// show on the next frame).
     pub approval_level: harness_core::ApprovalLevel,
+    /// `opencode-free` bypass state, shown beside the approval token ONLY
+    /// when the active provider is `opencode-free` (`None` hides it entirely).
+    pub bypass_armed: Option<BypassIndicator>,
     pub session_id: &'a str,
     pub in_flight_tools: &'a [crate::commands::chat::render::TurnProcessItem],
     pub features: LandingFeaturesStatus,
@@ -252,6 +270,40 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
         width: area.width,
         height: area.height.saturating_sub(1),
     };
+
+    // Full-TUI subagent view: no floating popup box; renders the subagent
+    // transcript on the main canvas and replaces the bottom input box with the
+    // subagent list drawer.
+    if matches!(st.modal, ActiveModal::SubagentInspector { .. }) {
+        st.transcript_hit_boxes.clear();
+        st.transcript_area = (0, 0, 0, 0);
+        st.transcript_start = 0;
+        st.transcript_visible_text.clear();
+        st.selection = None;
+        st.pending_transcript_click = None;
+        let spinner_tick = st.spinner_tick;
+        if let ActiveModal::SubagentInspector {
+            items,
+            jobs,
+            current_idx,
+            scroll,
+        } = &mut st.modal
+        {
+            let drawer_rect = render_subagent_inspector_full_tui(
+                frame,
+                body_area,
+                items,
+                jobs,
+                *current_idx,
+                scroll,
+                spinner_tick,
+                &mut st.subagent_inspector_cache,
+                st.subagent_inspector_revision,
+            );
+            st.modal_rect = Some(drawer_rect);
+        }
+        return;
+    }
 
     let turn_active = st.is_turn_active();
 
@@ -482,6 +534,17 @@ pub(crate) fn render_tab_bar(
     ));
     cursor_x += count_w;
 
+    // Hover wash on the overflow count label when the pointer is over it.
+    let hovered_overflow = matches!(st.modal, ActiveModal::None)
+        && st
+            .pointer
+            .is_some_and(|(px, py)| py == area.y && px >= area.x && px < area.x + count_w);
+    if hovered_overflow {
+        if let Some(last) = spans.last_mut() {
+            last.style = last.style.bg(bg_selected());
+        }
+    }
+
     // Leave 2 spaces before tabs.
     spans.push(Span::styled("  ", Style::default().bg(bg_canvas())));
     cursor_x += 2;
@@ -629,6 +692,14 @@ pub(crate) fn render_tab_bar(
             style = style.fg(yellow_warn());
         }
         let bg = if is_active { bg_surface() } else { bg_canvas() };
+        let hovered = !is_active
+            && matches!(st.modal, ActiveModal::None)
+            && st
+                .pointer
+                .is_some_and(|(px, py)| py == area.y && px >= cursor_x && px < cursor_x + w);
+        if hovered {
+            style = style.bg(bg_selected());
+        }
 
         st.hit_boxes.push(TabHitBox {
             x_start: cursor_x,
@@ -637,21 +708,25 @@ pub(crate) fn render_tab_bar(
         });
         let lead = if is_active { "  " } else { " " };
         spans.push(Span::styled(lead, style));
+        let indicator_bg = if hovered { bg_selected() } else { bg };
         match indicator {
             TabIndicator::NeedsAttention => {
                 spans.push(Span::styled(
                     "● ",
-                    Style::default().fg(yellow_warn()).bg(bg),
+                    Style::default().fg(yellow_warn()).bg(indicator_bg),
                 ));
             }
             TabIndicator::Busy => {
                 spans.push(Span::styled(
                     format!("{spinner} "),
-                    Style::default().fg(accent_coral()).bg(bg),
+                    Style::default().fg(accent_coral()).bg(indicator_bg),
                 ));
             }
             TabIndicator::Done => {
-                spans.push(Span::styled("● ", Style::default().fg(green_ok()).bg(bg)));
+                spans.push(Span::styled(
+                    "● ",
+                    Style::default().fg(green_ok()).bg(indicator_bg),
+                ));
             }
             TabIndicator::None => {}
         }
@@ -668,9 +743,18 @@ pub(crate) fn render_tab_bar(
             x_end: cursor_x + pw,
             target: TabHitTarget::NewSession,
         });
+        let plus_bg = if matches!(st.modal, ActiveModal::None)
+            && st
+                .pointer
+                .is_some_and(|(px, py)| py == area.y && px >= cursor_x && px < cursor_x + pw)
+        {
+            bg_selected()
+        } else {
+            bg_canvas()
+        };
         spans.push(Span::styled(
             plus_label,
-            Style::default().fg(text_muted()).bg(bg_canvas()),
+            Style::default().fg(text_muted()).bg(plus_bg),
         ));
     }
 
@@ -701,7 +785,7 @@ pub(crate) fn render_landing(
 
     // Optional chrome strips above composer. Capped for the same reason as in the conversation
     // layout: transient status must never be able to take the pane.
-    let chrome_lines = build_chrome_lines(st, snap, box_width as usize);
+    let chrome_lines = build_chrome_lines(st, snap, info.in_flight_tools, box_width as usize);
     let chrome_h = chrome_lines.len().min(MAX_CHROME_ROWS) as u16;
 
     // Total vertical lockup: logo + gap (2) + chrome + card + hint (1) + gap (1) + status (2).
@@ -988,7 +1072,7 @@ pub(crate) fn render_conversation(
     // Capped: an uncapped chrome grows with whatever is running and leaves the transcript at its
     // floor, which reads as the transcript having been swallowed. The child's own call rows are not
     // chrome — they are drawn in the transcript — so they are no longer counted into this cap.
-    let chrome_lines = build_chrome_lines(st, snap, content_w as usize);
+    let chrome_lines = build_chrome_lines(st, snap, info.in_flight_tools, content_w as usize);
     let chrome_h = chrome_lines.len().min(MAX_CHROME_ROWS) as u16;
 
     let bottom_total = chrome_h + card_h + 1; // +1 for bottom status hint row
@@ -1029,6 +1113,8 @@ pub(crate) fn render_conversation(
                 || st.settled_cache.auto_hide_thinking != st.auto_hide_thinking
                 || st.settled_cache.block_limit != st.block_limit
                 || st.settled_cache.theme != crate::commands::chat::tui::theme::active_theme()
+                || st.settled_cache.theme_variant
+                    != crate::commands::chat::tui::theme::active_variant()
                 || st.settled_cache.expanded_thinking != st.expanded_thinking
                 || st.settled_cache.expanded_tools != st.expanded_tools
                 || st.settled_cache.expanded_turns != st.expanded_turns
@@ -1042,7 +1128,14 @@ pub(crate) fn render_conversation(
         }
         _ => None,
     };
-    ensure_settled_transcript(st, info, content_w as usize, card_inner_w);
+    ensure_settled_transcript_with_jobs(
+        st,
+        info,
+        content_w as usize,
+        card_inner_w,
+        &snap.active_background_jobs,
+        st.spinner_tick,
+    );
     if let Some((turn_idx, offset_in_turn)) = anchor_turn_pos {
         if let Some(&new_start) = st.settled_cache.turn_starts.get(turn_idx) {
             st.scroll_anchor_top = Some(new_start + offset_in_turn);
@@ -1131,10 +1224,51 @@ pub(crate) fn render_conversation(
         }
     }
 
+    // Hover runs: merge contiguous rows that share one click target into a
+    // single card region (cards push one hit target per rendered line).
+    st.hover_hit_boxes.clear();
+    {
+        let mut iter = st.transcript_hit_boxes.iter().peekable();
+        while let Some(hit) = iter.next() {
+            let mut y_end = hit.y;
+            while let Some(next_hit) = iter.peek() {
+                if next_hit.y == y_end + 1 && next_hit.target == hit.target {
+                    y_end = next_hit.y;
+                    iter.next();
+                } else {
+                    break;
+                }
+            }
+            st.hover_hit_boxes.push(HoverHitBox {
+                y_start: hit.y,
+                x_start: hit.x_start,
+                x_end: hit.x_end,
+                y_end,
+            });
+        }
+    }
+    let hovered_row: Option<u16> = if matches!(st.modal, ActiveModal::None)
+        && st.selection.is_none()
+    {
+        st.pointer.and_then(|(px, py)| {
+            st.hover_hit_boxes
+                .iter()
+                .find(|hb| py >= hb.y_start && py <= hb.y_end && px >= hb.x_start && px < hb.x_end)
+                .map(|_hb| py)
+        })
+    } else {
+        None
+    };
+
     let selection_bounds = st.selection.map(|sel| sel.bounds());
     let selected = |line: usize, col: usize| {
         selection_bounds.is_some_and(|(start, end)| (line, col) >= start && (line, col) <= end)
     };
+    let hovered_box: Option<&HoverHitBox> = hovered_row.and_then(|py| {
+        st.hover_hit_boxes
+            .iter()
+            .find(|hb| py >= hb.y_start && py <= hb.y_end)
+    });
     let mut visible_slice: Vec<Line<'static>> = Vec::with_capacity(end.saturating_sub(start));
     let mut visible_text: Vec<String> = Vec::with_capacity(end.saturating_sub(start));
     for i in start..end {
@@ -1162,6 +1296,28 @@ pub(crate) fn render_conversation(
                     usize::MAX
                 };
                 line = highlight_line_selection(line, from, to);
+            }
+        }
+        // Hover wash over the whole card run: every cell of the row takes the
+        // selected background, except diff add/del tint spans, which keep their
+        // green/red tint so the change kind stays readable under the pointer.
+        // Hover is suppressed above while a selection exists, so this never
+        // fights `bg_selection`.
+        if let Some(hb) = hovered_box {
+            let screen_y = transcript_rect.y + (i - start) as u16;
+            if screen_y >= hb.y_start && screen_y <= hb.y_end {
+                line.spans = line
+                    .spans
+                    .into_iter()
+                    .map(|span| {
+                        let bg = span.style.bg;
+                        if bg == Some(diff_add_bg()) || bg == Some(diff_del_bg()) {
+                            Span::styled(span.content, span.style)
+                        } else {
+                            Span::styled(span.content, span.style.bg(bg_selected()))
+                        }
+                    })
+                    .collect();
             }
         }
         visible_slice.push(line);
@@ -1201,6 +1357,46 @@ pub(crate) fn render_conversation(
 
     // Scroll-to-latest badge, on its own row just below the transcript when scrolled up.
     if show_badge {
+        // Compact 1-line "Last message" jump pill at the top-right when scrolled up
+        // (same height as "Jump to latest ↓"; hidden automatically at the bottom).
+        let last_preview = st.turns.last().and_then(|t| {
+            let reply = t.reply.trim();
+            let src = if !reply.is_empty() {
+                reply
+            } else {
+                t.user_query.trim()
+            };
+            let first_line = src.lines().find(|l| !l.trim().is_empty())?.trim();
+            Some(first_line.to_string())
+        });
+        if let Some(preview) = last_preview {
+            let max_preview = (transcript_rect.width as usize / 2).clamp(12, 48);
+            let short = truncate_str(&preview, max_preview);
+            let top_badge = format!(" Last: {short} ↓ ");
+            let tw = top_badge.width() as u16;
+            if transcript_rect.width > tw && transcript_rect.height > 1 {
+                let top_x = transcript_rect.x + transcript_rect.width - tw;
+                let top_y = transcript_rect.y;
+                frame.render_widget(
+                    Paragraph::new(Line::from(Span::styled(
+                        top_badge,
+                        Style::default().fg(text_primary()).bg(bg_canvas()),
+                    ))),
+                    Rect {
+                        x: top_x,
+                        y: top_y,
+                        width: tw,
+                        height: 1,
+                    },
+                );
+                st.transcript_hit_boxes.push(TranscriptHitBox {
+                    y: top_y,
+                    x_start: top_x,
+                    x_end: top_x + tw,
+                    target: TranscriptClickTarget::JumpToLatest,
+                });
+            }
+        }
         let badge = " Jump to latest ↓ ";
         let bw = badge.width() as u16;
         if transcript_rect.width > bw {

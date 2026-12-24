@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, Utc};
-use rusqlite::{params, params_from_iter, types::Value, Connection};
+use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -423,6 +423,14 @@ CREATE TABLE IF NOT EXISTS ip_segments (
     quota_hits  INTEGER NOT NULL DEFAULT 0,
     failed      INTEGER NOT NULL DEFAULT 0
 );
+
+-- Global opencode-free bypass reset counter (single row, id=1): incremented
+-- on every successful data-toggle IP reset, across all sessions and daemon
+-- restarts. Shown beside the bypass indicator in the TUI footer.
+CREATE TABLE IF NOT EXISTS bypass_resets (
+    id    INTEGER PRIMARY KEY CHECK (id = 1),
+    count INTEGER NOT NULL DEFAULT 0
+);
 "#;
 
 /// Add `cached_tokens` to a ledger written before the column existed.
@@ -731,6 +739,40 @@ fn parse_ts(text: String) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(&text)
         .map(|t| t.with_timezone(&Utc))
         .unwrap_or_else(|_| Utc::now())
+}
+
+impl UsageLedger {
+    /// Increment the global opencode-free bypass reset counter (one successful
+    /// data-toggle IP reset) and return the new total. Persistent across
+    /// sessions and restarts (single row in `bypass_resets`).
+    pub async fn record_bypass_reset(&self) -> Result<u64, HarnessError> {
+        let conn = self.conn.lock().await;
+        conn.execute(
+            "INSERT INTO bypass_resets (id, count) VALUES (1, 1)
+             ON CONFLICT(id) DO UPDATE SET count = count + 1",
+            [],
+        )
+        .map_err(|e| HarnessError::Io(format!("bypass reset record: {e}")))?;
+        let count: i64 = conn
+            .query_row("SELECT count FROM bypass_resets WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .map_err(|e| HarnessError::Io(format!("bypass reset read: {e}")))?;
+        Ok(count.max(0) as u64)
+    }
+
+    /// The global bypass reset total (0 when no reset has ever succeeded or
+    /// the table/row is absent).
+    pub async fn bypass_reset_count(&self) -> Result<u64, HarnessError> {
+        let conn = self.conn.lock().await;
+        let count: Option<i64> = conn
+            .query_row("SELECT count FROM bypass_resets WHERE id = 1", [], |row| {
+                row.get(0)
+            })
+            .optional()
+            .map_err(|e| HarnessError::Io(format!("bypass reset read: {e}")))?;
+        Ok(count.unwrap_or(0).max(0) as u64)
+    }
 }
 
 #[async_trait::async_trait]

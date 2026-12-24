@@ -10,13 +10,25 @@ use colored::Colorize;
 
 use super::render::{
     bounded_tool_output_for, clean_user_query_for_transcript, extract_tool_diff,
-    format_live_tool_output, format_tool_call, format_tool_result, format_tool_result_for,
-    has_verdict, is_diff_or_write_tool, is_non_tool_event, is_pty_tool, right_aligned_user_message,
-    OutputBlockKind, TurnProcessItem, LUNA_LABEL,
+    format_live_tool_output, format_tool_call, format_tool_result_for, has_verdict,
+    is_diff_or_write_tool, is_non_tool_event, is_pty_tool, right_aligned_user_message,
+    OutputBlockKind, TurnProcessItem, BACKGROUND_JOB_RESUME_PREFIX,
+    BACKGROUND_SUBAGENT_RESUME_PREFIX, LUNA_LABEL,
 };
 use super::todo;
 use super::turn;
 use super::ui::{get_terminal_width, ChatUi};
+
+/// Whether a steer is a harness-owned resume prompt (background job / subagent
+/// finished) rather than something the user typed. Those carry a sentinel
+/// prefix, are dropped on replay by [`clean_user_query_for_transcript`], and
+/// already showed the user a completion notice card — rendering them again as
+/// a steer card duplicates that notice with the entire output tail.
+pub(crate) fn is_harness_resume_steer(text: &str) -> bool {
+    let trimmed = text.trim_start();
+    trimmed.starts_with(BACKGROUND_JOB_RESUME_PREFIX)
+        || trimmed.starts_with(BACKGROUND_SUBAGENT_RESUME_PREFIX)
+}
 
 /// The observer the agent calls while a turn runs.
 ///
@@ -64,14 +76,29 @@ impl ObserverState {
                     .map(|ip| format!(" ({ip})"))
                     .unwrap_or_default();
                 self.ui.emit_above(&format!(
-                    "{} Zen free limit hit{} — recovery starting.",
-                    "•".cyan(),
+                    "{} Zen free limit reached{} — {}.",
+                    "•".cyan().bold(),
                     label,
+                    if segment_key.is_empty() {
+                        "retrying shortly"
+                    } else {
+                        "retrying shortly; /opencode-free shows this IP's usage"
+                    },
                 ));
                 tracing::warn!(
                     segment = %segment_key,
                     "Zen free limit hit reported to the chat observer"
                 );
+            }
+            harness_core::AgentEvent::QuotaRetryNotice {
+                attempt,
+                max_retries,
+                wait_secs,
+            } => {
+                self.ui.emit_above(&format!(
+                    "{} opencode-free retry {attempt}/{max_retries} in {wait_secs}s — free limit for this IP, resending the same request.",
+                    "•".cyan().bold(),
+                ));
             }
             harness_core::AgentEvent::ContentDelta(text) => {
                 self.ui.push_content(&text);
@@ -105,11 +132,9 @@ impl ObserverState {
                 self.handle_tool_executing(name, arguments);
             }
             harness_core::AgentEvent::ToolOutput { name, chunk } => {
-                // The tail under the running call. `todo_list` is invisible here for the same
-                // reason its call line is: the panel is its result, not a transcript entry.
-                if name != "todo_list" {
-                    self.ui.push_tool_output(&chunk);
-                }
+                // The tail under the running call; `todo_list` streams here too,
+                // like every other tool — its card is a conversation entry now.
+                self.ui.push_tool_output_for(&name, &chunk);
             }
             harness_core::AgentEvent::ToolExecuted {
                 name,
@@ -171,6 +196,24 @@ impl ObserverState {
             }
             harness_core::AgentEvent::SubagentFinished { id, ok, summary } => {
                 self.ui.finish_delegate_task_with_result(&id, ok, &summary);
+                if self.ui.is_tui_mode() {
+                    let mut tools = self
+                        .in_flight_tools
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if !tools.iter().any(|t| {
+                        t.is_subagent_finished()
+                            && t.call_formatted
+                                == if ok {
+                                    "↳ Subagent finished"
+                                } else {
+                                    "↳ Subagent failed"
+                                }
+                            && t.output == summary
+                    }) {
+                        tools.push(TurnProcessItem::subagent_finished(ok, summary));
+                    }
+                }
             }
         }
     }
@@ -212,7 +255,7 @@ impl ObserverState {
             Vec::new()
         };
         let diff_counts = Some(crate::commands::chat::render::count_diff_lines(&diff_lines));
-        if name != "todo_list" {
+        {
             self.ui.begin_block(OutputBlockKind::Tool);
             // The call goes into the live region the instant it is invoked, so a slow tool is
             // visible while it runs; `ToolExecuted` below finalizes the same line into the
@@ -247,14 +290,9 @@ impl ObserverState {
         elapsed_secs: f32,
     ) {
         if name == "todo_list" {
-            self.ui.finish_activity(&name);
-            // The list changed: refresh before drawing so the panel displays the new state immediately
+            // Refresh the session snapshot (discarded for display now — the card
+            // shows the list); keep the snapshot plumbing warm for other hosts.
             todo::refresh_panel(&self.ui, &self.todo_scope);
-            if is_error {
-                let line = format_tool_result(true, &output);
-                self.ui.emit_above(&line);
-            }
-            return;
         }
         // The event carries this call's own measured time. The activity clock is only a
         // fallback for routes that report none (remote hydration of a finished call):
@@ -335,7 +373,13 @@ impl ObserverState {
         self.ui.emit_above(&line);
         // Tool/diff output is always capped at 10 lines by default (expandable for detail);
         // `display.block_limit` controls thinking blocks instead.
-        let live_output = format_live_tool_output(Some(&name), is_error, &output, Some(10));
+        // `todo_list` reads as a checklist in the transcript, not raw `[id] status`
+        // lines: same glyphs the TUI card uses (core `TodoStatus::glyph`).
+        let live_output = if name == "todo_list" && !is_error {
+            todo::format_result_lines(&output)
+        } else {
+            format_live_tool_output(Some(&name), is_error, &output, Some(10))
+        };
         for out_line in live_output {
             self.ui.emit_above(&out_line);
         }
@@ -408,9 +452,24 @@ impl ObserverState {
     }
 
     fn handle_steered(&self, text: &str) {
+        // Harness-owned resume steers (background job/subagent finished) carry a
+        // sentinel prefix: `clean_user_query_for_transcript` drops them on replay,
+        // and the completion's own notice card already told the user. Rendering
+        // the full payload as a steer card would duplicate that notice with the
+        // entire output tail. The model still receives the steer text.
+        if is_harness_resume_steer(text) {
+            return;
+        }
         self.settle_reasoning_for_next_step();
-        let steer = format!("Steer: {text}");
-        let line = format!("{} Delivered steer into turn: {}", "⏩".cyan().bold(), text);
+        // Display text is cleaned at `user_message` construction; dedupe against
+        // the cleaned form too, or a repeat steer would stack a second card.
+        let shown = clean_user_query_for_transcript(text);
+        let steer = format!("Steer: {shown}");
+        let line = format!(
+            "{} Delivered steer into turn: {}",
+            "⏩".cyan().bold(),
+            shown
+        );
         let mut tools = self
             .in_flight_tools
             .lock()

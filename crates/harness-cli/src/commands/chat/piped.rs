@@ -981,6 +981,32 @@ async fn run_piped_turn(
         None
     };
     let query = skill_prompt.as_deref().unwrap_or(&query);
+    // `/continue` wakes the agent on the stored transcript — nothing new is
+    // sent as a user prompt. Handled before the unknown-command check so the
+    // word is a command here too, not chat text.
+    if query.eq_ignore_ascii_case("/continue") {
+        match run_remote_piped_turn(rt, String::new(), "continue").await {
+            Ok(outcome) => {
+                rt.usage
+                    .record_chat(
+                        &rt.current_provider,
+                        &rt.current_model,
+                        Some(rt.session_id.as_str()),
+                        &outcome,
+                    )
+                    .await;
+                println!(
+                    "\n{}\n{}\n",
+                    LUNA_LABEL.bold().green(),
+                    reply_for_display(&outcome.reply)
+                );
+            }
+            Err(e) => {
+                eprintln!("\n{} Error: {}\n", "✖".red().bold(), e);
+            }
+        }
+        return Ok(());
+    }
     // An absolute path is input, not a command: `/home/me/notes.txt` goes to the agent.
     if query.starts_with('/') && !looks_like_path(query) {
         eprintln!(

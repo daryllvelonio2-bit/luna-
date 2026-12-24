@@ -423,14 +423,20 @@ impl Tool for TodoListTool {
                     return Ok(bad(format!("no task with id {}", id)));
                 }
                 self.store(&file)?;
-                format!("removed [{}]", id)
+                let mut reply = format!("removed [{}]", id);
+                reply.push_str("\n\n");
+                reply.push_str(&Self::render(&file));
+                reply
             }
             "clear_done" => {
                 let removed = file.items.len();
                 file.items.retain(|item| item.status != TodoStatus::Done);
                 let removed = removed - file.items.len();
                 self.store(&file)?;
-                format!("cleared {} done task(s)", removed)
+                let mut reply = format!("cleared {} done task(s)", removed);
+                reply.push_str("\n\n");
+                reply.push_str(&Self::render(&file));
+                reply
             }
             "clear" | "clear_all" | "reset" => {
                 let count = file.items.len();
@@ -507,6 +513,10 @@ impl TodoListTool {
             )
         };
         out.push_str("\n\nReminder: Keep this checklist updated in real time. Call `todo_list(action: \"update\", id: <id>, status: \"in_progress\"|\"done\")` immediately after each step is finished so the user sees live progress.");
+        // Full list after the change, same reason as `update`: the card shows
+        // the whole checklist, capped at render time by the block limit.
+        out.push_str("\n\n");
+        out.push_str(&Self::render(file));
         Ok(ActionOutcome::Reply(out))
     }
 
@@ -554,11 +564,14 @@ impl TodoListTool {
             .iter()
             .filter(|i| i.status == TodoStatus::Done)
             .count();
+        // Carry the full list after the change, not just the touched row: the
+        // transcript card must show the whole checklist with this item's new
+        // mark, never a lone finished row. `render` already emits every item.
         Ok(ActionOutcome::Reply(format!(
-            "{} ({}/{} tasks completed)",
-            rendered,
+            "{rendered} ({}/{} tasks completed)\n\n{}",
             done,
-            file.items.len()
+            file.items.len(),
+            Self::render(file)
         )))
     }
 }
@@ -638,6 +651,13 @@ mod tests {
         let r = run(&t, json!({"action": "update", "id": 1, "status": "done"})).await;
         assert!(r.content.contains("[1] done"));
         assert!(!r.is_error);
+        // The update reply carries the FULL list, not just the touched row,
+        // so the transcript card never shows a lone finished item.
+        assert!(
+            r.content.contains("[0] pending write the parser"),
+            "update reply must carry the full list: {}",
+            r.content
+        );
 
         let r = run(&t, json!({"action": "list"})).await;
         assert!(r.content.contains("[0] pending write the parser"));

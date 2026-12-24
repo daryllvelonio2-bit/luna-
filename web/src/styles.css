@@ -34,6 +34,21 @@
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sidebar-width: 260px;
   --reading-width: 720px;
+  /* TUI-canonical tokens (theme.rs DARK_PALETTE) — subagent/modal surfaces. */
+  --tui-bg-canvas: #050507;
+  --tui-bg-surface: #0f1014;
+  --tui-bg-elevated: #15171d;
+  --tui-bg-code: #0a0b0e;
+  --tui-bg-selected: #1e222e;
+  --tui-border-subtle: #2e323e;
+  --tui-accent-coral: #ff7448;
+  --tui-text-primary: #f6f7fa;
+  --tui-text-muted: #9ea6b6;
+  --tui-text-dim: #808898;
+  --tui-green-ok: #4ad680;
+  --tui-red-err: #f85c6c;
+  --tui-yellow-warn: #f5c458;
+  --tui-cyan-link: #52c4f6;
 }
 
 [data-theme='light'] {
@@ -68,6 +83,21 @@
   --scrollbar-thumb: rgba(15, 23, 42, 0.16);
   --scrollbar-thumb-hover: rgba(15, 23, 42, 0.28);
   --shadow-elevated: 0 10px 30px rgba(15, 23, 42, 0.1);
+  /* TUI-canonical tokens (theme.rs LIGHT_PALETTE). */
+  --tui-bg-canvas: #fcfcfe;
+  --tui-bg-surface: #eceff5;
+  --tui-bg-elevated: #f4f6fa;
+  --tui-bg-code: #e6eaf2;
+  --tui-bg-selected: #ccd6ea;
+  --tui-border-subtle: #a6aebe;
+  --tui-accent-coral: #c63e18;
+  --tui-text-primary: #0c0e12;
+  --tui-text-muted: #424856;
+  --tui-text-dim: #5c6270;
+  --tui-green-ok: #127a36;
+  --tui-red-err: #bc1c2c;
+  --tui-yellow-warn: #9a5c00;
+  --tui-cyan-link: #0c68a8;
 }
 
 *,
@@ -697,7 +727,7 @@ select {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background-color: var(--accent);
+  background-color: var(--tui-accent-coral);
   animation: pulse 1.3s ease-in-out infinite;
 }
 
@@ -1163,8 +1193,8 @@ select {
 }
 
 .tool-step-row:hover {
-  background-color: var(--bg-elevated);
-  color: var(--text-primary);
+  background-color: var(--tui-bg-selected);
+  color: var(--tui-text-primary);
 }
 
 .tool-step-left {
@@ -1212,12 +1242,61 @@ select {
 }
 
 .tool-status-running {
-  color: var(--accent);
+  color: var(--tui-accent-coral);
 }
 
 .tool-status-error {
-  color: var(--danger);
+  color: var(--tui-red-err);
   font-weight: 600;
+}
+
+.tool-step-subagent-mark {
+  color: var(--tui-accent-coral);
+  font-size: 13px;
+  line-height: 1;
+}
+.tool-step-subagent-label {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tui-text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.todo-list-card {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.todo-list-summary {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--tui-text-primary);
+  margin-bottom: 4px;
+}
+.todo-list-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  padding: 2px 0;
+}
+.todo-list-glyph { font-weight: 700; flex-shrink: 0; }
+.todo-list-row.is-done .todo-list-glyph { color: var(--tui-green-ok); }
+.todo-list-row.is-in_progress .todo-list-glyph { color: var(--tui-yellow-warn); }
+.todo-list-row.is-pending .todo-list-glyph { color: var(--tui-text-dim); }
+.todo-list-id { color: var(--tui-text-dim); flex-shrink: 0; }
+.todo-list-text { color: var(--tui-text-primary); overflow-wrap: anywhere; }
+.todo-list-row.is-done .todo-list-text { color: var(--tui-text-muted); }
+.todo-list-row.is-in_progress .todo-list-text { font-weight: 700; }
+
+.tool-status-done {
+  color: var(--tui-green-ok);
+  font-weight: 700;
 }
 
 .tool-chevron {
@@ -1229,7 +1308,7 @@ select {
 }
 
 .tool-step-row:focus-visible {
-  outline: 1px solid var(--accent);
+  outline: 1px solid var(--tui-accent-coral);
   outline-offset: -1px;
 }
 
@@ -2145,9 +2224,9 @@ select {
   max-width: 100%;
   max-height: 86vh;
   max-height: 86dvh;
-  background-color: var(--bg-sidebar);
-  border: 1px solid var(--border-strong);
-  border-radius: 14px;
+  background-color: var(--tui-bg-elevated);
+  border: 1px solid var(--tui-border-subtle);
+  border-radius: 6px;
   display: flex;
   flex-direction: column;
   box-shadow: var(--shadow-elevated);
@@ -2174,9 +2253,9 @@ select {
 }
 
 .modal-title {
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--tui-text-primary);
 }
 
 .modal-body {
@@ -3874,8 +3953,8 @@ select {
 }
 
 .drawer-header {
-  padding: 14px 18px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--tui-border-subtle);
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3901,14 +3980,17 @@ select {
   font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.05em;
-  color: var(--text-muted);
+  color: var(--tui-text-muted);
   margin-top: 6px;
 }
 
 .hairline-list {
   display: flex;
   flex-direction: column;
-  border-top: 1px solid var(--border-subtle);
+  border: 1px solid var(--tui-border-subtle);
+  border-radius: 4px;
+  overflow: hidden;
+  background-color: var(--tui-bg-elevated);
 }
 
 .hairline-row {
@@ -3916,8 +3998,14 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 10px 2px;
-  border-bottom: 1px solid var(--border-subtle);
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--tui-border-subtle);
+}
+.hairline-row:last-child {
+  border-bottom: none;
+}
+.hairline-row:hover {
+  background-color: var(--tui-bg-selected);
 }
 
 .hairline-row-main {
@@ -3928,15 +4016,84 @@ select {
 .hairline-row-title {
   font-size: 13px;
   font-weight: 500;
-  color: var(--text-primary);
+  color: var(--tui-text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .hairline-row-meta {
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--tui-text-muted);
 }
+/* TUI-canonical subagent surfaces: drawer actions + status glyphs.
+   Scoped here so global buttons elsewhere keep their web palette. */
+.drawer-panel .btn-primary {
+  background-color: var(--tui-accent-coral);
+  color: var(--tui-bg-canvas);
+  border-radius: 4px;
+}
+.drawer-panel .btn-primary:hover:not(:disabled) {
+  background-color: var(--tui-accent-coral);
+  filter: brightness(1.08);
+}
+.drawer-panel .btn-secondary {
+  background-color: var(--tui-bg-surface);
+  border-color: var(--tui-border-subtle);
+  color: var(--tui-text-primary);
+  border-radius: 4px;
+}
+.drawer-panel .btn-secondary:hover:not(:disabled) {
+  background-color: var(--tui-bg-selected);
+  border-color: var(--tui-border-subtle);
+}
+.drawer-panel .btn-danger {
+  background-color: var(--tui-bg-surface);
+  border-color: var(--tui-red-err);
+  color: var(--tui-red-err);
+  border-radius: 4px;
+}
+.drawer-panel .btn-danger:hover:not(:disabled) {
+  background-color: var(--tui-bg-selected);
+}
+.drawer-panel .btn-xs {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 12px;
+}
+/* Subagent status glyph (subagents.rs subagent_status_glyph):
+   running spinner coral, completed check green, paused pause yellow,
+   failed cross red, other hollow muted. */
+.subagent-status-glyph {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.subagent-status-glyph.is-running { color: var(--tui-accent-coral); }
+.subagent-status-glyph.is-completed { color: var(--tui-green-ok); }
+.subagent-status-glyph.is-paused { color: var(--tui-yellow-warn); }
+.subagent-status-glyph.is-failed { color: var(--tui-red-err); }
+.subagent-status-glyph.is-other { color: var(--tui-text-muted); }
+.subagent-row-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.subagent-row-head .hairline-row-title {
+  flex: 1;
+  min-width: 0;
+}
+.subagent-status-word {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--tui-text-muted);
+  flex-shrink: 0;
+}
+.subagent-status-word.is-running { color: var(--tui-accent-coral); }
+.subagent-status-word.is-completed { color: var(--tui-green-ok); }
+.subagent-status-word.is-paused { color: var(--tui-yellow-warn); }
+.subagent-status-word.is-failed { color: var(--tui-red-err); }
+
 
 .todo-status-btn {
   border: none;
@@ -4029,8 +4186,10 @@ select {
   justify-content: space-between;
   gap: 12px;
   padding: 10px 12px;
-  border-radius: 9px;
-  background-color: var(--accent-soft);
+  border-radius: 4px;
+  border: 1px solid var(--tui-border-subtle);
+  border-left: 2px solid var(--tui-accent-coral);
+  background-color: var(--tui-bg-surface);
 }
 
 .goal-active-info {
@@ -4043,12 +4202,12 @@ select {
 .goal-active-title {
   font-size: 13px;
   font-weight: 500;
-  color: var(--text-primary);
+  color: var(--tui-text-primary);
 }
 
 .goal-active-meta {
   font-size: 12px;
-  color: var(--text-secondary);
+  color: var(--tui-text-muted);
 }
 
 .goal-form {

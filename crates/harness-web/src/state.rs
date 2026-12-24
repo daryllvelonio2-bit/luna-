@@ -131,6 +131,8 @@ pub struct WebState {
     pub session_profiles: RwLock<BTreeMap<String, String>>,
     pub session_subagents:
         std::sync::Mutex<HashMap<String, harness_core::tools::SharedSubagentRegistry>>,
+    /// Per-session shell command bans, shared with the session runtime when it is built.
+    pub session_command_bans: std::sync::Mutex<HashMap<String, Arc<harness_core::CommandBans>>>,
     pub memory_store: Mutex<Option<(Arc<harness_memory::MemoryStore>, std::time::Instant)>>,
     pub event_tx: broadcast::Sender<AppEvent>,
     pub shutdown_token: CancellationToken,
@@ -195,6 +197,14 @@ impl WebState {
             let mut cfg = self.config.write().await;
             *cfg = fresh.clone();
         }
+        harness_core::quota_recovery::set_post_reset_timeout_secs(
+            fresh.usage.ip_reset.post_reset_timeout_secs,
+        );
+        if !fresh.usage.ip_reset.device_serial.trim().is_empty() {
+            harness_core::quota_recovery::set_active_device_serial(
+                &fresh.usage.ip_reset.device_serial,
+            );
+        }
         let sessions: Vec<_> = self.sessions.lock().await.values().cloned().collect();
         for handle in sessions {
             let rt = handle.runtime.lock().await;
@@ -216,6 +226,17 @@ impl WebState {
         static_token: Option<String>,
         cookie_secure: bool,
     ) -> Result<Arc<Self>, HarnessError> {
+        // Restore persisted bypass settings so armed state, timeout, and device
+        // serial survive daemon restarts automatically.
+        harness_core::quota_recovery::global_bypass().set_armed(config.usage.ip_reset.armed);
+        harness_core::quota_recovery::set_post_reset_timeout_secs(
+            config.usage.ip_reset.post_reset_timeout_secs,
+        );
+        if !config.usage.ip_reset.device_serial.trim().is_empty() {
+            harness_core::quota_recovery::set_active_device_serial(
+                &config.usage.ip_reset.device_serial,
+            );
+        }
         let store = Arc::new(open_store(&config)?);
         let cred_manager = CredentialManager::new(Some(config.paths.credentials.clone()))?;
 
@@ -274,6 +295,7 @@ impl WebState {
             session_agents: RwLock::new(BTreeMap::new()),
             session_profiles: RwLock::new(BTreeMap::new()),
             session_subagents: std::sync::Mutex::new(HashMap::new()),
+            session_command_bans: std::sync::Mutex::new(HashMap::new()),
             memory_store: Mutex::new(None),
             event_tx,
             shutdown_token: CancellationToken::new(),
@@ -399,6 +421,17 @@ impl WebState {
             (Some((session_id, handle)), None) => Some((session_id.clone(), handle.clone())),
             _ => None,
         }
+    }
+
+    /// The shared command-ban list for `session_id`, creating it on first use.
+    pub fn session_command_bans(&self, session_id: &str) -> Arc<harness_core::CommandBans> {
+        let mut map = self
+            .session_command_bans
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.entry(session_id.to_string())
+            .or_insert_with(|| Arc::new(harness_core::CommandBans::new()))
+            .clone()
     }
 
     pub fn active_turn_snapshot(&self, session_id: &str) -> ActiveTurnSnapshot {
@@ -785,6 +818,7 @@ impl WebState {
                 extra_tools,
                 approval_mode_override,
                 shared_subagent_registry: Some(shared_subagent_registry),
+                command_bans: Some(self.session_command_bans(session_id)),
             };
 
             let event_tx = self.event_tx.clone();
@@ -953,56 +987,74 @@ impl WebState {
                 let job_store = self.store.clone();
                 let job_handle = Arc::downgrade(&handle);
                 tokio::spawn(async move {
-                    while let Some(comp) = job_rx.recv().await {
-                        let owner = comp.session_id.clone().unwrap_or_else(|| job_sid.clone());
-                        // Upgrade before the append await below: the finished job no longer
-                        // reads as busy, so an idle sweep can evict the session handle while
-                        // the append is in flight — upgrading afterwards would silently
-                        // skip the wake. Holding the Arc keeps the session resident.
+                    // Exactly-once, coalesced completion delivery:
+                    // - A job's output is claimed exactly once, by whichever path
+                    //   delivers first: the model's wait/poll retrieval or this
+                    //   notifier. If wait/poll won, this forwarder stays silent
+                    //   (no persisted notice, no steer, no wake) — the model
+                    //   already has the output in its tool result.
+                    // - If this notifier wins, history gets ONE short pointer
+                    //   notice per burst (never the output tail); the full output
+                    //   stays in the job log for deliberate retrieval. The old
+                    //   behavior persisted the tail AND steered the same tail
+                    //   into the turn, so every backgrounded command's output
+                    //   entered the context twice and stayed there.
+                    // - Completions arriving in a burst are drained for 150ms
+                    //   and delivered as a single notice/wake, not N steers.
+                    let mut spill: VecDeque<harness_core::tasks::JobCompletion> = VecDeque::new();
+                    loop {
+                        let first = match spill.pop_front() {
+                            Some(c) => c,
+                            None => match job_rx.recv().await {
+                                Some(c) => c,
+                                None => break,
+                            },
+                        };
+                        let owner = first.session_id.clone().unwrap_or_else(|| job_sid.clone());
+                        let mut batch = vec![first];
+                        while batch.len() < 32 {
+                            let next = match spill.pop_front() {
+                                Some(c) => Some(c),
+                                None => {
+                                    let next: Option<harness_core::tasks::JobCompletion> =
+                                        tokio::time::timeout(
+                                            std::time::Duration::from_millis(150),
+                                            job_rx.recv(),
+                                        )
+                                        .await
+                                        .ok()
+                                        .unwrap_or_default();
+                                    next
+                                }
+                            };
+                            match next {
+                                Some(c) => {
+                                    let c_owner =
+                                        c.session_id.clone().unwrap_or_else(|| job_sid.clone());
+                                    if c_owner == owner {
+                                        batch.push(c);
+                                    } else {
+                                        spill.push_back(c);
+                                        break;
+                                    }
+                                }
+                                None => break,
+                            }
+                        }
+
+                        // Upgrade before any await below: the finished jobs no
+                        // longer read as busy, so an idle sweep can evict the
+                        // session handle while delivery is in flight — upgrading
+                        // afterwards would silently skip the wake. Holding the
+                        // Arc keeps the session resident.
                         let job_target = if owner == job_sid {
                             job_handle.upgrade()
                         } else {
                             None
                         };
-
-                        let tail = comp.output_tail.trim_end();
-                        let tail_display = if tail.is_empty() {
-                            "(no output)".to_string()
-                        } else {
-                            tail.to_string()
-                        };
-                        let sys_text = format!(
-                            "[background job finished]\n\
-                         Background job {} stopped: {}\n\
-                         Command: {}\n\
-                         Duration: {}s\n\
-                         Log: {}\n\
-                         \n\
-                         Output tail:\n{}",
-                            comp.id,
-                            comp.status,
-                            comp.command,
-                            comp.elapsed_secs,
-                            comp.log_path,
-                            tail_display,
-                        );
-                        if let Err(err) = job_store
-                            .append(&owner, &harness_core::Message::system(sys_text), false)
-                            .await
-                        {
-                            tracing::warn!("failed to record background job completion: {err}");
-                        }
-
-                        let _ = job_tx.send(AppEvent::JobCompleted {
-                            session_id: owner.clone(),
-                            job_id: comp.id.clone(),
-                            command: comp.command.clone(),
-                            status: comp.status.clone(),
-                            elapsed_secs: comp.elapsed_secs,
-                        });
-
-                        // Reopen if an idle sweep evicted the handle before `job_rx.recv()` ran
-                        // or if the job belonged to another session.
+                        // Reopen if an idle sweep evicted the handle before
+                        // `job_rx.recv()` ran or if the job belonged to another
+                        // session.
                         let resolved_target = if let Some(h) = job_target {
                             Some(h)
                         } else if let Some(ws) = job_state.upgrade() {
@@ -1010,29 +1062,82 @@ impl WebState {
                         } else {
                             None
                         };
-                        if let Some(target_handle) = resolved_target {
-                            let is_daemon = {
-                                let rt = target_handle.runtime.lock().await;
-                                rt.bg_queue
+
+                        // Claim delivery per job and collect ONE pointer notice
+                        // for the claimed ones. UI job events only fire for jobs
+                        // nobody has already delivered (claimed foreground runs
+                        // stay silent — the chat already shows their tool card).
+                        let (queue, daemon_ids) = match &resolved_target {
+                            Some(h) => {
+                                let rt = h.runtime.lock().await;
+                                let daemon_ids: std::collections::HashSet<String> = rt
+                                    .bg_queue
                                     .list()
                                     .into_iter()
-                                    .find(|j| j.id == comp.id)
-                                    .is_some_and(|j| j.is_daemon)
+                                    .filter(|j| j.is_daemon)
+                                    .map(|j| j.id)
+                                    .collect();
+                                (Some(rt.bg_queue.clone()), daemon_ids)
+                            }
+                            None => (None, std::collections::HashSet::new()),
+                        };
+                        let mut notice_lines: Vec<String> = Vec::new();
+                        let mut wake_ids: Vec<String> = Vec::new();
+                        for comp in &batch {
+                            let claimed = match &queue {
+                                Some(q) => q.claim_completion_delivery(&comp.id),
+                                None => true,
                             };
-                            if !is_daemon && comp.status != "killed" {
+                            if !claimed {
+                                continue;
+                            }
+                            let _ = job_tx.send(AppEvent::JobCompleted {
+                                session_id: owner.clone(),
+                                job_id: comp.id.clone(),
+                                command: comp.command.clone(),
+                                status: comp.status.clone(),
+                                elapsed_secs: comp.elapsed_secs,
+                            });
+                            notice_lines.push(format!(
+                                "- {} ({}, {}s, log: {}): {}",
+                                comp.id,
+                                comp.status,
+                                comp.elapsed_secs,
+                                comp.log_path,
+                                comp.command
+                            ));
+                            if !daemon_ids.contains(&comp.id) && comp.status != "killed" {
+                                wake_ids.push(comp.id.clone());
+                            }
+                        }
+
+                        if !notice_lines.is_empty() {
+                            let sys_text = format!(
+                                "[background job finished]\n\
+                                 Background job(s) finished:\n\
+                                 {}\n\
+                                 Full output is in the job log(s); read a log only if its output is needed. Jobs already retrieved via wait/poll are not repeated.",
+                                notice_lines.join("\n")
+                            );
+                            if let Err(err) = job_store
+                                .append(&owner, &harness_core::Message::system(sys_text), false)
+                                .await
+                            {
+                                tracing::warn!("failed to record background job completion: {err}");
+                            }
+                        }
+
+                        if !wake_ids.is_empty() {
+                            if let Some(target_handle) = resolved_target {
+                                let ids = wake_ids.join(", ");
                                 let resume_prompt = format!(
-                                "[background job finished]\n\
-                                 Background shell job {} ({}) stopped with status: {}.\n\
-                                 Read its output above, then continue the task: report what happened, \
-                                 or take the next step the result calls for. Do not repeat work that already finished.",
-                                comp.id, comp.command, comp.status
-                            );
+                                    "[background job finished]\n\
+                                     Background shell job(s) finished: {ids}.\n\
+                                     Their status and log paths are in the completion notice above; read a log only if you need its output, then continue the task: report what happened, or take the next step the result calls for. Do not repeat work that already finished."
+                                );
                                 let steer_prompt = format!(
-                                "[background job finished]\n\
-                                 Background shell job {} ({}) stopped with status: {} (duration: {}s, log: {}).\n\
-                                 Output tail:\n{}",
-                                comp.id, comp.command, comp.status, comp.elapsed_secs, comp.log_path, tail_display
-                            );
+                                    "[background job finished] Background shell job(s) finished: {ids}. Status/log paths are in the completion notice in this conversation; read a job log only if its output is needed."
+                                );
                                 wake_session_from_background(
                                     Some(job_state.clone()),
                                     job_tx.clone(),
@@ -1323,6 +1428,7 @@ impl WebState {
                     model_calls: turn_outcome.model_calls,
                     model_retries: turn_outcome.model_retries,
                     handoff,
+                    replayed: turn_outcome.replayed.as_ref().map(|r| r.replayed as u64),
                 });
                 Ok(DeliveryReceipt {
                     delivered_at: Utc::now(),
@@ -1445,6 +1551,29 @@ pub(crate) async fn pop_next_turn_prompt(handle: &ActiveSessionHandle) -> Option
 /// whatever they hold. This is the web route's half of that contract — the local
 /// TUI requeues held lines in `cancel_running_turn` on the same cancel, and the
 /// web route clearing them instead is what made Esc drop the user's message.
+///
+/// Delivered steers are the exception: `deliver_pending_steers` already drained
+/// `steer_handle` and appended the out-of-band row to the transcript before the
+/// cancel landed, so anything a steer delivered is in the stored history and a
+/// `/continue` (or the next prompt's replay) already carries it. Re-sending the
+/// same steer text as a fresh prompt is the doubled user message users saw
+/// after Esc mid-steer. The transcript is the source of truth here: drop any
+/// *steer-channel* text that is already stored verbatim (or inside its
+/// out-of-band envelope) instead of re-queueing it.
+///
+/// The interrupt channel is different: a normal message typed mid-turn goes
+/// through it as a redirect, and `deliver_interrupted_reply` /
+/// `conclude_turn` store it and then loop back for another model call. If
+/// Esc lands in that gap — the message is stored, no model call has acted
+/// on it yet, and this function reports nothing waiting — the cancelled
+/// turn ends with the user's message unanswered. Dropping the held copy as
+/// a "duplicate" is exactly that loss. So held redirects are kept
+/// verbatim in the follow-up queue: when the text is already stored the
+/// loop relaunches it, and the replayed first request carries the stored
+/// row plus this prompt, so the model acts on the message instead of it
+/// sitting in history. (The steer channel never has that gap: a delivered
+/// steer is consumed only where the loop immediately asks the model again,
+/// and the cancel check runs before that delivery.)
 pub(crate) async fn preserve_pending_for_cancel(handle: &ActiveSessionHandle) {
     let held = {
         let rt = handle.runtime.lock().await;
@@ -1453,8 +1582,68 @@ pub(crate) async fn preserve_pending_for_cancel(handle: &ActiveSessionHandle) {
     if !held.is_empty() {
         handle.queued_messages.lock().await.extend(held);
     }
-    // Steers stay in `steer_handle`: `pop_next_turn_prompt` picks them up behind
-    // the queued messages, exactly as it does at a normal turn end.
+    // Delivered steers were drained from `steer_handle` by the turn loop and
+    // appended to the transcript; `pop_next_turn_prompt` would otherwise
+    // re-send any steer that raced the drain as a brand-new prompt. Drop
+    // steer entries already present in the stored transcript.
+    let delivered: Vec<String> = {
+        let mut sq = handle
+            .steer_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        sq.drain(..).collect()
+    };
+    if !delivered.is_empty() {
+        let stored = delivered_texts_already_stored(handle, &delivered).await;
+        let mut rest: Vec<String> = delivered
+            .into_iter()
+            .zip(stored)
+            .filter(|(_, already)| !*already)
+            .map(|(text, _)| text)
+            .collect();
+        if !rest.is_empty() {
+            let mut queue = handle.queued_messages.lock().await;
+            for text in rest.drain(..) {
+                queue.push_back(text);
+            }
+        }
+    }
+}
+
+/// Whether each candidate text already appears in the session transcript
+/// (verbatim, or wrapped in the out-of-band steer envelope the turn loop
+/// stores). Used to stop a delivered steer from being sent twice.
+async fn delivered_texts_already_stored(
+    handle: &ActiveSessionHandle,
+    candidates: &[String],
+) -> Vec<bool> {
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let texts: Vec<String> = {
+        let rt = handle.runtime.lock().await;
+        // Stored transcript rows, newest first is fine: a just-delivered steer
+        // is at (or near) the tail.
+        match rt.store.replay_transcript(&rt.session_id, 64).await {
+            Ok(outcome) => outcome
+                .history
+                .into_iter()
+                .rev()
+                .filter_map(|row| row.message.content)
+                .collect(),
+            Err(_) => Vec::new(),
+        }
+    };
+    candidates
+        .iter()
+        .map(|candidate| {
+            let needle = candidate.trim();
+            if needle.is_empty() {
+                return false;
+            }
+            texts.iter().any(|stored| stored.contains(needle))
+        })
+        .collect()
 }
 
 /// Wake an idle session with `resume_prompt`, or steer an already-running turn
@@ -1574,6 +1763,7 @@ fn spawn_wakeup_turn(
                             model_calls: turn_outcome.model_calls,
                             model_retries: turn_outcome.model_retries,
                             handoff,
+                            replayed: turn_outcome.replayed.as_ref().map(|r| r.replayed as u64),
                         },
                     );
                 }
@@ -1676,6 +1866,7 @@ mod tests {
                 model_calls: 1,
                 model_retries: 0,
                 handoff: None,
+                replayed: None,
             },
         );
         assert!(!state.active_turn_snapshot("s_wake").active);
@@ -1873,6 +2064,7 @@ mod tests {
             model_calls: 1,
             model_retries: 0,
             handoff: None,
+            replayed: None,
         });
         assert!(!state.active_turn_snapshot("s_prog").active);
     }
@@ -1891,6 +2083,7 @@ mod tests {
             model_calls: 1,
             model_retries: 0,
             handoff: None,
+            replayed: None,
         }
     }
 

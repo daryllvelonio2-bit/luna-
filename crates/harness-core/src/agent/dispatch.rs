@@ -284,7 +284,7 @@ where
     ) -> Result<(), HarnessError> {
         let gate_outcome = match hook_denial {
             Some(reason) => GateOutcome::Denied(format!("hook: {reason}")),
-            None => self.gate_decision(&gated).await,
+            None => self.gate_decision(&gated, state.messages).await,
         };
         let is_denial = matches!(gate_outcome, GateOutcome::Denied(_));
         // Timed from execution, not from the gate: time spent waiting on the approval

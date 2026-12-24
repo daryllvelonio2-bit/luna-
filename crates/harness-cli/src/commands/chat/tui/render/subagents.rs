@@ -33,26 +33,28 @@ pub(crate) fn drawer_window_start(sel: usize, list_h: usize) -> usize {
     sel.saturating_sub(list_h.saturating_sub(1).max(1))
 }
 
-/// The number of data rows `render_drawer` fits in a drawer of `height`: tab bar,
-/// blank separator, and footer take three inner rows.
+/// The number of data rows `render_drawer` fits in a drawer of `height`.
+/// The canonical modal frame carries the tab title and key hint on its
+/// borders, so the whole inner rect is list rows.
 pub(crate) fn drawer_list_height(height: u16) -> usize {
-    (height as usize).saturating_sub(3).max(1)
+    (height as usize).max(1)
 }
 
-/// Map a drawer click to a visible-list index, or `None` when the row is the tab
-/// bar (inner row 0), the blank separator (inner row 1), or past the last row.
+/// Map a drawer click to a visible-list index, or `None` when past the last row.
 ///
 /// `rel_row` is relative to the drawer rect's top edge: rect row 0 is the border,
+/// row 1 is the first data row (the frame carries tabs/hints on its borders).
 /// so data starts at rect row 3 (`rect.y + 3`). The visible row offset is added to
 /// the same window start `render_drawer` uses, so scrolled windows still map the
 /// row under the pointer instead of an absolute row.
 pub(crate) fn drawer_visible_index(rel_row: usize, window_start: usize) -> Option<usize> {
-    rel_row.checked_sub(3).map(|row| window_start + row)
+    // Rect row 0 is the top border; row 1 is the first data row.
+    rel_row.checked_sub(1).map(|row| window_start + row)
 }
 
 /// The visible-list index a drawer click selects, or `None` for rows outside
-/// the rendered window (tab bar, blank separator, fill/footer) or past the
-/// last visible row.
+/// the rendered window (top border, rows below the window) or past the last
+/// visible row.
 pub(crate) fn drawer_click_index(
     rel_row: usize,
     selected: usize,
@@ -221,67 +223,24 @@ fn capitalize_first(s: &str) -> String {
 }
 
 /// The tab bar: active tab bright/bold, the others muted, `esc` muted far right.
-fn tab_bar_line(width: usize, active: DrawerTab) -> Line<'static> {
-    let bg = bg_elevated();
-    let mut spans: Vec<Span<'static>> = vec![Span::styled(" ", Style::default().bg(bg))];
-    for (idx, tab) in [DrawerTab::Subagents, DrawerTab::Shell, DrawerTab::Terminals]
-        .iter()
-        .enumerate()
-    {
-        if idx > 0 {
-            spans.push(Span::styled("  ", Style::default().bg(bg)));
-        }
-        let style = if *tab == active {
-            Style::default()
-                .fg(text_primary())
-                .bg(bg)
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(text_muted()).bg(bg)
-        };
-        spans.push(Span::styled(tab.label().to_string(), style));
+/// Title for the drawer frame: the active tab plus the other two, in the
+/// canonical modal-title style (the frame renders it bold primary).
+fn drawer_title(tab: DrawerTab) -> String {
+    match tab {
+        DrawerTab::Subagents => "Subagents · Shell · Terminals".to_string(),
+        DrawerTab::Shell => "Shell · Subagents · Terminals".to_string(),
+        DrawerTab::Terminals => "Terminals · Subagents · Shell".to_string(),
     }
-    let used: usize = spans.iter().map(|s| s.content.width()).sum();
-    let pad = width.saturating_sub(used + 4);
-    spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
-    spans.push(Span::styled(
-        "esc",
-        Style::default().fg(text_muted()).bg(bg),
-    ));
-    spans.push(Span::styled(" ", Style::default().bg(bg)));
-    Line::from(spans)
 }
 
-/// The bottom hint row: muted labels, primary-tone keys, like the reference footer.
-/// On narrow drawers the lowest-value hints (pause/queue/steer) drop so the
-/// always-useful interrupt/show-inactive/tabs hints survive and nothing clips.
-fn drawer_footer_line(width: usize) -> Line<'static> {
-    let bg = bg_elevated();
-    let mut spans = vec![
-        Span::styled(" interrupt ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("ctrl+d", Style::default().fg(text_primary()).bg(bg)),
-        Span::styled("  show inactive ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("ctrl+a", Style::default().fg(text_primary()).bg(bg)),
-        Span::styled("  tabs ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("←/→", Style::default().fg(text_primary()).bg(bg)),
-        Span::styled("  steer ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("s", Style::default().fg(text_primary()).bg(bg)),
-        Span::styled("  queue ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("q", Style::default().fg(text_primary()).bg(bg)),
-        Span::styled("  pause ", Style::default().fg(text_muted()).bg(bg)),
-        Span::styled("p", Style::default().fg(text_primary()).bg(bg)),
-    ];
-    // Drop lowest-value hints from the tail (pause, then queue, then steer)
-    // until the row fits, so narrow widths never clip mid-hint.
-    let total_width =
-        |spans: &[Span<'static>]| spans.iter().map(|s| s.content.width()).sum::<usize>();
-    while spans.len() >= 2 && total_width(&spans) > width {
-        spans.truncate(spans.len() - 2);
-    }
-    Line::from(spans)
+/// Hint for the drawer frame bottom border (same slot every modal uses).
+fn drawer_hint(tab: DrawerTab) -> &'static str {
+    let _ = tab;
+    "←/→ tabs · enter open · ctrl+d stop · ctrl+a inactive · esc"
 }
 
-/// The drawer itself: tab bar, rows (or an empty-state line), blank fill, footer hint.
+/// The drawer itself: canonical modal frame (title = tabs, bottom hint =
+/// keys) + canonical selectable list rows. No bespoke tab bar or footer.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_drawer(
     frame: &mut Frame,
@@ -293,7 +252,7 @@ pub(crate) fn render_drawer(
     active_only: bool,
     spinner_tick: usize,
 ) {
-    let inner = draw_modal_frame(frame, rect, "", "");
+    let inner = draw_modal_frame(frame, rect, &drawer_title(tab), drawer_hint(tab));
     if inner.height < 3 || inner.width < 10 {
         return;
     }
@@ -305,8 +264,6 @@ pub(crate) fn render_drawer(
     let list_h = drawer_list_height(inner.height);
 
     let mut rows: Vec<Line<'static>> = Vec::new();
-    rows.push(tab_bar_line(inner.width as usize, tab));
-    rows.push(Line::default());
 
     if visible.is_empty() {
         let msg = match (tab, active_only) {
@@ -318,234 +275,250 @@ pub(crate) fn render_drawer(
             (DrawerTab::Terminals, false) => "No terminals recorded.",
         };
         rows.push(Line::from(Span::styled(
-            format!(" {msg}"),
+            truncate_str(&format!(" {msg}"), inner.width as usize),
             Style::default().fg(text_muted()).bg(bg_elevated()),
         )));
     } else {
         let scroll = drawer_window_start(sel, list_h);
         for (vi, (label, status, _)) in visible.iter().enumerate().skip(scroll).take(list_h) {
-            rows.push(drawer_row(
-                label,
+            let is_sel = vi == sel;
+            let running = status.eq_ignore_ascii_case("running");
+            let left = if running {
+                format!(
+                    "{} {label}",
+                    SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()]
+                )
+            } else {
+                label.clone()
+            };
+            // Drawer statuses carry detail (`Failed: to spawn: …`) the
+            // 20-cell modal budget would ellipsize; allow up to half the row.
+            let right_cap = (inner.width as usize / 2).max(20);
+            rows.push(super::modals::modal_list_row_capped(
+                &left,
                 status,
-                vi == sel,
+                is_sel,
                 inner.width as usize,
-                spinner_tick,
+                right_cap,
             ));
         }
+        if let Some(badge) = picker_range_badge(
+            drawer_window_start(sel, list_h),
+            list_h,
+            visible.len(),
+            inner.width as usize,
+        ) {
+            rows.push(badge);
+        }
     }
-
-    while rows.len() + 1 < inner.height as usize {
-        rows.push(Line::default());
-    }
-    rows.push(drawer_footer_line(inner.width as usize));
 
     frame.render_widget(Paragraph::new(rows), inner);
 }
 
-/// One drawer row: a plain left label and a right-aligned status, on the selection
-/// wash when selected. Running rows lead with an animated spinner so live work
-/// is visible at a glance; finished/failed rows keep the plain label.
-fn drawer_row(
-    label: &str,
-    status: &str,
-    selected: bool,
-    width: usize,
-    spinner_tick: usize,
-) -> Line<'static> {
-    let bg = if selected {
-        bg_selected()
-    } else {
-        bg_elevated()
-    };
-    let running = status.eq_ignore_ascii_case("running");
-    let status_color = if running {
-        text_primary()
-    } else {
-        text_muted()
-    };
-    let prefix = if running {
-        format!(" {} ", SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()])
-    } else {
-        " ".to_string()
-    };
-    let prefix_w = prefix.width();
-    let avail = width.saturating_sub(status.width() + 4 + prefix_w);
-    let label_t = truncate_str(label, avail);
-    let pad = width.saturating_sub(prefix_w + label_t.width() + status.width() + 2);
-    let mut spans = Vec::with_capacity(4);
-    if running {
-        spans.push(Span::styled(
-            prefix,
-            Style::default().fg(accent_coral()).bg(bg),
-        ));
-    } else {
-        spans.push(Span::styled(prefix, Style::default().bg(bg)));
+/// Render the subagent inspector in the full TUI layout (no floating popup box):
+/// the main transcript area shows the selected subagent's conversation
+/// on the normal `#0e0e0f` canvas (starting from `area.y`, with no top header
+/// since the drawer already lists titles/status), and the bottom input-box area
+/// is replaced by the subagent list drawer + model/key-hint row. Returns the
+/// drawer `Rect` for mouse click hit-testing.
+pub(crate) fn subagent_inspector_fingerprint(item: &SubagentUiEntry) -> u64 {
+    let mut h = super::FNV_SEED;
+    super::fnv_str(&mut h, &item.id);
+    super::fnv_str(&mut h, &item.title);
+    super::fnv_str(&mut h, &item.model);
+    super::fnv_str(&mut h, &item.status);
+    super::fnv_mix(&mut h, item.turns.len() as u64);
+    for turn in &item.turns {
+        super::fnv_str(&mut h, &turn.user_query);
+        super::fnv_str(&mut h, &turn.reply);
+        super::fnv_mix(&mut h, turn.tool_items.len() as u64);
+        super::fnv_mix(&mut h, turn.tools.len() as u64);
     }
-    spans.push(Span::styled(
-        label_t,
-        Style::default().fg(text_primary()).bg(bg),
-    ));
-    spans.push(Span::styled(" ".repeat(pad), Style::default().bg(bg)));
-    spans.push(Span::styled(
-        status.to_string(),
-        Style::default()
-            .fg(status_color)
-            .bg(bg)
-            .add_modifier(Modifier::BOLD),
-    ));
-    spans.push(Span::styled(" ", Style::default().bg(bg)));
-    Line::from(spans)
+    super::fnv_mix(&mut h, item.log_tail.len() as u64);
+    h
 }
 
-pub(crate) fn render_subagent_inspector(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_subagent_inspector_full_tui(
     frame: &mut Frame,
-    rect: Rect,
+    area: Rect,
     items: &[SubagentUiEntry],
+    jobs: &[harness_core::tasks::JobSummary],
     current_idx: usize,
     scroll: &mut usize,
     spinner_tick: usize,
-) {
-    let Some(item) = items.get(current_idx) else {
-        return;
+    cache: &mut super::super::state::SubagentInspectorCache,
+    revision: u64,
+) -> Rect {
+    let margin = if area.width >= 48 { 2 } else { 1 };
+    let content_x = area.x + margin;
+    let content_w = area.width.saturating_sub(margin * 2).max(16);
+
+    let drawer_h = DRAWER_HEIGHT
+        .min(area.height.saturating_sub(7).max(4))
+        .max(4);
+    let hint_h: u16 = 1;
+    let drawer_y = area.y + area.height.saturating_sub(drawer_h + hint_h);
+    let drawer_area = Rect {
+        x: content_x,
+        y: drawer_y,
+        width: content_w,
+        height: drawer_h,
     };
 
-    let title = format!("Subagent: {}", item.agent);
-    let hint = if items.len() > 1 {
-        "tab next · esc back · ↑/↓ scroll · x stop"
-    } else {
-        "esc back · ↑/↓ scroll · x stop"
-    };
-    let inner = draw_modal_frame(frame, rect, &title, hint);
-    if inner.height < 4 || inner.width < 10 {
-        return;
+    if let Some(item) = items.get(current_idx) {
+        let body_y = area.y;
+        let body_h = drawer_y.saturating_sub(body_y);
+        if body_h > 0 {
+            let body_rect = Rect {
+                x: content_x,
+                y: body_y,
+                width: content_w,
+                height: body_h,
+            };
+            let card_inner_w = (content_w as usize).saturating_sub(4).max(10);
+            let key = super::super::state::SubagentInspectorCacheKey {
+                item_id: item.id.clone(),
+                revision,
+                fingerprint: subagent_inspector_fingerprint(item),
+                width: content_w as usize,
+                card_inner_w,
+                theme: crate::commands::chat::tui::theme::active_theme(),
+                theme_variant: crate::commands::chat::tui::theme::active_variant(),
+            };
+            if !cache.matches(&key) {
+                let lines = build_subagent_inspector_lines(item, content_w as usize);
+                cache.store(key, lines);
+            }
+            let content_lines = &cache.lines;
+            let visible_h = body_h as usize;
+            let max_scroll = content_lines.len().saturating_sub(visible_h);
+            let clamped_scroll = (*scroll).min(max_scroll);
+            *scroll = clamped_scroll;
+            let rows: Vec<Line<'static>> = content_lines
+                .iter()
+                .skip(clamped_scroll)
+                .take(visible_h)
+                .cloned()
+                .collect();
+            frame.render_widget(Paragraph::new(rows), body_rect);
+        }
     }
 
-    let (status_icon, _) = if item.status == "running" {
-        let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
-        (spinner, cyan_link())
-    } else if item.status == "completed" {
-        ("●", green_ok())
-    } else if item.status == "paused" {
-        ("◐", yellow_warn())
-    } else if item.status == "cancelled" {
-        ("○", text_muted())
-    } else if item.status.starts_with("failed") {
-        ("◍", red_err())
-    } else {
-        ("○", text_muted())
-    };
-
-    let cycle_badge = if items.len() > 1 {
-        format!("Tab: {} of {} ›", current_idx + 1, items.len())
-    } else {
-        String::new()
-    };
-
-    let mut header_rows = Vec::new();
-    let title_line = format!("{status_icon} {} — {}", item.agent, item.title);
-    let avail_title = (inner.width as usize).saturating_sub(cycle_badge.len() + 3);
-    let title_trunc = truncate_str(&title_line, avail_title);
-    let hpad = (inner.width as usize).saturating_sub(title_trunc.width() + cycle_badge.len() + 2);
-
-    header_rows.push(Line::from(vec![
-        Span::styled(" ", Style::default().bg(bg_elevated())),
-        Span::styled(
-            title_trunc,
-            Style::default()
-                .fg(text_primary())
-                .add_modifier(Modifier::BOLD)
-                .bg(bg_elevated()),
-        ),
-        Span::styled(" ".repeat(hpad), Style::default().bg(bg_elevated())),
-        Span::styled(
-            cycle_badge,
-            Style::default()
-                .fg(accent_coral())
-                .add_modifier(Modifier::BOLD)
-                .bg(bg_elevated()),
-        ),
-        Span::styled(" ", Style::default().bg(bg_elevated())),
-    ]));
-
-    let meta_line = format!(
-        " ID: {} · Status: {} · Duration: {}s · Activity: {}",
-        item.id, item.status, item.elapsed_secs, item.activity
-    );
-    header_rows.push(Line::from(Span::styled(
-        truncate_str(&meta_line, inner.width as usize),
-        Style::default().fg(text_muted()).bg(bg_elevated()),
-    )));
-    header_rows.push(Line::from(Span::styled(
-        "─".repeat(inner.width as usize),
-        Style::default().fg(border_subtle()).bg(bg_elevated()),
-    )));
-
-    let header_h = header_rows.len() as u16;
-    frame.render_widget(
-        Paragraph::new(header_rows),
-        Rect {
-            x: inner.x,
-            y: inner.y,
-            width: inner.width,
-            height: header_h,
-        },
+    // Bottom area: subagent list drawer replacing the composer input box.
+    render_drawer(
+        frame,
+        drawer_area,
+        items,
+        jobs,
+        DrawerTab::Subagents,
+        current_idx,
+        false,
+        spinner_tick,
     );
 
-    let body_rect = Rect {
-        x: inner.x,
-        y: inner.y + header_h,
-        width: inner.width,
-        height: inner.height.saturating_sub(header_h),
-    };
-    if body_rect.height == 0 {
-        return;
+    // Bottom 1-row footer: active subagent model + key hints matching normal TUI chrome.
+    let hint_y = drawer_area.y + drawer_area.height;
+    if hint_y < area.y + area.height {
+        let base_hint = if items.len() > 1 {
+            "esc back · ↑/↓ scroll · tab/click switch subagent · x stop"
+        } else {
+            "esc back · ↑/↓ scroll · x stop"
+        };
+        let model_label = items
+            .get(current_idx)
+            .map(|i| i.model.trim())
+            .filter(|m| !m.is_empty());
+        let spans = if let Some(model) = model_label {
+            let max_w = content_w as usize;
+            let model_part = truncate_str(model, max_w / 2);
+            let sep = " · ";
+            let rem = max_w.saturating_sub(model_part.width() + sep.len());
+            vec![
+                Span::styled(
+                    model_part,
+                    Style::default()
+                        .fg(accent_coral())
+                        .add_modifier(Modifier::BOLD)
+                        .bg(bg_canvas()),
+                ),
+                Span::styled(sep, Style::default().fg(text_muted()).bg(bg_canvas())),
+                Span::styled(
+                    truncate_str(base_hint, rem),
+                    Style::default().fg(text_muted()).bg(bg_canvas()),
+                ),
+            ]
+        } else {
+            vec![Span::styled(
+                truncate_str(base_hint, content_w as usize),
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            )]
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)),
+            Rect {
+                x: content_x,
+                y: hint_y,
+                width: content_w,
+                height: 1,
+            },
+        );
     }
 
-    let content_lines = build_subagent_inspector_lines(item, body_rect.width as usize);
-    let visible_h = body_rect.height as usize;
-    let max_scroll = content_lines.len().saturating_sub(visible_h);
-    let clamped_scroll = (*scroll).min(max_scroll);
-    *scroll = clamped_scroll;
-
-    let rows: Vec<Line<'static>> = content_lines
-        .into_iter()
-        .skip(clamped_scroll)
-        .take(visible_h)
-        .collect();
-
-    frame.render_widget(Paragraph::new(rows), body_rect);
+    drawer_area
 }
 
-pub(crate) fn push_subagent_log_lines(
+/// Empty-transcript fallback, styled with the main transcript's plain
+/// canvas/surface tones (goal rendered as a user card, log tail as plain
+/// canvas lines) — no bespoke elevated mixture.
+fn push_inspector_fallback_lines(
     lines: &mut Vec<Line<'static>>,
-    log_tail: &[String],
+    item: &SubagentUiEntry,
+    width: usize,
     card_inner_w: usize,
 ) {
-    for raw in log_tail {
-        let clean = clean_terminal_text(raw);
-        let trimmed = clean.trim_start();
-        let color = if trimmed.starts_with("▶ Tool Call:") {
-            cyan_link()
-        } else if trimmed.starts_with("✔ Tool Result") && trimmed.contains("FAILED") {
-            red_err()
-        } else if trimmed.starts_with("✔ Tool Result") {
-            green_ok()
-        } else if trimmed.starts_with("===") || trimmed.starts_with("───") {
-            text_muted()
-        } else {
-            text_primary()
-        };
-        let mut style = Style::default().fg(color);
-        if trimmed.starts_with("▶ Tool Call:") || trimmed.starts_with("✔ Tool Result") {
-            style = style.add_modifier(Modifier::BOLD);
-        }
-        if clean.trim().is_empty() {
-            lines.push(Line::default());
-        } else {
-            for wrapped in wrap_plain_text(&clean, card_inner_w) {
-                lines.push(Line::from(Span::styled(format!("  {wrapped}"), style)));
+    if !item.title.trim().is_empty() {
+        push_user_card(lines, &item.title, width, card_inner_w);
+        lines.push(Line::default());
+    }
+    if !item.log_tail.is_empty() {
+        for raw in &item.log_tail {
+            let clean = clean_terminal_text(raw);
+            let trimmed = clean.trim_start();
+            let color = if trimmed.starts_with("▶ Tool Call:") {
+                text_primary()
+            } else if trimmed.starts_with("✔ Tool Result") && trimmed.contains("FAILED") {
+                red_err()
+            } else if trimmed.starts_with("✔ Tool Result") {
+                green_ok()
+            } else if trimmed.starts_with("===") || trimmed.starts_with("───") {
+                text_muted()
+            } else {
+                text_primary()
+            };
+            let mut style = Style::default().fg(color).bg(bg_canvas());
+            if trimmed.starts_with("▶ Tool Call:") || trimmed.starts_with("✔ Tool Result") {
+                style = style.add_modifier(Modifier::BOLD);
+            }
+            if clean.trim().is_empty() {
+                lines.push(Line::default());
+            } else {
+                for wrapped in wrap_plain_text(&clean, card_inner_w) {
+                    lines.push(Line::from(Span::styled(format!("  {wrapped}"), style)));
+                }
             }
         }
+        lines.push(Line::default());
+    } else if item.status == "running" {
+        lines.push(Line::from(Span::styled(
+            "  Tools and responses will appear here live.",
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        )));
+    } else {
+        lines.push(Line::from(Span::styled(
+            format!("  No transcript recorded. (Status: {})", item.status),
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        )));
     }
 }
 
@@ -557,188 +530,40 @@ pub(crate) fn build_subagent_inspector_lines(
     let card_inner_w = width.saturating_sub(4).max(10);
 
     if item.turns.is_empty() {
-        if !item.title.trim().is_empty() {
-            lines.push(Line::from(vec![
-                Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_surface())),
-                Span::styled(
-                    "Task Goal: ",
-                    Style::default()
-                        .fg(accent_coral())
-                        .add_modifier(Modifier::BOLD)
-                        .bg(bg_surface()),
-                ),
-            ]));
-            for qline in wrap_plain_text(&item.title, card_inner_w) {
-                let pad = card_inner_w.saturating_sub(qline.width());
-                lines.push(Line::from(vec![
-                    Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_surface())),
-                    Span::styled(qline, Style::default().fg(text_primary()).bg(bg_surface())),
-                    Span::styled(" ".repeat(pad), Style::default().bg(bg_surface())),
-                ]));
-            }
-            lines.push(Line::default());
-        }
-
-        if !item.log_tail.is_empty() {
-            push_subagent_log_lines(&mut lines, &item.log_tail, card_inner_w);
-            lines.push(Line::default());
-        } else if item.status == "running" {
-            lines.push(Line::from(Span::styled(
-                "  Tools and responses will appear here live.",
-                Style::default().fg(text_muted()),
-            )));
-        } else {
-            lines.push(Line::from(Span::styled(
-                format!("  No transcript recorded. (Status: {})", item.status),
-                Style::default().fg(text_muted()),
-            )));
-        }
-
+        push_inspector_fallback_lines(&mut lines, item, width, card_inner_w);
         return lines;
     }
 
+    // Reuse the ORIGINAL main TUI settled-turn renderer for each child turn:
+    // same user/tool/thinking cards, theme, headers, and block_limit behavior
+    // as the conversation transcript. Hit targets are collected but inert
+    // here (the modal owns mouse input; scroll only).
+    let mut hit_targets: Vec<(usize, TranscriptClickTarget)> = Vec::new();
+    let empty_thinking: std::collections::HashSet<(usize, usize)> =
+        std::collections::HashSet::new();
+    let empty_tools: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let empty_turns: std::collections::HashSet<usize> = std::collections::HashSet::new();
     for (turn_idx, turn) in item.turns.iter().enumerate() {
-        if !turn.user_query.trim().is_empty() {
-            let label = if turn_idx == 0 {
-                "Task Goal"
-            } else {
-                "Follow-up"
-            };
-            lines.push(Line::from(vec![
-                Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_surface())),
-                Span::styled(
-                    format!("{label}: "),
-                    Style::default()
-                        .fg(accent_coral())
-                        .add_modifier(Modifier::BOLD)
-                        .bg(bg_surface()),
-                ),
-            ]));
-            for qline in wrap_plain_text(&turn.user_query, card_inner_w) {
-                let pad = card_inner_w.saturating_sub(qline.width());
-                lines.push(Line::from(vec![
-                    Span::styled("▎ ", Style::default().fg(accent_coral()).bg(bg_surface())),
-                    Span::styled(qline, Style::default().fg(text_primary()).bg(bg_surface())),
-                    Span::styled(" ".repeat(pad), Style::default().bg(bg_surface())),
-                ]));
-            }
-            lines.push(Line::default());
-        }
-
-        let mut header_spans = vec![
-            Span::styled("● ", Style::default().fg(cyan_link())),
-            Span::styled(
-                format!("Subagent [{}]", item.agent),
-                Style::default()
-                    .fg(cyan_link())
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ];
-        // Replay forbids inventing a duration: a zero here means "not measured", not 0.0s.
-        if !turn.duration.is_zero() {
-            header_spans.push(Span::styled(
-                format!(" · {:.1}s", turn.duration.as_secs_f64()),
-                Style::default().fg(text_muted()),
-            ));
-        }
-        lines.push(Line::from(header_spans));
-
-        if let Some(ref reasoning) = turn.reasoning {
-            lines.push(Line::from(Span::styled(
-                "  ◈ Thinking",
-                Style::default()
-                    .fg(text_muted())
-                    .add_modifier(Modifier::ITALIC),
-            )));
-            for rline in wrap_plain_text(reasoning, card_inner_w) {
-                lines.push(Line::from(Span::styled(
-                    format!("    {rline}"),
-                    Style::default().fg(text_muted()),
-                )));
-            }
-            lines.push(Line::default());
-        }
-
-        if !turn.tool_items.is_empty() {
-            for t_item in &turn.tool_items {
-                let glyph = if t_item.is_error { "✖ " } else { "✓ " };
-                let glyph_color = if t_item.is_error {
-                    red_err()
-                } else {
-                    green_ok()
-                };
-                let desc = if !t_item.call_formatted.is_empty() {
-                    &t_item.call_formatted
-                } else {
-                    &t_item.tool_name
-                };
-                lines.push(Line::from(vec![
-                    Span::styled("  ", Style::default()),
-                    Span::styled(
-                        glyph,
-                        Style::default()
-                            .fg(glyph_color)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        truncate_str(desc, card_inner_w.saturating_sub(4)),
-                        Style::default().fg(text_primary()),
-                    ),
-                ]));
-                for diff in t_item.diff_lines.iter().take(6) {
-                    let clean = clean_terminal_text(diff);
-                    let c = if clean.trim_start().starts_with('+') {
-                        green_ok()
-                    } else if clean.trim_start().starts_with('-') {
-                        red_err()
-                    } else {
-                        text_muted()
-                    };
-                    lines.push(Line::from(Span::styled(
-                        format!("      {}", truncate_str(&clean, card_inner_w)),
-                        Style::default().fg(c),
-                    )));
-                }
-            }
-            lines.push(Line::default());
-        } else if !turn.tools.is_empty() {
-            for tool in &turn.tools {
-                let glyph = if tool.is_error { "✖ " } else { "✓ " };
-                let glyph_color = if tool.is_error { red_err() } else { green_ok() };
-                lines.push(Line::from(vec![
-                    Span::styled("  ", Style::default()),
-                    Span::styled(
-                        glyph,
-                        Style::default()
-                            .fg(glyph_color)
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        truncate_str(&tool.name, 24),
-                        Style::default()
-                            .fg(text_primary())
-                            .add_modifier(Modifier::BOLD),
-                    ),
-                    Span::styled(
-                        format!(
-                            " {}",
-                            truncate_str(&tool.output, card_inner_w.saturating_sub(28))
-                        ),
-                        Style::default().fg(text_muted()),
-                    ),
-                ]));
-            }
-            lines.push(Line::default());
-        }
-
-        if !turn.reply.is_empty() {
-            let rendered = render_markdown(&turn.reply, card_inner_w);
-            for rline in rendered {
-                lines.push(rline);
-            }
-            lines.push(Line::default());
-        }
+        render_single_settled_turn(
+            &mut lines,
+            &mut hit_targets,
+            turn_idx,
+            turn,
+            None,
+            true,
+            true,
+            None,
+            &empty_thinking,
+            &empty_tools,
+            &empty_turns,
+            &empty_turns,
+            "Subagent",
+            item.model.as_str(),
+            width,
+            card_inner_w,
+        );
     }
+    let _ = hit_targets;
 
     lines
 }
@@ -845,13 +670,16 @@ pub(crate) fn format_subagent_card_header(
                 .or_else(|| arg_str("goal"))
                 .map(|raw| summarize_subagent_title(raw, SUBAGENT_HEADER_MAX_CHARS))
                 .filter(|s| !s.is_empty());
+            let agent_name = agent
+                .map(capitalize_first)
+                .unwrap_or_else(|| "General".to_string());
             let label = match (agent, desc) {
-                (Some(a), Some(d)) => format!("Subagent [{a}]: {d}"),
-                (None, Some(d)) => format!("Subagent: {d}"),
-                (Some(a), None) => format!("Subagent [{a}]"),
-                (None, None) => "Subagent".to_string(),
+                (Some(_), Some(d)) => format!("{agent_name} Subagent — {d}"),
+                (None, Some(d)) => format!("General Subagent — {d}"),
+                (Some(_), None) => format!("{agent_name} Subagent"),
+                (None, None) => "General Subagent".to_string(),
             };
-            Some(("◈ ", label))
+            Some(("", label))
         }
         "delegate_task" => {
             let tasks = arguments
@@ -896,9 +724,12 @@ pub(crate) fn format_subagent_card_header(
                 } else {
                     String::new()
                 };
-                Some(("◈ ", format!("Subagent [{agent}]: {desc}{extra}")))
+                Some((
+                    "",
+                    format!("{} Subagent — {desc}{extra}", capitalize_first(agent)),
+                ))
             } else if action == Some("spawn") {
-                Some(("◈ ", format!("Subagent [{agent}]")))
+                Some(("", format!("{} Subagent", capitalize_first(agent))))
             } else {
                 None
             }
@@ -990,98 +821,85 @@ fn batch_task_title_for_index(
     }
 }
 
+/// Spawn-invocation title for the flat subagent design: prefer the
+/// formatted header (`General Subagent — …`), fall back to the raw call
+/// line (which the header formatter already summarised at execute time).
+pub(crate) fn fallback_title_for_subagent(
+    item: &crate::commands::chat::render::TurnProcessItem,
+) -> String {
+    let (_, body) = format_opencode_tool_header(
+        &item.tool_name,
+        item.arguments.as_ref(),
+        Some(&item.call_formatted),
+    );
+    let body = body.trim().to_string();
+    if !body.is_empty() {
+        return body;
+    }
+    let clean = clean_terminal_text(&item.call_formatted);
+    let clean = clean.trim().trim_start_matches("🤖").trim();
+    if clean.is_empty() {
+        "General Subagent".to_string()
+    } else {
+        clean.to_string()
+    }
+}
+
 pub(crate) fn push_subagent_background_card_body(
     out: &mut Vec<Line<'static>>,
-    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    _hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
     click_target: &TranscriptClickTarget,
     item: &crate::commands::chat::render::TurnProcessItem,
-    border_color: Color,
-    width: usize,
+    _border_color: Color,
+    _width: usize,
     card_inner_w: usize,
 ) {
+    let _ = click_target;
     let ids = extract_subagent_ids(item.arguments.as_ref(), &item.output);
     let not_started = parse_not_started_count(&item.output);
+    let push_plain = |out: &mut Vec<Line<'static>>, text: &str, color: Color| {
+        out.push(Line::from(vec![
+            Span::styled("  ", Style::default().bg(bg_canvas())),
+            Span::styled(
+                truncate_str(text, card_inner_w),
+                Style::default().fg(color).bg(bg_canvas()),
+            ),
+        ]));
+    };
 
     if ids.is_empty() && not_started > 0 {
-        let msg = "  Not started (concurrency limit reached) · click to view subagents";
-        super::cards::push_card_row(
+        push_plain(
             out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![Span::styled(
-                truncate_str(msg, card_inner_w),
-                Style::default().fg(yellow_warn()).bg(bg_surface()),
-            )],
+            "Not started (concurrency limit reached) · click to view subagents",
+            yellow_warn(),
         );
         return;
     }
 
     if ids.len() <= 1 {
         let status_line = match ids.first() {
-            Some(sid) => format!("  Spawned in background ({sid}) · click to view progress"),
-            None => "  Spawned in background · click to view progress".to_string(),
+            Some(sid) => format!("Spawned in background ({sid}) · click to view progress"),
+            None => "Spawned in background · click to view progress".to_string(),
         };
-        super::cards::push_card_row(
-            out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![Span::styled(
-                truncate_str(&status_line, card_inner_w),
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            )],
-        );
+        push_plain(out, &status_line, text_muted());
     } else {
         let header = format!(
-            "  Spawned {} in background · click to view progress",
+            "Spawned {} in background · click to view progress",
             ids.len()
         );
-        super::cards::push_card_row(
-            out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![Span::styled(
-                truncate_str(&header, card_inner_w),
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            )],
-        );
+        push_plain(out, &header, text_muted());
         for (idx, sid) in ids.iter().enumerate() {
             let row = match batch_task_title_for_index(item, idx) {
-                Some(title) => format!("  · {sid} · {title}"),
-                None => format!("  · {sid}"),
+                Some(title) => format!("· {sid} · {title}"),
+                None => format!("· {sid}"),
             };
-            super::cards::push_card_row(
-                out,
-                Some(hit_targets),
-                Some(click_target),
-                border_color,
-                width,
-                vec![Span::styled(
-                    truncate_str(&row, card_inner_w),
-                    Style::default().fg(text_dim()).bg(bg_surface()),
-                )],
-            );
+            push_plain(out, &row, text_dim());
         }
     }
 
     if not_started > 0 {
-        let warn = format!("  {not_started} task(s) not started (max concurrent limit)");
-        super::cards::push_card_row(
-            out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![Span::styled(
-                truncate_str(&warn, card_inner_w),
-                Style::default().fg(yellow_warn()).bg(bg_surface()),
-            )],
-        );
+        let warn = format!("{not_started} task(s) not started (max concurrent limit)");
+        push_plain(out, &warn, yellow_warn());
     }
 }
 
@@ -1131,6 +949,7 @@ mod tests {
             status: "running".to_string(),
             activity: "running".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1179,6 +998,7 @@ mod tests {
             status: "failed: boom".to_string(),
             activity: "failed: boom".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1207,6 +1027,7 @@ mod tests {
             status: "cancelled".to_string(),
             activity: "cancelled by user".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1232,7 +1053,7 @@ mod tests {
         // activity word is "stopped", and by the jobs store. It must read
         // "Stopped" like the other human status words (not verbatim
         // lowercase), stay visible when inactive rows are shown, and never
-        // spin: only `running` gets the spinner prefix in `drawer_row`.
+        // spin: only `running` gets the spinner prefix in the drawer list row.
         let entry = SubagentUiEntry {
             id: "sub_stopped_1".to_string(),
             agent: "explore".to_string(),
@@ -1240,6 +1061,7 @@ mod tests {
             status: "stopped".to_string(),
             activity: "stopped".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1265,7 +1087,7 @@ mod tests {
         // refresh rewrite, and is a resumable mid-flight state (not finished).
         // It must read "Paused" like the other human status words, stay
         // visible when inactive rows are shown, and never spin: only
-        // `running` gets the spinner prefix in `drawer_row`.
+        // `running` gets the spinner prefix in the drawer list row.
         let entry = SubagentUiEntry {
             id: "sub_paused_1".to_string(),
             agent: "explore".to_string(),
@@ -1273,6 +1095,7 @@ mod tests {
             status: "paused".to_string(),
             activity: "paused".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1307,6 +1130,7 @@ mod tests {
             status: "failed".to_string(),
             activity: "failed".to_string(),
             elapsed_secs: 3,
+            model: String::new(),
             turns: Vec::new(),
             log_tail: Vec::new(),
         };
@@ -1345,6 +1169,7 @@ mod tests {
                 status: "running".to_string(),
                 activity: "running".to_string(),
                 elapsed_secs: 5,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             },
@@ -1355,6 +1180,7 @@ mod tests {
                 status: "completed".to_string(),
                 activity: "completed".to_string(),
                 elapsed_secs: 7,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             },
@@ -1406,6 +1232,7 @@ mod tests {
                 status: status.to_string(),
                 activity: status.to_string(),
                 elapsed_secs: 3,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             };
@@ -1441,6 +1268,7 @@ mod tests {
                 status: status.to_string(),
                 activity: status.to_string(),
                 elapsed_secs: 3,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             };
@@ -1475,6 +1303,7 @@ mod tests {
                 status: status.to_string(),
                 activity: status.to_string(),
                 elapsed_secs: 3,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             };
@@ -1537,7 +1366,7 @@ mod tests {
         // detail verbatim after it (`Cancelled: by user`, `Paused:
         // waiting`, `Stopped (stale)`, `Killed (SIGKILL)`), stay visible
         // when inactive rows are shown, and never spin: only `running`
-        // gets the spinner prefix in `drawer_row`. Tick is fixed at 0,
+        // gets the spinner prefix in the drawer list row. Tick is fixed at 0,
         // so the snapshot checks are deterministic with no timing.
         for (status, word) in [
             ("cancelled by user", "Cancelled: by user"),
@@ -1556,6 +1385,7 @@ mod tests {
                 status: status.to_string(),
                 activity: status.to_string(),
                 elapsed_secs: 3,
+                model: String::new(),
                 turns: Vec::new(),
                 log_tail: Vec::new(),
             };
@@ -1587,7 +1417,7 @@ mod tests {
         // visible when inactive rows are shown, title-case its head word
         // (`Completed (exit 0)`, `Failed (exit 1)`, `Killed`,
         // `Failed: to spawn: …`), and never spin: only `running` gets
-        // the spinner prefix in `drawer_row`. Tick is fixed at 0, so
+        // the spinner prefix in the drawer list row. Tick is fixed at 0, so
         // the snapshot checks are deterministic with no timing.
         for (status, is_daemon, word) in [
             ("completed (exit 0)", false, "Completed (exit 0)"),
@@ -1627,12 +1457,61 @@ mod tests {
     }
 
     #[test]
+    fn inspector_body_reuses_main_settled_turn_renderer() {
+        // The inspector body reuses `render_single_settled_turn`: the query
+        // lands in the main user card (bg_surface) and the reply in the
+        // main markdown block, with no bespoke per-turn header row.
+        let entry = SubagentUiEntry {
+            id: "sub_canon_1".to_string(),
+            agent: "Explore".to_string(),
+            title: "Map the system".to_string(),
+            status: "completed".to_string(),
+            activity: "completed".to_string(),
+            elapsed_secs: 2,
+            model: String::new(),
+            turns: vec![crate::commands::chat::render::TurnRecord {
+                user_query: "Map it".to_string(),
+                reasoning: None,
+                tools: Vec::new(),
+                tool_items: Vec::new(),
+                duration: std::time::Duration::from_secs(2),
+                reply: "Done.".to_string(),
+                command_output: false,
+                stats: None,
+            }],
+            log_tail: Vec::new(),
+        };
+        let lines = build_subagent_inspector_lines(&entry, 80);
+        let text: String = lines
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|sp| sp.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("Map it"), "{text}");
+        assert!(text.contains("Done."), "{text}");
+        assert!(!text.contains("Subagent [Explore]"), "{text}");
+        // At least one span sits on the main card surface (user card).
+        assert!(
+            lines
+                .iter()
+                .flat_map(|l| l.spans.iter())
+                .any(|sp| sp.style.bg == Some(bg_surface())),
+            "inspector body must reuse main bg_surface cards: {text}"
+        );
+    }
+
+    #[test]
     fn drawer_snapshot_after_wait_error_job_stays_visible_title_cased_without_spinner() {
         // `BackgroundTaskQueue` records a wait failure as `error: …` — the
         // last shell-job finish form. After finish the Shell-tab row must
         // stay visible when inactive rows are shown, title-case its head
         // word (`Error: …`), and never spin: only `running` gets the spinner
-        // prefix in `drawer_row`. Tick is fixed at 0, so the snapshot checks
+        // prefix in the drawer list row. Tick is fixed at 0, so the snapshot checks
         // are deterministic with no timing.
         for (status, word) in [("error: no child processes", "Error: no child processes")] {
             let job = job_summary(status, false);
@@ -1656,5 +1535,71 @@ mod tests {
             // The verbatim lowercase producer word must not survive.
             assert!(!finished.contains(status), "{status} {finished}");
         }
+    }
+
+    #[test]
+    fn inspector_omits_top_header_starts_at_latest_and_shows_model() {
+        let mut turns = Vec::new();
+        for i in 0..8 {
+            turns.push(crate::commands::chat::render::TurnRecord {
+                user_query: format!("Step {i}"),
+                reasoning: None,
+                tools: Vec::new(),
+                tool_items: Vec::new(),
+                duration: std::time::Duration::from_secs(1),
+                reply: format!("Reply {i}"),
+                command_output: false,
+                stats: None,
+            });
+        }
+        let entry = SubagentUiEntry {
+            id: "sub_model_1".to_string(),
+            agent: "Explore".to_string(),
+            title: "Long run".to_string(),
+            status: "running".to_string(),
+            activity: "reading".to_string(),
+            elapsed_secs: 12,
+            model: "opencode-free/muse-ember-1.1-free".to_string(),
+            turns,
+            log_tail: Vec::new(),
+        };
+        let backend = ratatui::backend::TestBackend::new(80, 24);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut scroll = usize::MAX;
+        terminal
+            .draw(|f| {
+                let area = f.area();
+                let _ = render_subagent_inspector_full_tui(
+                    f,
+                    area,
+                    std::slice::from_ref(&entry),
+                    &[],
+                    0,
+                    &mut scroll,
+                    0,
+                    &mut crate::commands::chat::tui::state::SubagentInspectorCache::default(),
+                    0,
+                );
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer().clone();
+        let mut screen = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                screen.push_str(buf[(x, y)].symbol());
+            }
+            screen.push('\n');
+        }
+        // Top header removed: no `ID:` / `Activity:` / `Tab: 1 of` banner.
+        assert!(!screen.contains("ID: sub_model_1"), "{screen}");
+        assert!(!screen.contains("Activity: reading"), "{screen}");
+        // Starts at latest (bottom): Reply 7 is visible, Step 0 is scrolled past.
+        assert!(screen.contains("Reply 7"), "{screen}");
+        assert!(!screen.contains("Step 0"), "{screen}");
+        // Model is displayed transparently.
+        assert!(
+            screen.contains("opencode-free/muse-ember-1.1-free"),
+            "{screen}"
+        );
     }
 }

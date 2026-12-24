@@ -39,6 +39,12 @@ pub struct JobPollResult {
     pub elapsed_secs: u64,
     pub log_path: String,
     pub output_tail: String,
+    /// True when this job's output was already delivered to the model exactly
+    /// once (via an earlier wait/poll retrieval or a completion notice), so
+    /// `output_tail` is intentionally empty — re-reading the log would only
+    /// duplicate context.
+    #[serde(default)]
+    pub already_delivered: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -51,6 +57,59 @@ pub struct JobWaitResult {
 #[derive(Debug, Clone, Default)]
 pub struct SpawnOptions {
     pub is_daemon: bool,
+}
+
+/// A one-shot "move the running tool to the background" signal shared between
+/// the host (the TUI key handler) and the tools it registered.
+///
+/// The host owns one signal per session and hands a clone to every terminal
+/// tool; the tool races it against cancel/commit. `request` is edge-triggered:
+/// a request that lands while no tool is running is dropped (`take` clears the
+/// flag), so a stray keypress can never detach the *next* command.
+#[derive(Clone, Default)]
+pub struct DetachSignal {
+    pending: Arc<tokio::sync::Notify>,
+    requested: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl DetachSignal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Ask the currently-running terminal tool to detach to the background.
+    /// Returns `true` when a request was recorded (the caller cannot know
+    /// whether a tool is actually running — the tool decides on consume).
+    pub fn request(&self) -> bool {
+        self.requested
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.pending.notify_waiters();
+        true
+    }
+
+    /// Whether a detach has been requested and not yet consumed.
+    pub fn is_requested(&self) -> bool {
+        self.requested.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Clear a recorded request without acting on it (idle-key no-op).
+    pub fn take(&self) -> bool {
+        self.requested
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Resolves when a detach is requested. Race-safe: the flag is checked
+    /// against the notified future registration, so a request between the
+    /// check and the await is never lost.
+    pub async fn requested(&self) {
+        loop {
+            let notified = self.pending.notified();
+            if self.is_requested() {
+                return;
+            }
+            notified.await;
+        }
+    }
 }
 
 /// A background job that has stopped, pushed to the host instead of waiting to be polled.
@@ -231,11 +290,21 @@ pub struct BackgroundTaskQueue {
     /// Optional sink for completion events. `None` keeps the queue poll-only, which is what
     /// subagents and tests get.
     completion_notifier: Arc<Mutex<Option<JobCompletionNotifier>>>,
+    /// Job ids whose completion output has already been delivered to the model
+    /// exactly once — claimed either by a wait/poll retrieval (`poll`) or by
+    /// the host's completion notifier (`claim_completion_delivery`). Whoever
+    /// claims first wins; every later path returns a pointer, never the tail
+    /// again. This is what stops a finished job's output from entering the
+    /// context two or three times (poll result + persisted notice + steer).
+    delivered: Arc<Mutex<std::collections::HashSet<String>>>,
     any_done_notify: Arc<Notify>,
     /// `tools.network`: a backgrounded command is still a command the agent started, so it gets
     /// the same boundary rather than escaping it by adding `&`.
     network: crate::tools::netguard::NetworkPolicy,
     session_id: Option<String>,
+    /// Shared with every terminal tool built on this queue: the host requests
+    /// a detach here (Ctrl+D) and the running tool consumes it.
+    detach_signal: DetachSignal,
 }
 
 impl BackgroundTaskQueue {
@@ -248,9 +317,11 @@ impl BackgroundTaskQueue {
             jobs_dir,
             jobs: Arc::new(Mutex::new(HashMap::new())),
             completion_notifier: Arc::new(Mutex::new(None)),
+            delivered: Arc::new(Mutex::new(std::collections::HashSet::new())),
             any_done_notify: Arc::new(Notify::new()),
             network: crate::tools::netguard::NetworkPolicy::Allow,
             session_id: None,
+            detach_signal: DetachSignal::new(),
         }
     }
 
@@ -413,6 +484,19 @@ impl BackgroundTaskQueue {
         Ok(id)
     }
 
+    /// The detach signal associated with this queue: terminal tools built on
+    /// this queue watch it, the host requests a detach through it (Ctrl+D).
+    pub fn detach_signal(&self) -> DetachSignal {
+        self.detach_signal.clone()
+    }
+
+    /// Ask the currently-running terminal tool to detach to the background.
+    /// Edge-triggered: with nothing running, the request is consumed by the
+    /// next tool start check and has no effect.
+    pub fn request_detach(&self) {
+        self.detach_signal.request();
+    }
+
     pub fn list(&self) -> Vec<JobSummary> {
         let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         let mut list: Vec<JobSummary> = jobs
@@ -452,7 +536,68 @@ impl BackgroundTaskQueue {
         })
     }
 
+    /// How many non-daemon shell jobs owned by this session are still active.
+    pub fn list_active_shell_count(&self) -> usize {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        jobs.values()
+            .filter(|j| {
+                let matches_session = match (&self.session_id, &j.session_id) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                };
+                matches_session
+                    && !j.is_daemon
+                    && matches!(
+                        j.status.lock().unwrap_or_else(|e| e.into_inner()).as_str(),
+                        "running" | "pending" | "queued" | "in_progress"
+                    )
+            })
+            .count()
+    }
+
+    /// Atomically claim exactly-once delivery of a finished job's output for
+    /// the completion notifier. Returns `true` when the caller won the claim
+    /// (notifier should deliver its notice); `false` when the output was
+    /// already delivered (e.g. the model retrieved it via wait/poll first) and
+    /// the notifier must stay silent — no persisted notice, no steer, no wake.
+    pub fn claim_completion_delivery(&self, id: &str) -> bool {
+        self.delivered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string())
+    }
+
+    /// Whether a finished job's output has already been delivered exactly once.
+    pub fn completion_already_delivered(&self, id: &str) -> bool {
+        self.delivered
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(id)
+    }
+
+    /// Model-facing poll: when the job has finished, this retrieval claims
+    /// delivery — the first completed poll/wait returns the output tail, later
+    /// ones return `already_delivered` with an empty tail so the same output
+    /// never enters the context twice.
     pub fn poll(&self, id: &str, tail_lines: usize) -> Result<JobPollResult, HarnessError> {
+        self.poll_inner(id, tail_lines, true)
+    }
+
+    /// Non-claiming poll for internal/UI observers (progress feeds, detach
+    /// snapshots, the web jobs API): always returns the current tail and never
+    /// consumes the one delivery a model-facing retrieval or the completion
+    /// notifier may still make.
+    pub fn poll_peek(&self, id: &str, tail_lines: usize) -> Result<JobPollResult, HarnessError> {
+        self.poll_inner(id, tail_lines, false)
+    }
+
+    fn poll_inner(
+        &self,
+        id: &str,
+        tail_lines: usize,
+        claim: bool,
+    ) -> Result<JobPollResult, HarnessError> {
         let (command, status, started_at, log_path) = {
             let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
             let job = jobs
@@ -476,7 +621,20 @@ impl BackgroundTaskQueue {
             )
         };
 
-        let output_tail = read_tail(&log_path, tail_lines.max(1));
+        // Exactly-once delivery: a claiming poll of a finished job either wins
+        // the claim (and returns the tail — the one copy the model gets) or
+        // loses it (output already delivered via an earlier retrieval or the
+        // completion notice) and returns an empty tail with the flag set.
+        let already_delivered = if claim && status != "running" {
+            !self.claim_completion_delivery(id)
+        } else {
+            self.completion_already_delivered(id)
+        };
+        let output_tail = if already_delivered && claim {
+            String::new()
+        } else {
+            read_tail(&log_path, tail_lines.max(1))
+        };
 
         Ok(JobPollResult {
             id: id.to_string(),
@@ -485,6 +643,7 @@ impl BackgroundTaskQueue {
             elapsed_secs: started_at.elapsed().as_secs(),
             log_path: log_path.to_string_lossy().to_string(),
             output_tail,
+            already_delivered,
         })
     }
 
@@ -760,6 +919,64 @@ mod tests {
         let polled = queue.poll(&id, 40).expect("poll");
         assert_eq!(polled.status, "completed (exit 0)");
         assert!(polled.output_tail.contains("luna-job-done"));
+    }
+
+    /// Regression: a foreground `terminal` run delivered through the queue's
+    /// claiming `wait`/`poll` must lose the notifier's exactly-once claim, so
+    /// the host forwarder stays silent (no `[background job finished]` card,
+    /// no notice, no wake). A job the model never waited on still claims.
+    #[tokio::test]
+    async fn foreground_wait_claims_delivery_detached_job_still_claims() {
+        let (_dir, queue) = test_queue();
+
+        // Foreground shape: spawn then claiming wait (what `run_via_queue`
+        // and the `wait_ms_before_async` completed path already do).
+        let fg_id = queue.spawn("echo fg-done", Path::new(".")).expect("spawn");
+        let waited = queue
+            .wait(
+                Some(&fg_id),
+                Some(Duration::from_secs(10)),
+                40,
+                &CancellationToken::new(),
+            )
+            .await
+            .expect("wait");
+        assert!(waited.completed, "foreground wait must complete");
+        assert!(
+            waited.job.output_tail.contains("fg-done"),
+            "foreground wait must deliver the output: {:?}",
+            waited.job.output_tail
+        );
+        assert!(
+            !queue.claim_completion_delivery(&fg_id),
+            "foreground-delivered job must lose the notifier claim"
+        );
+        assert!(queue.completion_already_delivered(&fg_id));
+
+        // Repeat poll is `already_delivered` with an empty tail — the output
+        // must never be delivered a second time.
+        let repeat = queue.poll(&fg_id, 40).expect("repeat poll");
+        assert!(repeat.already_delivered);
+        assert!(repeat.output_tail.is_empty());
+
+        // Detached/background shape: nobody waited, so the notifier wins.
+        let bg_id = queue.spawn("echo bg-done", Path::new(".")).expect("spawn");
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let peeked = queue.poll_peek(&bg_id, 40).expect("peek");
+            if peeked.status.starts_with("completed") {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "job never completed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(
+            queue.claim_completion_delivery(&bg_id),
+            "undelivered background job must still claim — detach/background notifications stay"
+        );
     }
 
     /// The job belongs to the session that started it: a completion handed to another session

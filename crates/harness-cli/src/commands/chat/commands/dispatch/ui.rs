@@ -24,10 +24,11 @@ impl<'a> SlashContext<'a> {
     }
 
     pub(super) async fn cmd_todo(&mut self) -> Result<SlashOutcome, HarnessError> {
-        // The same fold Ctrl+Shift+O does, for the terminals that cannot tell the
-        // two apart. The panel is chrome, so it is redrawn in place.
-        self.ui.toggle_todo_collapsed();
+        // Todos live in the conversation as tool cards now; there is no panel
+        // to fold. Say so instead of silently flipping a dead flag.
         todo::refresh_panel(self.ui, self.todo_scope);
+        self.ui
+            .emit_above("Todos appear as cards in the conversation when the agent updates them.");
         Ok(SlashOutcome::Continue)
     }
 
@@ -88,72 +89,38 @@ impl<'a> SlashContext<'a> {
 
     pub(super) async fn cmd_opencode_free_bypass(&mut self) -> Result<SlashOutcome, HarnessError> {
         // Web-only mode: turns (and recovery) run in the `luna web` daemon process, so
-        // the arm flag must flip *there* — this process's flag is invisible to it.
-        // Forward to the daemon when a bridge is connected; fall back to the local
-        // flag for direct/CLI modes.
-        let (armed, device_serial, source) = match self.web_bridge {
-            Some(bridge) => match bridge.toggle_opencode_free_bypass().await {
-                Ok(state) => (
-                    state
-                        .get("armed")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false),
-                    state
-                        .get("device_serial")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string),
-                    "luna web daemon",
-                ),
-                Err(error) => {
-                    self.ui.emit_above(&format!(
-                        "{} Could not reach the luna web daemon ({error}); toggling locally instead.",
-                        "✖".red().bold()
-                    ));
-                    (
-                        harness_core::quota_recovery::global_bypass().toggle(),
-                        Some(self.config.usage.ip_reset.device_serial.clone()),
-                        "this process",
-                    )
-                }
-            },
-            None => (
-                harness_core::quota_recovery::global_bypass().toggle(),
-                Some(self.config.usage.ip_reset.device_serial.clone()),
-                "this process",
-            ),
-        };
-        let device_serial = device_serial.unwrap_or_default();
-        if armed {
-            if device_serial.trim().is_empty() {
-                let msg = format!(
-                    "{} {} armed in {}, but no device is configured — set {} in config.yaml (e.g. {}) and it will toggle data on the next limit hit. Until then the cycle cannot run.",
-                    "•".cyan(),
-                    "/opencode-free-bypass".bold(),
-                    source,
-                    "usage.ip_reset.device_serial".bold(),
-                    "192.168.43.1:5555".bold(),
-                );
-                self.ui.emit_above(&msg);
-            } else {
-                let msg = format!(
-                    "{} {} armed in {} — on the next Zen free-limit hit Luna will toggle mobile data for {}s on {} to mint a fresh IP, then continue automatically.",
-                    "•".cyan(),
-                    "/opencode-free-bypass".bold(),
-                    source,
-                    harness_core::quota_recovery::DATA_OFF_MS as f64 / 1000.0,
-                    device_serial.bold(),
-                );
-                self.ui.emit_above(&msg);
+        // read the live daemon state first and open the quick menu (toggle ON/OFF,
+        // post-reset wait timeout picker, or re-run device setup) without forcing the
+        // user through the full setup flow every time.
+        if let Some(bridge) = self.web_bridge {
+            if let Ok(state) = bridge.get_opencode_free_bypass().await {
+                let armed = state
+                    .get("armed")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let timeout_secs = state
+                    .get("post_reset_timeout_secs")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(self.config.usage.ip_reset.post_reset_timeout_secs)
+                    .max(1);
+                return Ok(SlashOutcome::OpenBypassMenu {
+                    armed,
+                    timeout_secs,
+                });
             }
-        } else {
             self.ui.emit_above(&format!(
-                "{} {} disarmed in {} — free-limit hits fail the turn as before.",
-                "•".cyan(),
-                "/opencode-free-bypass".bold(),
-                source,
+                "{} Could not reach the luna web daemon; falling back to local menu.",
+                "!".yellow().bold()
             ));
         }
-        Ok(SlashOutcome::Continue)
+
+        // No bridge (direct/CLI mode): same quick menu locally.
+        let armed = harness_core::quota_recovery::global_bypass().is_armed();
+        let timeout_secs = harness_core::quota_recovery::post_reset_timeout_secs();
+        Ok(SlashOutcome::OpenBypassMenu {
+            armed,
+            timeout_secs,
+        })
     }
 
     pub(super) async fn cmd_usage(&mut self) -> Result<SlashOutcome, HarnessError> {

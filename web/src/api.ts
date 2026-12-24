@@ -280,7 +280,7 @@ class ApiClient {
     message: string,
     opts?: {
       images?: string[];
-      mode?: 'steer' | 'queue';
+      mode?: 'steer' | 'queue' | 'continue';
       pluginAgentId?: string | null;
     }
   ): Promise<void> {

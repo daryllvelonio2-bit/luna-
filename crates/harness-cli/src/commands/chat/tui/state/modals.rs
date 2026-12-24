@@ -22,14 +22,17 @@ use crate::commands::clarify::{ClarifyRequest, ClarifyResponse};
 /// either parked in the background or waiting behind another open modal.
 pub enum PendingModal {
     Approval {
+        request_id: String,
         req: ApprovalRequest,
         resp_tx: oneshot::Sender<ApprovalDecision>,
     },
     Clarify {
+        request_id: String,
         req: ClarifyRequest,
         resp_tx: oneshot::Sender<ClarifyResponse>,
     },
     Sudo {
+        request_id: String,
         prompt: String,
         resp_tx: oneshot::Sender<Option<String>>,
     },
@@ -44,9 +47,22 @@ impl PendingModal {
         }
     }
 
+    pub fn request_id(&self) -> &str {
+        match self {
+            Self::Approval { request_id, .. }
+            | Self::Clarify { request_id, .. }
+            | Self::Sudo { request_id, .. } => request_id,
+        }
+    }
+
     pub fn into_active_modal(self) -> ActiveModal {
         match self {
-            Self::Approval { req, resp_tx } => ActiveModal::Approval {
+            Self::Approval {
+                request_id,
+                req,
+                resp_tx,
+            } => ActiveModal::Approval {
+                request_id,
                 req,
                 resp_tx,
                 selected: 0,
@@ -58,7 +74,12 @@ impl PendingModal {
                 reply_scroll: 0,
                 error: None,
             },
-            Self::Clarify { req, resp_tx } => ActiveModal::Clarify {
+            Self::Clarify {
+                request_id,
+                req,
+                resp_tx,
+            } => ActiveModal::Clarify {
+                request_id,
                 req,
                 resp_tx,
                 question_idx: 0,
@@ -69,7 +90,12 @@ impl PendingModal {
                 scroll: 0,
                 follow_selection: true,
             },
-            Self::Sudo { prompt, resp_tx } => ActiveModal::Sudo {
+            Self::Sudo {
+                request_id,
+                prompt,
+                resp_tx,
+            } => ActiveModal::Sudo {
+                request_id,
                 prompt,
                 resp_tx,
                 input: String::new(),
@@ -88,6 +114,7 @@ pub struct BackgroundSession {
     pub model: String,
     pub reasoning_effort: Option<ReasoningEffort>,
     pub mode: AgentMode,
+    pub approval_level: harness_core::ApprovalLevel,
     pub turns: Vec<TurnRecord>,
     pub turn_meta: Vec<TurnMeta>,
     pub settled_cache: SettledTranscriptCache,
@@ -98,13 +125,24 @@ pub struct BackgroundSession {
     pub expanded_live_thinking: HashSet<usize>,
     pub expanded_live_tools: HashSet<usize>,
     pub live_thinking_view: LiveThinkingView,
-    pub process_expanded: bool,
     pub scroll_from_bottom: usize,
     pub scroll_anchor_top: Option<usize>,
     pub queue: VecDeque<String>,
+    /// Slash commands deferred while this session's turn held the agent lock.
+    /// Parked with the session: draining them after a switch would run one
+    /// session's `/goal` (etc.) against another session (`deferred_commands`
+    /// is global TuiState, so without this the queue leaks across switches).
+    pub deferred_commands: VecDeque<String>,
+    /// Held `auto`-gate prompt for this session (see `TuiState::decision_gate`).
+    pub decision_gate: Option<crate::commands::chat::tui::state::DecisionGate>,
     /// Whether this parked session had a `luna web`-hosted turn in flight when
     /// parked. The queue must not drain locally while it is still running.
     pub remote_turn_active: bool,
+    /// Off-loop settle replay in flight when parked. Carried with the slot
+    /// so a settle that lands while parked still folds in on restore
+    /// (including any relaunched-turn query stashed during the replay)
+    /// instead of being overwritten by the cold-session snapshot.
+    pub settle_replay: Option<crate::commands::chat::tui::state::SettleReplayPending>,
     pub active_goal: Option<harness_core::GoalRunState>,
     /// Armed Work run for this parked session, if any.
     pub active_work: Option<harness_core::WorkRunState>,
@@ -137,6 +175,23 @@ pub struct BackgroundSession {
 impl BackgroundSession {
     pub fn has_pending_popup(&self) -> bool {
         self.pending_modals.iter().any(|m| !m.is_closed())
+    }
+
+    /// Remove a queued prompt by daemon request id. Used when another client
+    /// resolves it while this session is parked: dropping the sender wakes
+    /// this TUI's resolver task as already-handled, without cancelling the
+    /// daemon decision (the daemon already consumed it).
+    pub fn remove_pending_by_request_id(&mut self, request_id: &str) -> bool {
+        if let Some(pos) = self
+            .pending_modals
+            .iter()
+            .position(|m| m.request_id() == request_id)
+        {
+            self.pending_modals.remove(pos);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -375,6 +430,22 @@ pub enum ActiveModal {
         lines: Vec<String>,
         scroll: usize,
     },
+    /// Bypass setup guide with a Done row: lines plus a single selectable action.
+    /// `action` is the [`crate::commands::chat::tui::state::SelectAction`] run on
+    /// Enter; Esc dismisses.
+    GuideModal {
+        title: String,
+        lines: Vec<String>,
+        action: SelectAction,
+    },
+    /// Detail lines plus Confirm/Cancel rows (selected 0=Confirm, 1=Cancel):
+    /// Enter runs `action` with that choice; Esc dismisses with no action.
+    ConfirmModal {
+        title: String,
+        lines: Vec<String>,
+        action: SelectAction,
+        selected: usize,
+    },
     ThinkingPicker {
         current: Option<ReasoningEffort>,
         selected: usize,
@@ -386,6 +457,7 @@ pub enum ActiveModal {
         return_to_list: bool,
     },
     Approval {
+        request_id: String,
         req: ApprovalRequest,
         resp_tx: oneshot::Sender<ApprovalDecision>,
         selected: usize,
@@ -398,6 +470,7 @@ pub enum ActiveModal {
         error: Option<String>,
     },
     Clarify {
+        request_id: String,
         req: ClarifyRequest,
         resp_tx: oneshot::Sender<ClarifyResponse>,
         question_idx: usize,
@@ -409,6 +482,7 @@ pub enum ActiveModal {
         follow_selection: bool,
     },
     Sudo {
+        request_id: String,
         prompt: String,
         resp_tx: oneshot::Sender<Option<String>>,
         input: String,
@@ -480,14 +554,6 @@ impl DrawerTab {
             DrawerTab::Terminals => DrawerTab::Shell,
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            DrawerTab::Subagents => "Subagents",
-            DrawerTab::Shell => "Shell",
-            DrawerTab::Terminals => "Terminals",
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -498,6 +564,7 @@ pub struct SubagentUiEntry {
     pub status: String,
     pub activity: String,
     pub elapsed_secs: u64,
+    pub model: String,
     pub turns: Vec<TurnRecord>,
     pub log_tail: Vec<String>,
 }

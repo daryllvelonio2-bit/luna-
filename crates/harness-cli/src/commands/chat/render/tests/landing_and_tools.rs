@@ -916,6 +916,7 @@ fn approval_verdict_colors_approved_blue_and_file_cyan() {
         diff: None,
         arguments: json!({ "path": "/home/janelle/fts-verify/src/main.rs", "content": "fn main() {}\n" }),
         fallback_reason: None,
+        context: None,
     };
     let line = format_approval_verdict(true, &req);
     assert!(line.contains("Approved:"), "got: {}", line);
@@ -936,6 +937,7 @@ fn approval_verdict_formats_terminal_unbloated() {
         diff: None,
         arguments: json!({ "command": "cargo run --quiet 2>&1 | tail -110" }),
         fallback_reason: None,
+        context: None,
     };
     let line = format_approval_verdict(true, &req);
     assert!(line.contains("$"), "got: {}", line);
@@ -955,6 +957,7 @@ fn approval_verdict_formats_note_uuid_shortened() {
         diff: None,
         arguments: json!({ "id": "note_5d26a9f8-b905-43aa-8168-3f286a96ee3f" }),
         fallback_reason: None,
+        context: None,
     };
     let line = format_approval_verdict(true, &req);
     assert!(line.contains("note_5d26a9f8…"), "got: {}", line);
@@ -1179,25 +1182,14 @@ fn a_coloured_verdict_counts_as_a_verdict() {
     assert!(!has_verdict("read src/lib.rs"));
 }
 
-/// The todo panel is chrome, not transcript: it is drawn above the composer, so it
-/// stays put while the conversation scrolls under it. `render_transcript` takes no
-/// todo argument at all, which is what keeps it out of the transcript.
+/// Todos are transcript now: a `todo_list` result formats as checklist lines
+/// in the conversation, and there is no pinned panel renderer left.
 #[test]
-fn the_todo_panel_is_a_box_of_its_own() {
-    let snapshot = harness_cli_todo_snapshot();
-    let panel = crate::commands::chat::todo::render_panel(&snapshot, false, 80);
-    assert_eq!(panel.len(), 3, "a header, one task, a footer: {:?}", panel);
-    let first = dialoguer::console::strip_ansi_codes(&panel[0]);
-    assert!(first.starts_with('╭'), "got: {}", first);
-    assert!(first.contains("Todo"), "got: {}", first);
-}
-
-fn harness_cli_todo_snapshot() -> harness_core::tools::todo::TodoSnapshot {
-    harness_core::tools::todo::TodoSnapshot {
-        items: vec![harness_core::tools::todo::TodoItem {
-            id: 0,
-            text: "write the parser".to_string(),
-            status: harness_core::tools::todo::TodoStatus::Pending,
-        }],
-    }
+fn todo_results_format_as_conversation_checklist_lines() {
+    let lines = crate::commands::chat::todo::format_result_lines(
+        "[0] pending write the parser\n[1] done test it",
+    );
+    assert_eq!(lines[0], "To-Do Tasks - [ ] 1/2 done");
+    assert_eq!(lines[1], "[ ] #0 write the parser");
+    assert_eq!(lines[2], "[✓] #1 test it");
 }

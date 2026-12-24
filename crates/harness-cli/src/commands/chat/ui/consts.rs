@@ -9,6 +9,14 @@ pub const ANIMATION_INTERVAL: std::time::Duration = std::time::Duration::from_mi
 /// stars move across the mark: a spinner reads fine at twelve frames a second, a meteor does not.
 pub const LANDING_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
 
+/// How often the quota countdown is re-rendered.
+///
+/// The rendered text only changes on a minute boundary, so a one-second cadence tracks it
+/// smoothly without re-rendering on every spinner frame. Idle loops wake on this cadence
+/// (never past the next quota fetch) rather than sleeping until that fetch and leaving the
+/// countdown frozen at its last painted minute.
+pub const QUOTA_CLOCK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
+
 /// What the empty composer says when nothing is in flight: the one line that teaches the way in.
 pub(super) const IDLE_HINT: &str = "Luna is inactive — type /help for commands";
 

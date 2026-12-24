@@ -123,6 +123,18 @@ pub fn create_router(state: Arc<WebState>) -> Router {
             "/api/sessions/{session_id}/active",
             get(get_session_active_turn),
         )
+        .route(
+            "/api/sessions/{session_id}/bans",
+            get(get_session_command_bans),
+        )
+        .route(
+            "/api/sessions/{session_id}/bans/ban",
+            post(ban_session_command),
+        )
+        .route(
+            "/api/sessions/{session_id}/bans/unban",
+            post(unban_session_command),
+        )
         .route("/api/sessions/{session_id}/send", post(send_message))
         .route(
             "/api/sessions/{session_id}/voice-companion",
@@ -653,7 +665,7 @@ async fn list_sessions(
     let mut items = Vec::new();
     let max_items = if limit > 0 { limit } else { usize::MAX };
     for r in records {
-        if !(r.message_count > 0 || active_ids.contains(&r.id)) {
+        if !(r.is_user_visible() && (r.message_count > 0 || active_ids.contains(&r.id))) {
             continue;
         }
         let pid = agent_map.get(&r.id).cloned();
@@ -705,6 +717,56 @@ async fn get_session_active_turn(
     Path(session_id): Path<String>,
 ) -> Json<crate::state::ActiveTurnSnapshot> {
     Json(state.active_turn_snapshot(&session_id))
+}
+
+#[derive(Deserialize)]
+struct CommandBanRequest {
+    command: String,
+}
+
+#[derive(Serialize)]
+struct CommandBansDto {
+    bans: Vec<String>,
+}
+
+async fn get_session_command_bans(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+) -> Json<CommandBansDto> {
+    Json(CommandBansDto {
+        bans: state.session_command_bans(&session_id).patterns(),
+    })
+}
+
+async fn ban_session_command(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<CommandBanRequest>,
+) -> Result<Json<CommandBansDto>, (StatusCode, String)> {
+    let command = req.command.trim();
+    if command.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "command must not be empty".to_string(),
+        ));
+    }
+    let bans = state.session_command_bans(&session_id);
+    bans.ban(command);
+    Ok(Json(CommandBansDto {
+        bans: bans.patterns(),
+    }))
+}
+
+async fn unban_session_command(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<CommandBanRequest>,
+) -> Json<CommandBansDto> {
+    let bans = state.session_command_bans(&session_id);
+    bans.unban(req.command.trim());
+    Json(CommandBansDto {
+        bans: bans.patterns(),
+    })
 }
 
 async fn get_session_transcript(
@@ -875,23 +937,52 @@ struct SendMessageReq {
     plugin_agent_id: Option<String>,
 }
 
+/// One turn for `spawn_session_turn`: either a fresh user prompt, or a
+/// `/continue` wake that replays the stored transcript without writing a new
+/// user row.
+#[derive(Clone)]
+enum SessionTurnInput {
+    Prompt(String),
+    /// Headless `luna exec`/`goal` turn: usage records under the `exec`
+    /// source (not `chat`) so `luna usage` attribution matches the old
+    /// local driver exactly.
+    ExecPrompt(String),
+    Continue,
+}
+
+impl SessionTurnInput {
+    fn query(&self) -> &str {
+        match self {
+            SessionTurnInput::Prompt(text) | SessionTurnInput::ExecPrompt(text) => text,
+            SessionTurnInput::Continue => "/continue",
+        }
+    }
+}
+
 /// Caller must already have claimed `handle.turn_running` via `compare_exchange(false, true, ...)`.
 fn spawn_session_turn(
     state: Arc<WebState>,
     session_id: String,
     handle: Arc<crate::state::ActiveSessionHandle>,
-    initial_msg: String,
+    initial_msg: SessionTurnInput,
 ) {
     tokio::spawn(async move {
         let mut next_msg = Some(initial_msg);
-        while let Some(msg) = next_msg.take() {
+        while let Some(msg_input) = next_msg.take() {
+            let is_continue = matches!(msg_input, SessionTurnInput::Continue);
+            let msg = msg_input.query().to_string();
             let cancel = CancellationToken::new();
             *handle
                 .active_cancel
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(cancel.clone());
 
-            let full_msg = {
+            let full_msg = if is_continue {
+                // No new prompt is written for `/continue`; the core replays
+                // the stored transcript as-is (plan decoration belongs to the
+                // prompt that was already stored when it was sent).
+                String::new()
+            } else {
                 let rt = handle.runtime.lock().await;
                 if rt.plan_mode.load(Ordering::SeqCst) {
                     format!(
@@ -922,7 +1013,7 @@ fn spawn_session_turn(
             let started = std::time::Instant::now();
             let plugin_gen_before = state.plugin_manager.generation();
 
-            let (result, provider, model) = {
+            let (result, provider, model, agent) = {
                 // Clone the agent handle out and drop the runtime guard before the turn:
                 // holding it across `run_turn` stalled status/settings/interrupt for this
                 // session until the turn ended.
@@ -936,9 +1027,13 @@ fn spawn_session_turn(
                 };
                 let res = {
                     let ag = agent.lock().await;
-                    ag.run_turn(&full_msg, cancel.clone()).await
+                    if is_continue {
+                        ag.continue_turn(cancel.clone()).await
+                    } else {
+                        ag.run_turn(&full_msg, cancel.clone()).await
+                    }
                 };
-                (res, provider, model)
+                (res, provider, model, agent)
             };
 
             let plugin_changed = state.plugin_manager.generation() != plugin_gen_before;
@@ -948,9 +1043,21 @@ fn spawn_session_turn(
                 Ok(turn_outcome) => {
                     {
                         let rt = handle.runtime.lock().await;
-                        rt.usage
-                            .record_chat(&provider, &model, Some(&session_id), &turn_outcome)
-                            .await;
+                        if matches!(msg_input, SessionTurnInput::ExecPrompt(_)) {
+                            rt.usage
+                                .record(
+                                    &provider,
+                                    &model,
+                                    Some(&session_id),
+                                    &turn_outcome,
+                                    harness_core::usage::SOURCE_EXEC,
+                                )
+                                .await;
+                        } else {
+                            rt.usage
+                                .record_chat(&provider, &model, Some(&session_id), &turn_outcome)
+                                .await;
+                        }
                     }
                     let usage = turn_outcome.usage;
                     let handoff = turn_outcome.handoff.clone();
@@ -970,8 +1077,10 @@ fn spawn_session_turn(
                             .await;
                         });
                     }
+                    let replayed_count = turn_outcome.replayed.as_ref().map(|r| r.replayed as u64);
                     state.emit_event(AppEvent::TurnFinished {
                         session_id: session_id.clone(),
+                        replayed: replayed_count,
                         reply: turn_outcome.reply,
                         duration_ms: elapsed,
                         prompt_tokens: usage.as_ref().map(|u| u.prompt_tokens).unwrap_or(0),
@@ -984,6 +1093,12 @@ fn spawn_session_turn(
                 }
                 Err(err) => {
                     let cancelled = cancel.is_cancelled();
+                    let resume = if cancelled {
+                        let ag = agent.lock().await;
+                        ag.take_resume_after_stop()
+                    } else {
+                        false
+                    };
                     state.emit_event(AppEvent::TurnFailed {
                         session_id: session_id.clone(),
                         error: err.to_string(),
@@ -1003,10 +1118,35 @@ fn spawn_session_turn(
                             .unwrap_or_else(|e| e.into_inner())
                             .clear();
                     }
-                    handle.turn_running.store(false, Ordering::SeqCst);
                     if plugin_changed {
                         state.sync_plugins_after_change().await;
                     }
+                    if cancelled && resume {
+                        // IP count changed (or post-reset watchdog expired) on the free route:
+                        // keep `turn_running` held continuously across the stop -> `/continue`
+                        // handoff with no forced sleep so nothing can steal the slot or add
+                        // unnecessary waiting time. Re-arm the post-reset watchdog for this
+                        // agent so the next send verifies real model output arrives.
+                        {
+                            let ag = agent.lock().await;
+                            ag.arm_post_reset_watch();
+                        }
+                        let _ = tokio::time::timeout(
+                            std::time::Duration::from_millis(1500),
+                            harness_providers::opencode::get_or_start_zen_transport(),
+                        )
+                        .await;
+                        harness_core::quota_recovery::set_recovery_stage(
+                            harness_core::quota_recovery::STAGE_RESUMED,
+                        );
+                        next_msg = Some(SessionTurnInput::Continue);
+                        continue;
+                    }
+                    if cancelled {
+                        let ag = agent.lock().await;
+                        ag.clear_post_reset_watch();
+                    }
+                    handle.turn_running.store(false, Ordering::SeqCst);
                     if cancelled {
                         if let Some(next) = crate::state::pop_next_turn_prompt(&handle).await {
                             if handle
@@ -1014,7 +1154,7 @@ fn spawn_session_turn(
                                 .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                                 .is_ok()
                             {
-                                next_msg = Some(next);
+                                next_msg = Some(SessionTurnInput::Prompt(next));
                                 continue;
                             }
                             // Another runner claimed the turn and will drain it.
@@ -1026,7 +1166,9 @@ fn spawn_session_turn(
             }
 
             if !cancel.is_cancelled() {
-                next_msg = crate::state::pop_next_turn_prompt(&handle).await;
+                next_msg = crate::state::pop_next_turn_prompt(&handle)
+                    .await
+                    .map(SessionTurnInput::Prompt);
             } else {
                 // Cancelled just as the turn ended: keep whatever was still waiting
                 // and let the late-arrival drain below relaunch it, exactly as the
@@ -1041,7 +1183,7 @@ fn spawn_session_turn(
                         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                         .is_ok()
                     {
-                        next_msg = Some(late);
+                        next_msg = Some(SessionTurnInput::Prompt(late));
                     } else {
                         handle.queued_messages.lock().await.push_front(late);
                     }
@@ -1115,6 +1257,25 @@ async fn send_message(
         }
     }
 
+    if payload.mode.as_deref() == Some("continue") {
+        // `/continue`: wake the agent on the stored transcript. The message
+        // body is ignored — nothing new is sent or stored as a user row.
+        // This must claim the turn slot before the generic claim below,
+        // otherwise an idle `/continue` would conflict with itself.
+        if handle
+            .turn_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err((
+                StatusCode::CONFLICT,
+                "a turn is already running; stop it before continuing".into(),
+            ));
+        }
+        spawn_session_turn(state, session_id, handle, SessionTurnInput::Continue);
+        return Ok(StatusCode::OK);
+    }
+
     if handle
         .turn_running
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -1135,8 +1296,16 @@ async fn send_message(
                 q.push_back(composed.clone());
             }
         } else {
+            // A redirect is a *soft* interrupt: cut only the streaming model
+            // call with `cancel_call`, never cancel the turn's `active_cancel`
+            // token. Cancelling the turn token hard-aborts it as
+            // `TurnFailed(Cancelled)`, forcing the TUI to settle/collapse the
+            // process even though the turn is about to continue with this
+            // message. `InterruptHandle::interrupt` already cuts the in-flight
+            // call and queues the message for the same turn's next round.
             let rt = handle.runtime.lock().await;
             rt.interrupt_handle.interrupt(&composed);
+            rt.interrupt_handle.cancel_call();
         }
         // If the active turn ended right before we queued/steered, claim the idle slot so
         // the message is not stranded.
@@ -1146,7 +1315,7 @@ async fn send_message(
             .is_ok()
         {
             if let Some(next) = crate::state::pop_next_turn_prompt(&handle).await {
-                spawn_session_turn(state, session_id, handle, next);
+                spawn_session_turn(state, session_id, handle, SessionTurnInput::Prompt(next));
             } else {
                 handle.turn_running.store(false, Ordering::SeqCst);
             }
@@ -1154,7 +1323,12 @@ async fn send_message(
         return Ok(StatusCode::OK);
     }
 
-    spawn_session_turn(state, session_id, handle, composed);
+    let initial = if payload.mode.as_deref() == Some("exec") {
+        SessionTurnInput::ExecPrompt(composed)
+    } else {
+        SessionTurnInput::Prompt(composed)
+    };
+    spawn_session_turn(state, session_id, handle, initial);
     Ok(StatusCode::OK)
 }
 
@@ -1178,11 +1352,22 @@ async fn interrupt_turn(
         {
             c.cancel();
         }
-        let rt = handle.runtime.lock().await;
-        // Cut any streaming model call without depositing a placeholder line in the
-        // interrupt queue: a hard stop owns no message, and whatever the user held
-        // there belongs to the follow-up turn `spawn_session_turn` preserves.
-        rt.interrupt_handle.cancel_call();
+        // Drop any pending approval/clarify/sudo prompts so a tool blocked waiting
+        // on user input unwinds immediately instead of hanging the stop.
+        handle.pending_approvals.lock().await.clear();
+        handle.pending_clarifies.lock().await.clear();
+        handle.pending_sudos.lock().await.clear();
+        // Cut any streaming model call without stalling the HTTP response behind
+        // the runtime mutex: fire immediately on try_lock, otherwise spawn it.
+        if let Ok(rt) = handle.runtime.try_lock() {
+            rt.interrupt_handle.cancel_call();
+        } else {
+            let runtime = handle.runtime.clone();
+            tokio::spawn(async move {
+                let rt = runtime.lock().await;
+                rt.interrupt_handle.cancel_call();
+            });
+        }
     }
     Ok(StatusCode::OK)
 }
@@ -1665,7 +1850,12 @@ async fn set_default_model(
                             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
                             .is_ok()
                         {
-                            spawn_session_turn(state.clone(), sid.to_string(), h.clone(), next);
+                            spawn_session_turn(
+                                state.clone(),
+                                sid.to_string(),
+                                h.clone(),
+                                SessionTurnInput::Prompt(next),
+                            );
                         }
                     }
                 }
@@ -1684,7 +1874,19 @@ async fn set_default_model(
                         state.discovery.clone(),
                         cfg_snap.providers.get(&payload.provider),
                     ) {
-                        let client = Arc::new(client.with_session_id(sid));
+                        let (quota_recovery, quota_hit_callback) =
+                            harness_app::runtime::build_zen_free_recovery(
+                                &cfg_snap,
+                                &rt.usage,
+                                &payload.provider,
+                            );
+                        rt.quota_recovery = quota_recovery;
+                        let client = Arc::new(
+                            client
+                                .with_session_id(sid)
+                                .with_ip_segment_store(rt.usage.ip_segment_store())
+                                .with_quota_hit_callback(quota_hit_callback),
+                        );
                         let window = harness_app::context_window::context_window(
                             &cfg_snap,
                             &state.discovery,
@@ -2290,7 +2492,7 @@ async fn voice_companion_turn(
                                                     state.clone(),
                                                     session_id.clone(),
                                                     handle,
-                                                    next,
+                                                    SessionTurnInput::Prompt(next),
                                                 );
                                             } else {
                                                 handle.turn_running.store(false, Ordering::SeqCst);
@@ -2307,7 +2509,7 @@ async fn voice_companion_turn(
                                         state.clone(),
                                         session_id.clone(),
                                         handle,
-                                        prompt.clone(),
+                                        SessionTurnInput::Prompt(prompt.clone()),
                                     );
                                     dispatched_prompt = Some(prompt);
                                     ToolResult::success(
@@ -2778,5 +2980,11 @@ mod tests {
         assert_eq!(rx.try_recv(), Ok(None));
         assert!(pending.is_empty());
         assert!(take_pending_sudo(&mut pending, None).is_none());
+    }
+
+    #[test]
+    fn session_turn_input_query_for_continue_is_the_slash_word() {
+        assert_eq!(SessionTurnInput::Continue.query(), "/continue");
+        assert_eq!(SessionTurnInput::Prompt("hello".into()).query(), "hello");
     }
 }

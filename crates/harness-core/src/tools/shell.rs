@@ -45,6 +45,7 @@ pub struct TerminalTool {
     prefix: Option<String>,
     allowlist: Option<Vec<String>>,
     rtk_rewrite: bool,
+    command_bans: Arc<crate::command_bans::CommandBans>,
 }
 
 impl TerminalTool {
@@ -66,6 +67,7 @@ impl TerminalTool {
             prefix: None,
             allowlist: None,
             rtk_rewrite: true,
+            command_bans: Arc::new(crate::command_bans::CommandBans::new()),
         }
     }
 
@@ -98,6 +100,11 @@ impl TerminalTool {
 
     pub fn with_background_queue(mut self, queue: Arc<crate::tasks::BackgroundTaskQueue>) -> Self {
         self.queue = Some(queue);
+        self
+    }
+
+    pub fn with_command_bans(mut self, bans: Arc<crate::command_bans::CommandBans>) -> Self {
+        self.command_bans = bans;
         self
     }
 
@@ -492,39 +499,9 @@ where
                 }
                 if let Some(progress) = &progress {
                     pending.extend_from_slice(chunk);
-                    // Decode everything decodable, lossily replacing invalid sequences.
-                    // The previous guard only drained when `valid_up_to > 0`, so a stream
-                    // starting with an invalid byte accumulated its entire output in
-                    // `pending` (re-validated from scratch on every chunk — unbounded
-                    // memory, quadratic CPU). `error_len() == None` means the tail is an
-                    // incomplete multi-byte char (< 4 bytes); that tail alone is kept.
-                    loop {
-                        match std::str::from_utf8(&pending) {
-                            Ok(text) => {
-                                coalesced.push_str(text);
-                                pending.clear();
-                                break;
-                            }
-                            Err(error) => {
-                                let valid = error.valid_up_to();
-                                if valid > 0 {
-                                    if let Ok(text) = std::str::from_utf8(&pending[..valid]) {
-                                        coalesced.push_str(text);
-                                    }
-                                    pending.drain(..valid);
-                                    continue;
-                                }
-                                match error.error_len() {
-                                    Some(bad_len) => {
-                                        coalesced.push('\u{FFFD}');
-                                        pending.drain(..bad_len.min(pending.len()));
-                                        continue;
-                                    }
-                                    None => break,
-                                }
-                            }
-                        }
-                    }
+                    let (text, rest) = decode_progress_bytes(&pending);
+                    coalesced.push_str(&text);
+                    pending = rest;
                     flush_progress(progress, &mut coalesced, &mut last_flush, false);
                 }
             }
@@ -538,6 +515,45 @@ where
         flush_progress(progress, &mut coalesced, &mut last_flush, true);
     }
     collected
+}
+
+/// Decode everything decodable from `pending`, lossily replacing invalid sequences, and
+/// return the undecoded tail (an incomplete multi-byte char, < 4 bytes) to keep.
+///
+/// A stream starting with an invalid byte must not accumulate its entire output in
+/// `pending` (re-validated from scratch on every chunk — unbounded memory, quadratic CPU):
+/// `error_len() == None` is the only "wait for more bytes" case, and that tail alone is kept.
+fn decode_progress_bytes(pending: &[u8]) -> (String, Vec<u8>) {
+    let mut text = String::new();
+    let mut rest = pending.to_vec();
+    loop {
+        match std::str::from_utf8(&rest) {
+            Ok(valid) => {
+                text.push_str(valid);
+                rest.clear();
+                break;
+            }
+            Err(error) => {
+                let valid_to = error.valid_up_to();
+                if valid_to > 0 {
+                    if let Ok(valid) = std::str::from_utf8(&rest[..valid_to]) {
+                        text.push_str(valid);
+                    }
+                    rest.drain(..valid_to);
+                    continue;
+                }
+                match error.error_len() {
+                    Some(bad_len) => {
+                        text.push('\u{FFFD}');
+                        rest.drain(..bad_len.min(rest.len()));
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+        }
+    }
+    (text, rest)
 }
 
 /// Hand coalesced output to the observer once the interval or size bound is reached, or
@@ -596,6 +612,15 @@ impl Tool for TerminalTool {
         true
     }
 
+    /// Per-call mutability: read-only inspection (`git branch`, `ls`) runs
+    /// ungated, everything else — builds, tests, writes — is mutating. The
+    /// verdict is conservative (fail-closed allowlist in
+    /// `approval::is_read_only_call`), which is what stops the `auto`
+    /// decider from judging a read command against a builds instruction.
+    fn is_mutating_call(&self, arguments: &serde_json::Value) -> bool {
+        !crate::approval::is_read_only_call("terminal", arguments, None)
+    }
+
     async fn preview(&self, args: &serde_json::Value) -> Option<ToolPreview> {
         let cmd = args.get("command").and_then(|c| c.as_str())?;
         let effective = self.resolve_command(cmd).await;
@@ -634,6 +659,15 @@ impl Tool for TerminalTool {
         };
 
         let effective_command = self.resolve_command(command).await;
+        let banned = self
+            .command_bans
+            .matching(command)
+            .or_else(|| self.command_bans.matching(&effective_command));
+        if let Some(pattern) = banned {
+            return Ok(crate::command_bans::banned_result(
+                call_id, command, &pattern,
+            ));
+        }
 
         if let Some(ref allowlist) = self.allowlist {
             if !allowlist.is_empty() {
@@ -692,6 +726,8 @@ impl Tool for TerminalTool {
             ));
         }
 
+        let ban_guard = self.command_bans.register_active(&effective_command);
+
         let is_daemon = args
             .get("is_daemon")
             .and_then(|b| b.as_bool())
@@ -728,49 +764,94 @@ impl Tool for TerminalTool {
                         ))
                     }
                 };
-                match queue
-                    .wait(
+                // Race the wait against a user detach (Ctrl+D): whichever
+                // happens first, the job keeps running in the background
+                // and the agent is told the same thing either way.
+                let signal = queue.detach_signal();
+                if signal.is_requested() {
+                    signal.take();
+                }
+                enum WaitDone {
+                    Waited(Result<crate::tasks::JobWaitResult, HarnessError>),
+                    Detached,
+                    Banned,
+                }
+                let wait_done = {
+                    let fut = queue.wait(
                         Some(&job_id),
                         Some(Duration::from_millis(clamped_ms)),
                         400,
                         cancel_token,
-                    )
-                    .await
-                {
-                    Ok(wait_res) if wait_res.completed => {
-                        let out = serde_json::to_string_pretty(&wait_res.job).unwrap_or_default();
-                        let is_err = !wait_res.job.status.starts_with("completed");
-                        return Ok(if is_err {
-                            ToolResult::error(call_id, out)
-                        } else {
-                            ToolResult::success(call_id, out)
-                        });
+                    );
+                    tokio::pin!(fut);
+                    tokio::select! {
+                        () = signal.requested() => WaitDone::Detached,
+                        _ = ban_guard.token().cancelled() => WaitDone::Banned,
+                        res = &mut fut => WaitDone::Waited(res),
                     }
-                    Ok(wait_res) => {
-                        let msg = json!({
-                            "job_id": wait_res.job.id,
-                            "command": wait_res.job.command,
-                            "status": wait_res.job.status,
-                            "backgrounded": true,
-                            "log_path": wait_res.job.log_path,
-                            "output_tail": wait_res.job.output_tail,
-                            "message": format!(
-                                "Command still running after {}ms and moved to background. Use process(action='wait'|'poll'|'send_input'|'kill', job_id='{}') or finish your turn to be notified on completion.",
-                                clamped_ms, wait_res.job.id
-                            ),
-                        });
-                        return Ok(ToolResult::success(
+                };
+                match wait_done {
+                    WaitDone::Banned => {
+                        let _ = queue.kill(&job_id);
+                        let pattern = self
+                            .command_bans
+                            .matching(&effective_command)
+                            .unwrap_or_default();
+                        return Ok(crate::command_bans::banned_result(
                             call_id,
-                            serde_json::to_string_pretty(&msg).unwrap_or_default(),
+                            &effective_command,
+                            &pattern,
                         ));
                     }
-                    Err(HarnessError::Cancelled) => {
-                        let _ = queue.kill(&job_id);
-                        return Ok(ToolResult::error(call_id, "Command cancelled"));
+                    WaitDone::Detached => {
+                        signal.take();
+                        let job = queue.poll_peek(&job_id, 40);
+                        let (log_path, tail) = match job {
+                            Ok(j) => (j.log_path, j.output_tail),
+                            Err(_) => (String::new(), String::new()),
+                        };
+                        return Ok(ToolResult::success(
+                            call_id,
+                            self.detach_result_text(&job_id, &effective_command, &log_path, &tail),
+                        ));
                     }
-                    Err(e) => {
-                        return Ok(ToolResult::error(call_id, e.to_string()));
-                    }
+                    WaitDone::Waited(wait_res) => match wait_res {
+                        Ok(wait_res) if wait_res.completed => {
+                            let out =
+                                serde_json::to_string_pretty(&wait_res.job).unwrap_or_default();
+                            let is_err = !wait_res.job.status.starts_with("completed");
+                            return Ok(if is_err {
+                                ToolResult::error(call_id, out)
+                            } else {
+                                ToolResult::success(call_id, out)
+                            });
+                        }
+                        Ok(wait_res) => {
+                            let msg = json!({
+                                "job_id": wait_res.job.id,
+                                "command": wait_res.job.command,
+                                "status": wait_res.job.status,
+                                "backgrounded": true,
+                                "log_path": wait_res.job.log_path,
+                                "output_tail": wait_res.job.output_tail,
+                                "message": format!(
+                                    "Command still running after {}ms and moved to the background. You may reply to the user and end your turn now — you will be notified automatically when it finishes. To check on it meanwhile use process(action='wait'|'poll'|'send_input'|'kill', job_id='{}').",
+                                    clamped_ms, wait_res.job.id
+                                ),
+                            });
+                            return Ok(ToolResult::success(
+                                call_id,
+                                serde_json::to_string_pretty(&msg).unwrap_or_default(),
+                            ));
+                        }
+                        Err(HarnessError::Cancelled) => {
+                            let _ = queue.kill(&job_id);
+                            return Ok(ToolResult::error(call_id, "Command cancelled"));
+                        }
+                        Err(e) => {
+                            return Ok(ToolResult::error(call_id, e.to_string()));
+                        }
+                    },
                 }
             }
         }
@@ -786,6 +867,31 @@ impl Tool for TerminalTool {
             .await;
 
         let final_exec_command = Self::detached_command(&exec_command, sudo_stdin.as_ref());
+
+        // With a queue attached, the command runs as a queue job and this
+        // call merely waits on it. That is what makes a user detach
+        // possible: the job's output already flows into its log, so ending
+        // the wait (Ctrl+D) leaves a fully-tracked background job behind
+        // instead of an orphaned child with nobody reading its pipes. The
+        // inline drain below remains for queue-less hosts (tests, exec).
+        if let Some(queue) = self.queue.as_ref() {
+            // Sudo cannot be fed to a queue job (no interactive stdin); keep
+            // the inline path for sudo runs so the password still works.
+            if sudo_stdin.is_none() {
+                return self
+                    .run_via_queue(
+                        call_id,
+                        queue,
+                        &effective_command,
+                        &resolved_workdir,
+                        cancel_token,
+                        &ban_guard,
+                        progress,
+                        timeout_secs,
+                    )
+                    .await;
+            }
+        }
 
         let mut child = match self.spawn_child(
             call_id,
@@ -815,6 +921,18 @@ impl Tool for TerminalTool {
         let output_cap = self.output_max_bytes.saturating_add(1);
 
         tokio::select! {
+            _ = ban_guard.token().cancelled() => {
+                kill_process_group(child_pid);
+                let pattern = self
+                    .command_bans
+                    .matching(&effective_command)
+                    .unwrap_or_default();
+                Ok(crate::command_bans::banned_result(
+                    call_id,
+                    &effective_command,
+                    &pattern,
+                ))
+            }
             _ = cancel_token.cancelled() => {
                 kill_process_group(child_pid);
                 Ok(ToolResult::error(call_id, "Command cancelled"))
@@ -986,6 +1104,268 @@ impl TerminalTool {
         }
     }
 
+    /// Run a command as a queue job, waiting on it in the foreground.
+    ///
+    /// This is the detachable path: output flows into the job log from the
+    /// start, so a Ctrl+D detach (or a `wait` timeout) is just "stop waiting
+    /// and tell the agent it moved to the background" — the job is already
+    /// tracked, pollable, killable, and will notify on completion. Cancel
+    /// still kills the job; detach never does.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_via_queue(
+        &self,
+        call_id: &str,
+        queue: &Arc<crate::tasks::BackgroundTaskQueue>,
+        effective_command: &str,
+        resolved_workdir: &Path,
+        cancel_token: &CancellationToken,
+        ban_guard: &crate::command_bans::ActiveBanGuard,
+        progress: Option<&ToolProgress>,
+        timeout_secs: u64,
+    ) -> Result<ToolResult, HarnessError> {
+        // A detach requested while no tool was running belongs to nobody;
+        // consume and ignore it so it can never detach this command.
+        let signal = queue.detach_signal();
+        if signal.is_requested() {
+            signal.take();
+        }
+
+        let job_id = match queue.spawn_with_options(
+            effective_command,
+            resolved_workdir,
+            crate::tasks::SpawnOptions { is_daemon: false },
+        ) {
+            Ok(id) => id,
+            Err(e) => {
+                return Ok(ToolResult::error(
+                    call_id,
+                    format!("Failed to queue background task: {e}"),
+                ));
+            }
+        };
+
+        // Feed the live tail to the progress observer while waiting, the
+        // same way the inline drain does, by polling the job log. When a
+        // silent/piped download command produces no stdout yet, also watch
+        // the destination file/dir so the TUI can surface live byte progress.
+        let progress = progress.cloned();
+        let log_progress = progress.clone();
+        let log_job = job_id.clone();
+        let download_target = detect_download_watch_target(effective_command, resolved_workdir);
+        let download_started_at = std::time::SystemTime::now()
+            .checked_sub(Duration::from_secs(1))
+            .unwrap_or_else(std::time::SystemTime::now);
+        let feed = async move {
+            // Read the job log by file offset, not by diffing `poll_peek`'s
+            // 400-line tail window: once a chatty command passed 400 lines the
+            // window stopped growing, `tail.len()` froze, and the live tail
+            // never forwarded again. Offset reads are exact and O(new bytes).
+            let mut cursor: u64 = 0;
+            let mut pending: Vec<u8> = Vec::new();
+            let mut log_path: Option<std::path::PathBuf> = None;
+            let mut log_handle: Option<std::fs::File> = None;
+            let mut idle_ticks = 0u32;
+            let mut last_sample: Option<(String, u64, std::time::Instant)> = None;
+            loop {
+                tokio::time::sleep(Duration::from_millis(250)).await;
+                if let Some(p) = log_progress.as_ref() {
+                    // Resolve the log path once (the job record knows it), then
+                    // stream fresh bytes from the cursor.
+                    if log_path.is_none() {
+                        if let Ok(job) = queue.poll_peek(&log_job, 1) {
+                            if !job.log_path.is_empty() {
+                                log_path = Some(std::path::PathBuf::from(job.log_path));
+                            }
+                        }
+                    }
+                    let mut forwarded = false;
+                    if log_handle.is_none() {
+                        if let Some(ref path) = log_path {
+                            log_handle = std::fs::File::open(path).ok();
+                        }
+                    }
+                    if let Some(file) = log_handle.as_mut() {
+                        use std::io::{Read, Seek, SeekFrom};
+                        if file.seek(SeekFrom::Start(cursor)).is_ok() {
+                            let mut buf = Vec::new();
+                            if file.read_to_end(&mut buf).is_ok() && !buf.is_empty() {
+                                cursor += buf.len() as u64;
+                                pending.extend_from_slice(&buf);
+                                let (text, rest) = decode_progress_bytes(&pending);
+                                pending = rest;
+                                if !text.is_empty() {
+                                    p(&text);
+                                    forwarded = true;
+                                }
+                            }
+                        }
+                    }
+                    if forwarded {
+                        idle_ticks = 0;
+                    } else {
+                        idle_ticks = idle_ticks.saturating_add(1);
+                        if idle_ticks >= 4 && idle_ticks.is_multiple_of(2) {
+                            if let Some(ref target) = download_target {
+                                if let Some((name, bytes)) =
+                                    sample_download_file(target, download_started_at)
+                                {
+                                    let now = std::time::Instant::now();
+                                    let speed = last_sample.as_ref().and_then(
+                                        |(prev_name, prev_bytes, prev_at)| {
+                                            if prev_name != &name || bytes <= *prev_bytes {
+                                                return None;
+                                            }
+                                            let dt = now.duration_since(*prev_at).as_secs_f64();
+                                            if dt >= 0.2 {
+                                                Some(((bytes - *prev_bytes) as f64 / dt) as u64)
+                                            } else {
+                                                None
+                                            }
+                                        },
+                                    );
+                                    let size_str = format_download_bytes(bytes);
+                                    let line = match speed {
+                                        Some(bps) if bps > 0 => format!(
+                                            "\r[download] {name} · {size_str} · {}/s",
+                                            format_download_bytes(bps)
+                                        ),
+                                        _ => format!("\r[download] {name} · {size_str}"),
+                                    };
+                                    p(&line);
+                                    last_sample = Some((name, bytes, now));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        tokio::pin!(feed);
+
+        let outcome = queue.wait(
+            Some(&job_id),
+            Some(Duration::from_secs(timeout_secs)),
+            400,
+            cancel_token,
+        );
+        tokio::pin!(outcome);
+
+        enum Done {
+            Finished(Result<crate::tasks::JobWaitResult, HarnessError>),
+            Detached,
+            Cancelled,
+            Banned,
+        }
+        let done = tokio::select! {
+            _ = ban_guard.token().cancelled() => Done::Banned,
+            _ = cancel_token.cancelled() => Done::Cancelled,
+            () = signal.requested() => Done::Detached,
+            res = &mut outcome => Done::Finished(res),
+            _ = &mut feed => Done::Finished(Err(HarnessError::ToolExecutionFailed {
+                tool: "terminal".to_string(),
+                reason: "progress feed ended unexpectedly".to_string(),
+            })),
+        };
+
+        match done {
+            Done::Banned => {
+                let _ = queue.kill(&job_id);
+                let pattern = self
+                    .command_bans
+                    .matching(effective_command)
+                    .unwrap_or_default();
+                Ok(crate::command_bans::banned_result(
+                    call_id,
+                    effective_command,
+                    &pattern,
+                ))
+            }
+            Done::Cancelled => {
+                let _ = queue.kill(&job_id);
+                Ok(ToolResult::error(call_id, "Command cancelled"))
+            }
+            Done::Detached => {
+                signal.take();
+                let job = queue
+                    .poll_peek(&job_id, 40)
+                    .unwrap_or(crate::tasks::JobPollResult {
+                        id: job_id.clone(),
+                        command: effective_command.to_string(),
+                        status: "running".to_string(),
+                        elapsed_secs: 0,
+                        log_path: String::new(),
+                        output_tail: String::new(),
+                        already_delivered: false,
+                    });
+                Ok(ToolResult::success(
+                    call_id,
+                    self.detach_result_text(&job_id, &job.command, &job.log_path, &job.output_tail),
+                ))
+            }
+            Done::Finished(Ok(wait_res)) if wait_res.completed => {
+                // Foreground contract is the command's raw output (the inline
+                // drain's shape), not the job JSON — exec consumers and the
+                // agent read `output` as the command's stdout/stderr.
+                let out = wait_res.job.output_tail;
+                let is_err = !wait_res.job.status.starts_with("completed");
+                Ok(if is_err {
+                    ToolResult::error(call_id, out)
+                } else {
+                    ToolResult::success(call_id, out)
+                })
+            }
+            Done::Finished(Ok(_)) => {
+                // Timed out still running: same agent-facing shape as a
+                // detach — the job keeps going in the background.
+                let job = queue.poll_peek(&job_id, 40);
+                let (log_path, tail) = match job {
+                    Ok(j) => (j.log_path, j.output_tail),
+                    Err(_) => (String::new(), String::new()),
+                };
+                Ok(ToolResult::success(
+                    call_id,
+                    self.detach_result_text(&job_id, effective_command, &log_path, &tail),
+                ))
+            }
+            Done::Finished(Err(HarnessError::Cancelled)) => {
+                let _ = queue.kill(&job_id);
+                Ok(ToolResult::error(call_id, "Command cancelled"))
+            }
+            Done::Finished(Err(e)) => Ok(ToolResult::error(call_id, e.to_string())),
+        }
+    }
+
+    /// The agent-facing result for a command the user moved to the
+    /// background. Wording is load-bearing: "detached / moved to background"
+    /// (not cancelled, not failed), plus the job id and an explicit "you may
+    /// reply and end your turn; you will be notified on completion" — so the
+    /// agent answers the user instead of polling, re-running, or treating the
+    /// command as dead.
+    fn detach_result_text(
+        &self,
+        job_id: &str,
+        command: &str,
+        log_path: &str,
+        output_tail: &str,
+    ) -> String {
+        let mut msg = json!({
+            "job_id": job_id,
+            "command": command,
+            "status": "running in background",
+            "backgrounded": true,
+            "detached": true,
+            "log_path": log_path,
+            "output_tail": output_tail,
+            "message": format!(
+                "This command was moved to the background by the user (Ctrl+D); it was NOT cancelled and is still running as job {job_id}. \
+                 You may reply to the user and end your turn now — do not wait on it, poll it in a loop, or re-run it. \
+                 You will be notified automatically when it finishes. To check on it meanwhile use process(action='poll'|'wait'|'kill', job_id='{job_id}')."
+            ),
+        });
+        let _ = &mut msg;
+        serde_json::to_string_pretty(&msg).unwrap_or_default()
+    }
+
     /// Turn the finished (or timed-out) child into the tool result.
     #[allow(clippy::type_complexity)]
     fn finish_command(
@@ -1066,5 +1446,188 @@ impl TerminalTool {
                 }
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DownloadWatchTarget {
+    path: std::path::PathBuf,
+    is_dir: bool,
+}
+
+fn detect_download_watch_target(command: &str, workdir: &Path) -> Option<DownloadWatchTarget> {
+    let tokens: Vec<&str> = command.split_whitespace().collect();
+    let mut has_download = false;
+    let mut dir_arg: Option<&str> = None;
+    let mut file_arg: Option<&str> = None;
+
+    let mut i = 0;
+    while i < tokens.len() {
+        let tok = tokens[i].trim_matches(|c| c == '"' || c == '\'');
+        let base = tok.rsplit('/').next().unwrap_or(tok);
+        match base {
+            "curl" | "wget" | "aria2c" => has_download = true,
+            "gh" if i + 2 < tokens.len()
+                && matches!(tokens[i + 1], "release" | "run")
+                && tokens[i + 2] == "download" =>
+            {
+                has_download = true;
+            }
+            _ => {}
+        }
+        if matches!(tok, "--dir" | "-D" | "-P" | "--directory-prefix") {
+            if let Some(next) = tokens.get(i + 1) {
+                let val = next.trim_matches(|c| c == '"' || c == '\'');
+                if !val.is_empty() && !val.starts_with('-') {
+                    dir_arg = Some(val);
+                    i += 1;
+                }
+            }
+        } else if let Some(val) = tok
+            .strip_prefix("--dir=")
+            .or_else(|| tok.strip_prefix("--directory-prefix="))
+        {
+            let val = val.trim_matches(|c| c == '"' || c == '\'');
+            if !val.is_empty() {
+                dir_arg = Some(val);
+            }
+        } else if matches!(tok, "-o" | "--output" | "-O" | "--output-document") {
+            if let Some(next) = tokens.get(i + 1) {
+                let val = next.trim_matches(|c| c == '"' || c == '\'');
+                if !val.is_empty()
+                    && val != "-"
+                    && !val.starts_with('-')
+                    && !val.contains("://")
+                    && !matches!(val, ";" | "&&" | "||" | "|")
+                {
+                    file_arg = Some(val);
+                    i += 1;
+                }
+            }
+        } else if let Some(val) = tok
+            .strip_prefix("--output=")
+            .or_else(|| tok.strip_prefix("--output-document="))
+        {
+            let val = val.trim_matches(|c| c == '"' || c == '\'');
+            if !val.is_empty() && val != "-" {
+                file_arg = Some(val);
+            }
+        }
+        i += 1;
+    }
+
+    if !has_download {
+        return None;
+    }
+
+    if let Some(file) = file_arg {
+        let p = Path::new(file);
+        return Some(DownloadWatchTarget {
+            path: if p.is_absolute() {
+                p.to_path_buf()
+            } else {
+                workdir.join(p)
+            },
+            is_dir: false,
+        });
+    }
+
+    let dir = dir_arg.map(Path::new).unwrap_or(workdir);
+    Some(DownloadWatchTarget {
+        path: if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            workdir.join(dir)
+        },
+        is_dir: true,
+    })
+}
+
+fn sample_download_file(
+    target: &DownloadWatchTarget,
+    since: std::time::SystemTime,
+) -> Option<(String, u64)> {
+    if !target.is_dir {
+        let meta = std::fs::metadata(&target.path).ok()?;
+        if !meta.is_file() || meta.len() == 0 {
+            return None;
+        }
+        let modified = meta.modified().ok()?;
+        if modified < since {
+            return None;
+        }
+        let name = target
+            .path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("download")
+            .to_string();
+        return Some((name, meta.len()));
+    }
+
+    let entries = std::fs::read_dir(&target.path).ok()?;
+    let mut best: Option<(std::time::SystemTime, String, u64)> = None;
+    for entry in entries.take(256).flatten() {
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        let Ok(modified) = meta.modified() else {
+            continue;
+        };
+        if modified < since {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if best
+            .as_ref()
+            .is_none_or(|(best_time, _, _)| modified > *best_time)
+        {
+            best = Some((modified, name, meta.len()));
+        }
+    }
+    best.map(|(_, name, len)| (name, len))
+}
+
+fn format_download_bytes(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    const MB: f64 = 1024.0 * 1024.0;
+    const GB: f64 = 1024.0 * 1024.0 * 1024.0;
+    let b = bytes as f64;
+    if b >= GB {
+        format!("{:.2} GB", b / GB)
+    } else if b >= MB {
+        format!("{:.1} MB", b / MB)
+    } else if b >= KB {
+        format!("{:.0} KB", b / KB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+#[cfg(test)]
+mod download_watch_tests {
+    use super::*;
+
+    #[test]
+    fn detects_gh_release_download_dir_and_curl_output() {
+        let workdir = Path::new("/tmp/work");
+        let gh = detect_download_watch_target(
+            "rm -f /tmp/opencode/shiina-*.apk; gh release download v0.1.308 -R owner/repo -p \"*.apk\" --dir /tmp/opencode 2>&1 | tail -2",
+            workdir,
+        )
+        .expect("should detect gh release download");
+        assert_eq!(gh.path, Path::new("/tmp/opencode"));
+        assert!(gh.is_dir);
+
+        let curl =
+            detect_download_watch_target("curl -sL https://example.com/a.bin -o out.bin", workdir)
+                .expect("should detect curl -o");
+        assert_eq!(curl.path, Path::new("/tmp/work/out.bin"));
+        assert!(!curl.is_dir);
+
+        assert!(detect_download_watch_target("cargo test --all", workdir).is_none());
     }
 }

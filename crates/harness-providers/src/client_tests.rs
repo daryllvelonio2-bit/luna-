@@ -496,7 +496,11 @@ async fn ip_ledger_and_quota_callback_are_scoped_to_opencode_free_only() {
         let fired_inner = fired.clone();
         let client = client_for(provider, "http://127.0.0.1:1/v1").with_quota_hit_callback(Some(
             std::sync::Arc::new(move |_, _| {
-                fired_inner.store(true, std::sync::atomic::Ordering::SeqCst);
+                let fired_inner = fired_inner.clone();
+                Box::pin(async move {
+                    fired_inner.store(true, std::sync::atomic::Ordering::SeqCst);
+                    true
+                }) as futures_util::future::BoxFuture<'static, bool>
             }) as _,
         ));
         client.note_quota_hit().await;
@@ -519,9 +523,9 @@ fn zen_free_limit_shape_is_detected_and_retries_with_capped_wait() {
 
     // The free allowance is per-IP: an automatic retry after the user resets their
     // connection (fresh IP, fresh bucket) succeeds with no manual resend — the Shiina
-    // behaviour. So the error is retryable, but its stated wait is capped at 30s: the
-    // reset is hours out, and honoring it would park the turn past the point where a
-    // network reset can help. The core loop's attempt limit bounds the re-sends.
+    // behaviour. So the error is retryable, and it carries no stated wait at all: retry
+    // timing on this route is driven by the IP actually changing (see quota_recovery),
+    // never by the provider's hours-away stated window.
     for retry_after in [None, Some(30), Some(57_819), Some(86_400)] {
         let err = free_usage_limit_error("opencode-free", retry_after);
         assert!(
@@ -532,9 +536,8 @@ fn zen_free_limit_shape_is_detected_and_retries_with_capped_wait() {
             HarnessError::RateLimited {
                 retry_after_secs, ..
             } => assert_eq!(
-                *retry_after_secs,
-                Some(30),
-                "the wait is capped at 30s whatever the provider stated"
+                *retry_after_secs, None,
+                "no stated wait: timing depends on the IP changing, not a clock"
             ),
             other => panic!("expected RateLimited, got {other:?}"),
         }

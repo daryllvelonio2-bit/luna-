@@ -267,6 +267,10 @@ pub enum SubagentControlOutcome {
 #[derive(Clone)]
 pub struct SubagentControls {
     pub steer_queue: Arc<Mutex<VecDeque<String>>>,
+    /// `queue_message` while running lands here, never in `steer_queue`: the
+    /// turn loop must not see it until this turn has finished, at which point
+    /// the runner drains it into a fresh wake turn on the same child session.
+    pub held_queue: Arc<Mutex<VecDeque<String>>>,
     pub interrupt: Arc<crate::agent::InterruptHandle>,
     pub pause_gate: Arc<tokio::sync::Notify>,
     pub paused: Arc<std::sync::atomic::AtomicBool>,
@@ -280,6 +284,7 @@ impl SubagentControls {
     fn new() -> Self {
         Self {
             steer_queue: Arc::new(Mutex::new(VecDeque::new())),
+            held_queue: Arc::new(Mutex::new(VecDeque::new())),
             interrupt: Arc::new(crate::agent::InterruptHandle::new()),
             pause_gate: Arc::new(tokio::sync::Notify::new()),
             paused: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -328,7 +333,7 @@ impl SubagentControls {
             }
             _ => {}
         }
-        snap.pending_messages = self.steer_queue.lock().map(|q| q.len()).unwrap_or(0);
+        snap.pending_messages = self.pending_count();
         snap.paused = self.paused.load(Ordering::SeqCst);
     }
 
@@ -340,10 +345,29 @@ impl SubagentControls {
     }
 
     fn note_pending(&self) {
-        let pending = self.steer_queue.lock().map(|q| q.len()).unwrap_or(0);
+        let pending = self.pending_count();
         let mut snap = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         snap.pending_messages = pending;
         snap.paused = self.paused.load(Ordering::SeqCst);
+    }
+
+    /// Steer (next model call) + held queue (after finish) both count as
+    /// pending for display; the interrupt channel is drained in-turn and is
+    /// not double-counted.
+    fn pending_count(&self) -> usize {
+        let steer = self.steer_queue.lock().map(|q| q.len()).unwrap_or(0);
+        let held = self.held_queue.lock().map(|q| q.len()).unwrap_or(0);
+        steer + held
+    }
+
+    /// Take every held `queue` message, if any. Called only after the turn
+    /// that was running when they arrived has fully finished.
+    fn drain_held(&self) -> Vec<String> {
+        self.held_queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .drain(..)
+            .collect()
     }
 }
 
@@ -1540,6 +1564,10 @@ impl DelegateTaskTool {
         }
     }
 
+    /// `queue` — hold until the running turn *finishes*, then wake the
+    /// finished child with the message as a fresh turn. Never enters the
+    /// steer/interrupt channels, so the running turn cannot see it early.
+    /// On an already-finished child this is a talk (wake now); killed refuses.
     pub async fn queue_message(&self, id: &str, text: &str) -> Option<SubagentControlOutcome> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -1552,18 +1580,23 @@ impl DelegateTaskTool {
         };
         if Self::is_active_status(&status) {
             let c = self.controls.read().await.get(id)?.clone();
-            c.steer_queue
+            if c.killed.load(Ordering::SeqCst) {
+                return None;
+            }
+            c.held_queue
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push_back(trimmed.to_string());
             c.note_pending();
             return Some(SubagentControlOutcome::Queued);
         }
-        // Finished and wakeable: queueing is a talk — wake it with the message.
-        // A killed child stays terminal (`wake_finished_with_message` refuses).
         self.wake_finished_with_message(id, trimmed, &goal).await
     }
 
+    /// `steer` — lands at the child's *next model call / response*: pushed
+    /// only into `steer_queue`, which the turn loop drains after the current
+    /// tool batch. A running tool is never cut and a streaming call is never
+    /// stopped early by steer alone.
     pub async fn steer(&self, id: &str, text: &str) -> Option<SubagentControlOutcome> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -1575,24 +1608,24 @@ impl DelegateTaskTool {
             (rec.status.clone(), rec.goal.clone())
         };
         if !Self::is_active_status(&status) {
-            // Finished: steering a persistent child wakes it with the guidance.
             return self.wake_finished_with_message(id, trimmed, &goal).await;
         }
         let c = self.controls.read().await.get(id)?.clone();
-        // Queue first (turn loop drains after tools), then soft-interrupt the streaming call
-        // so guidance lands now via the interrupt channel as well.
+        if c.killed.load(Ordering::SeqCst) {
+            return None;
+        }
         c.steer_queue
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push_back(trimmed.to_string());
-        let outcome = c.interrupt.interrupt(trimmed);
         c.note_pending();
-        Some(match outcome {
-            crate::agent::InterruptOutcome::Idle => SubagentControlOutcome::Queued,
-            _ => SubagentControlOutcome::SteeredNow,
-        })
+        Some(SubagentControlOutcome::SteeredNow)
     }
 
+    /// `interrupt` — literally stops the in-flight model call (or takes the
+    /// message at the next round when a tool is running) via the soft
+    /// interrupt handle, so the child acts on it in this same turn.
+    /// Distinct from steer: no steer_queue entry, no hard cancel of tools.
     pub async fn interrupt(&self, id: &str, text: &str) -> Option<SubagentControlOutcome> {
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -1604,14 +1637,17 @@ impl DelegateTaskTool {
             (rec.status.clone(), rec.goal.clone())
         };
         if !Self::is_active_status(&status) {
-            // Finished: interrupting a persistent child wakes it with the message.
             return self.wake_finished_with_message(id, trimmed, &goal).await;
         }
         let c = self.controls.read().await.get(id)?.clone();
+        if c.killed.load(Ordering::SeqCst) {
+            return None;
+        }
         let outcome = c.interrupt.interrupt(trimmed);
         if matches!(outcome, crate::agent::InterruptOutcome::Idle) {
-            // No streaming call: queue it for the next round instead of dropping it.
-            c.steer_queue
+            // No turn is actually streaming (status raced): hold for the
+            // finish-wake like a queue instead of dropping it.
+            c.held_queue
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push_back(trimmed.to_string());
@@ -1839,7 +1875,21 @@ async fn run_subagent_with_fallbacks(
         )
         .await;
         match outcome {
-            Ok(reply) => return (id, goal, Ok(reply)),
+            Ok(reply) => {
+                // `queue` held messages only become visible now — after this
+                // turn finished. Drain them as the prompt for a fresh turn on
+                // the same session (same slot) and keep running; steer and
+                // interrupt deliveries already happened inside the turn above.
+                let held: Vec<String> = controls
+                    .as_ref()
+                    .map(|c| c.drain_held())
+                    .unwrap_or_default();
+                if !held.is_empty() && !sub_cancel.is_cancelled() {
+                    prompt = held.join("\n\n");
+                    continue;
+                }
+                return (id, goal, Ok(reply));
+            }
             Err(error) => {
                 let rotatable = leg_error.as_ref().is_some_and(|e| e.is_provider_failure());
                 if sub_cancel.is_cancelled() || remaining.is_empty() || !rotatable {
@@ -2002,7 +2052,32 @@ async fn run_subagent_leg(
         if let Some(ref c) = controls {
             c.wait_if_paused().await;
         }
-        agent.run_turn(&prompt, run_cancel).await
+        let mut leg_cancel = run_cancel.child_token();
+        let mut is_continue = false;
+        loop {
+            let res = if is_continue {
+                agent.continue_turn(leg_cancel.clone()).await
+            } else {
+                agent.run_turn(&prompt, leg_cancel.clone()).await
+            };
+            match res {
+                Err(HarnessError::Cancelled)
+                    if !run_cancel.is_cancelled() && agent.take_resume_after_stop() =>
+                {
+                    // Free-route IP count changed: keep the 1.5s step pace
+                    // before launching one `/continue` turn (same logic as
+                    // daemon `spawn_session_turn`).
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    if run_cancel.is_cancelled() {
+                        return Err(HarnessError::Cancelled);
+                    }
+                    crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_RESUMED);
+                    leg_cancel = run_cancel.child_token();
+                    is_continue = true;
+                }
+                other => return other,
+            }
+        }
     };
     let run = match await_subagent_with_inactivity_timeout(
         run_future,

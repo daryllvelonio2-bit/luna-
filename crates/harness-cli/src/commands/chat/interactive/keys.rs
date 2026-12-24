@@ -54,13 +54,43 @@ async fn dispatch_key(
     match key {
         AppKey::Ctrl('o') => handle_ctrl_o(env, st),
         AppKey::CtrlShiftO | AppKey::Ctrl('t') => {
-            // Ctrl+T or Ctrl+Shift+O: fold or unfold the todo panel.
-            env.ui.toggle_todo_collapsed();
+            // Todos are conversation cards now; no panel to fold. Swallow.
             Ok(Flow::Continue)
         }
         AppKey::CtrlShiftB | AppKey::Ctrl('b') => {
             // Ctrl+Shift+B (or Ctrl+B) opens the live background-task output viewer.
             handle_task_viewer(env, st, key_rx).await;
+            Ok(Flow::Continue)
+        }
+        AppKey::Ctrl('d') => {
+            // Ctrl+D moves a blocking foreground command to the background
+            // (see the TUI arm); idle it is a no-op with a hint.
+            if st.active_turn {
+                // Same cross-process rule as the TUI arm: when a web bridge is
+                // present the running tool lives in the daemon, so forward
+                // Ctrl+D there instead of signalling this process's queue.
+                if let Some(bridge) = &env.web_bridge {
+                    match bridge.request_job_detach(env.session_id.as_str()).await {
+                        Ok(_) => env.ui.set_transient_error(Some(
+                            "Detaching the running command to the background…".to_string(),
+                        )),
+                        Err(error) => env
+                            .ui
+                            .set_transient_error(Some(format!("Ctrl+D detach failed: {error}"))),
+                    }
+                } else {
+                    env.bg_queue.request_detach();
+                    env.ui.set_transient_error(Some(
+                        "Detaching the running command to the background…".to_string(),
+                    ));
+                }
+            } else {
+                env.ui.set_transient_error(Some(
+                    "Ctrl+D: nothing to detach — no command is running. \
+                     (Ctrl+B opens background work; Esc×2 stops a turn.)"
+                        .to_string(),
+                ));
+            }
             Ok(Flow::Continue)
         }
         AppKey::Ctrl('v') => {
@@ -197,8 +227,6 @@ fn handle_ctrl_o(env: &mut Env<'_>, st: &mut ReplState) -> Result<Flow, HarnessE
             }
             env.ui.draw_initial_box();
         }
-    } else if env.ui.has_todo_panel() {
-        env.ui.toggle_todo_collapsed();
     }
     Ok(Flow::Continue)
 }
@@ -368,7 +396,7 @@ fn history_down(env: &mut Env<'_>, st: &mut ReplState) {
 }
 
 async fn handle_ctrl_c(env: &mut Env<'_>, st: &mut ReplState) -> Result<Flow, HarnessError> {
-    let cancelled = cancel_turn(env, st).await;
+    let cancelled = cancel_turn(env, st);
     if !cancelled {
         env.ui.clear_box_on_exit();
         clear_on_exit();
@@ -378,7 +406,7 @@ async fn handle_ctrl_c(env: &mut Env<'_>, st: &mut ReplState) -> Result<Flow, Ha
 }
 
 async fn handle_escape(env: &mut Env<'_>, st: &mut ReplState) {
-    let cancelled = cancel_turn(env, st).await;
+    let cancelled = cancel_turn(env, st);
     if !cancelled {
         // Nothing was running, so Esc is cancelling the draft. Attachments
         // belong to the draft; drop them and their markers together.
@@ -399,7 +427,12 @@ async fn handle_escape(env: &mut Env<'_>, st: &mut ReplState) {
     }
 }
 
-async fn cancel_turn(env: &mut Env<'_>, st: &mut ReplState) -> bool {
+fn cancel_turn(env: &mut Env<'_>, st: &mut ReplState) -> bool {
+    // Synchronous by design: Esc must return to the event loop without
+    // waiting on the daemon (whose interrupt handler waits on the runtime
+    // lock the running turn holds). `cancel_running_turn` fires the local
+    // token, spawns the remote interrupt, requeues held lines and stops the
+    // spinner before returning.
     let cancelled = cancel_running_turn(
         &mut st.active_turn,
         &st.current_cancel,
@@ -422,8 +455,7 @@ async fn cancel_turn(env: &mut Env<'_>, st: &mut ReplState) -> bool {
             env.current_model,
         ),
         true,
-    )
-    .await;
+    );
     if cancelled && st.active_goal.take().is_some() {
         env.ui.set_goal_status(None);
         env.ui

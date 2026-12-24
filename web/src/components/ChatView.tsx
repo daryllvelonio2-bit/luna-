@@ -8,7 +8,6 @@ import type {
   PluginSummary,
   SkillSummary,
   SudoRequestPayload,
-  TodoItem,
   ToolCallItem,
   TranscriptMessageDto,
   WorkerProfile,
@@ -27,7 +26,6 @@ import {
   Check,
   PanelLeft,
   Plus,
-  ListTodo,
   GitBranch,
   Layers,
   MoreHorizontal,
@@ -57,7 +55,6 @@ interface ChatViewProps {
   contextTokens: number;
   contextWindow: number;
   queuedCount: number;
-  todos: TodoItem[];
   artifacts?: ArtifactInfo[];
   goal: GoalStatus | null;
   workers: Record<string, WorkerProfile>;
@@ -89,7 +86,7 @@ interface ChatViewProps {
   onRememberSession: () => void;
   onForkSession: () => void;
   onNewSession: () => void;
-  onSendMessage: (text: string, images?: string[], sendMode?: 'steer' | 'queue') => void;
+  onSendMessage: (text: string, images?: string[], sendMode?: 'steer' | 'queue' | 'continue') => void;
   onSlashCommand: (raw: string, images?: string[]) => boolean;
   onInterrupt: () => void;
   onChangeMode: (mode: AgentMode) => void;
@@ -311,14 +308,56 @@ function previewOutput(output: string, isError?: boolean): OutputPreview {
   return { summary, lines: body.slice(0, 10), total: body.length };
 }
 
+interface TodoLine { id: string; status: string; text: string; }
+
+/** Parse a `todo_list` result (`[id] status text` lines, core render) into rows. */
+function parseTodoLines(output: string): TodoLine[] {
+  const rows: TodoLine[] = [];
+  for (const raw of output.split('\n')) {
+    const m = raw.match(/^\[(\d+)\]\s+(pending|in_progress|done)\s+(.*)$/);
+    if (m) rows.push({ id: m[1], status: m[2], text: m[3] });
+  }
+  return rows;
+}
+
+function todoGlyph(status: string): string {
+  if (status === 'done') return '\u2714';
+  if (status === 'in_progress') return '\u25B8';
+  return '\u25CB';
+}
+
+const TodoResultPreview: React.FC<{ output: string }> = ({ output }) => {
+  const rows = parseTodoLines(output);
+  if (rows.length === 0) {
+    return <div className="tool-result-empty">No tasks tracked in this session yet.</div>;
+  }
+  const done = rows.filter((r) => r.status === 'done').length;
+  return (
+    <div className="todo-list-card">
+      <div className="todo-list-summary">Todos: {done}/{rows.length} done</div>
+      {rows.map((r) => (
+        <div key={r.id} className={`todo-list-row is-${r.status}`}>
+          <span className="todo-list-glyph" aria-hidden="true">{todoGlyph(r.status)}</span>
+          <span className="todo-list-id">#{r.id}</span>
+          <span className="todo-list-text">{r.text}</span>
+        </div>
+      ))}
+    </div>
+  );
+};
+
 /**
  * Result preview with a bounded "show all" (first 200 lines) and a copy action.
  * The full text is one click away via Copy — it is not dumped into the transcript.
  */
-const ToolResultPreview: React.FC<{ output: string; isError?: boolean }> = ({
+const ToolResultPreview: React.FC<{ output: string; isError?: boolean; toolName?: string }> = ({
   output,
   isError,
+  toolName,
 }) => {
+  if (toolName === 'todo_list' && !isError) {
+    return <TodoResultPreview output={output} />;
+  }
   const [showAll, setShowAll] = useState(false);
   const [copied, setCopied] = useState(false);
   if (!output.trim()) {
@@ -367,8 +406,44 @@ const ToolResultPreview: React.FC<{ output: string; isError?: boolean }> = ({
   );
 };
 
+/** Canonical TUI subagent card header (`subagents.rs format_subagent_card_header`):
+ *  `Subagent [agent]: goal (+N more)` with the diamond lead. Returns null for
+ *  non-subagent tools and for pure control actions (list/poll/wait). */
+function subagentCardHeader(
+  name: string,
+  args: unknown
+): { label: string; agent: string } | null {
+  if (name !== 'subagent' && name !== 'delegate_task') return null;
+  if (!args || typeof args !== 'object') return null;
+  const obj = args as Record<string, unknown>;
+  const str = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const tasks = Array.isArray(obj.tasks) ? (obj.tasks as Array<Record<string, unknown>>) : null;
+  const action = str(obj.action);
+  if (action && ['list', 'poll', 'wait'].includes(action) && !tasks) return null;
+  const first = tasks?.[0];
+  const agent =
+    str(obj.agent) ?? str(obj.subagent_type) ?? str(obj.worker) ??
+    (first ? (str(first.agent) ?? str(first.worker) ?? str(first.role)) : null) ??
+    'general';
+  const rawDesc =
+    (first ? (str(first.title) ?? str(first.description) ?? str(first.goal)) : null) ??
+    str(obj.description) ?? str(obj.title) ?? str(obj.goal);
+  const desc = rawDesc ? truncateEnd(rawDesc, 76) : null;
+  const count = tasks ? tasks.length : 1;
+  const extra = count > 1 ? ` (+${count - 1} more)` : '';
+  if (desc) return { label: `Subagent [${agent}]: ${desc}${extra}`, agent };
+  if (action === 'spawn' || name === 'subagent') return { label: `Subagent [${agent}]`, agent };
+  return null;
+}
+
 function getToolIcon(name: string) {
+  if (name === 'todo_list') {
+    return <span className="tool-step-subagent-mark" aria-hidden="true">\u2611</span>;
+  }
   const lower = name.toLowerCase();
+  if (lower === 'subagent' || lower === 'delegate_task') {
+    return <span className="tool-step-subagent-mark" aria-hidden="true">\u25C8</span>;
+  }
   if (lower.includes('terminal') || lower.includes('shell') || lower.includes('exec')) {
     return <Terminal size={13} />;
   }
@@ -694,6 +769,14 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                   const params = extraParams(primary, tc.arguments, workspaceRoot);
                   const isActiveRunning = !tc.hasOutput && isLive;
                   const errorLine = tc.isError ? firstOutputLine(tc.output) : '';
+                  // Subagent steps use the canonical TUI card header
+                  // (`\u25C8 Subagent [agent]: goal`) instead of the raw tool name.
+                  const subHeader = subagentCardHeader(tc.name, tc.arguments);
+                  const todoRows = tc.name === 'todo_list' && tc.hasOutput ? parseTodoLines(tc.output ?? '') : [];
+                  const todoDone = todoRows.filter((r) => r.status === 'done').length;
+                  const todoLabel = tc.name === 'todo_list'
+                    ? (todoRows.length > 0 ? `Todos: ${todoDone}/${todoRows.length} done` : 'Todos')
+                    : null;
 
                   return (
                     <div key={tc.id} className="tool-step">
@@ -705,8 +788,18 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                       >
                         <span className="tool-step-left">
                           <span className="tool-step-icon">{getToolIcon(tc.name)}</span>
-                          <span className="tool-step-name">{tc.name}</span>
-                          {summary && (
+                          {todoLabel ? (
+                            <span className="tool-step-subagent-label" title={todoLabel}>
+                              {todoLabel}
+                            </span>
+                          ) : subHeader ? (
+                            <span className="tool-step-subagent-label" title={subHeader.label}>
+                              {subHeader.label}
+                            </span>
+                          ) : (
+                            <>
+                              <span className="tool-step-name">{tc.name}</span>
+                              {summary && (
                             <span
                               className="tool-step-summary"
                               title={
@@ -714,9 +807,11 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                                   ? primary.raw
                                   : summary
                               }
-                            >
-                              {summary}
-                            </span>
+                                >
+                                  {summary}
+                                </span>
+                              )}
+                            </>
                           )}
                         </span>
                         <span className="tool-step-right">
@@ -725,6 +820,10 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                           ) : tc.isError ? (
                             <span className="tool-status tool-status-error" title={errorLine}>
                               Error
+                            </span>
+                          ) : (subHeader || todoLabel) && tc.hasOutput ? (
+                            <span className="tool-status tool-status-done" aria-label="Completed">
+                              \u2713
                             </span>
                           ) : null}
                           <ChevronDown
@@ -737,7 +836,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                       {open && (
                         <div className="tool-step-drawer">
                           {tc.hasOutput ? (
-                            <ToolResultPreview output={tc.output ?? ''} isError={tc.isError} />
+                            <ToolResultPreview output={tc.output ?? ''} isError={tc.isError} toolName={tc.name} />
                           ) : (
                             !isActiveRunning && (
                               <div className="tool-result-empty">No output recorded</div>
@@ -890,7 +989,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   contextTokens,
   contextWindow,
   queuedCount,
-  todos,
   artifacts = [],
   goal,
   workers,
@@ -1139,7 +1237,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const workspaceFolder =
     workspaceRoot.split('/').filter(Boolean).pop() || workspaceRoot || 'Workspace';
   const isLanding = !sessionId || (turns.length === 0 && !transcriptLoading);
-  const openTodosCount = todos.filter((t) => t.status !== 'done').length;
 
   // Artifacts grouped by producing tool call, for thumbnails inside those drawers.
   const artifactsByToolCallId = useMemo(() => {
@@ -1267,18 +1364,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   <span style={{ fontSize: '12px', marginLeft: '4px' }}>UI</span>
                 </button>
               )}
-
-              <button
-                type="button"
-                className="header-action-btn"
-                onClick={() => onOpenDrawer('todos')}
-                title="Session checklist (/todo)"
-              >
-                <ListTodo size={14} />
-                {openTodosCount > 0 && (
-                  <span className="header-badge-num tabular-nums">{openTodosCount}</span>
-                )}
-              </button>
 
               <button
                 type="button"

@@ -15,7 +15,7 @@ mod render;
 pub(in crate::commands::chat::tui) mod session_lock;
 mod state;
 pub(in crate::commands::chat) mod theme;
-pub(in crate::commands::chat) mod web_bridge;
+pub(crate) mod web_bridge;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
@@ -54,10 +54,10 @@ use super::status::{
     refresh_antigravity_quota_owned, refresh_antigravity_status_if_needed, QUOTA_REFRESH_INTERVAL,
 };
 use super::todo;
-use super::ui::ANIMATION_INTERVAL;
+use super::ui::{ANIMATION_INTERVAL, QUOTA_CLOCK_INTERVAL};
 use crate::commands::context_window::context_window;
 use actions::{handle_background_turn_end, handle_turn_end, maybe_wake_work, run_slash_command};
-use render::{draw, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
+use render::{draw, BypassIndicator, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
 use state::{
     ActiveModal, AgentMode, BackgroundSession, ComposerState, LiveThinkingView, SlashPopupState,
     TuiState, TurnMeta,
@@ -106,7 +106,7 @@ impl Drop for TuiTerminalGuard {
 
 /// `LUNA_REDUCED_MOTION=1`: freeze spinner glyphs at frame 0. Cached once;
 /// elapsed readouts still advance because they read wall-clock time.
-fn reduced_motion() -> bool {
+pub(crate) fn reduced_motion() -> bool {
     static REDUCED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *REDUCED.get_or_init(|| std::env::var("LUNA_REDUCED_MOTION").is_ok_and(|v| v == "1"))
 }
@@ -145,7 +145,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     terminal.clear()?;
 
     let mut env = Env::new(runtime);
-    theme::set_active_theme(env.config.display.theme);
+    theme::set_active_theme(env.config.display.theme, env.config.display.theme_variant);
     crate::startup_trace::mark("tui_terminal_entered");
     let mut st = init_tui_state(&mut env).await?;
     st.session_lock = Some(initial_lock);
@@ -281,6 +281,14 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     // The subagent inspector refresh replays a full transcript and re-reads the wing log;
     // at the 80ms animation tick that starved key input. 500ms is plenty for a live tail.
     let mut last_subagent_refresh: Option<std::time::Instant> = None;
+    // `opencode-free` bypass footer indicator: daemon arm state is cached and
+    // refreshed (throttled) only while that provider is active — recovery runs
+    // in the daemon, so the TUI-local flag would be invisible in web-only mode.
+    let mut cached_bypass: Option<BypassIndicator> = None;
+    let mut last_bypass_refresh: Option<std::time::Instant> = None;
+    // Footer `↓ N shell ·` hint: refreshed on the same cadence as the bypass
+    // indicator so detached jobs appear/disappear without opening the drawer.
+    let mut last_bg_jobs_refresh: Option<std::time::Instant> = None;
     // `sync_worker_turns` clones every subagent record; at the 80ms animation tick that
     // is pure waste while a delegate runs (its elapsed text changes once a second).
     let mut last_worker_sync: Option<std::time::Instant> = None;
@@ -290,6 +298,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     };
 
     loop {
+        // Fold in an off-loop settle replay the moment it lands. This is a
+        // cheap try_recv while pending and never waits on the replay itself —
+        // the freeze this replaces was the inline replay blocking key input.
+        if actions::apply_settle_replay(&mut env, &mut st).await {
+            needs_redraw = true;
+        }
         // Streaming coalesce: if a token notify is pending but we drew very
         // recently, sleep briefly instead of repainting. The select below
         // still wakes instantly on keys/resize/turn-end, which set
@@ -315,7 +329,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             st.auto_hide_thinking = env.config.display.auto_hide_thinking;
             st.block_limit = env.config.display.block_limit;
             st.voice_auto_send = env.config.voice.auto_send;
-            theme::set_active_theme(env.config.display.theme);
+            theme::set_active_theme(env.config.display.theme, env.config.display.theme_variant);
             let w = terminal.size().map(|s| s.width as usize).unwrap_or(100);
             // Skip the snapshot clone when nothing the snapshot contains has
             // changed since the last frame (e.g. a redraw forced by the 1 Hz
@@ -400,11 +414,48 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 memory_mode: env.config.memory.mode,
                 pinned_skills,
             };
+            // Bypass indicator state — only for `opencode-free`; every other
+            // provider gets None and the footer renders exactly as before.
+            let bypass_armed = if env.current_provider.eq_ignore_ascii_case("opencode-free") {
+                if last_bypass_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                    last_bypass_refresh = Some(std::time::Instant::now());
+                    if let Some(bridge) = &env.web_bridge {
+                        if let Ok(state) = bridge.get_opencode_free_bypass().await {
+                            cached_bypass = Some(BypassIndicator {
+                                armed: state
+                                    .get("armed")
+                                    .and_then(|v| v.as_bool())
+                                    .unwrap_or(false),
+                                resets: state
+                                    .get("reset_count")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(0),
+                                stage: state.get("stage").and_then(|v| v.as_u64()).unwrap_or(0)
+                                    as u8,
+                            });
+                        }
+                    } else {
+                        cached_bypass = Some(BypassIndicator {
+                            armed: harness_core::quota_recovery::global_bypass().is_armed(),
+                            resets: env.usage.bypass_reset_count().await,
+                            stage: harness_core::quota_recovery::recovery_stage(),
+                        });
+                    }
+                }
+                Some(cached_bypass.unwrap_or(BypassIndicator {
+                    armed: false,
+                    resets: 0,
+                    stage: 0,
+                }))
+            } else {
+                None
+            };
             let info = FooterInfo {
                 provider: env.current_provider,
                 model: env.current_model,
                 reasoning_effort,
                 approval_level: env.approval_level(),
+                bypass_armed,
                 session_id: env.session_id,
                 in_flight_tools: tools_snapshot,
                 features,
@@ -440,6 +491,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             || env.ui.is_memory_distilling()
             || snap.compacting.is_some()
             || snap.memory_distilling.is_some()
+            || snap.background_job_count > 0
             || actions::has_pending_worker_turns(&st)
             || matches!(
                 st.modal,
@@ -447,6 +499,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     | ActiveModal::SubagentsModal { .. }
                     | ActiveModal::Approval { asking: true, .. }
             )
+            // The Colourful session picker sweeps its highlight; Default is
+            // static, so only then does the open picker count as activity.
+            || (matches!(st.modal, ActiveModal::SessionPicker { .. })
+                && crate::commands::chat::tui::theme::active_variant()
+                    == harness_core::ThemeVariant::Colourful)
             || st.voice_speaking_detected
             || st.voice_transcribing
             || st.voice_is_playing.load(Ordering::SeqCst)
@@ -468,13 +525,19 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 });
             };
             // Quota countdown refresh (5 min cadence, only when a quota readout exists).
+            // The countdown text turns over on a minute boundary, so wake on the
+            // 1s clock cadence (still never past the fetch deadline) instead of
+            // freezing the readout until the next fetch.
             if !snap.quota.is_empty()
                 || snap
                     .tokenharbor_usage
                     .as_ref()
                     .is_some_and(|u| !u.accounts.is_empty())
             {
-                consider(st.quota_refreshed_at + QUOTA_REFRESH_INTERVAL);
+                consider(
+                    (std::time::Instant::now() + QUOTA_CLOCK_INTERVAL)
+                        .min(st.quota_refreshed_at + QUOTA_REFRESH_INTERVAL),
+                );
             }
             // Sleeping Work run wake (interruptible by queued input, checked on wake).
             if let Some(wake_at) = st.work_wake_at {
@@ -530,8 +593,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     Some(Ok(ev)) => {
                         let should_redraw = match &ev {
                             crossterm::event::Event::Mouse(m) => {
-                                m.kind != crossterm::event::MouseEventKind::Moved
-                                    || st.composer.image_count() > 0
+                                // Moved redraws now that hover washes track
+                                // the pointer; a move that lands on the same
+                                // cell as the last frame is still cheap and
+                                // keeps image-preview close buttons live.
+                                let _ = m;
+                                true
                             }
                             crossterm::event::Event::Key(k) => {
                                 k.kind != crossterm::event::KeyEventKind::Release
@@ -678,6 +745,19 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
             }
 
+            maybe_subagent_refresh = st.subagent_refresh_rx.recv() => {
+                if let Some(snapshot) = maybe_subagent_refresh {
+                    st.subagent_refresh_in_flight = false;
+                    if actions::apply_subagent_refresh(&env, &mut st, snapshot) {
+                        needs_redraw = true;
+                    }
+                    if st.subagent_refresh_queued {
+                        st.subagent_refresh_queued = false;
+                        actions::refresh_subagents_if_open(&env, &mut st);
+                    }
+                }
+            }
+
             maybe_session_load = st.session_load_rx.recv() => {
                 if let Some(load) = maybe_session_load {
                     actions::apply_session_load(&mut env, &mut st, load).await;
@@ -723,6 +803,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             maybe_approval_reply = st.approval_reply_rx.recv() => {
                 if let Some(msg) = maybe_approval_reply {
                     if let ActiveModal::Approval {
+                       request_id: _,
                         req,
                         asking,
                         reply,
@@ -752,6 +833,11 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
             _ = animation.tick(), if main_activity => {
                 needs_redraw = true;
+                // Elapsed readouts are derived in `tui_snapshot`, which the loop
+                // only re-reads when the snapshot version moves. A waiting tool
+                // produces no notify, so bump it every animation tick or the
+                // timers freeze at first paint while the spinner keeps turning.
+                env.ui.notify_tui();
                 // Reduced motion: freeze spinner glyphs (elapsed readouts
                 // still advance—they read wall-clock, not the tick).
                 if !reduced_motion() {
@@ -777,7 +863,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(SUBAGENT_REFRESH_INTERVAL_MS))
                 {
                     last_subagent_refresh = Some(now);
-                    actions::refresh_subagents_if_open(&env, &mut st).await;
+                    actions::refresh_subagents_if_open(&env, &mut st);
                 }
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
@@ -807,6 +893,10 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                         env.cred_manager.clone(),
                         Some(env.session_id.clone()),
                     ));
+                }
+                if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                    last_bg_jobs_refresh = Some(now);
+                    actions::refresh_background_job_count(&env).await;
                 }
                 if maybe_wake_work(&env, &mut st) {
                     needs_redraw = true;
@@ -988,6 +1078,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     let initial_turns_len = turns.len();
     let (picker_tx, picker_rx) = tokio::sync::mpsc::unbounded_channel();
     let (tabs_refresh_tx, tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (subagent_refresh_tx, subagent_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
     let (history_load_tx, history_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (session_load_tx, session_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1022,6 +1113,8 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         hit_boxes: Vec::new(),
         transcript_hit_boxes: Vec::new(),
         composer_hit_boxes: Vec::new(),
+        hint_hit_boxes: Vec::new(),
+        hover_hit_boxes: Vec::new(),
         pointer: None,
         last_click: None,
         click_count: 0,
@@ -1029,6 +1122,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         composer_area: (0, 0, 0, 0),
         composer_input_area: (0, 0, 0, 0),
         composer_scroll_off: 0,
+        composer_selection: None,
         transcript_area: (0, 0, 0, 0),
         transcript_start: 0,
         transcript_visible_text: Vec::new(),
@@ -1043,6 +1137,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         queue: VecDeque::new(),
         decision_gate: None,
         deferred_commands: VecDeque::new(),
+        settle_replay: None,
         current_cancel: CancellationToken::new(),
         active_turn: None,
         active_goal: None,
@@ -1098,11 +1193,14 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         voice_tx,
         voice_rx,
         settled_cache: state::SettledTranscriptCache::default(),
+        subagent_inspector_cache: state::SubagentInspectorCache::default(),
+        subagent_inspector_revision: 0,
         live_content_cache: state::LiveContentCache::default(),
         live_reasoning_cache: state::LiveReasoningCache::default(),
         template_agent,
         background_sessions: HashMap::new(),
         pending_modals: VecDeque::new(),
+        orphan_pending_modals: HashMap::new(),
         orchestrator_draft: None,
         model_runs: Default::default(),
         active_orchestrator: None,
@@ -1128,6 +1226,10 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         remote_turn_active: false,
         tabs_refresh_tx,
         tabs_refresh_rx,
+        subagent_refresh_tx,
+        subagent_refresh_rx,
+        subagent_refresh_in_flight: false,
+        subagent_refresh_queued: false,
         history_load_tx,
         history_load_rx,
         startup_history_seed_len,

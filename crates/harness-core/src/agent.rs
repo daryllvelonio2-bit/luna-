@@ -2,6 +2,7 @@
 //! topical submodules below.
 
 mod dispatch;
+mod doom_loop;
 mod fold;
 mod gate;
 mod interrupt;
@@ -226,24 +227,21 @@ fn default_true() -> bool {
     true
 }
 
-/// The fixed waits between automatic retries of one model call: 5s, then 10s, then 15s,
-/// then 20s (see `MODEL_RETRY_LIMIT` in `agent::turn`, which is this schedule's length).
+/// The wait between automatic retries of one model call: exactly 5 seconds, every time.
 ///
-/// One schedule for every retryable error, whatever `Retry-After` the provider stated: a
-/// stated window can be hours long (Zen's free-limit reset is ~9–16h out), and honoring it
-/// parks the turn — and the user — past the point where anything can change. The 50s total
-/// window is long enough for a network reset on the user's side (data toggle → fresh IP →
-/// fresh per-IP rate bucket) to land a retry on its own, and the attempt limit is what
-/// bounds the hammering when nothing changes.
-const RETRY_WAIT_SCHEDULE_SECS: [u64; 4] = [5, 10, 15, 20];
+/// One fixed wait for every retryable error, whatever `Retry-After` the provider stated:
+/// a stated window can be hours long (Zen's free-limit reset is ~9–16h out), and honoring
+/// it parks the turn — and the user — past the point where anything can change. Five
+/// seconds is long enough for a network reset on the user's side (data toggle → fresh IP →
+/// fresh per-IP rate bucket, or the built-in bypass toggle) to land the next retry on its
+/// own, and the attempt limit (`MODEL_RETRY_LIMIT` in `agent::turn`) is what bounds the
+/// hammering when nothing changes — never the wait growing.
+pub const RETRY_WAIT_SECS: u64 = 5;
 
-/// How long to wait before retrying a failed model request: the fixed
-/// [`RETRY_WAIT_SCHEDULE_SECS`] entry for this attempt (past the end of the schedule the
-/// last wait repeats). The provider's stated `Retry-After` deliberately does not extend
-/// it — see the schedule's rationale above.
-pub fn retry_delay_secs(_error: &HarnessError, attempt: u32) -> u64 {
-    let index = (attempt as usize).min(RETRY_WAIT_SCHEDULE_SECS.len() - 1);
-    RETRY_WAIT_SCHEDULE_SECS[index]
+/// How long to wait before retrying a failed model request: exactly
+/// [`RETRY_WAIT_SECS`], regardless of attempt or stated `Retry-After`.
+pub fn retry_delay_secs(_error: &HarnessError, _attempt: u32) -> u64 {
+    RETRY_WAIT_SECS
 }
 
 /// Jitter is a quarter of the base delay, bounded so a short backoff still spreads out and a long
@@ -565,6 +563,14 @@ pub enum AgentEvent {
     /// work remained, so the harness kept it open with a hint instead. The
     /// UI can show why the turn is still running.
     PersistentHint { text: String },
+    /// The turn loop is about to retry a rate-limited Zen free-route call: exact state
+    /// for the dedicated opencode-free notice (attempt k of n, wait s). Emitted instead
+    /// of the generic "Model busy/overloaded" reasoning line for this provider only.
+    QuotaRetryNotice {
+        attempt: u32,
+        max_retries: u32,
+        wait_secs: u64,
+    },
     /// Zen's free route answered its free-limit shape for this turn's segment.
     /// Emitted by the provider client (via a registered quota callback) at the moment
     /// the limit is hit, so the recovery loop can toggle data and continue the turn.
@@ -664,6 +670,17 @@ where
     /// without this an unchanged tail is sent to the saver model twice. `/remember` ignores it:
     /// an explicit request always runs.
     saver_fingerprint: Arc<Mutex<Option<u64>>>,
+    /// Set by the free-route stall rescue: stop this turn hard, then have
+    /// the host respawn it as a `/continue` turn (nothing new sent). The
+    /// daemon's turn-finally path consumes it via
+    /// [`Self::take_resume_after_stop`]; direct/classic hosts ignore it
+    /// (the turn simply ends cancelled, as a hard stop would).
+    resume_after_stop: Arc<AtomicBool>,
+    /// Armed immediately after an IP-reset `/continue` handoff so this specific
+    /// agent/session (main or subagent) watches for real model output within
+    /// `quota_recovery::post_reset_timeout_secs()`. Cleared on the first real
+    /// text/reasoning/thinking/tool event; on timeout, stops and retries `/continue`.
+    post_reset_watch_pending: Arc<AtomicBool>,
     /// `true` while an automatic fold is in flight.
     ///
     /// The fold runs off the turn's path, so a later turn can arrive while the summary call is
@@ -767,6 +784,8 @@ where
             saver: None,
             turns_completed: AtomicUsize::new(0),
             saver_fingerprint: Arc::new(Mutex::new(None)),
+            resume_after_stop: Arc::new(AtomicBool::new(false)),
+            post_reset_watch_pending: Arc::new(AtomicBool::new(false)),
             fold_in_flight: Arc::new(AtomicBool::new(false)),
             fold_disabled_this_turn: Arc::new(AtomicBool::new(false)),
             fold_failure_latch: Arc::new(Mutex::new(None)),
@@ -940,6 +959,37 @@ where
     /// continues the same turn, keeping whatever the model had already produced.
     pub fn interrupt_handle(&self) -> Arc<InterruptHandle> {
         self.interrupt.clone()
+    }
+
+    /// Arm the host respawn: after this turn stops, the daemon should
+    /// continue the session with a `/continue` turn (nothing new sent).
+    pub fn request_resume_after_stop(&self) {
+        self.resume_after_stop
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Consume the resume-after-stop request (one-shot).
+    pub fn take_resume_after_stop(&self) -> bool {
+        self.resume_after_stop
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Arm the post-reset response watchdog for this agent's next send.
+    pub fn arm_post_reset_watch(&self) {
+        self.post_reset_watch_pending
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Clear the post-reset response watchdog (real output arrived or user interrupted).
+    pub fn clear_post_reset_watch(&self) {
+        self.post_reset_watch_pending
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the post-reset response watchdog is currently armed for this agent.
+    pub fn is_post_reset_watch_armed(&self) -> bool {
+        self.post_reset_watch_pending
+            .load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// Update the active model provider dynamically during a session.
@@ -1276,6 +1326,8 @@ where
             saver: self.saver.clone(),
             turns_completed: AtomicUsize::new(0),
             saver_fingerprint: Arc::new(Mutex::new(None)),
+            resume_after_stop: Arc::new(AtomicBool::new(false)),
+            post_reset_watch_pending: Arc::new(AtomicBool::new(false)),
             fold_in_flight: Arc::new(AtomicBool::new(false)),
             fold_disabled_this_turn: Arc::new(AtomicBool::new(false)),
             fold_failure_latch: Arc::new(Mutex::new(None)),

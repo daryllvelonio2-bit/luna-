@@ -380,7 +380,11 @@ async fn handle_success(
         st.idle_pass.mark_passed(st.turns.len());
     }
 
-    if env.config.display.auto_collapse {
+    if should_auto_collapse(
+        env.config.display.auto_collapse,
+        outcome.handoff.is_some(),
+        env.ui.has_active_background_jobs(),
+    ) {
         st.process_expanded = false;
     }
 
@@ -623,6 +627,17 @@ fn remote_launch_args(env: &Env<'_>) -> RemoteLaunchArgs {
     (env.web_bridge.clone(), lvl, mode)
 }
 
+/// Auto-collapse only on a fully finished turn with no hand-off and no active
+/// background work. A cancelled/failed turn never reaches this branch, and the
+/// non-terminal outcomes it does cover must leave the process expansion sticky.
+fn should_auto_collapse(
+    auto_collapse: bool,
+    has_handoff: bool,
+    has_active_background_jobs: bool,
+) -> bool {
+    auto_collapse && !has_handoff && !has_active_background_jobs
+}
+
 fn repaint_attended(env: &Env<'_>, st: &ReplState) {
     todo::refresh_panel(&env.ui, &env.todo_scope);
     crate::commands::clear_screen();
@@ -647,4 +662,23 @@ async fn update_status_bar(env: &Env<'_>) {
         env.current_model,
     );
     env.ui.update_status(context_used, context_max);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_auto_collapse;
+
+    #[test]
+    fn auto_collapse_only_for_terminal_completed_turns() {
+        assert!(should_auto_collapse(true, false, false));
+        assert!(!should_auto_collapse(false, false, false));
+        assert!(
+            !should_auto_collapse(true, true, false),
+            "a hand-off starts another turn and must keep the process open"
+        );
+        assert!(
+            !should_auto_collapse(true, false, true),
+            "active background jobs must keep the process open"
+        );
+    }
 }

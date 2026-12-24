@@ -57,6 +57,7 @@ pub enum SelectAction {
     SettingsMain,
     SettingsBlockLimit,
     SettingsTheme,
+    SettingsThemeVariant,
     SettingsVoice,
     SettingsVoiceList,
     SettingsMemoryCards,
@@ -140,6 +141,40 @@ pub enum SelectAction {
     SubagentMoveTarget {
         index: usize,
     },
+    /// `/opencode-free-bypass` setup step 1: "Are you using mobile data?"
+    /// (Yes → ADB device picker; No → data-required popup, abort).
+    BypassUsesMobileData,
+    /// Setup step 2: pick a connected device (serials in order; the trailing row is
+    /// "type a different address…", which opens the manual input popup).
+    BypassPickDevice {
+        serials: Vec<String>,
+    },
+    /// Setup guide "Done": preceded by the USB-cable instructions; runs the
+    /// USB→TCP/IP switch on the first connected device, then connect+verify.
+    BypassGuideDone,
+    /// Setup confirmation: shows the detected device's details; choice 0
+    /// (Confirm) persists + connects + arms, anything else (Cancel) aborts
+    /// without persisting or arming.
+    BypassConfirmDevice {
+        serial: String,
+    },
+    /// Quick menu opened by `/opencode-free-bypass` without re-running setup:
+    /// toggle ON/OFF, set post-reset watch timeout, or re-run device setup.
+    BypassMenu {
+        armed: bool,
+    },
+    /// Timeout picker inside `/opencode-free-bypass` for `post_reset_timeout_secs`.
+    BypassTimeoutPicker {
+        options: Vec<u64>,
+    },
+    /// Right-click on a running tool call: ban its shell command pattern.
+    BanToolCommand {
+        command: String,
+    },
+    /// `/ban` list: selecting one removes that ban.
+    BanListUnban {
+        bans: Vec<String>,
+    },
 }
 
 /// Text a generic TUI input modal hands back to the action layer.
@@ -188,6 +223,8 @@ pub enum InputAction {
     DrawerSendJob {
         id: String,
     },
+    /// `/opencode-free-bypass` setup step 2: the ADB-over-TCP address to connect.
+    BypassAdbAddress,
 }
 
 /// The three working principles (loop behaviour only — approvals are a
@@ -908,6 +945,26 @@ pub struct ComposerHitBox {
     pub token: String,
 }
 
+/// Clickable span in the composer hint row (currently the subagent badge).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HintHitBox {
+    pub y: u16,
+    pub x_start: u16,
+    pub x_end: u16,
+    pub target: TranscriptClickTarget,
+}
+
+/// Hoverable card region in the transcript. `y_start..y_end` is the same
+/// contiguous run of rows that shares one `TranscriptClickTarget`; the
+/// render loop paints it with the hover background when the pointer is over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoverHitBox {
+    pub y_start: u16,
+    pub x_start: u16,
+    pub x_end: u16,
+    pub y_end: u16,
+}
+
 /// A text selection in the transcript.
 ///
 /// Positions are absolute transcript coordinates: `line` is the index into the full transcript
@@ -958,6 +1015,7 @@ pub struct SettledTranscriptCache {
     pub auto_hide_thinking: bool,
     pub block_limit: Option<usize>,
     pub theme: harness_core::ThemeMode,
+    pub theme_variant: harness_core::ThemeVariant,
     pub expanded_thinking: HashSet<(usize, usize)>,
     pub expanded_tools: HashSet<(usize, usize)>,
     pub expanded_turns: HashSet<usize>,
@@ -968,6 +1026,9 @@ pub struct SettledTranscriptCache {
     /// order. Lets a single turn's update (a subagent's elapsed-seconds text) invalidate
     /// only that turn onward instead of rebuilding the whole transcript.
     pub turn_starts: Vec<usize>,
+    /// True when the cached settled transcript rendered at least one active
+    /// backgrounded tool card; invalidated while that job keeps ticking.
+    pub has_active_bg_jobs: bool,
 }
 
 impl SettledTranscriptCache {
@@ -1007,6 +1068,18 @@ pub struct ActiveTurnItemCache {
     pub lines: Vec<Line<'static>>,
     /// Hit targets relative to this item's first line.
     pub hit_targets: Vec<(usize, TranscriptClickTarget)>,
+    /// Spinner tick when a finished tool card first appeared, used to unfold
+    /// the card smoothly over a few frames instead of popping in all at once.
+    pub arrived_at_tick: Option<usize>,
+    /// Number of leading rows (top padding + header) kept visible from frame 0
+    /// of the unfold animation so the card title stays anchored.
+    pub unfold_header_rows: usize,
+    /// Number of trailing rows (bottom padding + canvas gap) kept pinned to
+    /// the bottom of the unfolding card so the card frame stays closed.
+    pub unfold_footer_rows: usize,
+    /// Brief settlement accent color for the left rail on arrival
+    /// (`green_ok` on success, `red_err` on error, `accent_plan` on todo).
+    pub arrival_accent: Option<Color>,
 }
 
 /// Cached rendered markdown lines for active streaming reply text.
@@ -1031,6 +1104,50 @@ pub struct LiveReasoningCache {
     /// Last full-parse time; append-only growth inside the debounce window
     /// reuses `lines` instead of re-parsing (see `render_active_turn_process`).
     pub rendered_at: Option<std::time::Instant>,
+}
+
+/// Identity of one rendered subagent inspector transcript. The inspector
+/// renderer builds a key from the selected entry id + revision + a cheap shape
+/// fingerprint + the layout/theme inputs, and rebuilds its cached lines only
+/// when that key differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentInspectorCacheKey {
+    pub item_id: String,
+    pub revision: u64,
+    pub fingerprint: u64,
+    pub width: usize,
+    pub card_inner_w: usize,
+    pub theme: harness_core::ThemeMode,
+    pub theme_variant: harness_core::ThemeVariant,
+}
+
+/// Cached rendered transcript lines for the full-screen subagent inspector.
+/// Opening a subagent used to re-parse markdown and re-wrap every line on each
+/// animation frame; this keeps the `Vec<Line<'static>>` until the selected
+/// entry, width, or theme actually changes.
+#[derive(Debug, Default, Clone)]
+pub struct SubagentInspectorCache {
+    pub key: Option<SubagentInspectorCacheKey>,
+    pub lines: Vec<Line<'static>>,
+}
+
+impl SubagentInspectorCache {
+    pub fn matches(&self, key: &SubagentInspectorCacheKey) -> bool {
+        self.key.as_ref() == Some(key)
+    }
+
+    pub fn store(&mut self, key: SubagentInspectorCacheKey, lines: Vec<Line<'static>>) {
+        self.key = Some(key);
+        self.lines = lines;
+    }
+}
+
+/// Result of an off-loop subagent drawer/inspector refresh, applied to `TuiState`
+/// by the event loop once the background collection task lands.
+pub struct SubagentRefreshSnapshot {
+    pub session_id: String,
+    pub items: Vec<SubagentUiEntry>,
+    pub jobs: Vec<harness_core::tasks::JobSummary>,
 }
 
 pub use modals::*;
@@ -1063,6 +1180,33 @@ pub struct DecisionGate {
     pub needs_instructions: bool,
 }
 
+/// A daemon turn settled, but its transcript replay is still running off-loop.
+/// The settle handler used to `await` the full replay (up to
+/// `resume_max_messages` parses) inline in the event loop, freezing input for
+/// seconds on long sessions — most visibly right after Esc, when the user
+/// immediately reaches for the composer. The replay now runs on a spawned
+/// task; the loop applies it via `apply_settle_replay` when it lands, keeping
+/// `remote_turn_active` up as the settle gate in the meantime.
+pub struct SettleReplayPending {
+    pub rx: tokio::sync::oneshot::Receiver<Result<Vec<TurnRecord>, String>>,
+    pub pending_stats: Option<crate::commands::chat::render::TurnStats>,
+    pub previous_turns_len: usize,
+    pub handoff: Option<harness_core::TurnHandoff>,
+    /// The settle raced a local Esc (`cancel_pending` at settle time): a
+    /// steer the daemon already stored was delivered into a turn that died
+    /// before acting on it, so the settle must resume it instead of dropping
+    /// the queued copy as a duplicate.
+    pub settle_after_cancel: bool,
+    /// A `TurnStarted` the daemon emitted for the *next* turn while this
+    /// settle's replay was still out (the daemon relaunches a preserved
+    /// steer/queue prompt immediately after the settle). The handler's
+    /// `!remote_turn_active` guard drops it because the settle gate keeps
+    /// the flag up; stashing the query here lets `apply_settle_replay`
+    /// re-adopt the relaunched turn instead of dropping the gate and
+    /// showing the session ended while it is progressing.
+    pub relaunched_query: Option<String>,
+}
+
 pub struct TuiState {
     pub turns: Vec<TurnRecord>,
     pub turn_meta: Vec<TurnMeta>,
@@ -1092,6 +1236,10 @@ pub struct TuiState {
     pub transcript_hit_boxes: Vec<TranscriptHitBox>,
     /// Close buttons on composer image previews, rebuilt each draw.
     pub composer_hit_boxes: Vec<ComposerHitBox>,
+    /// Clickable spans in the hint row below the composer, rebuilt each draw.
+    pub hint_hit_boxes: Vec<HintHitBox>,
+    /// Hoverable transcript card runs for the visible window, rebuilt each draw.
+    pub hover_hit_boxes: Vec<HoverHitBox>,
     /// Latest pointer position in screen cells, used for hover-only controls.
     pub pointer: Option<(u16, u16)>,
     /// Last click timestamp and position for double/triple click detection.
@@ -1106,6 +1254,10 @@ pub struct TuiState {
     pub composer_input_area: (u16, u16, u16, u16),
     /// Vertical scroll offset of composer lines.
     pub composer_scroll_off: usize,
+    /// Active drag selection inside the composer input, as byte offsets
+    /// `(start, end)` into `composer.text`; `dragging` mirrors
+    /// [`TextSelection`] (true while the button is held).
+    pub composer_selection: Option<(usize, usize, bool)>,
     /// Viewport of the transcript as `(x, y, width, height)` in screen cells, refreshed each draw.
     pub transcript_area: (u16, u16, u16, u16),
     /// Absolute index of the first transcript line visible in the viewport.
@@ -1219,6 +1371,11 @@ pub struct TuiState {
     /// Receiver polled by the event loop for voice events.
     pub voice_rx: tokio::sync::mpsc::UnboundedReceiver<crate::commands::voice::VoiceEvent>,
     pub settled_cache: SettledTranscriptCache,
+    pub subagent_inspector_cache: SubagentInspectorCache,
+    /// Bumped whenever the subagent entries in the active inspector/drawer are
+    /// replaced or mutated, so the inspector cache can skip content checks on
+    /// ordinary frames.
+    pub subagent_inspector_revision: u64,
     pub live_content_cache: LiveContentCache,
     pub live_reasoning_cache: LiveReasoningCache,
     /// Per-item render cache for the active turn's completed steps, indexed by step.
@@ -1236,6 +1393,13 @@ pub struct TuiState {
     pub background_sessions: HashMap<String, BackgroundSession>,
     /// Deferred approval/clarify/sudo prompts queued for the active session.
     pub pending_modals: VecDeque<PendingModal>,
+    /// Interactive prompts that arrived for sessions that are neither
+    /// displayed nor parked yet (for example a locally running turn on
+    /// another tab in the same terminal, or a cold session opened
+    /// elsewhere). They are adopted when that session becomes active or
+    /// is parked/restored, so a pending daemon decision is never dropped
+    /// merely because its session was not the displayed one.
+    pub orphan_pending_modals: HashMap<String, VecDeque<PendingModal>>,
     /// In-progress orchestrator editor draft while picking a provider/model.
     pub orchestrator_draft: Option<OrchestratorDraftState>,
     /// Counts for the preset editor, refreshed when the editor opens.
@@ -1269,6 +1433,19 @@ pub struct TuiState {
     pub(crate) web_bridge: Option<crate::commands::chat::tui::web_bridge::WebBridge>,
     /// Whether a turn is currently executing on `luna web` for the displayed session.
     pub(crate) remote_turn_active: bool,
+    /// Off-loop settle replay in flight (see [`SettleReplayPending`]); applied
+    /// by the event loop as soon as the spawned replay task lands.
+    pub(crate) settle_replay: Option<SettleReplayPending>,
+    /// Sender handed to the spawned subagent refresh task.
+    pub(crate) subagent_refresh_tx: tokio::sync::mpsc::UnboundedSender<SubagentRefreshSnapshot>,
+    /// Receiver polled by the event loop for completed subagent refreshes.
+    pub(crate) subagent_refresh_rx: tokio::sync::mpsc::UnboundedReceiver<SubagentRefreshSnapshot>,
+    /// True while a background subagent refresh task is still running.
+    pub(crate) subagent_refresh_in_flight: bool,
+    /// A refresh was requested while one was already in flight; run one more
+    /// as soon as the current snapshot lands so action-triggered updates are
+    /// never lost to an older collection.
+    pub(crate) subagent_refresh_queued: bool,
     /// Sender handed to the deferred settle-path tab refresh task. The task
     /// lists sessions off-loop and sends the records here; the event loop
     /// applies them via `apply_session_tabs`, so the settled-transcript frame

@@ -51,9 +51,10 @@ const BUILTIN_SLASH_COMMANDS: SlashItem[] = [
     prefill: '/plugin help me create a ',
   },
   { cmd: '/compact', desc: 'Compact conversation history now', category: 'command' },
+  { cmd: '/continue', desc: 'Resume the agent from its last turn', category: 'command' },
   { cmd: '/summarize', desc: 'Summarize and start a fresh chat', category: 'command' },
   { cmd: '/usage', desc: 'View session and global token/cost usage', category: 'command' },
-  { cmd: '/todo', desc: 'Open session todo checklist', category: 'command' },
+  { cmd: '/todo', desc: 'Todos appear as cards in the conversation', category: 'command' },
   { cmd: '/diff', desc: 'Review file changes per turn', category: 'command' },
   { cmd: '/rewind', desc: 'Restore workspace to a checkpoint', category: 'command' },
   { cmd: '/goal', desc: 'Start or stop autonomous goal loop', category: 'command', hasArg: true },
@@ -101,7 +102,7 @@ interface ComposerProps {
   pluginCommands?: Array<{ pluginId: string; name: string; description: string }>;
   composerPrefill?: string | null;
   onClearComposerPrefill?: () => void;
-  onSend: (text: string, images?: string[], sendMode?: 'steer' | 'queue') => void;
+  onSend: (text: string, images?: string[], sendMode?: 'steer' | 'queue' | 'continue') => void;
   onSlashCommand: (raw: string, images?: string[]) => boolean;
   onInterrupt: () => void;
   onChangeMode: (mode: AgentMode) => void;
@@ -334,7 +335,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(
       }
     };
 
-    const submit = (sendMode?: 'steer' | 'queue') => {
+    const submit = (sendMode?: 'steer' | 'queue' | 'continue') => {
       const text = input.trim();
       if ((!text && images.length === 0) || !sessionId) return;
 

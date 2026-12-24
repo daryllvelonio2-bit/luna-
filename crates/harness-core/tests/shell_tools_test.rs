@@ -190,6 +190,48 @@ async fn terminal_flushes_a_line_before_a_slow_command_finishes() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn queue_backed_terminal_streams_past_the_tail_window() {
+    // Regression: the queue-path progress feed diffed `poll_peek`'s 400-line
+    // tail window by byte length. Once a chatty command passed 400 lines the
+    // window stopped growing, the length froze, and no further output was
+    // forwarded — the running card sat on its animation forever. The feed now
+    // reads the job log by file offset.
+    let tmp = tempfile::tempdir().unwrap();
+    let queue = std::sync::Arc::new(harness_core::tasks::BackgroundTaskQueue::new(
+        tmp.path().join("jobs"),
+    ));
+    let term = TerminalTool::new(tmp.path().to_path_buf(), 5, 50_000).with_background_queue(queue);
+    let cancel = CancellationToken::new();
+
+    let streamed = Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = streamed.clone();
+    let progress: harness_core::ToolProgress =
+        Arc::new(move |chunk: &str| sink.lock().unwrap().push_str(chunk));
+
+    // 500 quick lines blow past the old 400-line window, then a late marker
+    // (followed by a trailing sleep so a poll lands before exit) proves the
+    // feed is still forwarding after the window would have frozen.
+    let res = term
+        .execute_with_progress(
+            "call_window",
+            &json!({ "command": "for i in $(seq 1 500); do echo \"line $i\"; done; sleep 0.8; echo late-marker; sleep 0.8" }),
+            &cancel,
+            Some(&progress),
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error, "{}", res.content);
+    let streamed = streamed.lock().unwrap().clone();
+    assert!(
+        streamed.contains("late-marker"),
+        "output past the 400-line window still streams: tail={:?}",
+        &streamed[streamed.len().saturating_sub(200)..]
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn a_timed_out_command_leaves_no_children_behind() {
     let dir = tempdir().unwrap();
     let root = dir.path().to_path_buf();
@@ -1242,4 +1284,188 @@ async fn test_terminal_allowlist_enforcement_and_operator_chaining() {
     assert!(res
         .content
         .contains("Command chaining and substitution operators"));
+}
+
+/// Ctrl+D detach: a foreground command moved to the background returns the
+/// detached result (telling the agent it may reply now) while the command
+/// keeps running to completion in the queue.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_terminal_detach_moves_running_command_to_background() {
+    let tmp = tempfile::tempdir().unwrap();
+    let jobs_dir = tmp.path().join("jobs");
+    let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
+    let term = TerminalTool::new(tmp.path().to_path_buf(), 30, 50_000)
+        .with_background_queue(queue.clone());
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let signal = queue.detach_signal();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        signal.request();
+    });
+
+    let res = term
+        .execute(
+            "c_detach",
+            &json!({ "command": "echo 'detached hello'; sleep 1; echo 'detached done'" }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error, "detach result: {}", res.content);
+    assert!(
+        res.content.contains("moved to the background"),
+        "agent must be told it was detached, got: {}",
+        res.content
+    );
+    assert!(
+        res.content.contains("reply to the user and end your turn"),
+        "agent must be told it may reply now, got: {}",
+        res.content
+    );
+    let job_id = queue
+        .list()
+        .iter()
+        .find(|j| j.command.contains("detached hello"))
+        .map(|j| j.id.clone())
+        .expect("detached job registered in queue");
+
+    // The command keeps running and completes in the background.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        let polled = queue.poll(&job_id, 50).unwrap();
+        if polled.status != "running" {
+            assert!(
+                polled.output_tail.contains("detached done"),
+                "tail: {}",
+                polled.output_tail
+            );
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "job never finished");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}
+
+/// Detach also wins the `wait_ms_before_async` race: the caller told the
+/// command moved to the background instead of waiting for its window.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_terminal_detach_wins_wait_ms_before_async() {
+    let tmp = tempfile::tempdir().unwrap();
+    let jobs_dir = tmp.path().join("jobs");
+    let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
+    let term = TerminalTool::new(tmp.path().to_path_buf(), 30, 50_000)
+        .with_background_queue(queue.clone());
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let signal = queue.detach_signal();
+    tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        signal.request();
+    });
+
+    let res = term
+        .execute(
+            "c_detach_waitms",
+            &json!({ "command": "sleep 2; echo 'waitms done'", "wait_ms_before_async": 30000 }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error, "detach result: {}", res.content);
+    assert!(
+        res.content.contains("moved to the background"),
+        "got: {}",
+        res.content
+    );
+}
+
+/// An idle detach request (no tool running) must not leak into the next
+/// foreground command: it is consumed and ignored at run start.
+#[cfg(unix)]
+#[tokio::test]
+async fn test_idle_detach_request_does_not_leak_into_next_command() {
+    let tmp = tempfile::tempdir().unwrap();
+    let jobs_dir = tmp.path().join("jobs");
+    let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
+    let term = TerminalTool::new(tmp.path().to_path_buf(), 10, 50_000)
+        .with_background_queue(queue.clone());
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    queue.request_detach();
+    let res = term
+        .execute(
+            "c_idle",
+            &json!({ "command": "echo 'ran inline'" }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error, "{}", res.content);
+    assert!(res.content.contains("ran inline"), "got: {}", res.content);
+    assert!(
+        !res.content.contains("moved to the background"),
+        "idle request must not detach: {}",
+        res.content
+    );
+}
+
+/// Regression (phantom `[background job finished]`): a foreground `terminal`
+/// call runs through the queue only so Ctrl+D can detach it. When it
+/// completes inside the wait, its claiming `wait` must have won the
+/// exactly-once delivery claim for its job id — so the web forwarder's
+/// `claim_completion_delivery` loses and emits no card/notice/wake. The
+/// detached counterpart in
+/// `test_terminal_detach_moves_running_command_to_background` keeps its
+/// claim and notifies as before (covered by the queue unit test).
+#[cfg(unix)]
+#[tokio::test]
+async fn test_foreground_terminal_run_claims_delivery_and_stays_silent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let jobs_dir = tmp.path().join("jobs");
+    let queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(jobs_dir));
+    let term = TerminalTool::new(tmp.path().to_path_buf(), 30, 50_000)
+        .with_background_queue(queue.clone());
+    let cancel = tokio_util::sync::CancellationToken::new();
+
+    let res = term
+        .execute(
+            "c_fg_claim",
+            &json!({ "command": "echo 'fg hello silent'" }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+
+    assert!(!res.is_error, "foreground result: {}", res.content);
+    assert!(
+        res.content.contains("fg hello silent"),
+        "got: {}",
+        res.content
+    );
+    assert!(
+        !res.content.contains("moved to the background"),
+        "plain foreground run must not look detached: {}",
+        res.content
+    );
+
+    let job = queue
+        .list()
+        .into_iter()
+        .find(|j| j.command.contains("fg hello silent"))
+        .expect("foreground run registered in queue");
+    assert!(job.status.starts_with("completed"), "job: {:?}", job.status);
+    assert!(
+        queue.completion_already_delivered(&job.id),
+        "foreground run must have claimed its delivery"
+    );
+    assert!(
+        !queue.claim_completion_delivery(&job.id),
+        "web forwarder must lose the claim — no phantom background notice"
+    );
 }

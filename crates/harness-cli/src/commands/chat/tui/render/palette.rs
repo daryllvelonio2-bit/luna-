@@ -65,6 +65,12 @@ pub fn all_palette_items() -> Vec<PaletteItem> {
             action: PaletteAction::ShowUsage,
         },
         PaletteItem {
+            title: "OpenCode free bypass".into(),
+            shortcut: "/opencode-free-bypass".into(),
+            category: "Tools".into(),
+            action: PaletteAction::SlashCommand("/opencode-free-bypass".into()),
+        },
+        PaletteItem {
             title: "Background jobs & subagents".into(),
             shortcut: "/jobs".into(),
             category: "Tools".into(),
@@ -180,6 +186,10 @@ pub(crate) fn highlight_line_selection(
 
     for span in line.spans {
         let span_style = span.style;
+        // Diff add/del tint spans keep their green/red background even when
+        // selected: the selection wash would otherwise erase the change kind.
+        let is_diff_tint =
+            span_style.bg == Some(diff_add_bg()) || span_style.bg == Some(diff_del_bg());
         let mut run = String::new();
         let mut run_selected: Option<bool> = None;
 
@@ -192,7 +202,7 @@ pub(crate) fn highlight_line_selection(
             };
             if run_selected != Some(selected) {
                 if let Some(previous) = run_selected {
-                    let style = if previous {
+                    let style = if previous && !is_diff_tint {
                         span_style.bg(bg_selection())
                     } else {
                         span_style
@@ -206,7 +216,7 @@ pub(crate) fn highlight_line_selection(
         }
 
         if let Some(previous) = run_selected {
-            let style = if previous {
+            let style = if previous && !is_diff_tint {
                 span_style.bg(bg_selection())
             } else {
                 span_style

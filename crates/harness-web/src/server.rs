@@ -153,10 +153,10 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         }
     };
 
-    // The shared local token is written only by the daemon on the default port. A second
-    // daemon started for a test (different port) must not clobber the live daemon's token —
-    // the TUI authenticates against the file, so overwriting it 401s every local call.
-    if options.port == 3080 {
+    // The shared local token is written by every daemon into its own runtime dir
+    // (derived from sessions_db). Daemons with different runtime dirs (tests) never
+    // clobber each other; a same-dir second daemon owns the token by definition.
+    {
         if let Some(runtime_dir) = state.config.read().await.paths.sessions_db.parent() {
             let _ = std::fs::create_dir_all(runtime_dir);
             let token_path = runtime_dir.join("web-local-token");
@@ -218,7 +218,7 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         });
     }
 
-    let router = create_router(state);
+    let router = create_router(state.clone());
 
     // Signal readiness after bind, state initialization, and router setup are complete.
     write_ready_file(
@@ -246,7 +246,46 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         });
     }
 
+    let serve_state = state.clone();
+    let shutdown_signal = async move {
+        #[cfg(unix)]
+        {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut term = signal(SignalKind::terminate()).ok();
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = async { match term.as_mut() { Some(s) => { let _ = s.recv().await; }, None => std::future::pending::<()>().await } } => {}
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+        // SessionEnd hooks run on the daemon agents (web-only): every live
+        // session gets its teardown event before the server exits, mirroring
+        // the old local driver's session_end bracket.
+        let sessions: Vec<_> = serve_state
+            .sessions
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect();
+        for handle in sessions {
+            let rt = handle.runtime.lock().await;
+            let ag = rt.agent.lock().await;
+            if let Err(error) = ag
+                .emit_hook_event(harness_core::HookEvent::SessionEnd, None)
+                .await
+            {
+                tracing::warn!("session_end hook refused: {}", error);
+            }
+        }
+        serve_state.shutdown_token.cancel();
+    };
+
     axum::serve(listener, router)
+        .with_graceful_shutdown(shutdown_signal)
         .await
         .map_err(|e| HarnessError::Io(format!("web server error: {}", e)))?;
 

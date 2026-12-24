@@ -637,7 +637,7 @@ fn completed_turn_thinking_collapses_when_process_collapsed() {
 }
 
 #[test]
-fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
+fn block_limit_caps_thinking_and_tool_cards_at_the_setting() {
     let long_thought = (1..=15)
         .map(|i| format!("thought line {i}"))
         .collect::<Vec<_>>()
@@ -673,7 +673,7 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
     let mut out = Vec::new();
     let mut hits = Vec::new();
     // With block_limit = Some(3), process_expanded = true (auto-collapse off), auto_hide_thinking = false:
-    // thinking is capped at 3 lines, while the tool card stays capped at 10 lines.
+    // thinking AND the collapsed tool card are both capped at 3 lines.
     render_completed_turn_process(
         &mut out,
         &mut hits,
@@ -693,6 +693,10 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
     assert!(capped.contains("thought line 1"), "{capped}");
     assert!(!capped.contains("thought line 15"), "{capped}");
     assert!(capped.contains("more lines)"), "{capped}");
+    // The collapsed tool card honors the same limit: only 3 output lines show.
+    assert!(capped.contains("file line 3"), "{capped}");
+    assert!(!capped.contains("file line 4"), "{capped}");
+    assert!(capped.contains("(17 more lines)"), "{capped}");
 
     // When process_expanded = false (auto-collapse on), the whole process collapses to 1 line!
     out.clear();
@@ -719,7 +723,8 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
     assert!(!tool_collapsed.contains("file line 1"));
     assert!(!tool_collapsed.contains("file line 10"));
 
-    // When process_expanded = true, tool output is capped at 10 lines.
+    // When process_expanded = true with no limit set, tool output keeps the
+    // historical 10-line collapsed cap.
     out.clear();
     hits.clear();
     render_completed_turn_process(
@@ -804,6 +809,181 @@ fn block_limit_caps_thinking_blocks_while_tool_cards_stay_capped_at_ten() {
     let live_capped = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(!live_capped.contains("thought line 1\n"), "{live_capped}");
     assert!(live_capped.contains("thought line 15"), "{live_capped}");
+
+    // Steer blocks follow the same setting: a long delivered steer shows
+    // only `block_limit` lines collapsed, with a more-lines footer, and
+    // the full text when explicitly expanded (thinking toggle set).
+    let steer_text = (1..=12)
+        .map(|i| format!("steer line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let steer_turn = TurnRecord {
+        user_query: "inspect".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: vec![
+            TurnProcessItem::user_message(format!("Steer: {steer_text}")),
+            TurnProcessItem {
+                tool_name: "read_file".to_string(),
+                call_formatted: "read_file(path: \"src/lib.rs\")".to_string(),
+                result_formatted: "✔ ok".to_string(),
+                diff_lines: Vec::new(),
+                output: "ok".to_string(),
+                output_dropped: 0,
+                arguments: Some(serde_json::json!({ "path": "src/lib.rs" })),
+                duration_secs: None,
+                is_error: false,
+                diff_counts: None,
+            },
+        ],
+        duration: Duration::from_secs(2),
+        reply: "Done.".to_string(),
+        command_output: false,
+        stats: None,
+    };
+    out.clear();
+    hits.clear();
+    render_completed_turn_process(
+        &mut out,
+        &mut hits,
+        0,
+        &steer_turn,
+        true,
+        false,
+        Some(4),
+        &empty,
+        &empty,
+        &empty_turns,
+        &empty_turns,
+        84,
+        80,
+    );
+    let steer_capped = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(steer_capped.contains("steer line 4"), "{steer_capped}");
+    assert!(!steer_capped.contains("steer line 5"), "{steer_capped}");
+    assert!(steer_capped.contains("more lines)"), "{steer_capped}");
+    assert!(hits
+        .iter()
+        .any(|(_, t)| matches!(t, TranscriptClickTarget::ToggleTurnThinking(0, 0))));
+
+    // Expanded via the thinking toggle: the full steer shows.
+    let mut expanded_steer = HashSet::new();
+    expanded_steer.insert((0, 0));
+    out.clear();
+    hits.clear();
+    render_completed_turn_process(
+        &mut out,
+        &mut hits,
+        0,
+        &steer_turn,
+        true,
+        false,
+        Some(4),
+        &expanded_steer,
+        &empty,
+        &empty_turns,
+        &empty_turns,
+        84,
+        80,
+    );
+    let steer_open = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(steer_open.contains("steer line 12"), "{steer_open}");
+    assert!(!steer_open.contains("steer line 5\n") || steer_open.contains("steer line 12"));
+}
+
+#[test]
+fn subagent_finished_card_shows_arrow_title_and_four_line_preview() {
+    let body = (1..=12)
+        .map(|i| format!("output line {i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let turn = TurnRecord {
+        user_query: "run subagent".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: vec![
+            TurnProcessItem::subagent_finished(true, body),
+            TurnProcessItem::subagent_finished(false, "boom\nsecond"),
+        ],
+        duration: Duration::from_secs(2),
+        reply: "Done.".to_string(),
+        command_output: false,
+        stats: None,
+    };
+    let empty: HashSet<(usize, usize)> = HashSet::new();
+    let empty_turns: HashSet<usize> = HashSet::new();
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_completed_turn_process(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        true,
+        false,
+        Some(4),
+        &empty,
+        &empty,
+        &empty_turns,
+        &empty_turns,
+        84,
+        80,
+    );
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(joined.contains("↳ General finished"), "{joined}");
+    assert!(joined.contains("output line 4"), "{joined}");
+    assert!(!joined.contains("output line 5"), "{joined}");
+    assert!(joined.contains("(8 more lines)"), "{joined}");
+    assert!(joined.contains("↳ General failed"), "{joined}");
+    assert!(joined.contains("boom"), "{joined}");
+}
+
+#[test]
+fn finished_todo_update_shows_full_list_and_anchors_changed_row() {
+    // A single `update id=N done` result must render the FULL checklist
+    // (every row), with only that row's mark changed — never a lone row.
+    // Shape matches the tool reply: confirmation line, then the full list.
+    let output = "[1] done test it (1/3 tasks completed)\n\n\
+                  [0] pending write the parser\n[1] done test it\n[2] pending ship it";
+    let item = TurnProcessItem {
+        tool_name: "todo_list".to_string(),
+        call_formatted: "todo_list".to_string(),
+        result_formatted: "✔ ok".to_string(),
+        diff_lines: Vec::new(),
+        output: output.to_string(),
+        output_dropped: 0,
+        arguments: Some(serde_json::json!({"action": "update", "id": 1, "status": "done"})),
+        duration_secs: Some(0.1),
+        is_error: false,
+        diff_counts: None,
+    };
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    push_todo_card_body(
+        &mut out,
+        &mut hits,
+        &TranscriptClickTarget::ToggleTurnTools(0, 0),
+        &item,
+        border_subtle(),
+        90,
+        86,
+        None,
+        Some(2),
+    );
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    // Full list present (the confirmation line repeats ids, so dedupe by
+    // requiring every distinct task text and the header count).
+    assert!(joined.contains("To-Do Tasks - [ ]"), "{joined}");
+    assert!(joined.contains("write the parser"), "{joined}");
+    // Collapsed at 2 rows: the changed row (index 1) is inside the window
+    // starting at 0, so both it and row 0 show; row 2 folds to the footer
+    // (proving the full 3-row list was parsed, not a lone updated row).
+    assert!(!joined.contains("ship it"), "{joined}");
+    assert!(
+        joined.contains("[✓]") || joined.contains("[·]") || joined.contains("[•]"),
+        "{joined}"
+    );
+    assert!(joined.contains("more lines"), "{joined}");
 }
 
 #[test]
@@ -826,9 +1006,11 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
     let (tabs_refresh_tx, tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (subagent_refresh_tx, subagent_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
     let (history_load_tx, history_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut st = TuiState {
         deferred_commands: std::collections::VecDeque::new(),
+        settle_replay: None,
         turns: vec![TurnRecord {
             user_query: "turn one".to_string(),
             reasoning: None,
@@ -865,6 +1047,8 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         hit_boxes: Vec::new(),
         transcript_hit_boxes: Vec::new(),
         composer_hit_boxes: Vec::new(),
+        hint_hit_boxes: Vec::new(),
+        hover_hit_boxes: Vec::new(),
         pointer: None,
         last_click: None,
         click_count: 0,
@@ -872,6 +1056,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         composer_area: (0, 0, 0, 0),
         composer_input_area: (0, 0, 0, 0),
         composer_scroll_off: 0,
+        composer_selection: None,
         transcript_area: (0, 0, 0, 0),
         transcript_start: 0,
         transcript_visible_text: Vec::new(),
@@ -913,6 +1098,10 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         picker_rx,
         tabs_refresh_tx,
         tabs_refresh_rx,
+        subagent_refresh_tx,
+        subagent_refresh_rx,
+        subagent_refresh_in_flight: false,
+        subagent_refresh_queued: false,
         history_load_tx,
         history_load_rx,
         startup_history_seed_len: 0,
@@ -938,6 +1127,9 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         voice_tx,
         voice_rx,
         settled_cache: crate::commands::chat::tui::state::SettledTranscriptCache::default(),
+        subagent_inspector_cache:
+            crate::commands::chat::tui::state::SubagentInspectorCache::default(),
+        subagent_inspector_revision: 0,
         live_content_cache: crate::commands::chat::tui::state::LiveContentCache::default(),
         live_reasoning_cache: crate::commands::chat::tui::state::LiveReasoningCache::default(),
         template_agent: {
@@ -975,6 +1167,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         },
         background_sessions: std::collections::HashMap::new(),
         pending_modals: std::collections::VecDeque::new(),
+        orphan_pending_modals: std::collections::HashMap::new(),
         orchestrator_draft: None,
         model_runs: Default::default(),
         active_orchestrator: None,
@@ -1008,6 +1201,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -1251,8 +1445,10 @@ fn tool_cards_in_box_truncate_to_ten_lines_and_expand_on_click() {
         &item,
         false,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         80,
         76,
+        None,
     );
     let joined_closed = out_closed
         .iter()
@@ -1276,8 +1472,10 @@ fn tool_cards_in_box_truncate_to_ten_lines_and_expand_on_click() {
         &item,
         true,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         80,
         76,
+        None,
     );
     let joined_opened = out_opened
         .iter()
@@ -1359,8 +1557,10 @@ fn tool_output_with_tabs_and_diffs_never_exceeds_width() {
         &item,
         true,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         60,
         56,
+        None,
     );
 
     for line in &out {

@@ -336,6 +336,84 @@ pub(super) fn launch_internal_turn(
     });
 }
 
+/// Start a `/continue` wake: the agent resumes from the stored transcript
+/// without any new user text being sent or stored.
+///
+/// The daemon mode is `"continue"`; the core ignores the message body for it
+/// and replays the session as-is. The display line is only what the
+/// transcript echoes for the wake (`/continue`), never a stored prompt.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn launch_continue_turn(
+    display: Option<&str>,
+    ui: &ChatUi,
+    turns: &[TurnRecord],
+    process_expanded: bool,
+    pending_images: &Arc<Mutex<Vec<String>>>,
+    plan_mode: &std::sync::atomic::AtomicBool,
+    bridge: &WebBridge,
+    session_id: &str,
+    approval_level: harness_core::ApprovalLevel,
+    working_mode: &str,
+    in_flight_tools: &Arc<Mutex<Vec<TurnProcessItem>>>,
+    current_cancel: &mut CancellationToken,
+    current_query: &mut String,
+    turn_start: &mut std::time::Instant,
+    active_turn: &mut bool,
+) {
+    // Pending images belong to the next *typed* prompt, not to a wake that
+    // sends nothing new — leave them queued.
+    let _ = pending_images;
+    let _ = plan_mode;
+    ui.clear_memory_notices();
+    ui.set_turn_active(true);
+    let display_query = display.unwrap_or("/continue").to_string();
+    if !ui.is_tui_mode() {
+        if ui.is_attended {
+            crate::commands::clear_screen();
+            redraw_transcript(turns, process_expanded);
+            println!();
+            println!(
+                "{}",
+                right_aligned_user_message(&display_query, get_terminal_width())
+            );
+            ui.draw_initial_box();
+        } else {
+            ui.begin_block(OutputBlockKind::User);
+            ui.emit_above(&right_aligned_user_message(
+                &display_query,
+                get_terminal_width(),
+            ));
+        }
+    }
+    *current_cancel = CancellationToken::new();
+    *current_query = display_query;
+    *turn_start = std::time::Instant::now();
+    in_flight_tools
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    ui.clear_live_state();
+    let bridge = bridge.clone();
+    let session_id = session_id.to_string();
+    let working_mode_owned = working_mode.to_string();
+    *active_turn = true;
+    tokio::spawn(async move {
+        let _ = bridge
+            .set_session_approvals(&session_id, approval_level)
+            .await;
+        let _ = bridge
+            .set_session_mode(&session_id, &working_mode_owned)
+            .await;
+        bridge.mark_session_busy(&session_id);
+        if let Err(err) = bridge
+            .send_message(&session_id, String::new(), Vec::new(), "continue")
+            .await
+        {
+            bridge.emit_local_turn_failed(&session_id, err);
+        }
+    });
+}
+
 /// Whether the composer is quiet enough for the harness to start a turn nobody typed.
 ///
 /// Every input is a reason *not* to steal the turn: a running turn (the completion will be in the
@@ -375,11 +453,21 @@ pub(super) fn requeue_held(held: Vec<String>, queue: &mut VecDeque<String>) -> u
 /// Stop the turn in flight and record it as cancelled: the body Ctrl+C, Escape and an interrupting
 /// message all share, so the three cannot drift apart. Reports whether there was a turn to stop.
 ///
+/// This is synchronous and non-blocking by design: it never awaits the daemon. The daemon's
+/// `/interrupt` handler waits on the session runtime lock, which the running turn holds, so
+/// awaiting its response stalls the whole event loop for as long as the turn takes to notice
+/// the cancel — the visible Esc freeze. The remote interrupt is therefore spawned, the local
+/// cancellation token is fired first (immediately visible to anything polling it), pending
+/// user lines are requeued synchronously, and the cancelled transcript record + spinner stop
+/// happen before returning. The context-token status refresh is likewise deferred to a
+/// spawned task; the terminal `TurnFinished`/`TurnFailed` the daemon emits for the cancelled
+/// turn is consumed later by the loop's remote-event arm and reconciles the record.
+///
 /// `redraw` is false when the caller is about to draw the transcript itself (an interrupting
 /// message starts a new turn in the same handler): repainting here and again there would only
 /// flicker the screen between two states the user never gets to read.
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn cancel_running_turn(
+pub(super) fn cancel_running_turn(
     active_turn: &mut bool,
     current_cancel: &CancellationToken,
     ui: &ChatUi,
@@ -401,10 +489,21 @@ pub(super) async fn cancel_running_turn(
         return false;
     }
     *active_turn = false;
-    if let Some(bridge) = bridge {
-        let _ = bridge.interrupt_turn(session_id).await;
-    }
+    // Fire the local cancel before anything else: it is the only signal that
+    // does not round-trip, so the spinner and any local waiter stop now.
     current_cancel.cancel();
+    // The remote interrupt must not block the loop: its handler waits on the
+    // runtime lock the running turn holds until the cancel lands, so awaiting
+    // it here would freeze input for the whole unwind. Spawn and forget —
+    // failure surfaces only as the daemon turn failing to stop, which the
+    // loop's later terminal event also reports.
+    if let Some(bridge) = bridge {
+        let bridge = bridge.clone();
+        let sid = session_id.to_string();
+        tokio::spawn(async move {
+            let _ = bridge.interrupt_turn(&sid).await;
+        });
+    }
     // The loop owns the event receiver now: the daemon emits Interrupted /
     // TurnFinished for the cancelled turn, and that terminal event is
     // consumed (and completes/cancels the transcript record) by the loop's
@@ -475,16 +574,25 @@ pub(super) async fn cancel_running_turn(
     }
 
     if redraw {
-        let context_used = match bridge {
-            Some(b) => b
-                .fetch_session_state(session_id)
-                .await
-                .ok()
-                .and_then(|v| v.get("context_tokens").and_then(|t| t.as_u64()))
-                .unwrap_or(0) as u32,
-            None => 0,
-        };
-        ui.update_status(context_used, context_max);
+        // Refresh the context meter off the cancel path: fetching session
+        // state is a network round-trip, and Esc must return to the loop
+        // immediately. Paint with the last known count now; the spawned
+        // fetch corrects it.
+        ui.update_status(ui.current_context_used(), context_max);
+        if let Some(bridge) = bridge {
+            let bridge = bridge.clone();
+            let sid = session_id.to_string();
+            let ui = ui.clone();
+            tokio::spawn(async move {
+                let context_used = bridge
+                    .fetch_session_state(&sid)
+                    .await
+                    .ok()
+                    .and_then(|v| v.get("context_tokens").and_then(|t| t.as_u64()))
+                    .unwrap_or(0) as u32;
+                ui.update_status(context_used, context_max);
+            });
+        }
     }
     true
 }
@@ -545,8 +653,10 @@ pub(super) enum ComposerCommand {
     Queue(String),
     /// `/steer <text>`: insert the text right after the next model call.
     Steer(String),
-    /// `/interrupt`: abort the model request in flight.
-    Interrupt,
+    /// `/interrupt [message]`: with a message, soft-cancel the call in flight
+    /// and deliver the text as the next round (the agent drains it); bare,
+    /// hard-stop the turn.
+    Interrupt(String),
     /// `/goal stop|cancel|off`: stop an active autonomous goal loop (and cancel its running turn).
     GoalStop,
     /// `/goal` or `/goal status`: inspect active autonomous goal loop status without waiting on turns.
@@ -578,7 +688,7 @@ pub(super) fn composer_command(line: &str) -> Option<ComposerCommand> {
         } else {
             ComposerCommand::Steer(arg.to_string())
         }),
-        "/interrupt" => Some(ComposerCommand::Interrupt),
+        "/interrupt" => Some(ComposerCommand::Interrupt(arg.to_string())),
         "/goal"
             if arg.eq_ignore_ascii_case("stop")
                 || arg.eq_ignore_ascii_case("cancel")
@@ -669,7 +779,62 @@ pub(super) async fn handle_composer_command(
                 ));
             }
         }
-        ComposerCommand::Interrupt => {
+        ComposerCommand::Interrupt(text) if !text.is_empty() => {
+            // Soft interrupt WITH message: cancel the call in flight and let
+            // the agent drain the text as the next round. Web route goes
+            // through the daemon's redirect mode (its default branch deposits
+            // into the agent interrupt queue); local route interrupts directly.
+            // Bare /interrupt (empty text) keeps the hard-stop path below.
+            if let Some(bridge) = bridge {
+                let sid = session_id.to_string();
+                let t = text.clone();
+                let b = (*bridge).clone();
+                tokio::spawn(async move {
+                    let _ = b.send_message(&sid, t, Vec::new(), "redirect").await;
+                });
+                if *active_turn {
+                    in_flight_tools
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(TurnProcessItem::user_message(format!("Interrupt: {text}")));
+                }
+                ui.emit_above(&format!(
+                    "{} Interrupted with message: {}",
+                    "⏩".cyan().bold(),
+                    text
+                ));
+            } else {
+                match interrupt_handle.interrupt(&text) {
+                    harness_core::InterruptOutcome::Streaming => {
+                        if *active_turn {
+                            in_flight_tools
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .push(TurnProcessItem::user_message(format!("Interrupt: {text}")));
+                        }
+                        ui.emit_above(&format!(
+                            "{} Interrupted with message: {}",
+                            "⏩".cyan().bold(),
+                            text
+                        ));
+                    }
+                    harness_core::InterruptOutcome::Queued => {
+                        ui.emit_above(&format!(
+                            "{} Interrupt held until the running tool finishes: {}",
+                            "⏸".yellow().bold(),
+                            text
+                        ));
+                    }
+                    harness_core::InterruptOutcome::Idle => {
+                        ui.emit_above(&format!(
+                            "{} Nothing to interrupt — Luna is not thinking",
+                            "•".dimmed()
+                        ));
+                    }
+                }
+            }
+        }
+        ComposerCommand::Interrupt(_) => {
             if active_goal.take().is_some() {
                 ui.set_goal_status(None);
             }
@@ -690,8 +855,7 @@ pub(super) async fn handle_composer_command(
                 session_id,
                 context_max,
                 true,
-            )
-            .await;
+            );
             if !cancelled {
                 ui.emit_above(&format!(
                     "{} Nothing to interrupt — Luna is not thinking",
@@ -719,8 +883,7 @@ pub(super) async fn handle_composer_command(
                     session_id,
                     context_max,
                     true,
-                )
-                .await;
+                );
                 ui.emit_above(&format!(
                     "{} Goal loop stopped after iteration {}/{}: {}",
                     "✔".green().bold(),
@@ -880,5 +1043,179 @@ pub(super) async fn run_remote_turn_owned(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod cancel_running_turn_tests {
+    #![allow(clippy::type_complexity)]
+
+    use super::*;
+
+    fn harness() -> (
+        ChatUi,
+        Arc<Mutex<Vec<TurnProcessItem>>>,
+        Arc<Mutex<Vec<InterruptNotice>>>,
+        Arc<InterruptHandle>,
+        Arc<Mutex<VecDeque<String>>>,
+    ) {
+        (
+            ChatUi::new(false),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(Mutex::new(Vec::new())),
+            Arc::new(InterruptHandle::new()),
+            Arc::new(Mutex::new(VecDeque::new())),
+        )
+    }
+
+    /// The Esc freeze regression: cancel returns synchronously with the
+    /// local token already fired, the cancelled record already recorded,
+    /// and the held mid-turn line preserved in the queue — no await, no
+    /// join, no daemon round-trip on the path. `bridge: None` keeps the
+    /// test off the network entirely; the ordering assertions are what
+    /// pin the non-blocking contract.
+    #[test]
+    fn cancel_returns_synchronously_with_pending_preserved() {
+        let (ui, in_flight, interruptions, interrupt_handle, steer_handle) = harness();
+        ui.set_turn_active(true);
+        let mut active_turn = true;
+        let cancel = CancellationToken::new();
+        let mut turns: Vec<TurnRecord> = Vec::new();
+        let mut queue: VecDeque<String> = VecDeque::new();
+        let start = std::time::Instant::now();
+
+        // A steer the dead turn never consumed. (The held-redirect path —
+        // `InterruptHandle::take_leftover` — is covered by
+        // `requeue_held`'s tests in `chat::tests`; it needs an active
+        // turn on the handle, which this synchronous test does not run.)
+        steer_handle
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back("a steer that never landed".to_string());
+
+        let cancelled = cancel_running_turn(
+            &mut active_turn,
+            &cancel,
+            &ui,
+            &mut turns,
+            &in_flight,
+            &interruptions,
+            &interrupt_handle,
+            &steer_handle,
+            &mut queue,
+            start,
+            "the original question",
+            false,
+            None,
+            "test-session",
+            200_000,
+            false,
+        );
+
+        assert!(cancelled, "an active turn reports itself cancelled");
+        assert!(!active_turn, "active flag drops before return");
+        assert!(cancel.is_cancelled(), "local token fired before return");
+        assert!(!ui.turn_active(), "spinner hint stops before return");
+        assert_eq!(turns.len(), 1, "cancelled record lands synchronously");
+        assert_eq!(turns[0].user_query, "the original question");
+        assert_eq!(turns[0].reply, "✖ Cancelled");
+        assert!(
+            queue.iter().any(|q| q == "a steer that never landed"),
+            "unconsumed steer survives the cancel: {queue:?}"
+        );
+    }
+
+    #[test]
+    fn a_second_cancel_is_a_noop_and_preserves_the_queue() {
+        let (ui, in_flight, interruptions, interrupt_handle, steer_handle) = harness();
+        let mut active_turn = true;
+        let cancel = CancellationToken::new();
+        let mut turns: Vec<TurnRecord> = Vec::new();
+        let mut queue: VecDeque<String> = VecDeque::from(["queued follow-up".to_string()]);
+        let start = std::time::Instant::now();
+
+        assert!(cancel_running_turn(
+            &mut active_turn,
+            &cancel,
+            &ui,
+            &mut turns,
+            &in_flight,
+            &interruptions,
+            &interrupt_handle,
+            &steer_handle,
+            &mut queue,
+            start,
+            "q",
+            false,
+            None,
+            "test-session",
+            200_000,
+            false,
+        ));
+        let queue_after_first: Vec<String> = queue.iter().cloned().collect();
+        let turns_after_first = turns.len();
+
+        assert!(
+            !cancel_running_turn(
+                &mut active_turn,
+                &cancel,
+                &ui,
+                &mut turns,
+                &in_flight,
+                &interruptions,
+                &interrupt_handle,
+                &steer_handle,
+                &mut queue,
+                start,
+                "q",
+                false,
+                None,
+                "test-session",
+                200_000,
+                false,
+            ),
+            "second Esc reports nothing to cancel"
+        );
+        assert_eq!(turns.len(), turns_after_first, "no duplicate record");
+        assert_eq!(
+            queue.iter().cloned().collect::<Vec<_>>(),
+            queue_after_first,
+            "queue untouched by the second press"
+        );
+        assert_eq!(
+            queue.front().map(String::as_str),
+            Some("queued follow-up"),
+            "pending user message preserved across both presses"
+        );
+    }
+
+    #[test]
+    fn cancel_without_an_active_turn_does_nothing() {
+        let (ui, in_flight, interruptions, interrupt_handle, steer_handle) = harness();
+        let mut active_turn = false;
+        let cancel = CancellationToken::new();
+        let mut turns: Vec<TurnRecord> = Vec::new();
+        let mut queue: VecDeque<String> = VecDeque::new();
+
+        assert!(!cancel_running_turn(
+            &mut active_turn,
+            &cancel,
+            &ui,
+            &mut turns,
+            &in_flight,
+            &interruptions,
+            &interrupt_handle,
+            &steer_handle,
+            &mut queue,
+            std::time::Instant::now(),
+            "q",
+            false,
+            None,
+            "test-session",
+            200_000,
+            false,
+        ));
+        assert!(!cancel.is_cancelled(), "idle cancel fires no token");
+        assert!(turns.is_empty(), "idle cancel records nothing");
     }
 }

@@ -22,7 +22,7 @@ fn the_composer_commands_are_parsed_from_the_typed_line() {
     );
     assert_eq!(
         composer_command("/interrupt"),
-        Some(ComposerCommand::Interrupt)
+        Some(ComposerCommand::Interrupt(String::new()))
     );
     // No argument: the answer is how to use it, not a silent no-op.
     assert_eq!(
@@ -56,12 +56,13 @@ fn anything_else_stays_a_prompt() {
     }
 }
 
-/// `/interrupt` takes no argument: words after it are not guidance for it to carry.
+/// `/interrupt <message>` carries the message: soft-cancel with text (bare
+/// `/interrupt` is the hard stop with an empty payload).
 #[test]
-fn interrupt_ignores_anything_after_it() {
+fn interrupt_carries_its_message() {
     assert_eq!(
         composer_command("/interrupt now please"),
-        Some(ComposerCommand::Interrupt)
+        Some(ComposerCommand::Interrupt("now please".to_string()))
     );
 }
 
@@ -330,6 +331,19 @@ fn slash_commands_includes_sessions_picker() {
     assert!(
         SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/sessions"),
         "/sessions command must be registered in SLASH_COMMANDS"
+    );
+}
+
+#[test]
+fn slash_commands_includes_continue() {
+    use super::commands::{RESERVED_COMMAND_NAMES, SLASH_COMMANDS};
+    assert!(
+        SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/continue"),
+        "/continue must be registered in SLASH_COMMANDS"
+    );
+    assert!(
+        RESERVED_COMMAND_NAMES.contains(&"/continue"),
+        "/continue must be reserved so no worker can shadow it"
     );
 }
 
@@ -909,6 +923,77 @@ async fn execute_slash_command_plan_toggle_and_unrecognized() {
     .unwrap();
     assert!(feature_toggles.enabled(Feature::Memory));
     assert!(agent.lock().await.config().memory_enabled);
+
+    // /continue resumes without sending anything new; extra text is usage.
+    let resume_res = execute_slash_command(
+        "/continue",
+        Some(&mut rx),
+        &ui,
+        &mut config,
+        &cred_manager,
+        &discovery,
+        &agent,
+        &store,
+        &mut session_id,
+        &mut current_provider,
+        &mut current_model,
+        &mut compact_provider,
+        &mut compact_model,
+        &mut turns,
+        &mut process_expanded,
+        &todo_scope,
+        None,
+        &[],
+        &feature_toggles,
+        &plan_mode,
+        None,
+        None,
+        None,
+        None,
+        &display_settings,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(&resume_res, SlashOutcome::Resume { display } if display.as_str() == "/continue"),
+        "bare /continue asks the loop to resume: {resume_res:?}"
+    );
+
+    let usage_res = execute_slash_command(
+        "/continue with this text",
+        Some(&mut rx),
+        &ui,
+        &mut config,
+        &cred_manager,
+        &discovery,
+        &agent,
+        &store,
+        &mut session_id,
+        &mut current_provider,
+        &mut current_model,
+        &mut compact_provider,
+        &mut compact_model,
+        &mut turns,
+        &mut process_expanded,
+        &todo_scope,
+        None,
+        &[],
+        &feature_toggles,
+        &plan_mode,
+        None,
+        None,
+        None,
+        None,
+        &display_settings,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(usage_res, SlashOutcome::Continue),
+        "/continue with text is usage only, never a resume with text: {usage_res:?}"
+    );
 }
 
 #[test]
@@ -1135,4 +1220,29 @@ fn drain_leftover_steers_separates_subagent_notices_from_user_steers() {
         queue3.into_iter().collect::<Vec<_>>(),
         vec!["focus on tests".to_string()]
     );
+}
+
+#[test]
+fn harness_resume_steers_never_render_as_user_cards() {
+    use super::observers::is_harness_resume_steer;
+    use super::render::{BACKGROUND_JOB_RESUME_PREFIX, BACKGROUND_SUBAGENT_RESUME_PREFIX};
+
+    // The harness injects these into the steer queue mid-turn; the completion
+    // notice card already told the user, so no second steer card may render.
+    assert!(is_harness_resume_steer(&format!(
+        "{BACKGROUND_JOB_RESUME_PREFIX}\nBackground job j1 stopped: failed\n\nOutput tail:\n..."
+    )));
+    assert!(is_harness_resume_steer(&format!(
+        "{BACKGROUND_SUBAGENT_RESUME_PREFIX}\nSubagent sub_1 completed: audit"
+    )));
+    assert!(is_harness_resume_steer(&format!(
+        "  {BACKGROUND_JOB_RESUME_PREFIX}\njob stopped"
+    )));
+
+    // Genuine user steers still render.
+    assert!(!is_harness_resume_steer("focus on tests"));
+    assert!(!is_harness_resume_steer(
+        "the background job finished, check its log"
+    ));
+    assert!(!is_harness_resume_steer(""));
 }

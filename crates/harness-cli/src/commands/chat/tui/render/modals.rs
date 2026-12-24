@@ -115,6 +115,18 @@ pub(crate) fn render_modal(
             let sel = (*selected).min(filtered.len().saturating_sub(1));
             let scroll = sel.saturating_sub(list_h.saturating_sub(1));
 
+            let colourful = crate::commands::chat::tui::theme::active_variant()
+                == harness_core::ThemeVariant::Colourful;
+            // Comet centre for the selected row's sweep (Colourful only):
+            // ping-pongs across the full inner width on the spinner tick, so
+            // the highlight visibly travels instead of sitting flat. The main
+            // loop only advances the tick for this modal under Colourful.
+            let sweep_centre = if inner_w > 0 {
+                ping_pong(spinner_tick / 2, inner_w.saturating_sub(1))
+            } else {
+                0
+            };
+
             for (idx, sess) in filtered.iter().enumerate().skip(scroll).take(list_h) {
                 let is_sel = idx == sel;
                 let bg = if is_sel { bg_selected() } else { bg_elevated() };
@@ -140,20 +152,63 @@ pub(crate) fn render_modal(
                 let max_name = inner_w.saturating_sub(right.width() + 4);
                 let left = format!(" {marker} {}", truncate_str(&label, max_name));
                 let pad = inner_w.saturating_sub(left.width() + right.width());
-                lines.push(Line::from(vec![
-                    Span::styled(
-                        left,
-                        Style::default()
-                            .fg(if is_cur {
-                                accent_coral()
-                            } else {
-                                text_primary()
-                            })
-                            .bg(bg),
-                    ),
-                    Span::styled(" ".repeat(pad), Style::default().bg(bg)),
-                    Span::styled(right, Style::default().fg(text_muted()).bg(bg)),
-                ]));
+                if is_sel && colourful {
+                    let fg = picker_selected_fg();
+                    let mut spans: Vec<Span<'static>> = Vec::new();
+                    // Per-cell sweep: walk the row text, painting the comet
+                    // over the base highlight; merge adjacent equal-bgs.
+                    let row_text = format!("{left}{}{right}", " ".repeat(pad));
+                    let mut cells: Vec<(char, Color)> =
+                        Vec::with_capacity(row_text.chars().count());
+                    let mut col = 0usize;
+                    for ch in row_text.chars() {
+                        let dist = col.abs_diff(sweep_centre);
+                        let cell_bg = if dist == 0 {
+                            picker_sweep_color(0)
+                        } else if dist == 1 {
+                            picker_sweep_color(1)
+                        } else if dist <= 3 {
+                            picker_sweep_color(2)
+                        } else {
+                            picker_selected_bg()
+                        };
+                        cells.push((ch, cell_bg));
+                        col += ch.width().unwrap_or(0);
+                    }
+                    let mut run_text = String::new();
+                    let mut run_bg: Option<Color> = None;
+                    for (ch, cell_bg) in cells {
+                        if run_bg != Some(cell_bg) {
+                            if let Some(b) = run_bg.take() {
+                                spans.push(Span::styled(
+                                    std::mem::take(&mut run_text),
+                                    Style::default().fg(fg).bg(b),
+                                ));
+                            }
+                            run_bg = Some(cell_bg);
+                        }
+                        run_text.push(ch);
+                    }
+                    if let Some(b) = run_bg {
+                        spans.push(Span::styled(run_text, Style::default().fg(fg).bg(b)));
+                    }
+                    lines.push(Line::from(spans));
+                } else {
+                    lines.push(Line::from(vec![
+                        Span::styled(
+                            left,
+                            Style::default()
+                                .fg(if is_cur {
+                                    accent_coral()
+                                } else {
+                                    text_primary()
+                                })
+                                .bg(bg),
+                        ),
+                        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+                        Span::styled(right, Style::default().fg(text_muted()).bg(bg)),
+                    ]));
+                }
             }
             if filtered.is_empty() {
                 lines.push(Line::from(Span::styled(
@@ -482,6 +537,64 @@ pub(crate) fn render_modal(
                 frame.set_cursor_position((cur_x, cur_y));
             }
             frame.render_widget(Paragraph::new(lines), inner);
+        }
+        ActiveModal::GuideModal { title, lines, .. } => {
+            let (w, h) = responsive_modal_size(screen, 6, 4, 50, 82, 12, 24);
+            let rect = centered_rect(screen, w, h);
+            st.modal_rect = Some(rect);
+            let inner = draw_modal_frame(frame, rect, title, "enter = done · esc");
+            let visible = (inner.height as usize).max(1);
+            let mut rows: Vec<Line<'static>> = lines
+                .iter()
+                .take(visible.saturating_sub(2))
+                .map(|line| {
+                    Line::from(Span::styled(
+                        truncate_str(line, (inner.width as usize).saturating_sub(1)),
+                        Style::default().fg(text_primary()).bg(bg_elevated()),
+                    ))
+                })
+                .collect();
+            rows.push(Line::from(Span::styled(
+                "  [ Done — cable connected ]",
+                Style::default().fg(accent_coral()).bg(bg_elevated()),
+            )));
+            frame.render_widget(Paragraph::new(rows), inner);
+        }
+        ActiveModal::ConfirmModal {
+            title,
+            lines,
+            selected,
+            ..
+        } => {
+            let (w, h) = responsive_modal_size(screen, 6, 4, 50, 82, 12, 24);
+            let rect = centered_rect(screen, w, h);
+            st.modal_rect = Some(rect);
+            let inner = draw_modal_frame(frame, rect, title, "↑/↓ · enter · esc");
+            let visible = (inner.height as usize).max(1);
+            let mut rows: Vec<Line<'static>> = lines
+                .iter()
+                .take(visible.saturating_sub(2))
+                .map(|line| {
+                    Line::from(Span::styled(
+                        truncate_str(line, (inner.width as usize).saturating_sub(1)),
+                        Style::default().fg(text_primary()).bg(bg_elevated()),
+                    ))
+                })
+                .collect();
+            for (idx, label) in ["Confirm — use this device", "Cancel — don't arm"]
+                .iter()
+                .enumerate()
+            {
+                let is_sel = idx == *selected;
+                let prefix = if is_sel { " ▸ " } else { "   " };
+                rows.push(Line::from(Span::styled(
+                    format!("{prefix}[ {label} ]"),
+                    Style::default()
+                        .fg(if is_sel { accent_coral() } else { text_muted() })
+                        .bg(bg_elevated()),
+                )));
+            }
+            frame.render_widget(Paragraph::new(rows), inner);
         }
         ActiveModal::TextModal {
             title,
@@ -1580,16 +1693,8 @@ pub(crate) fn render_modal(
                 spinner_tick,
             );
         }
-        ActiveModal::SubagentInspector {
-            items,
-            current_idx,
-            scroll,
-            ..
-        } => {
-            let (w, h) = responsive_modal_size(screen, 4, 2, 60, 110, 14, 38);
-            let rect = centered_rect(screen, w, h);
-            st.modal_rect = Some(rect);
-            render_subagent_inspector(frame, rect, items, *current_idx, scroll, spinner_tick);
+        ActiveModal::SubagentInspector { .. } => {
+            // Rendered full-TUI in `render::draw` (no floating popup box).
         }
         ActiveModal::SkillsList { entries, selected } => {
             let (w, h) = responsive_modal_size(screen, 4, 2, 54, 88, 12, 24);
@@ -1870,6 +1975,60 @@ pub(crate) fn picker_range_badge(
         ),
         Style::default().fg(text_dim()).bg(bg_elevated()),
     )))
+}
+
+/// One selectable list row in the canonical modal style: padded label on the
+/// left, right-aligned muted status on the right, `bg_selected` wash when
+/// selected. Shared by the command palette, session picker, and the
+/// background-work drawer so every list surface looks identical. The drawer
+/// passes a wider right cap than the modal default: its statuses
+/// (`Failed: to spawn: oom`, `Error: no child processes`) carry detail the
+/// 20-cell modal budget would ellipsize.
+pub(crate) fn modal_list_row_capped(
+    left: &str,
+    right: &str,
+    selected: bool,
+    width: usize,
+    max_right: usize,
+) -> Line<'static> {
+    let bg = if selected {
+        bg_selected()
+    } else {
+        bg_elevated()
+    };
+    let raw_right = format!(" {right} ");
+    let right_disp = if width < 18 {
+        String::new()
+    } else {
+        truncate_str(&raw_right, max_right)
+    };
+    let max_left = width.saturating_sub(right_disp.width() + 2);
+    let left_disp = format!(" {} ", truncate_str(left, max_left));
+    let pad = width.saturating_sub(left_disp.width() + right_disp.width());
+    Line::from(vec![
+        Span::styled(
+            left_disp,
+            Style::default()
+                .fg(text_primary())
+                .bg(bg)
+                .add_modifier(if selected {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                }),
+        ),
+        Span::styled(" ".repeat(pad), Style::default().bg(bg)),
+        Span::styled(
+            right_disp,
+            Style::default()
+                .fg(if selected {
+                    accent_coral()
+                } else {
+                    text_muted()
+                })
+                .bg(bg),
+        ),
+    ])
 }
 
 pub(crate) fn draw_modal_frame(frame: &mut Frame, rect: Rect, title: &str, hint: &str) -> Rect {

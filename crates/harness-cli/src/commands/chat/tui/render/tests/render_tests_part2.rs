@@ -16,6 +16,7 @@ fn test_subagent_inspector_lines_formatting() {
         status: "completed".to_string(),
         activity: "done".to_string(),
         elapsed_secs: 14,
+        model: String::new(),
         turns: vec![TurnRecord {
             user_query: "Map the system architecture".to_string(),
             reasoning: Some("Inspecting source tree and entrypoints".to_string()),
@@ -42,12 +43,20 @@ fn test_subagent_inspector_lines_formatting() {
 
     let lines = build_subagent_inspector_lines(&entry, 80);
     let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    assert!(text.contains("Task Goal:"));
-    assert!(text.contains("Map the system architecture"));
-    assert!(text.contains("Subagent [Explore]"));
-    assert!(text.contains("◈ Thinking"));
-    assert!(text.contains("read_file(Cargo.toml)"));
-    assert!(text.contains("The repository contains a modular CLI harness."));
+    // Main settled-turn renderer: user card carries the query verbatim,
+    // the Process/thinking/tool cards and the markdown reply follow.
+    assert!(text.contains("Map the system architecture"), "{text}");
+    assert!(text.contains("Process"), "{text}");
+    // Collapsed thinking shows its summary row, not the reasoning body.
+    assert!(text.contains("Thought"), "{text}");
+    assert!(text.contains("read_file(Cargo.toml)"), "{text}");
+    assert!(
+        text.contains("The repository contains a modular CLI harness."),
+        "{text}"
+    );
+    assert!(!text.contains("Subagent [Explore]"), "{text}");
+    assert!(!text.contains("◈ Thinking"), "{text}");
+    assert!(!text.contains("Task Goal:"), "{text}");
 }
 
 #[test]
@@ -59,6 +68,7 @@ fn test_subagent_inspector_renders_live_worker_log_tail_and_worker_header() {
         status: "running".to_string(),
         activity: "terminal running".to_string(),
         elapsed_secs: 3,
+        model: String::new(),
         turns: Vec::new(),
         log_tail: vec![
             "▶ Tool Call: terminal {\"command\":\"cargo test\"}".to_string(),
@@ -67,9 +77,10 @@ fn test_subagent_inspector_renders_live_worker_log_tail_and_worker_header() {
     };
     let lines = build_subagent_inspector_lines(&entry, 80);
     let text = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    assert!(text.contains("Task Goal:"));
-    assert!(text.contains("Fix the failing tests"));
-    assert!(text.contains("▶ Tool Call: terminal"));
+    // Empty-turns fallback: goal as a user card + plain log tail.
+    assert!(text.contains("Fix the failing tests"), "{text}");
+    assert!(text.contains("▶ Tool Call: terminal"), "{text}");
+    assert!(!text.contains("Task Goal:"), "{text}");
     // No trailing live-activity footer: the activity above (log tail here, the
     // transcript turns when present) is the only copy shown.
     assert!(!text.contains("Subagent is running"), "{text}");
@@ -84,7 +95,7 @@ fn test_subagent_inspector_renders_live_worker_log_tail_and_worker_header() {
         })),
         None,
     );
-    assert_eq!(header, "Subagent [shiina]: Fix the failing tests");
+    assert_eq!(header, "Shiina Subagent — Fix the failing tests");
 }
 
 #[test]
@@ -95,7 +106,7 @@ fn a_running_subagent_is_only_a_footer_badge() {
         ..Default::default()
     };
 
-    let chrome = build_chrome_lines(&st, &snap, 80);
+    let chrome = build_chrome_lines(&st, &snap, &[], 80);
     let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
     // No Subagent row, no Ctrl+B hint in chrome
     assert!(
@@ -118,6 +129,64 @@ fn a_running_subagent_is_only_a_footer_badge() {
 }
 
 #[test]
+fn detached_background_jobs_show_shell_hint_without_a_turn() {
+    // A detached shell job outlives the turn that spawned it: with no turn
+    // active and no foreground activity, the footer must still show
+    // `↓ N shell ·` from the snapshot's background count.
+    let mut st = test_dummy_tui_state();
+    let snap = TuiLiveSnapshot {
+        background_job_count: 2,
+        ..Default::default()
+    };
+    assert!(!st.is_turn_active());
+
+    let backend = ratatui::backend::TestBackend::new(80, 1);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+        .draw(|f| {
+            render_composer_hint_row(
+                f,
+                ratatui::layout::Rect::new(0, 0, 80, 1),
+                &mut st,
+                Some(&snap),
+                &[],
+                None,
+                false,
+            );
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let frame_text: String = (0..80u16).map(|x| buf[(x, 0)].symbol()).collect();
+    assert!(
+        frame_text.contains("↓ 2 shell"),
+        "detached jobs must show the shell hint while idle: {frame_text}"
+    );
+
+    // The arrow pulses with the spinner tick while jobs run: a few ticks
+    // later the glyph has moved on from ↓.
+    st.spinner_tick = 8;
+    terminal
+        .draw(|f| {
+            render_composer_hint_row(
+                f,
+                ratatui::layout::Rect::new(0, 0, 80, 1),
+                &mut st,
+                Some(&snap),
+                &[],
+                None,
+                false,
+            );
+        })
+        .unwrap();
+    let buf = terminal.backend().buffer();
+    let frame_text: String = (0..80u16).map(|x| buf[(x, 0)].symbol()).collect();
+    assert!(
+        frame_text.contains("→ 2 shell"),
+        "running jobs must pulse the arrow by tick: {frame_text}"
+    );
+}
+
+#[test]
 fn compaction_is_not_chrome_above_the_composer() {
     let st = test_dummy_tui_state();
     let snap = TuiLiveSnapshot {
@@ -125,11 +194,61 @@ fn compaction_is_not_chrome_above_the_composer() {
         ..Default::default()
     };
 
-    let chrome = build_chrome_lines(&st, &snap, 80);
+    let chrome = build_chrome_lines(&st, &snap, &[], 80);
     let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
         !chrome_text.contains("Compacting"),
         "compaction must not be a chrome row above the composer: {chrome_text}"
+    );
+}
+
+#[test]
+fn idle_turn_status_is_the_last_chrome_row() {
+    // The rotating "Luna: …" phrase is pinned in the fixed chrome strip above
+    // the composer (last row, adjacent to it) so output appended in the
+    // transcript above it can never push it down the screen.
+    let mut st = test_dummy_tui_state();
+    st.remote_turn_active = true;
+    let snap = TuiLiveSnapshot::default();
+
+    let chrome = build_chrome_lines(&st, &snap, &[], 80);
+    let text: Vec<String> = chrome.iter().map(line_text).collect();
+    assert!(
+        text.last().is_some_and(|l| l.contains("overthinking this")),
+        "idle status must be the last chrome row (tick 0, bucket 0): {text:?}"
+    );
+
+    // While content streams or a tool runs, those render in the transcript
+    // instead and the idle phrase makes way.
+    let streaming = TuiLiveSnapshot {
+        content: "partial reply".to_string(),
+        ..Default::default()
+    };
+    let chrome = build_chrome_lines(&st, &streaming, &[], 80);
+    let joined = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        !joined.contains("overthinking this"),
+        "no idle status while streaming: {joined}"
+    );
+
+    let running = TuiLiveSnapshot {
+        activity_call: Some("terminal(ls)".to_string()),
+        ..Default::default()
+    };
+    let chrome = build_chrome_lines(&st, &running, &[], 80);
+    let joined = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        !joined.contains("overthinking this"),
+        "no idle status while a tool runs: {joined}"
+    );
+
+    // And with no turn active there is nothing to be idle about.
+    let idle = test_dummy_tui_state();
+    let chrome = build_chrome_lines(&idle, &snap, &[], 80);
+    let joined = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        !joined.contains("overthinking this"),
+        "no idle status without an active turn: {joined}"
     );
 }
 
@@ -146,6 +265,7 @@ fn a_running_fold_is_a_divider_in_the_conversation() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -252,7 +372,7 @@ fn test_background_memory_saver_chrome_and_notices() {
         ..Default::default()
     };
 
-    let chrome = build_chrome_lines(&st, &snap, 80);
+    let chrome = build_chrome_lines(&st, &snap, &[], 80);
     let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(chrome_text.contains("Distilling memory · claude-3-5-sonnet… (1.4s)"));
     assert!(chrome_text.contains("🧠 memory user.preference.theme saved: dark mode enabled"));
@@ -376,7 +496,7 @@ fn hint_row_replaces_ctrl_p_with_tokenharbor_ring_and_falls_back_without() {
     };
 
     let render_row = |with_th: bool| -> String {
-        let st = test_dummy_tui_state();
+        let mut st = test_dummy_tui_state();
         let ui = crate::commands::chat::ui::ChatUi::new(true);
         ui.set_status("deepseek-v4-flash:free", 0, 128_000);
         if with_th {
@@ -390,7 +510,7 @@ fn hint_row_replaces_ctrl_p_with_tokenharbor_ring_and_falls_back_without() {
                 render_composer_hint_row(
                     f,
                     Rect::new(0, 0, 120, 1),
-                    &st,
+                    &mut st,
                     Some(&snap),
                     &[],
                     None,
@@ -1058,6 +1178,7 @@ fn make_bg_slot(
         model: "gpt-4o".to_string(),
         reasoning_effort: None,
         mode: Default::default(),
+        approval_level: harness_core::ApprovalLevel::Ask,
         turns: Vec::new(),
         turn_meta: Vec::new(),
         settled_cache: Default::default(),
@@ -1068,11 +1189,13 @@ fn make_bg_slot(
         expanded_live_thinking: HashSet::new(),
         expanded_live_tools: HashSet::new(),
         live_thinking_view: Default::default(),
-        process_expanded: false,
         scroll_from_bottom: 0,
         scroll_anchor_top: None,
         queue: VecDeque::new(),
+        deferred_commands: VecDeque::new(),
+        decision_gate: None,
         remote_turn_active: false,
+        settle_replay: None,
         active_goal: None,
         active_work: None,
         work_wake_at: None,
@@ -1126,6 +1249,7 @@ fn tab_bar_colors_background_pending_popup_yellow_done_green_and_inactive_plain(
     let (tx, _rx) = tokio::sync::oneshot::channel();
     let mut ask_queue = VecDeque::new();
     ask_queue.push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+        request_id: "test-req".to_string(),
         req: harness_core::ApprovalRequest::default(),
         resp_tx: tx,
     });
@@ -1188,11 +1312,13 @@ fn promote_pending_modal_skips_closed_and_waits_while_modal_open() {
 
     st.pending_modals
         .push_back(crate::commands::chat::tui::state::PendingModal::Sudo {
+            request_id: "test-req".to_string(),
             prompt: "ls".to_string(),
             resp_tx: closed_tx,
         });
     st.pending_modals
         .push_back(crate::commands::chat::tui::state::PendingModal::Approval {
+            request_id: "test-req".to_string(),
             req: harness_core::ApprovalRequest::default(),
             resp_tx: open_tx,
         });
@@ -1235,6 +1361,7 @@ fn orchestrator_editor_renders_main_subagents_and_effort_slider() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -1304,6 +1431,7 @@ fn orchestrator_editor_shows_how_often_each_row_has_run() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -1490,6 +1618,7 @@ fn composer_card_footer_renders_orchestrator_badge_when_active() {
         reasoning_effort: Some(harness_core::ReasoningEffort::Xhigh),
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         in_flight_tools: &in_flight,
         features: Default::default(),
     };
@@ -1545,6 +1674,7 @@ fn composer_card_footer_renders_the_approval_level_token() {
             model: "gpt-4o",
             reasoning_effort: Some(harness_core::ReasoningEffort::High),
             approval_level: level,
+            bypass_armed: None,
             in_flight_tools: &in_flight,
             features: Default::default(),
         };
@@ -1565,6 +1695,76 @@ fn composer_card_footer_renders_the_approval_level_token() {
             footer.contains(&format!("· {}", level.label())),
             "footer should show approval level {level}, got:\n{footer}"
         );
+    }
+}
+
+#[test]
+fn composer_card_footer_shows_bypass_badge_only_for_opencode_free_state() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    for (bypass_armed, expected) in [
+        (
+            Some(BypassIndicator {
+                armed: true,
+                resets: 3,
+                stage: 2,
+            }),
+            Some("bypass ON · 3 resets"),
+        ),
+        (
+            Some(BypassIndicator {
+                armed: false,
+                resets: 1,
+                stage: 0,
+            }),
+            Some("bypass OFF · 1 reset"),
+        ),
+        (None, None),
+    ] {
+        let mut st = test_dummy_tui_state();
+        let backend = TestBackend::new(100, 6);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let area = Rect {
+            x: 0,
+            y: 0,
+            width: 100,
+            height: 6,
+        };
+        let in_flight = Vec::new();
+        let info = FooterInfo {
+            session_id: "s123",
+            provider: "opencode-free",
+            model: "big-pickle",
+            reasoning_effort: None,
+            approval_level: harness_core::ApprovalLevel::Ask,
+            bypass_armed,
+            in_flight_tools: &in_flight,
+            features: Default::default(),
+        };
+        let snap = TuiLiveSnapshot::default();
+        let input = crate::commands::chat::tui::render::composer::wrap_composer_lines("", 0, 90);
+        terminal
+            .draw(|frame| {
+                crate::commands::chat::tui::render::composer::render_composer_card(
+                    frame, area, &mut st, &info, &snap, &input, false,
+                );
+            })
+            .unwrap();
+        let buffer = terminal.backend().buffer();
+        let footer: String = (0..buffer.area.width)
+            .map(|x| buffer[(x, area.height - 1)].symbol())
+            .collect();
+        match expected {
+            Some(label) => assert!(
+                footer.contains(&format!("· {label}")),
+                "footer should show {label}, got:\n{footer}"
+            ),
+            None => assert!(
+                !footer.contains("bypass"),
+                "footer must hide bypass badge when state is None, got:\n{footer}"
+            ),
+        }
     }
 }
 
@@ -1625,8 +1825,10 @@ fn multiline_cd_command_shows_subsequent_lines_without_hiding() {
         &item,
         false,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         80,
         76,
+        None,
     );
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
@@ -1669,8 +1871,10 @@ fn command_header_truncates_after_three_blocks_and_expands_on_click() {
         &item,
         false,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         80,
         76,
+        None,
     );
     let joined_closed = out_closed
         .iter()
@@ -1708,8 +1912,10 @@ fn command_header_truncates_after_three_blocks_and_expands_on_click() {
         &item,
         true,
         TranscriptClickTarget::ToggleTurnTools(0, 0),
+        None,
         80,
         76,
+        None,
     );
     let joined_open = out_open
         .iter()
@@ -1908,6 +2114,7 @@ fn remote_active_turn_renders_user_message_before_completion() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -1966,11 +2173,21 @@ fn opencode_subagent_tool_card_hides_prompt_and_routes_click_to_inspector() {
         click_target,
         TranscriptClickTarget::OpenSubagent("ses_abc123".to_string())
     );
-    push_completed_tool_card(&mut out, &mut hits, &item, false, click_target, 80, 76);
+    push_completed_tool_card(
+        &mut out,
+        &mut hits,
+        &item,
+        false,
+        click_target,
+        None,
+        80,
+        76,
+        None,
+    );
 
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
-        joined.contains("Subagent [general]: MCP servers"),
+        joined.contains("General Subagent — MCP servers"),
         "expected clean subagent header, got:\n{joined}"
     );
     assert!(
@@ -2040,11 +2257,21 @@ fn delegate_task_single_background_spawn_matches_opencode_card_design() {
         click_target,
         TranscriptClickTarget::OpenSubagent("sub_20261216_123456_99_1".to_string())
     );
-    push_completed_tool_card(&mut out, &mut hits, &item, false, click_target, 90, 86);
+    push_completed_tool_card(
+        &mut out,
+        &mut hits,
+        &item,
+        false,
+        click_target,
+        None,
+        90,
+        86,
+        None,
+    );
 
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
-        joined.contains("Subagent [general]: Translate chunk1 knowledge docs"),
+        joined.contains("General Subagent — Translate chunk1 knowledge docs"),
         "expected OpenCode-style Subagent [general] header, got:\n{joined}"
     );
     assert!(
@@ -2097,10 +2324,20 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
 
     let mut out = Vec::new();
     let mut hits = Vec::new();
-    push_completed_tool_card(&mut out, &mut hits, &batch_item, false, click_batch, 90, 86);
+    push_completed_tool_card(
+        &mut out,
+        &mut hits,
+        &batch_item,
+        false,
+        click_batch,
+        None,
+        90,
+        86,
+        None,
+    );
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
-        joined.contains("Subagent [explore]: Scan routes (+2 more)"),
+        joined.contains("Explore Subagent — Scan routes (+2 more)"),
         "{joined}"
     );
     assert!(
@@ -2140,12 +2377,14 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         &zero_started,
         false,
         TranscriptClickTarget::OpenSubagents,
+        None,
         90,
         86,
+        None,
     );
     let z_joined = z_out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
-        z_joined.contains("Subagent [general]: Wave 11E"),
+        z_joined.contains("General Subagent — Wave 11E"),
         "{z_joined}"
     );
     assert!(
@@ -2174,8 +2413,10 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         &list_item,
         false,
         TranscriptClickTarget::OpenSubagents,
+        None,
         90,
         86,
+        None,
     );
     let l_joined = l_out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
@@ -2183,4 +2424,195 @@ fn delegate_task_batch_cap_warning_and_list_action_render_cleanly() {
         "{l_joined}"
     );
     assert!(!l_joined.contains("Spawned in background"), "{l_joined}");
+}
+
+#[test]
+fn running_download_tool_card_renders_determinate_progress_bar_and_byte_fallback() {
+    let args = serde_json::json!({
+        "command": "gh release download v0.1.308 -R owner/repo --dir /tmp/opencode"
+    });
+
+    // 1. Determinate percentage + bytes + speed + eta
+    let tail_pct =
+        vec!["shiina.apk  62%[=========>      ]  14.2 MB / 22.8 MB  3.1 MB/s  eta 3s".to_string()];
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    push_running_tool_card(
+        &mut out,
+        &mut hits,
+        None,
+        false,
+        None,
+        "terminal",
+        Some(&args),
+        None,
+        None,
+        4.2,
+        0,
+        &tail_pct,
+        3,
+        90,
+        86,
+    );
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        joined.contains("62%")
+            && joined.contains("14.2 MB / 22.8 MB")
+            && joined.contains("3.1 MB/s"),
+        "expected determinate download progress row, got:\n{joined}"
+    );
+    assert!(
+        joined.contains('━') && joined.contains('─'),
+        "expected filled and unfilled progress bar track, got:\n{joined}"
+    );
+
+    // 2. Byte-only fallback from silent/piped download watcher
+    let tail_bytes = vec!["[download] shiina-v0.1.308.apk · 14.2 MB · 2.1 MB/s".to_string()];
+    let mut out_bytes = Vec::new();
+    let mut hits_bytes = Vec::new();
+    push_running_tool_card(
+        &mut out_bytes,
+        &mut hits_bytes,
+        None,
+        false,
+        None,
+        "terminal",
+        Some(&args),
+        None,
+        None,
+        5.0,
+        0,
+        &tail_bytes,
+        3,
+        90,
+        86,
+    );
+    let joined_bytes = out_bytes
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined_bytes.contains("downloading")
+            && joined_bytes.contains("14.2 MB")
+            && joined_bytes.contains("2.1 MB/s"),
+        "expected byte-only download progress row, got:\n{joined_bytes}"
+    );
+}
+
+#[test]
+fn backgrounded_shell_card_renders_live_working_design_while_job_is_active() {
+    let turn = crate::commands::chat::render::TurnRecord {
+        user_query: "install apk".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        reply: "That install command was backgrounded.".to_string(),
+        tool_items: vec![TurnProcessItem {
+            tool_name: "terminal".to_string(),
+            call_formatted: "$ gh release download v0.1.308".to_string(),
+            result_formatted: "✔ ok".to_string(),
+            diff_lines: Vec::new(),
+            output: serde_json::json!({
+                "backgrounded": true,
+                "job_id": "job_bg_1",
+                "command": "gh release download v0.1.308",
+                "status": "running",
+            })
+            .to_string(),
+            output_dropped: 0,
+            arguments: Some(serde_json::json!({
+                "command": "gh release download v0.1.308"
+            })),
+            duration_secs: Some(15.0),
+            is_error: false,
+            diff_counts: None,
+        }],
+        duration: std::time::Duration::from_millis(0),
+        command_output: false,
+        stats: None,
+    };
+    let active_jobs = vec![crate::commands::chat::ui::ActiveBackgroundJob {
+        id: "job_bg_1".to_string(),
+        elapsed_secs: 42,
+        tail_lines: vec!["[download] shiina.apk · 14.2 MB · 2.1 MB/s".to_string()],
+    }];
+
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_single_settled_turn_with_jobs(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        None,
+        false,
+        false,
+        None,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        "Work",
+        "test",
+        90,
+        86,
+        &active_jobs,
+        Some(3),
+    );
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        joined.contains("background (42.0s)")
+            && joined.contains("downloading")
+            && joined.contains("14.2 MB"),
+        "expected live running/background card instead of static JSON, got:\n{joined}"
+    );
+    assert!(
+        !joined.contains("\"backgrounded\": true"),
+        "must not render static backgrounded JSON while active:\n{joined}"
+    );
+}
+
+#[test]
+fn background_job_finished_resume_turn_renders_arrow_down_notice_not_user_box() {
+    let turn = crate::commands::chat::render::TurnRecord {
+        user_query: "[background job finished]\nBackground shell job(s) finished: job_00000a.\nTheir status and log paths are in the completion notice above; read a log only if you need its output.".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        reply: "Background install finished.".to_string(),
+        tool_items: Vec::new(),
+        duration: std::time::Duration::from_millis(0),
+        command_output: false,
+        stats: None,
+    };
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    render_single_settled_turn(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        None,
+        false,
+        false,
+        None,
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        &std::collections::HashSet::new(),
+        "Work",
+        "test",
+        90,
+        86,
+    );
+    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        joined.contains("↳ Background job finished")
+            && joined.contains("Background shell job(s) finished: job_00000a."),
+        "expected arrow-down background job finished notice, got:\n{joined}"
+    );
+    assert!(
+        !joined.contains("[background job finished]")
+            && !joined.contains("Their status and log paths"),
+        "raw sentinel and model boilerplate must be hidden, got:\n{joined}"
+    );
 }

@@ -30,6 +30,7 @@ fn session_loading_screen_shows_chilling_luna_title_and_spinner() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -60,6 +61,7 @@ fn session_loading_screen_collapses_art_at_tiny_sizes() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -89,6 +91,7 @@ fn session_loading_elapsed_survives_narrow_width_with_long_title() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -112,6 +115,7 @@ fn approval_modal_renders_four_choices_input_and_reply() {
     let mut st = test_dummy_tui_state();
     let (tx, _rx) = tokio::sync::oneshot::channel();
     st.modal = ActiveModal::Approval {
+        request_id: "test-req".to_string(),
         req: harness_core::ApprovalRequest {
             tool: "patch".to_string(),
             call_id: "c99".to_string(),
@@ -119,6 +123,7 @@ fn approval_modal_renders_four_choices_input_and_reply() {
             diff: Some("--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -1,1 +1,1 @@\n-a\n+b\n".to_string()),
             arguments: serde_json::json!({}),
             fallback_reason: None,
+            context: None,
         },
         resp_tx: tx,
         selected: 3,
@@ -137,6 +142,7 @@ fn approval_modal_renders_four_choices_input_and_reply() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -188,6 +194,7 @@ fn approval_modal_falls_back_to_content_preview_when_diff_is_none() {
     let mut st = test_dummy_tui_state();
     let (tx, _rx) = tokio::sync::oneshot::channel();
     st.modal = ActiveModal::Approval {
+        request_id: "test-req".to_string(),
         req: harness_core::ApprovalRequest {
             tool: "write_file".to_string(),
             call_id: "c100".to_string(),
@@ -198,6 +205,7 @@ fn approval_modal_falls_back_to_content_preview_when_diff_is_none() {
                 "content": "line one\nline two"
             }),
             fallback_reason: None,
+            context: None,
         },
         resp_tx: tx,
         selected: 0,
@@ -216,6 +224,7 @@ fn approval_modal_falls_back_to_content_preview_when_diff_is_none() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -285,6 +294,7 @@ fn voice_detection_animates_composer_and_verify_badge() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -321,7 +331,7 @@ fn clarify_modal_wraps_long_choices_without_truncation() {
     use ratatui::Terminal;
     let mut st = test_dummy_tui_state();
     let (tx, _rx) = tokio::sync::oneshot::channel();
-    st.modal = ActiveModal::Clarify {
+    st.modal = ActiveModal::Clarify {request_id: "test-req".to_string(),
             req: ClarifyRequest {
                 questions: vec![ClarifyItem {
                     question: "What should it do?: Pick the capability the model must demonstrate in full detail.".to_string(),
@@ -347,6 +357,7 @@ fn clarify_modal_wraps_long_choices_without_truncation() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -380,6 +391,7 @@ fn clarify_modal_scrolls_to_follow_selection_on_short_screen() {
             })
             .collect();
     st.modal = ActiveModal::Clarify {
+        request_id: "test-req".to_string(),
         req: ClarifyRequest {
             questions: vec![ClarifyItem {
                 question: "Choose one option:".to_string(),
@@ -402,6 +414,7 @@ fn clarify_modal_scrolls_to_follow_selection_on_short_screen() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -432,6 +445,7 @@ fn modals_adapt_responsively_to_small_terminal_sizes() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -442,6 +456,7 @@ fn modals_adapt_responsively_to_small_terminal_sizes() {
     let mut st = test_dummy_tui_state();
     let (tx, _rx) = tokio::sync::oneshot::channel();
     st.modal = ActiveModal::Approval {
+        request_id: "test-req".to_string(),
         req: harness_core::ApprovalRequest {
             tool: "patch".to_string(),
             call_id: "c1".to_string(),
@@ -449,6 +464,7 @@ fn modals_adapt_responsively_to_small_terminal_sizes() {
             diff: Some("--- a/src/main.rs\n+++ b/src/main.rs\n-old\n+new\n".to_string()),
             arguments: serde_json::json!({}),
             fallback_reason: None,
+            context: None,
         },
         resp_tx: tx,
         selected: 0,
@@ -476,6 +492,7 @@ fn modals_adapt_responsively_to_small_terminal_sizes() {
     // 2. Clarify modal shrinks cleanly onto a 38x11 screen without exceeding bounds.
     let (ctx, _crx) = tokio::sync::oneshot::channel();
     st.modal = ActiveModal::Clarify {
+        request_id: "test-req".to_string(),
         req: ClarifyRequest {
             questions: vec![ClarifyItem {
                 question: "Pick a target format for this build?".to_string(),
@@ -551,6 +568,7 @@ async fn scrolled_up_viewport_stays_pinned_while_agent_streams_at_bottom() {
         reasoning_effort: None,
 
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -651,6 +669,7 @@ async fn full_rebuild_remaps_scroll_anchor_without_resize() {
         model: "gpt-4o",
         reasoning_effort: None,
         approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
         session_id: "s1",
         in_flight_tools: &in_flight,
         features: Default::default(),
@@ -720,5 +739,73 @@ async fn full_rebuild_remaps_scroll_anchor_without_resize() {
     assert_eq!(
         normalize_process(&st.transcript_visible_text[..5]),
         normalize_process(&pinned_text[..5])
+    );
+}
+
+#[test]
+fn live_status_row_stays_put_when_output_arrives_above_it() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn settled_turn(st: &mut TuiState, query: &str, reply: &str) {
+        st.turns.push(TurnRecord {
+            user_query: query.to_string(),
+            reasoning: None,
+            tools: Vec::new(),
+            tool_items: Vec::new(),
+            duration: std::time::Duration::from_secs(1),
+            reply: reply.to_string(),
+            command_output: false,
+            stats: None,
+        });
+        st.turn_meta.push(TurnMeta {
+            mode: "Build".to_string(),
+            model: "gpt-4o".to_string(),
+            output_tokens: None,
+            stats: None,
+        });
+    }
+
+    let mut st = test_dummy_tui_state();
+    st.remote_turn_active = true;
+    settled_turn(&mut st, "Q0", "A0");
+
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot::default();
+    let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
+
+    let status_row = |term: &Terminal<TestBackend>| {
+        buffer_text(term, 90, 24)
+            .lines()
+            .position(|l| l.contains("overthinking this"))
+            .expect("idle status phrase must be on screen")
+    };
+
+    term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    let before = status_row(&term);
+    assert!(
+        !st.transcript_visible_text
+            .iter()
+            .any(|l| l.contains("overthinking this")),
+        "status must not be part of the scrollable transcript"
+    );
+
+    // A new settled turn (new output above the status) must not move it.
+    settled_turn(&mut st, "Q1", "A1 with a little more to say");
+    term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    assert_eq!(
+        status_row(&term),
+        before,
+        "status row must stay pinned above the composer when output arrives"
     );
 }

@@ -7,6 +7,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
     let (tabs_refresh_tx, tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (subagent_refresh_tx, subagent_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
     let (history_load_tx, history_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let tmp = tempfile::tempdir().unwrap();
     let memory = std::sync::Arc::new(harness_memory::MemoryEngineKind::Sqlite(
@@ -44,6 +45,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         turns: Vec::new(),
         turn_meta: Vec::new(),
         deferred_commands: std::collections::VecDeque::new(),
+        settle_replay: None,
         process_expanded: false,
         auto_hide_thinking: true,
         block_limit: None,
@@ -64,6 +66,8 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         hit_boxes: Vec::new(),
         transcript_hit_boxes: Vec::new(),
         composer_hit_boxes: Vec::new(),
+        hint_hit_boxes: Vec::new(),
+        hover_hit_boxes: Vec::new(),
         pointer: None,
         last_click: None,
         click_count: 0,
@@ -71,6 +75,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         composer_area: (0, 0, 0, 0),
         composer_input_area: (0, 0, 0, 0),
         composer_scroll_off: 0,
+        composer_selection: None,
         transcript_area: (0, 0, 0, 0),
         transcript_start: 0,
         transcript_visible_text: Vec::new(),
@@ -112,6 +117,10 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         picker_rx,
         tabs_refresh_tx,
         tabs_refresh_rx,
+        subagent_refresh_tx,
+        subagent_refresh_rx,
+        subagent_refresh_in_flight: false,
+        subagent_refresh_queued: false,
         history_load_tx,
         history_load_rx,
         startup_history_seed_len: 0,
@@ -137,11 +146,15 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         voice_tx,
         voice_rx,
         settled_cache: crate::commands::chat::tui::state::SettledTranscriptCache::default(),
+        subagent_inspector_cache:
+            crate::commands::chat::tui::state::SubagentInspectorCache::default(),
+        subagent_inspector_revision: 0,
         live_content_cache: crate::commands::chat::tui::state::LiveContentCache::default(),
         live_reasoning_cache: crate::commands::chat::tui::state::LiveReasoningCache::default(),
         template_agent: agent,
         background_sessions: std::collections::HashMap::new(),
         pending_modals: std::collections::VecDeque::new(),
+        orphan_pending_modals: std::collections::HashMap::new(),
         orchestrator_draft: None,
         model_runs: Default::default(),
         active_orchestrator: None,

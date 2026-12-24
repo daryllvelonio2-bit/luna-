@@ -60,6 +60,8 @@ pub struct AppSessionOptions {
     pub approval_mode_override: Option<harness_core::ApprovalMode>,
     /// Optional shared subagent registry so reopened sessions keep task visibility.
     pub shared_subagent_registry: Option<harness_core::tools::SharedSubagentRegistry>,
+    /// Optional shared session command ban list, so bans survive runtime rebuilds.
+    pub command_bans: Option<Arc<harness_core::CommandBans>>,
 }
 
 pub struct AppSessionChannels {
@@ -86,6 +88,8 @@ pub struct AppRuntime {
     pub compact_model: Option<String>,
     pub feature_toggles: FeatureToggles,
     pub registry: Arc<DefaultToolRegistry>,
+    /// Session-scoped shell command bans enforced by the registry and terminal tool.
+    pub command_bans: Arc<harness_core::CommandBans>,
     pub memory: Arc<MemoryEngineKind>,
     pub notes: Arc<FileNotesEngine>,
     pub bg_queue: Arc<harness_core::tasks::BackgroundTaskQueue>,
@@ -109,6 +113,67 @@ pub struct AppRuntime {
     /// device serial is configured in `usage.ip_reset`.
     pub quota_recovery: Option<Arc<harness_core::quota_recovery::QuotaRecovery>>,
     pub channels: AppSessionChannels,
+}
+
+/// Build the Zen free-limit recovery coordinator and its `QuotaHitHook` when the
+/// active provider is literally `opencode-free` and a device serial is configured.
+/// Every other provider returns `(None, None)`.
+pub fn build_zen_free_recovery(
+    config: &Config,
+    usage: &Arc<UsageRecorder>,
+    provider: &str,
+) -> (
+    Option<Arc<harness_core::quota_recovery::QuotaRecovery>>,
+    Option<harness_providers::client::QuotaHitHook>,
+) {
+    if !provider.eq_ignore_ascii_case("opencode-free") {
+        return (None, None);
+    }
+    harness_core::quota_recovery::set_post_reset_timeout_secs(
+        config.usage.ip_reset.post_reset_timeout_secs,
+    );
+    if harness_core::quota_recovery::active_device_serial().is_empty()
+        && !config.usage.ip_reset.device_serial.trim().is_empty()
+    {
+        harness_core::quota_recovery::set_active_device_serial(
+            &config.usage.ip_reset.device_serial,
+        );
+    }
+    // Fresh connection per IP check (pool_idle_secs = 0): after a mobile-data
+    // toggle a pooled connection rides the dead pre-toggle NAT mapping.
+    let toggle: Arc<dyn harness_core::quota_recovery::DataToggle> =
+        Arc::new(harness_providers::ip_segment::AdbDataToggle {
+            adb_path: config.usage.ip_reset.adb_path.clone(),
+            device_serial: config.usage.ip_reset.device_serial.clone(),
+            http: harness_providers::build_http_client_pool(5, 0).unwrap_or_default(),
+        });
+    let recovery = harness_core::quota_recovery::QuotaRecovery::new(
+        toggle,
+        harness_core::quota_recovery::global_bypass(),
+    );
+    let recovery_cb = recovery.clone();
+    let usage_cb = usage.clone();
+    let hook: harness_providers::client::QuotaHitHook =
+        Arc::new(move |segment: String, ip: Option<String>| {
+            let recovery = recovery_cb.clone();
+            let usage = usage_cb.clone();
+            Box::pin(async move {
+                let recovered = matches!(
+                    recovery.recover(&segment, ip).await,
+                    Some(harness_core::quota_recovery::RecoveryOutcome::RetryNow { .. })
+                );
+                if recovered {
+                    // Persistent global counter shown beside the bypass indicator;
+                    // survives sessions/restarts. Bump the process generation
+                    // right alongside it so stop -> resend -> /continue fires
+                    // ONLY when the IP reset count actually changed.
+                    usage.record_bypass_reset().await;
+                    harness_core::quota_recovery::note_ip_reset_changed();
+                }
+                recovered
+            }) as futures_util::future::BoxFuture<'static, bool>
+        });
+    (Some(recovery), Some(hook))
 }
 
 /// Build the `auto` decision model from config: explicit approval pair plus at least one
@@ -321,16 +386,14 @@ impl AppRuntime {
             cred_manager.set_session_priority_credential(&session_id, prov, cred_id);
         }
 
-        // The recovery callback is a channel sender created up front (the client is
-        // built before the coordinator below); the coordinator's forwarder task drains
-        // this channel once constructed. Hits arriving with no coordinator configured
-        // (no device serial) simply accumulate unconsumed until the session ends.
-        let (quota_hits_tx, mut quota_hits_rx) =
-            tokio::sync::mpsc::unbounded_channel::<(String, Option<String>)>();
-        let quota_hit_callback: harness_providers::client::QuotaHitCallback =
-            Arc::new(move |segment, ip| {
-                let _ = quota_hits_tx.send((segment, ip));
-            });
+        // Zen free-limit recovery, built before the client so the hook can capture the
+        // coordinator directly: the send path awaits `recover()` inline (toggle +
+        // IP-change verify), increments the persistent reset count, and hands off
+        // to the one-shot stop -> resend -> `/continue` path. Scoped to sessions
+        // whose provider is literally opencode-free; other providers never build a
+        // coordinator, so the bypass cannot affect them at all.
+        let (quota_recovery, quota_hit_callback) =
+            build_zen_free_recovery(&config, &usage, &current_provider);
 
         let provider = Arc::new(
             GenericProviderClient::new(
@@ -342,7 +405,7 @@ impl AppRuntime {
             )?
             .with_session_id(&session_id)
             .with_ip_segment_store(usage.ip_segment_store())
-            .with_quota_hit_callback(Some(quota_hit_callback.clone()))
+            .with_quota_hit_callback(quota_hit_callback.clone())
             .with_image_fallback(
                 config.model.image_fallback_provider.clone(),
                 config.model.image_fallback_model.clone(),
@@ -406,7 +469,11 @@ impl AppRuntime {
             discovery.clone(),
         );
         let feature_toggles = FeatureToggles::from_config(&config);
-        let registry = Arc::new(DefaultToolRegistry::new());
+        let command_bans = options
+            .command_bans
+            .clone()
+            .unwrap_or_else(|| Arc::new(harness_core::CommandBans::new()));
+        let registry = Arc::new(DefaultToolRegistry::with_command_bans(command_bans.clone()));
 
         registry
             .register(Arc::new(SaveMemoryTool::new(memory.clone())))
@@ -465,8 +532,15 @@ impl AppRuntime {
                 discovery.clone(),
                 config.providers.get(&selection.provider),
             ) {
+                let (_, sub_quota_hook) =
+                    build_zen_free_recovery(&config, &usage, &selection.provider);
                 fallback_entries.push(harness_core::tools::SubagentPoolEntry {
-                    client: Arc::new(client.with_session_id(session_id.as_str())),
+                    client: Arc::new(
+                        client
+                            .with_session_id(session_id.as_str())
+                            .with_ip_segment_store(usage.ip_segment_store())
+                            .with_quota_hit_callback(sub_quota_hook),
+                    ),
                     effort: selection.thinking,
                     provider_id: selection.provider.clone(),
                     model: selection.model.clone(),
@@ -538,8 +612,12 @@ impl AppRuntime {
             effective_approval == harness_core::ApprovalMode::Allow
                 || record.approval_policy.is_allow_all(effective_approval),
         ));
-        let plan_mode = Arc::new(AtomicBool::new(false));
-        let work_mode = Arc::new(AtomicBool::new(false));
+        let plan_mode = Arc::new(AtomicBool::new(
+            record.working_mode == harness_core::WorkingMode::Plan,
+        ));
+        let work_mode = Arc::new(AtomicBool::new(
+            record.working_mode == harness_core::WorkingMode::Work,
+        ));
         // Restore the persisted per-session policy: an explicit `/approvals
         // off` (yolo) recorded on the session row must survive this reopen
         // instead of silently resetting to the config default. Rows from
@@ -669,6 +747,9 @@ impl AppRuntime {
 
         delegate_tool.set_worker_approver(approver);
         agent.set_background_saver(memory_saver.map(|s| s as Arc<dyn BackgroundSaver>));
+        // Restore the session's remembered thinking level: the row is already
+        // loaded above (`record`), so this is a field read, not a query.
+        agent.set_reasoning_effort(record.reasoning_effort);
 
         let hooks = Arc::new(harness_core::HookRunner::load(
             &config.paths.workspace_root,
@@ -677,50 +758,8 @@ impl AppRuntime {
         agent = agent
             .with_hooks(hooks)
             .with_checkpoints(checkpoints.clone());
-        // Zen free-limit recovery: build the coordinator (needs the agent's interrupt
-        // handle), spawn the hit forwarder, and tap the observer so real progress
-        // events feed the recovery loop's progress watch. Scoped to sessions whose
-        // provider is literally opencode-free: other providers never build a
-        // coordinator, so the bypass flag and toggle cannot affect them at all.
-        let is_zen_free_session = current_provider.eq_ignore_ascii_case("opencode-free");
-        let quota_recovery =
-            if !is_zen_free_session || config.usage.ip_reset.device_serial.trim().is_empty() {
-                None
-            } else {
-                let toggle: Arc<dyn harness_core::quota_recovery::DataToggle> =
-                    Arc::new(harness_providers::ip_segment::AdbDataToggle {
-                        adb_path: config.usage.ip_reset.adb_path.clone(),
-                        device_serial: config.usage.ip_reset.device_serial.clone(),
-                        http: harness_providers::build_http_client(10).unwrap_or_default(),
-                    });
-                let coordinator = harness_core::quota_recovery::QuotaRecovery::new(
-                    agent.interrupt_handle(),
-                    toggle,
-                    harness_core::quota_recovery::global_bypass(),
-                );
-                let forward = coordinator.clone();
-                tokio::spawn(async move {
-                    while let Some((segment, ip)) = quota_hits_rx.recv().await {
-                        forward.on_quota_hit(&segment, ip, |_| {}).await;
-                    }
-                });
-                Some(coordinator)
-            };
-
         if let Some(obs) = observer {
-            let watch = quota_recovery
-                .as_ref()
-                .map(|recovery| recovery.progress_watch.clone());
-            let tapped: AgentObserver = match watch {
-                Some(watch) => Arc::new(move |event| {
-                    if harness_core::quota_recovery::is_progress_event(&event) {
-                        watch.note();
-                    }
-                    obs(event);
-                }),
-                None => obs,
-            };
-            agent = agent.with_observer(tapped);
+            agent = agent.with_observer(obs);
         }
         if let Some(setup) = compaction {
             agent = agent.with_compaction(setup);
@@ -755,6 +794,7 @@ impl AppRuntime {
             compact_model,
             feature_toggles,
             registry,
+            command_bans,
             memory,
             notes,
             bg_queue,

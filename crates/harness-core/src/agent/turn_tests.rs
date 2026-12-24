@@ -692,6 +692,7 @@ fn fresh_state() -> TurnState {
         model_calls: 0,
         model_retries: 0,
         loop_rounds: 0,
+        doom_loop: crate::agent::doom_loop::DoomLoopDetector::default(),
         fold_watermark: None,
         fold_policy: crate::agent::FoldPolicy {
             threshold: usize::MAX,
@@ -1044,4 +1045,240 @@ async fn settle_model_call_increments_model_calls_once_per_settled_call() {
         .await
         .expect("second call settles");
     assert_eq!(state.model_calls, 2, "one increment per settled call");
+}
+
+static FREE_ROUTE_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+struct FreeRouteResetProvider {
+    bump_ip_reset: bool,
+    stream_attempts: AtomicUsize,
+    complete_attempts: AtomicUsize,
+}
+
+#[async_trait]
+impl ModelProvider for FreeRouteResetProvider {
+    fn provider_id(&self) -> &str {
+        "opencode-free"
+    }
+
+    async fn fetch_models(&self) -> Result<Vec<String>, HarnessError> {
+        Ok(vec!["big-pickle".to_string()])
+    }
+
+    async fn complete(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<Message, HarnessError> {
+        self.complete_attempts.fetch_add(1, AtomicOrdering::SeqCst);
+        panic!("opencode-free must never fall back to buffered complete()");
+    }
+
+    async fn stream(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _options: &CompletionOptions,
+    ) -> Result<
+        futures_util::stream::BoxStream<'static, Result<StreamEvent, HarnessError>>,
+        HarnessError,
+    > {
+        let attempt = self.stream_attempts.fetch_add(1, AtomicOrdering::SeqCst);
+        if self.bump_ip_reset && attempt == 0 {
+            crate::quota_recovery::note_ip_reset_changed();
+        }
+        Err(HarnessError::RateLimited {
+            provider: "opencode-free".to_string(),
+            retry_after_secs: None,
+        })
+    }
+
+    async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, HarnessError> {
+        Ok(Vec::new())
+    }
+}
+
+/// When the bypass confirms an IP change and increments the reset count, the
+/// active free-route turn stops immediately (`STAGE_STOPPED`, turn token
+/// cancelled), arms the one-shot `/continue` respawn, makes no second retry
+/// inside the stopped turn, and never falls back to buffered `complete()`.
+#[tokio::test]
+async fn opencode_free_stops_and_arms_continue_once_when_ip_count_changes() {
+    let _guard = FREE_ROUTE_TEST_LOCK.lock().await;
+    crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_IDLE);
+
+    let provider = Arc::new(FreeRouteResetProvider {
+        bump_ip_reset: true,
+        stream_attempts: AtomicUsize::new(0),
+        complete_attempts: AtomicUsize::new(0),
+    });
+    let agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()));
+    let cancel = CancellationToken::new();
+
+    let err = agent
+        .run_turn("hi", cancel.clone())
+        .await
+        .expect_err("turn must stop cleanly after IP count changed");
+
+    assert!(matches!(err, HarnessError::Cancelled), "got {err}");
+    assert!(
+        cancel.is_cancelled(),
+        "session turn token must be cancelled"
+    );
+    assert_eq!(
+        crate::quota_recovery::recovery_stage(),
+        crate::quota_recovery::STAGE_STOPPED
+    );
+    assert!(
+        agent.take_resume_after_stop(),
+        "one-shot /continue respawn must be armed"
+    );
+    assert!(
+        !agent.take_resume_after_stop(),
+        "resume flag must be one-shot (no repeating)"
+    );
+    assert_eq!(
+        provider.stream_attempts.load(AtomicOrdering::SeqCst),
+        1,
+        "must not repeat retries inside the stopped turn"
+    );
+    assert_eq!(
+        provider.complete_attempts.load(AtomicOrdering::SeqCst),
+        0,
+        "free route must never fall back to buffered complete()"
+    );
+}
+
+/// When a free-route rate-limit error occurs WITHOUT an IP count change, the
+/// stop-session + `/continue` path must NOT trigger (no false stops, no
+/// repeating, no buffered fallback).
+#[tokio::test]
+async fn opencode_free_does_not_stop_or_arm_continue_when_ip_count_unchanged() {
+    let _guard = FREE_ROUTE_TEST_LOCK.lock().await;
+    crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_IDLE);
+
+    let provider = Arc::new(FreeRouteResetProvider {
+        bump_ip_reset: false,
+        stream_attempts: AtomicUsize::new(0),
+        complete_attempts: AtomicUsize::new(0),
+    });
+    let agent = Arc::new(counting_agent(
+        provider.clone(),
+        Arc::new(DefaultToolRegistry::new()),
+    ));
+    let cancel = CancellationToken::new();
+
+    let run = tokio::spawn({
+        let agent = agent.clone();
+        let cancel = cancel.clone();
+        async move { agent.run_turn("hi", cancel).await }
+    });
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while provider.stream_attempts.load(AtomicOrdering::SeqCst) < 1 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "first stream attempt never ran"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    // Give the post-attempt branch a moment to settle into the normal backoff wait.
+    tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+    assert!(
+        !cancel.is_cancelled(),
+        "turn must NOT stop itself when IP count did not change"
+    );
+    assert!(
+        !agent.take_resume_after_stop(),
+        "/continue respawn must NOT be armed when IP count did not change"
+    );
+    assert_eq!(
+        provider.complete_attempts.load(AtomicOrdering::SeqCst),
+        0,
+        "free route must never fall back to buffered complete()"
+    );
+
+    cancel.cancel();
+    let err = tokio::time::timeout(std::time::Duration::from_secs(5), run)
+        .await
+        .expect("turn unwound on user cancel")
+        .expect("turn task did not panic")
+        .expect_err("cancelled turn returns error");
+    assert!(matches!(err, HarnessError::Cancelled), "got {err}");
+}
+
+#[tokio::test]
+async fn doom_loop_nudges_then_halts_repeated_identical_tool_calls() {
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![
+            ScriptedReply::ToolCallArgs("read_file", json!({"path": "a.rs"})),
+            ScriptedReply::ToolCallArgs("read_file", json!({"path": "a.rs"})),
+            ScriptedReply::ToolCallArgs("read_file", json!({"path": "a.rs"})),
+            ScriptedReply::ToolCallArgs("read_file", json!({"path": "a.rs"})),
+            ScriptedReply::Answer("should not reach"),
+        ],
+        attempts: AtomicUsize::new(0),
+    });
+    let registry = Arc::new(DefaultToolRegistry::new());
+    registry
+        .register(Arc::new(NamedOkTool("read_file")))
+        .await
+        .unwrap();
+
+    let agent = counting_agent(provider.clone(), registry);
+    let err = agent
+        .run_turn("hi", CancellationToken::new())
+        .await
+        .expect_err("doom loop must halt the turn");
+
+    assert!(
+        matches!(err, HarnessError::DoomLoopDetected { repeats: 3, .. }),
+        "expected DoomLoopDetected, got {err:?}"
+    );
+    assert_eq!(provider.attempts.load(AtomicOrdering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn work_mode_rejects_goal_complete_while_open_todos_remain() {
+    let dir = std::env::temp_dir().join(format!("luna-work-todos-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let scope = crate::tools::TodoScope::new(dir.clone(), "sess-work-test");
+    std::fs::write(
+        scope.path(),
+        serde_json::json!({
+            "items": [
+                { "id": 1, "text": "finish migration", "status": "pending" }
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let provider = Arc::new(ScriptedProvider {
+        replies: vec![
+            ScriptedReply::Answer("all done\n<goal_complete>"),
+            ScriptedReply::Answer("blocked on key\n<goal_blocked: need api key>"),
+        ],
+        attempts: AtomicUsize::new(0),
+    });
+    let mut agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()))
+        .with_todo_scope(scope);
+    let controls = crate::work::PersistentControls::new("ship it", None, 0, 2, 3);
+    agent.set_persistent(Some(controls.clone()));
+
+    let outcome = agent
+        .run_turn("ship it", CancellationToken::new())
+        .await
+        .expect("turn ends on explicit blocker");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(
+        provider.attempts.load(AtomicOrdering::SeqCst),
+        2,
+        "<goal_complete> with open todos must be rejected and retried"
+    );
+    assert!(outcome.reply.contains("<goal_blocked:"));
 }

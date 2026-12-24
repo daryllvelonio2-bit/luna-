@@ -23,6 +23,14 @@ pub struct UsageRecorder {
 }
 
 impl UsageRecorder {
+    /// The persistent global bypass reset total (0 when recording is off).
+    pub async fn bypass_reset_count(&self) -> u64 {
+        match &self.ledger {
+            Some(ledger) => ledger.bypass_reset_count().await.unwrap_or(0),
+            None => 0,
+        }
+    }
+
     pub fn from_config(config: &harness_core::Config) -> Self {
         let ledger = if config.usage.enabled {
             match UsageLedger::open(Some(config.paths.usage_db.clone())) {
@@ -74,13 +82,6 @@ impl UsageRecorder {
     ) {
         self.record(provider, model, session_id, outcome, SOURCE_CHAT)
             .await;
-    }
-
-    /// The ledger as the providers crate's per-IP store trait, when recording is on.
-    pub fn ip_segment_store(&self) -> Option<Arc<dyn harness_core::usage::IpSegmentStore>> {
-        self.ledger
-            .as_ref()
-            .map(|ledger| ledger.clone() as Arc<dyn harness_core::usage::IpSegmentStore>)
     }
 }
 

@@ -13,6 +13,16 @@ use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
+fn stop_test_daemon(dir: &Path, config: &Path) {
+    let _ = Command::new(env!("CARGO_BIN_EXE_luna"))
+        .current_dir(dir.join("ws"))
+        .env("LUNA_CONFIG", config)
+        .env("HOME", dir.join("home"))
+        .env("USERPROFILE", dir.join("home"))
+        .args(["web", "--stop"])
+        .output();
+}
+
 fn scratch(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("luna-exec-test-{}-{}", std::process::id(), name));
     if dir.exists() {
@@ -158,25 +168,35 @@ fn run_exec(dir: &Path, config: &Path, args: &[&str]) -> Output {
     command
         .current_dir(dir.join("ws"))
         .env("LUNA_CONFIG", config)
+        .env("LUNA_WEB_PORT", "0")
         // A scratch `$HOME`, so the host's `~/.luna/hooks.json` and credentials can never decide
         // what a test does. `USERPROFILE` is the same directory because Windows prefers it.
         .env("HOME", dir.join("home"))
         .env("USERPROFILE", dir.join("home"))
         .env_remove("OPENAI_API_KEY")
         .args(args);
-    command.output().expect("luna exec runs")
+    let out = command.output().expect("luna exec runs");
+    stop_test_daemon(dir, config);
+    out
 }
 
 /// Run any `luna` subcommand against `dir`'s config and a scratch `$HOME`.
 fn run_luna(dir: &Path, config: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_luna"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_luna"));
+    command
         .current_dir(dir.join("ws"))
         .env("LUNA_CONFIG", config)
         .env("HOME", dir.join("home"))
         .env("USERPROFILE", dir.join("home"))
-        .args(args)
-        .output()
-        .expect("luna runs")
+        // `exec` via run_luna must use the same ephemeral-port daemon isolation
+        // as run_exec; otherwise it probes whatever owns 3080 on the host.
+        .env("LUNA_WEB_PORT", "0")
+        .args(args);
+    let out = command.output().expect("luna runs");
+    if args.first() == Some(&"exec") {
+        stop_test_daemon(dir, config);
+    }
+    out
 }
 
 /// Write `$HOME/.luna/hooks.json` for the test's scratch home.

@@ -283,6 +283,14 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         details: "Fold or unfold the todo list (Ctrl+T)",
     },
     SlashCommand {
+        name: "/ban",
+        details: "Ban a shell command fragment for this session (/ban <fragment>), or list and unban",
+    },
+    SlashCommand {
+        name: "/unban",
+        details: "Remove a shell command ban (/unban <fragment>)",
+    },
+    SlashCommand {
         name: "/clear",
         details: "Clear terminal screen",
     },
@@ -293,6 +301,10 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     SlashCommand {
         name: "/queue",
         details: "Hold a message and send it when the turn in flight finishes (/queue <text>)",
+    },
+    SlashCommand {
+        name: "/continue",
+        details: "Resume the agent from its last turn without sending anything new",
     },
     SlashCommand {
         name: "/interrupt",

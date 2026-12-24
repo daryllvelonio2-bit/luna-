@@ -174,6 +174,19 @@ where
     /// behavior section; the static contract below it still applies, which is what makes it safe
     /// for specialized subagents.
     fn persona_and_behavior(&self) -> Result<(String, String), HarnessError> {
+        // When persistent Work mode is armed, swap automatically to the `work`
+        // profile so the `default` profile's "ask if ambiguous / 3-5 lines max"
+        // rules cannot sabotage autonomous execution.
+        if self.persistent.as_ref().is_some_and(|c| c.is_armed()) {
+            let work = crate::profiles::work_profile()?;
+            let behavior = self
+                .config
+                .system_prompt_override
+                .as_deref()
+                .unwrap_or(&work.behavior)
+                .to_string();
+            return Ok((work.persona, behavior));
+        }
         let default_profile = crate::profiles::default_profile()?;
         let persona = self
             .config

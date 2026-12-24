@@ -2,6 +2,7 @@ pub mod agent;
 pub mod approval;
 pub mod capability;
 pub mod checkpoint;
+pub mod command_bans;
 pub mod config;
 pub mod error;
 pub mod fsutil;
@@ -33,23 +34,28 @@ pub use agent::{
 };
 pub use approval::{
     approval_policy_of, build_decision_prompt, is_destructive_call, is_destructive_command,
-    new_approval_policy_cell, outcome_of, parse_decision_reply, set_approval_level,
-    set_approvals_enabled, unified_diff, AllowAll, ApprovalDecision, ApprovalLevel, ApprovalMode,
-    ApprovalOutcome, ApprovalPolicyCell, ApprovalRequest, ApprovalSettings, ApprovalStats,
-    Approver, DecisionVerdict, DenyAll, FnApprover, NonInteractive, SessionApprovalPolicy,
-    ToolPreview, APPROVAL_DECISION_TIMEOUT_SECS, DECIDER_SYSTEM_PROMPT,
-    DEFAULT_APPROVAL_TIMEOUT_SECS,
+    is_read_only_call, is_read_only_command, is_read_only_request, new_approval_policy_cell,
+    outcome_of, parse_decision_reply, set_approval_level, set_approvals_enabled, unified_diff,
+    AllowAll, ApprovalDecision, ApprovalLevel, ApprovalMode, ApprovalOutcome, ApprovalPolicyCell,
+    ApprovalRequest, ApprovalSettings, ApprovalStats, Approver, DecisionVerdict, DenyAll,
+    FnApprover, NonInteractive, SessionApprovalPolicy, ToolPreview, APPROVAL_DECISION_TIMEOUT_SECS,
+    DECIDER_CONTEXT_BUDGET_TOKENS, DECIDER_SYSTEM_PROMPT, DEFAULT_APPROVAL_TIMEOUT_SECS,
 };
+
+/// Recent-conversation excerpt builder for the `auto` decider (see
+/// [`approval::recent_conversation_context`]).
+pub use approval::recent_conversation_context;
 pub use capability::ModelCapabilities;
 pub use checkpoint::{
     Checkpoint, CheckpointController, CheckpointMiddleware, CheckpointStore, RestoreReport,
     TurnSnapshot, DEFAULT_KEEP_TURNS,
 };
+pub use command_bans::{banned_result, ActiveBanGuard, CommandBans};
 pub use config::{
     resolve, CheckpointSettings, Config, DisplaySettings, FeatureSettings, GoalSettings,
     HooksSettings, Layers, MemoryMode, MemorySettings, ModelSettings, OrchestratorConfig,
     OrchestratorModelSpec, PathsSettings, ProviderOverride, Resolved, SessionSettings, Source,
-    SubagentModelSpec, ThemeMode, ToolsSettings, WorkSettings, WorkerProfile,
+    SubagentModelSpec, ThemeMode, ThemeVariant, ToolsSettings, WorkSettings, WorkerProfile,
     SUBAGENT_MAX_SELECTIONS, WORKER_NAME_MAX_CHARS,
 };
 pub use error::HarnessError;
@@ -80,7 +86,7 @@ pub use session::{
     SessionRecord, SessionStore, SqliteSessionStore, StoredMessage, CHARS_PER_TOKEN,
     CHECKPOINT_SECTIONS, HEURISTIC_IMAGE_CHARS, HEURISTIC_TOLERANCE,
 };
-pub use tasks::BackgroundTaskQueue;
+pub use tasks::{BackgroundTaskQueue, DetachSignal};
 pub use traits::{
     is_opencode_agent_route_id, MemoryEngine, ModelProvider, NotesEngine, Tool, ToolMiddleware,
     ToolProgress, ToolRegistry,

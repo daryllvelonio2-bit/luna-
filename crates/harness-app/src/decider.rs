@@ -254,6 +254,7 @@ mod tests {
             diff: None,
             arguments: serde_json::json!({"command": "cargo build"}),
             fallback_reason: None,
+            context: None,
         }
     }
 

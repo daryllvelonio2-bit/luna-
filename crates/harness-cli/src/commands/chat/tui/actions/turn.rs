@@ -227,7 +227,6 @@ pub async fn handle_background_turn_end(
     // The transcript resyncs on reselection (`resync_remote_session`).
     let _ = env;
     if let Some(slot) = st.background_sessions.get_mut(bg_session_id) {
-        slot.pending_modals.clear();
         slot.has_unread_done = true;
         slot.pending_job_turn = None;
         slot.pending_delegate_turn = None;
@@ -357,6 +356,27 @@ pub async fn apply_compaction_completed(env: &Env<'_>, st: &mut TuiState) {
 }
 
 /// Interrupt an active turn cleanly on `Esc` or `Ctrl+C`.
+///
+/// Synchronous and non-blocking: this path never awaits. Voice stop is a
+/// cancellation-token fire plus channel sends on the playback thread (no
+/// join, no proc wait), the remote interrupt is spawned by
+/// [`super::cancel_remote_turn`], and there is no local `JoinHandle` to
+/// await in web-only mode. The daemon's `/interrupt` handler waits on the
+/// runtime lock the running turn holds, so awaiting its response here would
+/// freeze input for the whole unwind — the same freeze the classic REPL's
+/// `cancel_running_turn` had. Instead the local UI stops *now*: live
+/// activity is cleared and the turn-active hint drops synchronously, so
+/// the spinner dies on the confirming press.
+///
+/// `remote_turn_active` deliberately stays `true`: it is the settle gate.
+/// Clearing it here would let the loop's idle drain launch the queued
+/// message into a daemon session the cancelled turn still occupies, and
+/// the late terminal event would then settle against the wrong turn. The
+/// cancelled turn's `TurnFinished`/`TurnFailed` arrives later via
+/// `handle_remote_app_event`, which detects the already-stopped local UI
+/// (`!ui.turn_active()`), skips resurrecting its live buffers, and still
+/// replays the store + drains the queue. A second Esc/Ctrl+C while settle
+/// is pending is a no-op (see [`cancel_pending`]).
 pub async fn interrupt_turn(env: &Env<'_>, st: &mut TuiState) {
     if let Some(c) = st.voice_reply_cancel.take() {
         c.cancel();
@@ -369,8 +389,85 @@ pub async fn interrupt_turn(env: &Env<'_>, st: &mut TuiState) {
     st.voice_ack_sent = false;
     st.active_goal = None;
     env.ui.set_goal_status(None);
-    // Web-only: every turn runs on the daemon.
-    if st.remote_turn_active || st.is_turn_active() {
+    // Second press while the daemon settle is still pending: the cancel is
+    // already in flight. Spawning another interrupt (or touching the UI
+    // again) buys nothing — return before any work.
+    if cancel_pending(env, st) {
+        return;
+    }
+    // Web-only: every turn runs on the daemon. Fire the local tokens first
+    // (instantly visible), stop the local spinner, then spawn the remote
+    // interrupt — never await it.
+    let was_active = st.remote_turn_active || st.is_turn_active();
+    st.current_cancel.cancel();
+    if was_active {
+        env.ui.stop_activity();
+        env.ui.set_turn_active(false);
         super::cancel_remote_turn(env, st);
+    }
+}
+
+/// Whether an Esc cancel has already fired locally and its daemon settle is
+/// still pending.
+///
+/// Marker: the remote flag is still up (the gate the settle clears) while
+/// the local UI's turn-active bit is already down — only `interrupt_turn`
+/// produces that combination. The post-cancel window is exactly "cancel
+/// sent, terminal event not yet applied".
+pub(crate) fn cancel_pending(env: &Env<'_>, st: &TuiState) -> bool {
+    cancel_pending_bits(st.remote_turn_active, env.ui.turn_active())
+}
+
+/// The two bits the pending marker consults, factored out so the predicate
+/// is testable without constructing a full session `Env`.
+fn cancel_pending_bits(remote_active: bool, ui_turn_active: bool) -> bool {
+    remote_active && !ui_turn_active
+}
+
+#[cfg(test)]
+mod interrupt_turn_tests {
+    use super::*;
+
+    #[test]
+    fn cancel_pending_is_exactly_the_post_cancel_window() {
+        // Running turn, cancel not yet fired: the UI bit is still up.
+        assert!(
+            !cancel_pending_bits(true, true),
+            "a live turn is not a pending cancel"
+        );
+        // Cancel fired locally (UI bit down), daemon settle pending.
+        assert!(
+            cancel_pending_bits(true, false),
+            "local stop + remote gate still up = settle pending"
+        );
+        // Settle applied: the gate drops and the window closes.
+        assert!(!cancel_pending_bits(false, false));
+        // Idle session: nothing running, nothing pending.
+        assert!(!cancel_pending_bits(false, true));
+    }
+
+    #[test]
+    fn a_second_interrupt_press_short_circuits_before_touching_the_queue() {
+        // `interrupt_turn` consults this predicate before doing any work:
+        // after the first press it is true, so a second press returns
+        // immediately — queue, flags and voice state all untouched.
+        let mut st = crate::commands::chat::tui::render::tests::test_dummy_tui_state();
+        st.remote_turn_active = true;
+        st.queue.push_back("queued follow-up".to_string());
+
+        assert!(
+            !cancel_pending_bits(st.remote_turn_active, true),
+            "first press proceeds (UI bit still up)"
+        );
+        assert!(
+            cancel_pending_bits(st.remote_turn_active, false),
+            "second press short-circuits (UI bit down, gate up)"
+        );
+        assert_eq!(
+            st.queue.front().map(String::as_str),
+            Some("queued follow-up"),
+            "pending user message survives the cancel untouched"
+        );
+        assert!(st.remote_turn_active, "settle gate stays up until settle");
     }
 }

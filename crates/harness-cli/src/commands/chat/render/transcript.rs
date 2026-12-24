@@ -18,6 +18,13 @@ pub const ASSISTANT_TEXT_TOOL_NAME: &str = "__assistant_text__";
 /// Synthetic `tool_name` for user messages injected/steered into an active turn.
 pub const USER_MESSAGE_TOOL_NAME: &str = "__user_message__";
 
+/// Synthetic `tool_name` for a subagent finish notice shown in the transcript.
+pub const SUBAGENT_FINISHED_TOOL_NAME: &str = "__subagent_finished__";
+
+/// Synthetic `tool_name` for a background-job finish notice shown in the
+/// transcript (same plain arrow design as subagent finishes).
+pub const JOB_FINISHED_TOOL_NAME: &str = "__job_finished__";
+
 /// Formatted tool execution lines for a single tool call (or chronological process event) within a turn's process.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnProcessItem {
@@ -83,8 +90,14 @@ impl TurnProcessItem {
     }
 
     /// Construct an injected user message card emitted into an active turn.
+    ///
+    /// Display text is cleaned ([`clean_user_query_for_transcript`]): a steered /
+    /// interrupted message carrying an attached image arrives with its base64 data
+    /// URL, which must never dump as thousands of transcript lines. Cleaning here —
+    /// the single construction funnel for steer/interrupt/drawer cards — keeps
+    /// `output` display-safe while the raw text still goes to the model.
     pub fn user_message(text: impl Into<String>) -> Self {
-        let content = text.into();
+        let content = clean_user_query_for_transcript(text.into().as_str());
         Self {
             tool_name: USER_MESSAGE_TOOL_NAME.to_string(),
             call_formatted: format!("👤 {}", content.trim()),
@@ -112,6 +125,93 @@ impl TurnProcessItem {
     /// Whether this item represents an injected/steered user message rather than a tool call.
     pub fn is_user_message(&self) -> bool {
         self.tool_name == USER_MESSAGE_TOOL_NAME
+    }
+
+    /// Construct the finished-subagent notice card: `↳ General finished · <goal>`
+    /// title over the child's bounded output. The title lives in
+    /// `call_formatted`, the preview body in `output`.
+    pub fn subagent_finished(ok: bool, summary: impl Into<String>) -> Self {
+        Self::subagent_finished_titled(ok, None, summary)
+    }
+
+    pub fn subagent_finished_titled(
+        ok: bool,
+        agent: Option<String>,
+        summary: impl Into<String>,
+    ) -> Self {
+        let agent = agent
+            .map(|a| {
+                let a = a.trim();
+                if a.is_empty() {
+                    "General".to_string()
+                } else {
+                    a.to_string()
+                }
+            })
+            .unwrap_or_else(|| "General".to_string());
+        let title = if ok {
+            format!("↳ {agent} finished")
+        } else {
+            format!("↳ {agent} failed")
+        };
+        Self {
+            tool_name: SUBAGENT_FINISHED_TOOL_NAME.to_string(),
+            call_formatted: title,
+            result_formatted: String::new(),
+            diff_lines: Vec::new(),
+            output: summary.into(),
+            output_dropped: 0,
+            arguments: None,
+            duration_secs: None,
+            is_error: !ok,
+            diff_counts: None,
+        }
+    }
+
+    /// Whether this item is a finished-subagent notice.
+    pub fn is_subagent_finished(&self) -> bool {
+        self.tool_name == SUBAGENT_FINISHED_TOOL_NAME
+    }
+
+    /// Construct the finished-background-job notice: `↳ [background job
+    /// finished] <status> — <command>` title over the output tail. `failed`
+    /// is true unless the status reads completed/success.
+    pub fn job_finished(
+        id: &str,
+        status: &str,
+        command: &str,
+        output_tail: impl Into<String>,
+    ) -> Self {
+        let failed = !(status.starts_with("completed") || status.starts_with("success"));
+        let cmd = command.trim();
+        let cmd_line = cmd.lines().find(|l| !l.trim().is_empty()).unwrap_or(cmd);
+        let id_suffix = if id.trim().is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", id.trim())
+        };
+        let title = if cmd_line.is_empty() {
+            format!("↳ [background job finished] {status}{id_suffix}")
+        } else {
+            format!("↳ [background job finished] {status} — {cmd_line}{id_suffix}")
+        };
+        Self {
+            tool_name: JOB_FINISHED_TOOL_NAME.to_string(),
+            call_formatted: title,
+            result_formatted: String::new(),
+            diff_lines: Vec::new(),
+            output: output_tail.into(),
+            output_dropped: 0,
+            arguments: None,
+            duration_secs: None,
+            is_error: failed,
+            diff_counts: None,
+        }
+    }
+
+    /// Whether this item is a finished-background-job notice.
+    pub fn is_job_finished(&self) -> bool {
+        self.tool_name == JOB_FINISHED_TOOL_NAME
     }
 }
 
@@ -654,9 +754,26 @@ pub fn clean_user_query_for_transcript(raw: &str) -> String {
     // 2. Strip saved file paths from markers if present: [image: ... saved to ...] -> [image: ...]
     let text = crate::commands::prompt_images::strip_image_saved_paths(text);
 
-    // If there's no data URL, return trimmed text
+    // If there's no data URL, return trimmed text — unless the payload arrived
+    // with its `data:` prefix already stripped upstream (mid-turn steer/interrupt
+    // submission extracts the base64 body), leaving a bare wrapped-base64 block.
+    // Collapse any run of 3+ consecutive bare-base64 lines to a single `[image]`.
     if !text.contains("data:image/") {
-        return text.trim().to_string();
+        let lines: Vec<&str> = text.lines().collect();
+        let mut out: Vec<String> = Vec::with_capacity(lines.len());
+        let mut run = 0usize;
+        for line in &lines {
+            if is_bare_base64_line(line.trim()) {
+                run += 1;
+                if run == 1 {
+                    out.push("[image]".to_string());
+                }
+            } else {
+                run = 0;
+                out.push(line.to_string());
+            }
+        }
+        return collapse_blank_lines(&out.join("\n"));
     }
 
     let has_image_marker = text.contains("[image");
@@ -704,6 +821,18 @@ pub(crate) fn is_base64_continuation(trimmed: &str) -> bool {
     !stripped.is_empty()
         && stripped.len() >= 4
         && stripped
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=')
+}
+
+/// A long whitespace-free token in the base64 alphabet: one wrapped line of a
+/// bare base64 payload whose `data:` prefix was stripped upstream. Run-length
+/// gating in the caller (3+ consecutive) keeps single long tokens (hashes, ids)
+/// intact as prose.
+pub(crate) fn is_bare_base64_line(trimmed: &str) -> bool {
+    trimmed.len() >= 40
+        && !trimmed.chars().any(char::is_whitespace)
+        && trimmed
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '/' || c == '=')
 }
@@ -1082,6 +1211,11 @@ fn push_expanded_process(lines: &mut Vec<String>, turn: &TurnRecord, width: usiz
         } else if item.is_user_message() {
             if !item.output.trim().is_empty() {
                 push_rows(lines, &right_aligned_user_message(&item.output, width));
+            }
+        } else if item.is_subagent_finished() || item.is_job_finished() {
+            push_rows(lines, item.call_formatted.trim());
+            if !item.output.trim().is_empty() {
+                push_rows(lines, item.output.trim());
             }
         } else {
             push_tool_item(lines, item, width);

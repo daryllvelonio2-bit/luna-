@@ -41,6 +41,7 @@ mod session;
 mod ui;
 
 /// What the dispatcher wants the chat loop to do after a slash command.
+#[derive(Debug)]
 pub(crate) enum SlashOutcome {
     /// Command handled; keep the loop running.
     Continue,
@@ -48,6 +49,9 @@ pub(crate) enum SlashOutcome {
     Exit,
     /// A skill invocation: run this prompt as a normal turn, echoing `display` in the transcript.
     Turn { prompt: String, display: String },
+    /// `/continue`: wake the agent on the stored transcript without sending
+    /// anything new. `display` is what the transcript echoes for the wake.
+    Resume { display: String },
     /// A `/goal` invocation: start an autonomous loop at iteration 1 and run the first turn.
     StartGoal {
         state: harness_core::GoalRunState,
@@ -56,6 +60,9 @@ pub(crate) enum SlashOutcome {
     },
     /// A `/<worker> <task>` invocation: spawned as a background subagent in `delegate_tool`.
     WorkerSpawned(worker::WorkerSpawnInfo),
+    /// Open the quick `/opencode-free-bypass` menu (toggle ON/OFF, timeout picker,
+    /// or re-run device setup) without forcing the full setup flow.
+    OpenBypassMenu { armed: bool, timeout_secs: u64 },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -196,6 +203,7 @@ impl<'a> SlashContext<'a> {
             "/rewind" => self.cmd_rewind(arg).await,
             "/diff" => self.cmd_diff(arg).await,
             "/compact" => self.cmd_compact().await,
+            "/continue" => self.cmd_continue(arg).await,
             "/auto-compact" => self.cmd_auto_compact(arg).await,
             "/new" => self.cmd_new(arg).await,
             "/expand" => self.cmd_expand().await,

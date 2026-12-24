@@ -50,6 +50,342 @@ pub(crate) async fn apply_update_from_popup(
     }
 }
 
+/// Step 2 of the bypass setup: the USB guide. Luna needs the phone over ADB once to
+/// turn on Wireless debugging and switch it to TCP; after Done, the flow enables
+/// `adb tcpip` on the USB device, connects to its Wi-Fi address, and verifies.
+fn open_bypass_usb_guide(st: &mut TuiState) {
+    st.modal = ActiveModal::GuideModal {
+        title: "OpenCode Free Bypass — connect by USB".to_string(),
+        lines: vec![
+            "Connect your phone to this computer with a USB data cable.".to_string(),
+            String::new(),
+            "1. Plug the cable in and unlock the phone.".to_string(),
+            "2. If prompted, allow USB debugging on the phone.".to_string(),
+            "3. Make sure the phone is on the same Wi-Fi (wireless debugging needs it).".to_string(),
+            String::new(),
+            "Then press Done: Luna enables Wireless debugging over the USB connection, connects to the phone over Wi-Fi, and verifies the toggle path — no address to type.".to_string(),
+        ],
+        action: SelectAction::BypassGuideDone,
+    };
+}
+
+/// Step 2b: after Done on the USB guide — switch the (first) USB device to TCP/IP,
+/// connect to its Wi-Fi address, persist that serial, connect+verify, and arm. Any
+/// failure reports exactly where it stopped instead of a generic failure.
+async fn run_bypass_usb_to_tcp(env: &mut Env<'_>, st: &mut TuiState) {
+    st.modal = ActiveModal::None;
+    let Some(bridge) = &env.web_bridge else {
+        env.ui.emit_above(&format!(
+            "{} Bypass not configured/working — no luna web daemon connected (web-only mode required).",
+            "✖".red().bold()
+        ));
+        return;
+    };
+    env.ui.emit_above(&format!(
+        "{} Setting up wireless debugging over USB…",
+        "•".cyan()
+    ));
+    match bridge.enable_bypass_tcpip().await {
+        Ok(state) if state.get("connected").and_then(|v| v.as_bool()) == Some(true) => {
+            let tcp_serial = state
+                .get("device_serial")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string();
+            let detail = state
+                .get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            env.ui.emit_above(&format!(
+                "{} Wireless debugging on — {detail}",
+                "✔".green().bold()
+            ));
+            if tcp_serial.trim().is_empty() {
+                open_bypass_device_picker(env, st).await;
+            } else {
+                // Done does NOT arm by itself: show the detected device for
+                // confirmation first (persist/connect/arm only on Confirm).
+                open_bypass_confirm(env, st, &tcp_serial).await;
+            }
+        }
+        Ok(state) => {
+            let detail = state
+                .get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or("no USB device responded");
+            env.ui.emit_above(&format!(
+                "{} Bypass not configured/working — {detail}. Pick a connected device below, or reconnect the USB cable (allow debugging on the phone) and press Done again.",
+                "✖".red().bold()
+            ));
+            // Automatic USB→TCP setup could not complete. Fall back to the device
+            // picker so the user can choose an already-connected device (or manual
+            // entry) instead of having to restart the command.
+            open_bypass_device_picker(env, st).await;
+        }
+        Err(error) => {
+            env.ui.emit_above(&format!(
+                "{} Bypass not configured/working — {error}. Pick a connected device below, or reconnect the USB cable and try again.",
+                "✖".red().bold()
+            ));
+            open_bypass_device_picker(env, st).await;
+        }
+    }
+}
+
+/// Step 3 of the bypass setup: pick from the devices adb already sees (the phone the
+/// user is connected to), with manual entry as the trailing fallback row. No bridge
+/// (direct/CLI mode) or an empty list goes straight to manual entry.
+async fn open_bypass_device_picker(env: &mut Env<'_>, st: &mut TuiState) {
+    let mut serials: Vec<String> = Vec::new();
+    if let Some(bridge) = &env.web_bridge {
+        if let Ok(state) = bridge.list_bypass_devices().await {
+            if let Some(devices) = state.get("devices").and_then(|d| d.as_array()) {
+                for device in devices {
+                    if let Some(serial) = device.get("serial").and_then(|s| s.as_str()) {
+                        let state_label = device
+                            .get("state")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or_default();
+                        let tcp = device.get("tcp").and_then(|v| v.as_bool()).unwrap_or(false);
+                        let kind = if tcp { "tcp" } else { "usb" };
+                        serials.push(format!("{serial}  ({kind}, {state_label})"));
+                    }
+                }
+            }
+        }
+    }
+    if serials.is_empty() {
+        open_bypass_adb_input(env, st);
+        return;
+    }
+    // Rows carry display labels; keep the bare serials alongside for the handler.
+    let bare: Vec<String> = serials
+        .iter()
+        .map(|row| {
+            row.split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    serials.push("Type a different address…".to_string());
+    st.modal = ActiveModal::SelectModal {
+        title: "OpenCode Free Bypass — pick your device".to_string(),
+        items: serials,
+        selected: 0,
+        action: SelectAction::BypassPickDevice { serials: bare },
+    };
+}
+
+/// Show the detected device's details for confirmation before anything is
+/// persisted or armed. Confirm (choice 0 of `BypassConfirmDevice`) runs
+/// persist+connect+arm; Cancel/Esc aborts with no side effects.
+async fn open_bypass_confirm(env: &mut Env<'_>, st: &mut TuiState, serial: &str) {
+    let serial = serial.trim().to_string();
+    if serial.is_empty() {
+        open_bypass_adb_input(env, st);
+        return;
+    }
+    // Read-only inspection: daemon when bridged (the daemon owns adb there),
+    // local adb in direct mode.
+    let mut manufacturer: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut state_label: Option<String> = None;
+    let mut tcp: Option<bool> = None;
+    let mut mobile_data_on: Option<bool> = None;
+    if let Some(bridge) = &env.web_bridge {
+        if let Ok(info) = bridge.inspect_bypass_device(&serial).await {
+            manufacturer = info
+                .get("manufacturer")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            model = info
+                .get("model")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            state_label = info
+                .get("state")
+                .and_then(|v| v.as_str())
+                .map(str::to_string);
+            tcp = info.get("tcp").and_then(|v| v.as_bool());
+            mobile_data_on = info.get("mobile_data_on").and_then(|v| v.as_bool());
+        }
+    } else {
+        let info = harness_providers::ip_segment::adb_inspect_device(
+            &env.config.usage.ip_reset.adb_path,
+            &serial,
+        )
+        .await;
+        manufacturer = info.manufacturer;
+        model = info.model;
+        state_label = Some(info.state);
+        tcp = Some(info.tcp);
+        mobile_data_on = info.mobile_data_on;
+    }
+    let name = match (manufacturer.as_deref(), model.as_deref()) {
+        (Some(m), Some(d)) => format!("{m} {d}"),
+        (Some(m), None) => m.to_string(),
+        (None, Some(d)) => d.to_string(),
+        (None, None) => "unknown".to_string(),
+    };
+    let kind = match tcp {
+        Some(true) => "wireless (TCP)",
+        Some(false) => "USB",
+        None => "unknown",
+    };
+    let mobile = match mobile_data_on {
+        Some(true) => "on",
+        Some(false) => "off",
+        None => "unknown",
+    };
+    let lines = vec![
+        "Detected device — is this the phone to use for bypass?".to_string(),
+        String::new(),
+        format!("  Name:           {name}"),
+        format!("  Serial/endpoint: {serial}"),
+        format!(
+            "  Connection:     {kind}{}",
+            state_label
+                .as_deref()
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default()
+        ),
+        format!("  Mobile data:    {mobile}"),
+        String::new(),
+        "Confirm saves this device, connects over ADB, and arms the bypass. Cancel changes nothing.".to_string(),
+    ];
+    st.modal = ActiveModal::ConfirmModal {
+        title: "OpenCode Free Bypass — confirm device".to_string(),
+        lines,
+        selected: 0,
+        action: SelectAction::BypassConfirmDevice { serial },
+    };
+}
+
+/// Persist `serial` as the configured bypass device (file + live config), then run
+/// the connect+verify step.
+async fn persist_and_connect_bypass(env: &mut Env<'_>, st: &mut TuiState, serial: &str) {
+    if serial != env.config.usage.ip_reset.device_serial {
+        env.config.usage.ip_reset.device_serial = serial.to_string();
+        let layers =
+            harness_core::config::process_layers(crate::commands::config::catalog_defaults())
+                .expect("process layers");
+        let _ = harness_core::config::set_in_file(&layers, "usage.ip_reset.device_serial", serial);
+    }
+    run_bypass_connect(env, st, serial).await;
+}
+
+/// Step 2 fallback: ask for the device's ADB-over-TCP address (pre-filled hint from
+/// config; Enter accepts the configured serial).
+fn open_bypass_adb_input(env: &Env<'_>, st: &mut TuiState) {
+    let configured = env.config.usage.ip_reset.device_serial.clone();
+    st.modal = ActiveModal::InputModal {
+        title: "OpenCode Free Bypass — ADB connect".to_string(),
+        prompt: "Device address for `adb connect` (IP:port)".to_string(),
+        value: String::new(),
+        placeholder: Some(if configured.is_empty() {
+            "<phone-lan-ip>:5555".to_string()
+        } else {
+            configured
+        }),
+        secret: false,
+        action: InputAction::BypassAdbAddress,
+    };
+}
+
+/// Step 4: connect + verify against the daemon, then report exactly one of the two
+/// outcomes — "Bypass setup working" or "Bypass not configured/working" — and arm the
+/// daemon flag only on success.
+async fn run_bypass_connect(env: &mut Env<'_>, st: &mut TuiState, serial: &str) {
+    st.modal = ActiveModal::None;
+    // Direct/CLI mode (no daemon bridge): verify locally and arm this process.
+    if env.web_bridge.is_none() {
+        let outcome = harness_providers::ip_segment::adb_connect_and_verify(
+            &env.config.usage.ip_reset.adb_path,
+            serial,
+        )
+        .await;
+        if outcome.connected {
+            harness_core::quota_recovery::global_bypass().set_armed(true);
+            env.ui.emit_above(&format!(
+                "{} Bypass setup working — {}. Armed in this process.",
+                "✔".green().bold(),
+                outcome.detail
+            ));
+        } else {
+            env.ui.emit_above(&format!(
+                "{} Bypass not configured/working — {}. Check the phone is connected (allow debugging), then run /opencode-free-bypass again.",
+                "✖".red().bold(),
+                outcome.detail
+            ));
+        }
+        return;
+    }
+    let outcome = match &env.web_bridge {
+        Some(bridge) => bridge.connect_bypass_device(serial).await,
+        None => Err("no luna web daemon connected (web-only mode required)".to_string()),
+    };
+    match outcome {
+        Ok(state) if state.get("connected").and_then(|v| v.as_bool()) == Some(true) => {
+            if let Some(resolved) = state
+                .get("device_serial")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                env.config.usage.ip_reset.device_serial = resolved.to_string();
+            }
+            let detail = state
+                .get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default();
+            env.ui.emit_above(&format!(
+                "{} Bypass setup working — {detail}. Arming now.",
+                "✔".green().bold()
+            ));
+            // Arm in the daemon (where recovery runs) — explicit set, never
+            // toggle: setup must end armed regardless of prior probe state.
+            if let Some(bridge) = &env.web_bridge {
+                match bridge.set_opencode_free_bypass(true).await {
+                    Ok(state) if state.get("armed").and_then(|v| v.as_bool()) == Some(true) => {
+                        env.ui.emit_above(&format!(
+                            "{} /opencode-free-bypass armed in luna web daemon — the next Zen free-limit hit will toggle data and continue automatically.",
+                            "•".cyan()
+                        ));
+                    }
+                    Ok(_) => {
+                        env.ui.emit_above(&format!(
+                            "{} Bypass connected but the daemon reports it disarmed — run /opencode-free-bypass again to arm.",
+                            "•".yellow().bold()
+                        ));
+                    }
+                    Err(error) => {
+                        env.ui.emit_above(&format!(
+                            "{} Bypass setup working, but arming in the daemon failed: {error}",
+                            "✖".red().bold()
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(state) => {
+            let detail = state
+                .get("detail")
+                .and_then(|v| v.as_str())
+                .unwrap_or("device did not answer");
+            env.ui.emit_above(&format!(
+                "{} Bypass not configured/working — {detail}. Check the phone is on the same network with wireless debugging on, then run /opencode-free-bypass again.",
+                "✖".red().bold()
+            ));
+        }
+        Err(error) => {
+            env.ui.emit_above(&format!(
+                "{} Bypass not configured/working — {error}.",
+                "✖".red().bold()
+            ));
+        }
+    }
+}
+
 pub async fn run_select_action(
     env: &mut Env<'_>,
     st: &mut TuiState,
@@ -57,6 +393,16 @@ pub async fn run_select_action(
     choice: usize,
 ) {
     match action {
+        SelectAction::BanToolCommand { command } => {
+            st.modal = ActiveModal::None;
+            super::bans::ban_command(env, st, &command).await;
+        }
+        SelectAction::BanListUnban { bans } => {
+            st.modal = ActiveModal::None;
+            if let Some(command) = bans.get(choice) {
+                super::bans::unban_command(env, st, command).await;
+            }
+        }
         SelectAction::SettingsMain => match choice {
             0 => {
                 let items: Vec<String> = [
@@ -260,7 +606,50 @@ pub async fn run_select_action(
                 env.ui
                     .set_transient_error(Some(format!("Settings failed: {error}")));
             } else {
-                crate::commands::chat::tui::theme::set_active_theme(env.config.display.theme);
+                crate::commands::chat::tui::theme::set_active_theme(
+                    env.config.display.theme,
+                    env.config.display.theme_variant,
+                );
+                st.settled_cache.clear();
+                st.live_content_cache = Default::default();
+                st.live_reasoning_cache = Default::default();
+                st.active_item_cache.clear();
+                // Second step: pick the colour variant for the chosen mode.
+                let items: Vec<String> = harness_core::ThemeVariant::all()
+                    .iter()
+                    .map(|v| v.description().to_string())
+                    .collect();
+                let selected = env.config.display.theme_variant.index();
+                st.modal = ActiveModal::SelectModal {
+                    title: "Select Theme Variant".to_string(),
+                    items,
+                    selected,
+                    action: SelectAction::SettingsThemeVariant,
+                };
+            }
+        }
+        SelectAction::SettingsThemeVariant => {
+            let arg = format!(
+                "theme-variant {}",
+                harness_core::ThemeVariant::from_index(choice).label()
+            );
+            if let Err(error) = handle_settings_command(
+                None,
+                &env.ui,
+                env.config,
+                &env.display_settings,
+                &mut st.process_expanded,
+                Some(arg.as_str()),
+            )
+            .await
+            {
+                env.ui
+                    .set_transient_error(Some(format!("Settings failed: {error}")));
+            } else {
+                crate::commands::chat::tui::theme::set_active_theme(
+                    env.config.display.theme,
+                    env.config.display.theme_variant,
+                );
                 st.settled_cache.clear();
                 st.live_content_cache = Default::default();
                 st.live_reasoning_cache = Default::default();
@@ -329,6 +718,128 @@ pub async fn run_select_action(
                     .set_transient_error(Some(format!("Model switch failed: {error}")));
             }
         }
+        SelectAction::BypassGuideDone => {
+            run_bypass_usb_to_tcp(env, st).await;
+        }
+        SelectAction::BypassPickDevice { serials } => {
+            if choice < serials.len() {
+                let serial = serials[choice].clone();
+                open_bypass_confirm(env, st, &serial).await;
+            } else {
+                open_bypass_adb_input(env, st);
+            }
+        }
+        SelectAction::BypassConfirmDevice { serial } => {
+            if choice == 0 {
+                persist_and_connect_bypass(env, st, &serial).await;
+            } else {
+                st.modal = ActiveModal::None;
+                env.ui.emit_above(&format!(
+                    "{} Bypass setup cancelled — nothing saved, bypass not armed.",
+                    "•".cyan()
+                ));
+            }
+        }
+        SelectAction::BypassMenu { armed } => match choice {
+            0 => {
+                if armed {
+                    if let Some(bridge) = env.web_bridge.as_ref() {
+                        let _ = bridge.set_opencode_free_bypass(false).await;
+                    } else {
+                        harness_core::quota_recovery::global_bypass().set_armed(false);
+                    }
+                    st.modal = ActiveModal::None;
+                    env.ui.emit_above(&format!(
+                        "{} {} disarmed — free-limit hits fail the turn as before.",
+                        "•".cyan(),
+                        "/opencode-free-bypass".bold()
+                    ));
+                } else {
+                    st.modal = ActiveModal::SelectModal {
+                        title: "OpenCode Free Bypass".to_string(),
+                        items: vec!["Yes — I am using mobile data".to_string(), "No".to_string()],
+                        selected: 0,
+                        action: SelectAction::BypassUsesMobileData,
+                    };
+                }
+            }
+            1 => {
+                let options = vec![3_u64, 5, 8, 10, 15, 20, 30];
+                let current = env.config.usage.ip_reset.post_reset_timeout_secs.max(1);
+                let selected = options.iter().position(|&s| s == current).unwrap_or(3);
+                let items = options
+                    .iter()
+                    .map(|&s| {
+                        if s == current {
+                            format!("{s}s (current)")
+                        } else {
+                            format!("{s}s")
+                        }
+                    })
+                    .collect();
+                st.modal = ActiveModal::SelectModal {
+                    title: "Post-reset wait timeout".to_string(),
+                    items,
+                    selected,
+                    action: SelectAction::BypassTimeoutPicker { options },
+                };
+            }
+            _ => {
+                st.modal = ActiveModal::SelectModal {
+                    title: "OpenCode Free Bypass".to_string(),
+                    items: vec!["Yes — I am using mobile data".to_string(), "No".to_string()],
+                    selected: 0,
+                    action: SelectAction::BypassUsesMobileData,
+                };
+            }
+        },
+        SelectAction::BypassTimeoutPicker { options } => {
+            if let Some(&secs) = options.get(choice) {
+                env.config.usage.ip_reset.post_reset_timeout_secs = secs;
+                harness_core::quota_recovery::set_post_reset_timeout_secs(secs);
+                if let Some(bridge) = env.web_bridge.as_ref() {
+                    if let Err(err) = bridge.set_opencode_free_bypass_timeout(secs).await {
+                        env.ui.set_transient_error(Some(format!(
+                            "Failed to save bypass timeout: {err}"
+                        )));
+                    } else {
+                        env.ui.emit_above(&format!(
+                            "{} Post-reset wait timeout set to {}s.",
+                            "•".cyan(),
+                            secs
+                        ));
+                    }
+                } else {
+                    let path = harness_core::config::config_file_path();
+                    if let Ok(yaml) = serde_yaml::to_string(env.config) {
+                        let _ = std::fs::write(path, yaml);
+                    }
+                    env.ui.emit_above(&format!(
+                        "{} Post-reset wait timeout set to {}s.",
+                        "•".cyan(),
+                        secs
+                    ));
+                }
+            }
+            st.modal = ActiveModal::None;
+        }
+        SelectAction::BypassUsesMobileData => match choice {
+            // 0 = Yes: USB guide first (Done enables wireless debugging over USB).
+            0 => open_bypass_usb_guide(st),
+            // 1 = No: the feature needs mobile data to mint a fresh IP — stop here.
+            _ => {
+                st.modal = ActiveModal::TextModal {
+                    title: "OpenCode Free Bypass".to_string(),
+                    lines: vec![
+                        "You need data to use this feature.".to_string(),
+                        String::new(),
+                        "The bypass works by toggling mobile data off for 0.5s and back on, which mints a fresh public IP and a fresh free-tier bucket.".to_string(),
+                        "Turn mobile data on, then run /opencode-free-bypass again.".to_string(),
+                    ],
+                    scroll: 0,
+                };
+            }
+        },
         SelectAction::DecisionGate => {
             // Rows are built from what is missing, so resolve them against the same gate.
             let (needs_model, needs_instructions) = super::decision_gate::gate_needs(st);
@@ -938,6 +1449,24 @@ pub async fn run_input_action(
     value: String,
 ) {
     match action {
+        InputAction::BypassAdbAddress => {
+            let serial = value.trim().to_string();
+            let serial = if serial.is_empty() {
+                env.config.usage.ip_reset.device_serial.clone()
+            } else {
+                serial
+            };
+            if serial.is_empty() {
+                env.ui.emit_above(&format!(
+                    "{} Bypass not configured/working — no device address given.",
+                    "✖".red().bold()
+                ));
+                return;
+            }
+            // Confirm first: persist/connect/arm only after the user verifies
+            // the inspected device in the confirmation popup.
+            open_bypass_confirm(env, st, &serial).await;
+        }
         InputAction::DirPath { scope } => {
             let path = value.trim();
             if path.is_empty() {
@@ -1265,30 +1794,71 @@ pub async fn run_input_action(
         InputAction::DrawerSendSubagent { id, mode } => {
             let text = value.trim().to_string();
             if !text.is_empty() {
+                // Waiting-message card, same design as a main-turn redirect:
+                // push the message into the live turn with the cyan
+                // `↳ redirecting now` tag (`result_formatted` -> tag), so it
+                // shows capped at block_limit instead of a transient box.
+                // Card text stays the raw message; the tag carries status.
+                env.in_flight_tools
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(crate::commands::chat::render::TurnProcessItem::user_message(&text));
+                st.jump_to_latest();
                 let outcome = match mode.as_str() {
                     "queue" => env.delegate_tool.queue_message(&id, &text).await,
                     "interrupt" => env.delegate_tool.interrupt(&id, &text).await,
                     _ => env.delegate_tool.steer(&id, &text).await,
                 };
+                let stamp = |status: &str| {
+                    let mut tools = env
+                        .in_flight_tools
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(item) = tools
+                        .iter_mut()
+                        .rev()
+                        .find(|it| it.is_user_message() && it.output == text)
+                    {
+                        item.result_formatted = status.to_string();
+                    }
+                };
                 match outcome {
                     Some(harness_core::tools::delegate::SubagentControlOutcome::SteeredNow) => {
+                        stamp("↳ redirecting now");
                         env.ui.emit_above(&format!("Subagent [{id}]: steered now"))
                     }
                     Some(harness_core::tools::delegate::SubagentControlOutcome::Interrupted) => {
+                        stamp("↳ interrupting with message");
                         env.ui.emit_above(&format!("Subagent [{id}]: interrupted"))
                     }
                     Some(
                         harness_core::tools::delegate::SubagentControlOutcome::ResumedWithMessage,
-                    ) => env
-                        .ui
-                        .emit_above(&format!("Subagent [{id}]: woke with your message")),
+                    ) => {
+                        stamp("↳ redirecting now");
+                        env.ui
+                            .emit_above(&format!("Subagent [{id}]: woke with your message"))
+                    }
                     Some(harness_core::tools::delegate::SubagentControlOutcome::Queued) => {
+                        // Queue = held until the subagent turn finishes (its
+                        // own channel), unlike steer (next call) / interrupt
+                        // (cut now). Tag says so explicitly.
+                        if mode == "queue" {
+                            stamp("⏸ held until the subagent finishes");
+                        } else {
+                            stamp("⏸ held until the running tool finishes");
+                        }
                         env.ui.emit_above(&format!("Subagent [{id}]: queued"))
                     }
-                    Some(_) => env.ui.emit_above(&format!("Subagent [{id}]: updated")),
-                    None => env.ui.set_transient_error(Some(format!(
-                        "Subagent [{id}] could not be reached (killed or missing channel)"
-                    ))),
+                    Some(_) => {
+                        stamp("↳ redirecting now");
+                        env.ui.emit_above(&format!("Subagent [{id}]: updated"))
+                    }
+                    None => {
+                        stamp("↳ redirecting now");
+                        env.ui.set_transient_error(Some(format!(
+                            "Subagent [{id}] could not be reached (killed or missing channel)"
+                        )))
+                    }
                 }
             }
         }
@@ -1555,6 +2125,22 @@ pub async fn apply_thinking_selection(
     let mut ag = env.agent.lock().await;
     ag.set_reasoning_effort(effort);
     st.reasoning_effort = effort;
+    drop(ag);
+    // Persist like the model choice: a reopened session must resume at this
+    // level, not silently fall back to `off`. Best-effort — the footer
+    // readout is already correct for this run if the write fails.
+    let _ = env
+        .store
+        .set_reasoning_effort(env.session_id.as_str(), effort)
+        .await;
+    // Web-only mode serves turns from the daemon agent, not the local stub
+    // above: push the new level there too so the live session follows the
+    // picker immediately (the daemon persists it as well). Best-effort.
+    if let Some(bridge) = &env.web_bridge {
+        let _ = bridge
+            .set_session_reasoning(env.session_id.as_str(), effort.map(|e| e.to_string()))
+            .await;
+    }
 }
 
 pub fn set_all_process_expanded(st: &mut TuiState, expanded: bool) {
@@ -1601,7 +2187,7 @@ pub async fn run_palette_action(
             set_all_process_expanded(st, !st.process_expanded);
         }
         PaletteAction::ToggleTodoPanel => {
-            env.ui.toggle_todo_collapsed();
+            // Todos are conversation cards now; nothing to fold.
         }
         PaletteAction::CompactContext => {
             return run_slash_command(env, st, terminal, "/compact", "/compact").await;

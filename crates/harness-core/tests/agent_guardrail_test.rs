@@ -486,7 +486,7 @@ async fn an_empty_stream_that_reached_the_model_is_not_reposted() {
     assert_eq!(
         provider.streams.load(Ordering::SeqCst),
         5,
-        "one attempt per try (1 initial + 4 retries on the 5/10/15/20s schedule), all owned by the retry loop"
+        "one attempt per try (1 initial + 4 retries, each waiting exactly 5s), all owned by the retry loop"
     );
 }
 

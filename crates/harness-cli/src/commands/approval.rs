@@ -353,6 +353,14 @@ impl Approver for ChatApprover {
         // destructive call the decider approved, which still deserves human eyes — falls
         // through to the prompt below. Read-only calls never reach this approver.
         if level == ApprovalLevel::Auto {
+            // Read-only inspection (`git branch`, `ls`) auto-runs: the decider
+            // exists to judge mutations (builds, writes), and judging a read
+            // against a builds instruction only produces nonsense denials.
+            // Mutating and build calls still fall through to the decider.
+            if harness_core::is_read_only_request(request) {
+                self.stats.record(harness_core::ApprovalOutcome::Run);
+                return Ok(ApprovalDecision::Run);
+            }
             if let Some(decider) = self.current_decider() {
                 match decider.decide(request).await {
                     Ok(decision) => {
@@ -780,6 +788,7 @@ mod render_tests {
             diff: None,
             arguments: serde_json::json!({"command": "ls -la"}),
             fallback_reason: None,
+            context: None,
         };
         let text = render_approval_box(&request, 0, 74);
         print!("\n{}", text);
@@ -810,6 +819,7 @@ mod render_tests {
             diff: Some("--- a/report.md\n+++ b/report.md\n@@ -1 +1 @@\n-old\n+new\n".to_string()),
             arguments: serde_json::json!({}),
             fallback_reason: None,
+            context: None,
         };
         for selected in 0..3 {
             let text = render_approval_box(&request, selected, 74);
@@ -836,6 +846,7 @@ mod render_tests {
             diff: None,
             arguments: serde_json::json!({"command": "ls -la"}),
             fallback_reason: None,
+            context: None,
         };
         for width in [36, 42, 50, 60] {
             let text = render_approval_box(&request, 0, width);

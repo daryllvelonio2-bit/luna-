@@ -6,7 +6,7 @@ use harness_core::HarnessError;
 
 use super::super::commands::{execute_slash_command, SlashOutcome};
 use super::super::helpers::finish_slash_command;
-use super::super::turn::{handle_composer_command, launch_turn};
+use super::super::turn::{handle_composer_command, launch_continue_turn, launch_turn};
 use super::super::viewer::show_background_task_viewer;
 use super::state::{Env, Flow, KeyRx, ReplState};
 use crate::commands::context_window::context_window;
@@ -146,6 +146,39 @@ pub(super) async fn run_tail(
     finish_slash_command(ui, turns, display, *process_expanded, !*active_turn);
     match outcome {
         SlashOutcome::Exit => Ok(Flow::Break),
+        SlashOutcome::Resume { display } => {
+            let Some(bridge) = web_bridge.as_ref() else {
+                ui.set_transient_error(Some(
+                    "luna web daemon is not connected - restart Luna (chat requires the daemon)"
+                        .into(),
+                ));
+                return Ok(Flow::Continue);
+            };
+            let lvl = harness_core::approval_policy_of(approval_policy)
+                .effective_level(config.tools.approval);
+            launch_continue_turn(
+                Some(&display),
+                ui,
+                turns,
+                *process_expanded,
+                pending_images,
+                plan_mode,
+                bridge,
+                session_id.as_str(),
+                lvl,
+                if plan_mode.load(std::sync::atomic::Ordering::SeqCst) {
+                    "plan"
+                } else {
+                    "build"
+                },
+                in_flight_tools,
+                current_cancel,
+                current_query,
+                turn_start,
+                active_turn,
+            );
+            Ok(Flow::Continue)
+        }
         SlashOutcome::Turn { prompt, display } => {
             let Some(bridge) = web_bridge.as_ref() else {
                 ui.set_transient_error(Some(
@@ -220,6 +253,8 @@ pub(super) async fn run_tail(
             );
             Ok(Flow::Continue)
         }
-        SlashOutcome::Continue | SlashOutcome::WorkerSpawned(_) => Ok(Flow::Continue),
+        SlashOutcome::Continue
+        | SlashOutcome::WorkerSpawned(_)
+        | SlashOutcome::OpenBypassMenu { .. } => Ok(Flow::Continue),
     }
 }

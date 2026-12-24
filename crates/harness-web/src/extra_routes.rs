@@ -125,6 +125,10 @@ pub fn extra_router() -> Router<Arc<WebState>> {
             post(kill_job),
         )
         .route(
+            "/api/sessions/{session_id}/jobs/detach",
+            post(detach_running_job),
+        )
+        .route(
             "/api/sessions/{session_id}/jobs/{job_id}/input",
             post(send_job_input),
         )
@@ -134,6 +138,31 @@ pub fn extra_router() -> Router<Arc<WebState>> {
         .route(
             "/api/opencode-free/bypass",
             get(get_bypass_state).post(toggle_bypass),
+        )
+        .route("/api/opencode-free/bypass/set", post(set_bypass))
+        .route(
+            "/api/opencode-free/bypass/timeout",
+            post(set_bypass_timeout),
+        )
+        .route(
+            "/api/opencode-free/bypass/inspect",
+            post(inspect_bypass_device),
+        )
+        .route(
+            "/api/opencode-free/bypass/connect",
+            post(connect_bypass_device),
+        )
+        .route(
+            "/api/opencode-free/bypass/enable-tcpip",
+            post(enable_bypass_tcpip),
+        )
+        .route(
+            "/api/opencode-free/bypass/mobile-data",
+            get(get_bypass_mobile_data),
+        )
+        .route(
+            "/api/opencode-free/bypass/devices",
+            get(list_bypass_devices),
         )
         .route(
             "/api/providers/tokenharbor/usage",
@@ -821,14 +850,20 @@ async fn get_session_state(
     let todos_path =
         harness_core::tools::TodoScope::new(cfg.paths.todos_dir.clone(), &session_id).path();
     let todo_snap = read_todo_snapshot(&todos_path);
-    let mode = "default";
-    // No live handle: report the policy persisted on the session row, not
-    // just config — a session whose approvals were turned off must not read
-    // as on here merely because its runtime has not been opened yet.
-    let persisted_policy = state
-        .store
-        .get(&session_id)
-        .await
+    // No live handle: report persisted working_mode, approval_policy,
+    // reasoning_effort, and model from the session row so reopening or
+    // switching sessions never resets back to defaults.
+    let record = state.store.get(&session_id).await.ok();
+    let mode = record
+        .as_ref()
+        .map(|r| r.working_mode.as_str())
+        .unwrap_or("default");
+    let reasoning_effort = record
+        .as_ref()
+        .and_then(|r| r.reasoning_effort)
+        .map(|e| e.as_str().to_string());
+    let persisted_policy = record
+        .as_ref()
         .map(|r| r.approval_policy)
         .unwrap_or_default();
     let approvals_enabled = persisted_policy.approvals_enabled(cfg.tools.approval);
@@ -836,13 +871,7 @@ async fn get_session_state(
         .effective_level(cfg.tools.approval)
         .as_str()
         .to_string();
-    let (prov, modl) = match state
-        .store
-        .get(&session_id)
-        .await
-        .ok()
-        .and_then(|r| r.model)
-    {
+    let (prov, modl) = match record.and_then(|r| r.model) {
         Some(pair) => pair,
         None => (cfg.model.provider.clone(), cfg.model.default.clone()),
     };
@@ -853,7 +882,7 @@ async fn get_session_state(
         "working_mode": mode,
         "approvals_enabled": approvals_enabled,
         "approval_level": approval_level,
-        "reasoning_effort": null,
+        "reasoning_effort": reasoning_effort,
         "context_tokens": 0,
         "context_window": window,
         "memory_project_filter": null,
@@ -916,6 +945,13 @@ async fn set_session_mode(
             return Err((StatusCode::BAD_REQUEST, format!("unknown mode: {other}")));
         }
     };
+    if let Err(err) = rt
+        .store
+        .set_working_mode(&session_id, rt.working_mode())
+        .await
+    {
+        tracing::warn!("could not persist working mode for {session_id}: {err}");
+    }
     if approvals_changed {
         persist_approval_policy(&rt, &session_id).await?;
     }
@@ -1025,8 +1061,13 @@ async fn set_session_reasoning(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let rt = handle.runtime.lock().await;
-    let mut ag = rt.agent.lock().await;
-    ag.set_reasoning_effort(parsed);
+    {
+        let mut ag = rt.agent.lock().await;
+        ag.set_reasoning_effort(parsed);
+    }
+    // Persist per session like the model choice, so a reopen restores this
+    // level instead of silently returning to off. Best-effort.
+    let _ = rt.store.set_reasoning_effort(&session_id, parsed).await;
     Ok(Json(serde_json::json!({
         "reasoning_effort": parsed.map(|e| e.to_string()),
     })))
@@ -1286,8 +1327,9 @@ async fn set_session_config(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let cfg_snap = state.config.read().await.clone();
-    let rt = handle.runtime.lock().await;
-    let mut ag = rt.agent.lock().await;
+    let mut rt = handle.runtime.lock().await;
+    let agent = rt.agent.clone();
+    let mut ag = agent.lock().await;
 
     fn build_pool_entries(
         pool: Vec<SubagentPoolReq>,
@@ -1297,6 +1339,8 @@ async fn set_session_config(
     ) -> Result<Vec<harness_core::tools::delegate::SubagentPoolEntry>, (StatusCode, String)> {
         let mut entries = Vec::with_capacity(pool.len());
         for item in pool {
+            let (_, sub_quota_hook) =
+                harness_app::runtime::build_zen_free_recovery(cfg_snap, &rt.usage, &item.provider);
             let client = GenericProviderClient::new(
                 item.provider.clone(),
                 item.model.clone(),
@@ -1305,7 +1349,9 @@ async fn set_session_config(
                 cfg_snap.providers.get(&item.provider),
             )
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-            .with_session_id(session_id);
+            .with_session_id(session_id)
+            .with_ip_segment_store(rt.usage.ip_segment_store())
+            .with_quota_hit_callback(sub_quota_hook);
             let effort = parse_reasoning_effort(item.reasoning_effort.as_deref())?;
             entries.push(harness_core::tools::delegate::SubagentPoolEntry {
                 client: Arc::new(client),
@@ -1409,6 +1455,8 @@ async fn set_session_config(
         ag.set_orchestrator_plain_prompt(Some(prompt));
     }
     if let (Some(provider), Some(model)) = (payload.provider.as_deref(), payload.model.as_deref()) {
+        let (quota_recovery, quota_hit_callback) =
+            harness_app::runtime::build_zen_free_recovery(&cfg_snap, &rt.usage, provider);
         let client = GenericProviderClient::new(
             provider.to_string(),
             model.to_string(),
@@ -1417,8 +1465,11 @@ async fn set_session_config(
             cfg_snap.providers.get(provider),
         )
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
-        .with_session_id(&session_id);
+        .with_session_id(&session_id)
+        .with_ip_segment_store(rt.usage.ip_segment_store())
+        .with_quota_hit_callback(quota_hit_callback);
         ag.set_provider(Arc::new(client));
+        rt.quota_recovery = quota_recovery;
         if let Some(effort_str) = payload.reasoning_effort.as_deref() {
             ag.set_reasoning_effort(parse_reasoning_effort(Some(effort_str))?);
         }
@@ -1828,6 +1879,7 @@ async fn manage_goal(
                         model_calls: outcome.model_calls,
                         model_retries: outcome.model_retries,
                         handoff: outcome.handoff.clone(),
+                        replayed: outcome.replayed.as_ref().map(|r| r.replayed as u64),
                     });
 
                     match GoalRunState::evaluate_reply(&reply) {
@@ -2013,7 +2065,7 @@ async fn poll_job(
     let rt = handle.runtime.lock().await;
     let result = rt
         .bg_queue
-        .poll(&job_id, query.tail_lines.unwrap_or(200))
+        .poll_peek(&job_id, query.tail_lines.unwrap_or(200))
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(serde_json::to_value(result).map_err(|e| {
         (StatusCode::INTERNAL_SERVER_ERROR, e.to_string())
@@ -2034,6 +2086,23 @@ async fn kill_job(
         .kill(&job_id)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     Ok(Json(serde_json::json!({ "killed": killed })))
+}
+
+/// Ctrl+D from the TUI: ask the session's currently-running terminal tool (in
+/// this daemon process) to detach its job to the background. The detach signal
+/// is process-local, so the TUI-posted keypress must be forwarded here — the
+/// TUI process's own queue signal would never reach the daemon's tools.
+async fn detach_running_job(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let handle = state
+        .get_or_open_session(&session_id, None)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let rt = handle.runtime.lock().await;
+    rt.bg_queue.request_detach();
+    Ok(Json(serde_json::json!({ "detaching": true })))
 }
 
 #[derive(Deserialize)]
@@ -2192,25 +2261,241 @@ async fn get_bypass_state(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let cfg = state.config.read().await.clone();
+    // Global persistent reset total (all sessions/restarts), read from the
+    // ledger like /api/usage; an unreadable ledger reports 0 rather than
+    // failing the state poll the TUI footer depends on.
+    let reset_count = match harness_core::usage::UsageLedger::open(Some(cfg.paths.usage_db.clone()))
+    {
+        Ok(ledger) => ledger.bypass_reset_count().await.unwrap_or(0),
+        Err(_) => 0,
+    };
+    let live_serial = harness_core::quota_recovery::active_device_serial();
+    let device_serial = if !live_serial.is_empty() {
+        live_serial
+    } else {
+        cfg.usage.ip_reset.device_serial.clone()
+    };
     Ok(Json(serde_json::json!({
         "armed": harness_core::quota_recovery::global_bypass().is_armed(),
-        "device_serial": cfg.usage.ip_reset.device_serial,
+        "device_serial": device_serial,
         "off_seconds": cfg.usage.ip_reset.off_seconds,
+        "post_reset_timeout_secs": cfg.usage.ip_reset.post_reset_timeout_secs,
+        "reset_count": reset_count,
+        "stage": harness_core::quota_recovery::recovery_stage(),
     })))
 }
 
-/// Toggle the bypass in the daemon process (where recovery runs). The TUI's
-/// `/opencode-free-bypass` forwards here in web-only mode.
+/// Toggle the bypass in the daemon process (where recovery runs). Persisted so
+/// the armed flag survives daemon restarts.
 async fn toggle_bypass(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
     let armed = harness_core::quota_recovery::global_bypass().toggle();
+    let mut cfg = state.config.write().await;
+    cfg.usage.ip_reset.armed = armed;
+    let _ = persist_config(&cfg);
+    let device_serial = cfg.usage.ip_reset.device_serial.clone();
+    let off_seconds = cfg.usage.ip_reset.off_seconds;
+    let post_reset_timeout_secs = cfg.usage.ip_reset.post_reset_timeout_secs;
+    drop(cfg);
     tracing::info!(armed, "opencode-free bypass toggled via web API");
     Ok(Json(serde_json::json!({
         "armed": armed,
+        "device_serial": device_serial,
+        "off_seconds": off_seconds,
+        "post_reset_timeout_secs": post_reset_timeout_secs,
+    })))
+}
+
+#[derive(Deserialize)]
+struct BypassSetReq {
+    armed: bool,
+}
+
+/// Set the bypass arm flag explicitly in the daemon and persist it so restarts
+/// keep the bypass armed.
+async fn set_bypass(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<BypassSetReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let armed = harness_core::quota_recovery::global_bypass().set_armed(req.armed);
+    let mut cfg = state.config.write().await;
+    cfg.usage.ip_reset.armed = armed;
+    let _ = persist_config(&cfg);
+    let device_serial = cfg.usage.ip_reset.device_serial.clone();
+    let off_seconds = cfg.usage.ip_reset.off_seconds;
+    let post_reset_timeout_secs = cfg.usage.ip_reset.post_reset_timeout_secs;
+    drop(cfg);
+    tracing::info!(armed, "opencode-free bypass set via web API");
+    Ok(Json(serde_json::json!({
+        "armed": armed,
+        "device_serial": device_serial,
+        "off_seconds": off_seconds,
+        "post_reset_timeout_secs": post_reset_timeout_secs,
+    })))
+}
+
+#[derive(Deserialize)]
+struct BypassTimeoutReq {
+    post_reset_timeout_secs: u64,
+}
+
+/// Persist and apply the post-IP-reset response-watch timeout (seconds).
+async fn set_bypass_timeout(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<BypassTimeoutReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let secs =
+        harness_core::quota_recovery::set_post_reset_timeout_secs(req.post_reset_timeout_secs);
+    let mut cfg = state.config.write().await;
+    cfg.usage.ip_reset.post_reset_timeout_secs = secs;
+    persist_config(&cfg)?;
+    let device_serial = cfg.usage.ip_reset.device_serial.clone();
+    let off_seconds = cfg.usage.ip_reset.off_seconds;
+    drop(cfg);
+    tracing::info!(
+        post_reset_timeout_secs = secs,
+        "opencode-free bypass timeout updated"
+    );
+    Ok(Json(serde_json::json!({
+        "armed": harness_core::quota_recovery::global_bypass().is_armed(),
+        "device_serial": device_serial,
+        "off_seconds": off_seconds,
+        "post_reset_timeout_secs": secs,
+    })))
+}
+
+#[derive(Deserialize)]
+struct BypassConnectReq {
+    serial: Option<String>,
+}
+
+/// Read-only device details (name/model, serial, TCP endpoint, adb state,
+/// mobile-data) for the setup confirmation popup.
+async fn inspect_bypass_device(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<BypassConnectReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let serial = req
+        .serial
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.usage.ip_reset.device_serial.clone());
+    let info =
+        harness_providers::ip_segment::adb_inspect_device(&cfg.usage.ip_reset.adb_path, &serial)
+            .await;
+    Ok(Json(serde_json::json!({
+        "serial": info.serial,
+        "state": info.state,
+        "tcp": info.tcp,
+        "manufacturer": info.manufacturer,
+        "model": info.model,
+        "mobile_data_on": info.mobile_data_on,
+    })))
+}
+
+/// Connect the bypass device over ADB/TCP and verify the shell path. The serial comes
+/// from the request (the setup popup's editable field) or falls back to the configured
+/// `usage.ip_reset.device_serial`.
+async fn connect_bypass_device(
+    State(state): State<Arc<WebState>>,
+    Json(req): Json<BypassConnectReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let serial = req
+        .serial
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| cfg.usage.ip_reset.device_serial.clone());
+    let outcome = harness_providers::ip_segment::adb_connect_and_verify(
+        &cfg.usage.ip_reset.adb_path,
+        &serial,
+    )
+    .await;
+    let final_serial = outcome.tcp_serial.clone().unwrap_or_else(|| serial.clone());
+    if outcome.connected {
+        harness_core::quota_recovery::set_active_device_serial(&final_serial);
+        let mut wcfg = state.config.write().await;
+        if wcfg.usage.ip_reset.device_serial != final_serial {
+            wcfg.usage.ip_reset.device_serial = final_serial.clone();
+            let _ = persist_config(&wcfg);
+        }
+    }
+    Ok(Json(serde_json::json!({
+        "connected": outcome.connected,
+        "detail": outcome.detail,
+        "device_serial": final_serial,
+        "manufacturer": outcome.manufacturer,
+        "model": outcome.model,
+        "mobile_data_on": outcome.mobile_data_on,
+    })))
+}
+
+/// Enable Wireless debugging over the USB-attached device (`adb tcpip 5555`) and
+/// connect to its Wi-Fi address — the setup guide's Done step. Reports the TCP
+/// serial on success so the client can persist it as the configured device.
+async fn enable_bypass_tcpip(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let outcome = harness_providers::ip_segment::adb_enable_tcpip_and_connect(
+        &cfg.usage.ip_reset.adb_path,
+        5555,
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "connected": outcome.connected,
+        "detail": outcome.detail,
+        "device_serial": outcome.tcp_serial.clone().unwrap_or_default(),
+        "manufacturer": outcome.manufacturer,
+        "model": outcome.model,
+        "mobile_data_on": outcome.mobile_data_on,
+    })))
+}
+
+/// Whether mobile data is on, read from the configured bypass device. Drives the
+/// setup flow's "are you using mobile data?" gate without trusting a manual answer.
+async fn get_bypass_mobile_data(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let on = harness_providers::ip_segment::adb_mobile_data_on(
+        &cfg.usage.ip_reset.adb_path,
+        &cfg.usage.ip_reset.device_serial,
+    )
+    .await;
+    Ok(Json(serde_json::json!({
+        "mobile_data_on": on,
         "device_serial": cfg.usage.ip_reset.device_serial,
-        "off_seconds": cfg.usage.ip_reset.off_seconds,
+    })))
+}
+
+/// Devices adb currently sees, for the setup flow's picker — so the user chooses the
+/// already-connected phone instead of typing an `IP:port` by hand. The configured
+/// serial (even when not currently listed) is included first so Enter accepts it.
+async fn list_bypass_devices(
+    State(state): State<Arc<WebState>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cfg = state.config.read().await.clone();
+    let mut devices =
+        harness_providers::ip_segment::list_adb_devices(&cfg.usage.ip_reset.adb_path).await;
+    let configured = cfg.usage.ip_reset.device_serial.trim().to_string();
+    if !configured.is_empty() && !devices.iter().any(|d| d.serial == configured) {
+        devices.insert(
+            0,
+            harness_providers::ip_segment::AdbDevice {
+                serial: configured,
+                state: "configured".to_string(),
+                tcp: true,
+            },
+        );
+    }
+    Ok(Json(serde_json::json!({
+        "devices": devices.iter().map(|d| serde_json::json!({
+            "serial": d.serial,
+            "state": d.state,
+            "tcp": d.tcp,
+        })).collect::<Vec<_>>(),
+        "configured": cfg.usage.ip_reset.device_serial,
     })))
 }
 

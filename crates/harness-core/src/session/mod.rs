@@ -78,6 +78,46 @@ pub struct SessionRecord {
     /// for rows written before this field existed) follows `tools.approval`.
     #[serde(default)]
     pub approval_policy: SessionApprovalPolicy,
+    /// Thinking level this session last ran with (`/thinking`). Persisted
+    /// like `model` so a reopened session resumes at the user's last level
+    /// instead of silently returning to `off`. `None` = never picked (or
+    /// explicitly off) — resume follows the config default path.
+    #[serde(default)]
+    pub reasoning_effort: Option<crate::types::ReasoningEffort>,
+    /// Working mode this session last ran with (`default`/`work`/`plan`).
+    /// Persisted with the session row so reopening resumes the same mode.
+    #[serde(default)]
+    pub working_mode: crate::work::WorkingMode,
+}
+
+impl SessionRecord {
+    /// True for interactive/user-created sessions; false for internal worker,
+    /// scheduled/watchdog automation (`⚡ ...`), and auto-summary sessions.
+    pub fn is_user_visible(&self) -> bool {
+        !is_internal_session_name(&self.name)
+    }
+}
+
+/// True for synthetic session names created by background workers,
+/// scheduled/watchdog automations (`⚡ <task>`), or summary helpers.
+pub fn is_internal_session_name(name: &str) -> bool {
+    name.starts_with("worker:") || name.starts_with("⚡ ") || name.starts_with("Summary of ")
+}
+
+#[cfg(test)]
+mod visibility_tests {
+    use super::*;
+
+    #[test]
+    fn internal_session_names_are_hidden_from_user_pickers() {
+        assert!(is_internal_session_name("⚡ shiina-session-watchdog"));
+        assert!(is_internal_session_name("⚡ shiina-session-daemon"));
+        assert!(is_internal_session_name("worker:agent-1"));
+        assert!(is_internal_session_name("Summary of ses_abc123"));
+        assert!(!is_internal_session_name("read shiina kotlin app"));
+        assert!(!is_internal_session_name("hi"));
+        assert!(!is_internal_session_name(""));
+    }
 }
 
 /// A message as it is stored: the row id and sequence number matter, because compaction marks the
@@ -164,6 +204,23 @@ pub trait SessionStore: Send + Sync {
         &self,
         id: &str,
         policy: SessionApprovalPolicy,
+    ) -> Result<(), HarnessError>;
+
+    /// Record the per-session thinking level (`/thinking`); `None` clears it
+    /// back to unset, so a reopen follows the default path again. Persisted
+    /// with the session row so the last level survives restarts/reopens.
+    async fn set_reasoning_effort(
+        &self,
+        id: &str,
+        effort: Option<crate::types::ReasoningEffort>,
+    ) -> Result<(), HarnessError>;
+
+    /// Record the per-session working mode (`default`/`work`/`plan`). Persisted
+    /// with the session row so the last mode survives restarts/reopens.
+    async fn set_working_mode(
+        &self,
+        id: &str,
+        mode: crate::work::WorkingMode,
     ) -> Result<(), HarnessError>;
 
     /// Read the per-session approval policy; sessions written before the

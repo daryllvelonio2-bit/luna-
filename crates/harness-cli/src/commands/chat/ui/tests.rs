@@ -19,11 +19,11 @@ fn a_running_command_keeps_only_its_newest_lines() {
     let ui = ChatUi::new(true);
     ui.start_activity("$ cargo build", "terminal", &serde_json::json!({}));
     for i in 0..20 {
-        ui.push_tool_output(&format!("line {i}\n"));
+        ui.push_tool_output_for("terminal", &format!("line {i}\n"));
     }
 
     let live = ui.live.lock().unwrap();
-    let rows = live.tool_output.rows(80, TOOL_TAIL_LINES);
+    let rows = live.activities[0].output.rows(80, TOOL_TAIL_LINES);
     assert_eq!(rows.len(), TOOL_TAIL_LINES, "the tail is bounded: {rows:?}");
     assert!(rows.last().unwrap().contains("line 19"));
     assert!(
@@ -40,12 +40,12 @@ fn a_running_command_keeps_only_its_newest_lines() {
 fn the_tool_tail_drops_ansi_and_keeps_the_newest_progress_update() {
     let ui = ChatUi::new(true);
     ui.start_activity("$ make", "terminal", &serde_json::json!({}));
-    ui.push_tool_output("\x1b[31mbuilding\x1b[0m\n");
-    ui.push_tool_output("10%\r50%\r");
+    ui.push_tool_output_for("terminal", "\x1b[31mbuilding\x1b[0m\n");
+    ui.push_tool_output_for("terminal", "10%\r50%\r");
 
     let live = ui.live.lock().unwrap();
-    let plain: Vec<String> = live
-        .tool_output
+    let plain: Vec<String> = live.activities[0]
+        .output
         .rows(80, TOOL_TAIL_LINES)
         .iter()
         .map(|row| dialoguer::console::strip_ansi_codes(row).to_string())
@@ -72,13 +72,13 @@ fn expanding_the_tail_reveals_the_buffered_lines_until_the_call_ends() {
     let ui = ChatUi::new(true);
     ui.start_activity("$ cargo build", "terminal", &serde_json::json!({}));
     for i in 0..20 {
-        ui.push_tool_output(&format!("line {i}\n"));
+        ui.push_tool_output_for("terminal", &format!("line {i}\n"));
     }
 
     assert!(ui.toggle_live_expanded());
     {
         let live = ui.live.lock().unwrap();
-        let rows = live.tool_output.rows(80, tool_tail_limit(&live));
+        let rows = live.activities[0].output.rows(80, tool_tail_limit(&live));
         assert_eq!(
             rows.len(),
             20,
@@ -114,20 +114,52 @@ fn live_tool_output_expanded_setter_round_trips_into_the_snapshot() {
 }
 
 #[test]
+fn parallel_tool_calls_keep_separate_output_tails() {
+    let ui = ChatUi::new(true);
+    ui.start_activity("$ first", "terminal", &serde_json::json!({}));
+    ui.push_tool_output_for("terminal", "first output\n");
+    ui.start_activity("🔎 second", "search_files", &serde_json::json!({}));
+    ui.push_tool_output_for("search_files", "src/a.rs:1: second output\n");
+
+    let snap = ui.tui_snapshot(80);
+    assert_eq!(snap.running_tools.len(), 2);
+    assert_eq!(snap.running_tools[0].tool_name, "terminal");
+    assert_eq!(snap.running_tools[0].output_raw, vec!["first output"]);
+    assert_eq!(snap.running_tools[1].tool_name, "search_files");
+    assert_eq!(
+        snap.running_tools[1].output_raw,
+        vec!["src/a.rs:1: second output"]
+    );
+    assert!(
+        snap.running_tools[0]
+            .output_raw
+            .iter()
+            .all(|line| !line.contains("second output")),
+        "a sibling's output must not leak into the first call's tail"
+    );
+}
+
+#[test]
 fn a_new_tool_call_starts_with_an_empty_tail() {
     let ui = ChatUi::new(true);
     ui.start_activity("$ one", "terminal", &serde_json::json!({}));
-    ui.push_tool_output("old output\n");
+    ui.push_tool_output_for("terminal", "old output\n");
 
     ui.start_activity("$ two", "terminal", &serde_json::json!({}));
+    let live = ui.live.lock().unwrap();
     assert!(
-        ui.live
-            .lock()
-            .unwrap()
-            .tool_output
+        !live.activities[0]
+            .output
             .rows(80, TOOL_TAIL_LINES)
             .is_empty(),
-        "the previous call's output does not leak into the next one"
+        "the first call keeps its own tail"
+    );
+    assert!(
+        live.activities[1]
+            .output
+            .rows(80, TOOL_TAIL_LINES)
+            .is_empty(),
+        "the previous call's output does not leak into the new one"
     );
 }
 
@@ -150,41 +182,37 @@ fn a_command_capture_keeps_what_the_command_printed() {
 }
 
 #[test]
-fn the_todo_panel_is_drawn_above_the_composer() {
+fn todos_are_not_pinned_above_the_composer() {
+    // Todos render as conversation cards now; the composer carries no panel.
     let ui = ChatUi::new(true);
     ui.set_todo_panel(Some(a_snapshot()));
+    assert!(ui.todo_panel_rows(80).is_empty());
 
     let rows = ui.composer_rows(80, "hello");
-    let panel_at = rows
-        .iter()
-        .position(|r| r.contains("Todo"))
-        .expect("the panel is drawn");
-    let prompt_at = rows
-        .iter()
-        .position(|r| r.contains("hello"))
-        .expect("the composer is drawn");
     assert!(
-        panel_at < prompt_at,
-        "the panel belongs above the composer: {:?}",
+        !rows.iter().any(|r| r.contains("Todo")),
+        "no pinned todo panel in the composer: {:?}",
         rows
     );
-    // The panel is the first thing in the composer: nothing is drawn over the
-    // top of the terminal, so the list stays in front of the user.
-    assert_eq!(panel_at, 0, "the panel is at the top: {:?}", rows);
+    assert!(
+        rows.iter().any(|r| r.contains("hello")),
+        "the composer is still drawn: {:?}",
+        rows
+    );
 }
 
 #[test]
 fn the_panel_rows_are_counted_with_the_box() {
+    // No panel rows are counted: the box is just the base rows.
     let ui = ChatUi::new(true);
     ui.set_todo_panel(Some(a_snapshot()));
-    // A header, one task and a footer.
-    assert_eq!(ui.box_row_count(), 4 + 3);
+    assert_eq!(ui.box_row_count(), 4);
 
     let boxed = ui.clone();
     capture_stdout(move || boxed.draw_box(80, ""));
     let metrics = ui.drawn_metrics.lock().unwrap();
     let drawn = metrics.as_ref().expect("the box was drawn");
-    assert_eq!(drawn.panel_rows_lens.len(), 3);
+    assert!(drawn.panel_rows_lens.is_empty());
 }
 
 /// A notice emitted mid-turn used to erase the parent's live rows and leave them erased, so the
@@ -267,37 +295,14 @@ fn a_growing_composer_does_not_settle_the_landing() {
 }
 
 #[test]
-fn a_fresh_list_replaces_the_old_one() {
+fn todos_never_draw_a_pinned_panel() {
     let ui = ChatUi::new(true);
     ui.set_todo_panel(Some(a_snapshot()));
-    assert_eq!(ui.todo_panel_rows(80).len(), 3);
-
-    let mut second = a_snapshot();
-    second.items.push(harness_core::tools::todo::TodoItem {
-        id: 1,
-        text: "another task".to_string(),
-        status: harness_core::tools::todo::TodoStatus::Done,
-    });
-    ui.set_todo_panel(Some(second));
-    assert_eq!(ui.todo_panel_rows(80).len(), 4);
-
-    // An empty list has no panel at all.
+    // Todos are conversation cards now; the pinned panel always draws nothing.
+    assert!(ui.todo_panel_rows(80).is_empty());
     ui.set_todo_panel(None);
     assert!(ui.todo_panel_rows(80).is_empty());
     assert_eq!(ui.box_row_count(), 4);
-}
-
-#[test]
-fn the_panel_folds_and_unfolds() {
-    let ui = ChatUi::new(true);
-    assert!(!ui.todo_collapsed(), "the panel starts open");
-    assert!(
-        ui.toggle_todo_collapsed(),
-        "folding says the panel is folded"
-    );
-    assert!(ui.todo_collapsed());
-    assert!(!ui.toggle_todo_collapsed(), "unfolding says it is open");
-    assert!(!ui.todo_collapsed());
 }
 
 #[test]

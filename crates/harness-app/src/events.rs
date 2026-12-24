@@ -38,6 +38,10 @@ pub enum AppEvent {
         /// that predate the field still parse.
         #[serde(default)]
         handoff: Option<harness_core::TurnHandoff>,
+        /// Messages replayed from the session store into this turn's context
+        /// (`TurnOutcome::replayed`), so headless drivers can report it.
+        #[serde(default)]
+        replayed: Option<u64>,
     },
     TurnFailed {
         session_id: String,
@@ -51,6 +55,13 @@ pub enum AppEvent {
     /// UIs show a thinking indicator from this.
     ThinkingEncrypted {
         session_id: String,
+    },
+    /// The turn loop is retrying a rate-limited opencode-free call (exact state).
+    QuotaRetryNotice {
+        session_id: String,
+        attempt: u32,
+        max_retries: u32,
+        wait_secs: u64,
     },
     /// Zen's free route hit its per-IP limit on this session.
     QuotaLimitHit {
@@ -215,6 +226,7 @@ impl AppEvent {
             | Self::TurnFailed { session_id, .. }
             | Self::ReasoningDelta { session_id, .. }
             | Self::ThinkingEncrypted { session_id, .. }
+            | Self::QuotaRetryNotice { session_id, .. }
             | Self::QuotaLimitHit { session_id, .. }
             | Self::ContentDelta { session_id, .. }
             | Self::ToolExecuting { session_id, .. }
@@ -258,6 +270,16 @@ pub fn from_agent_event(session_id: &str, event: AgentEvent) -> AppEvent {
             delta,
         },
         AgentEvent::ThinkingEncrypted => AppEvent::ThinkingEncrypted { session_id: sid },
+        AgentEvent::QuotaRetryNotice {
+            attempt,
+            max_retries,
+            wait_secs,
+        } => AppEvent::QuotaRetryNotice {
+            session_id: sid,
+            attempt,
+            max_retries,
+            wait_secs,
+        },
         AgentEvent::QuotaLimitHit { segment_key, ip } => AppEvent::QuotaLimitHit {
             session_id: sid,
             segment_key,
@@ -434,11 +456,12 @@ pub fn from_subagent_event(session_id: &str, event: SubagentTaskEvent) -> AppEve
             }
         }
         SubagentTaskEvent::Finished { record } => {
+            // Carry the full (bounded) result so the transcript card can
+            // preview its first 4–5 lines; the log keeps the rest.
             let (success, summary) = match &record.status {
-                SubagentStatus::Completed { reply, .. } => (
-                    true,
-                    reply.lines().next().unwrap_or("completed").to_string(),
-                ),
+                SubagentStatus::Completed { reply, .. } => {
+                    (true, reply.chars().take(4_000).collect::<String>())
+                }
                 SubagentStatus::Failed { error, .. } => (false, error.clone()),
                 SubagentStatus::Paused { .. } => (true, "paused".to_string()),
                 SubagentStatus::Running => (true, "finished".to_string()),

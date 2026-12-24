@@ -7,7 +7,6 @@ import type {
   HeartbeatPayload,
   JobSummary,
   SubagentTaskRecord,
-  TodoItem,
   TokenHarborUsagePayload,
   TurnDiffItem,
   UsagePayload,
@@ -33,14 +32,12 @@ import {
   Image as ImageIcon,
 } from 'lucide-react';
 
-export type ActiveDrawerTab = 'todos' | 'checkpoints' | 'tasks' | 'usage' | 'artifacts' | null;
+export type ActiveDrawerTab = 'checkpoints' | 'tasks' | 'usage' | 'artifacts' | null;
 
 interface SessionDrawersProps {
   activeTab: ActiveDrawerTab;
   onClose: () => void;
   sessionId: string | null;
-  todos: TodoItem[];
-  onTodosChange: (items: TodoItem[]) => void;
   artifacts: ArtifactInfo[];
   onArtifactsChange: (items: ArtifactInfo[]) => void;
   goal: GoalStatus | null;
@@ -56,8 +53,6 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   activeTab,
   onClose,
   sessionId,
-  todos,
-  onTodosChange,
   artifacts,
   onArtifactsChange,
   goal,
@@ -68,7 +63,6 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   onNotify,
   onError,
 }) => {
-  const [newTodoText, setNewTodoText] = useState('');
 
   const [turns, setTurns] = useState<TurnDiffItem[]>([]);
   const [expandedDiffs, setExpandedDiffs] = useState<Record<number, boolean>>({});
@@ -166,9 +160,7 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
 
   useEffect(() => {
     if (!activeTab || !sessionId) return;
-    if (activeTab === 'todos') {
-      api.getTodos(sessionId).then((r) => onTodosChange(r.items || [])).catch(() => {});
-    } else if (activeTab === 'checkpoints') {
+    if (activeTab === 'checkpoints') {
       refreshCheckpoints();
     } else if (activeTab === 'tasks') {
       refreshTasks();
@@ -187,7 +179,6 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   }, [
     activeTab,
     sessionId,
-    onTodosChange,
     onArtifactsChange,
     refreshCheckpoints,
     refreshTasks,
@@ -197,61 +188,6 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   ]);
 
   if (!activeTab) return null;
-
-  const handleAddTodo = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!sessionId || !newTodoText.trim()) return;
-    try {
-      const res = await api.mutateTodo(sessionId, {
-        action: 'add',
-        text: newTodoText.trim(),
-      });
-      onTodosChange(res.items || []);
-      setNewTodoText('');
-    } catch (err) {
-      onError(String(err));
-    }
-  };
-
-  const handleCycleTodo = async (item: TodoItem) => {
-    if (!sessionId) return;
-    const nextStatus =
-      item.status === 'pending'
-        ? 'in_progress'
-        : item.status === 'in_progress'
-        ? 'done'
-        : 'pending';
-    try {
-      const res = await api.mutateTodo(sessionId, {
-        action: 'update',
-        id: item.id,
-        status: nextStatus,
-      });
-      onTodosChange(res.items || []);
-    } catch (err) {
-      onError(String(err));
-    }
-  };
-
-  const handleRemoveTodo = async (id: number) => {
-    if (!sessionId) return;
-    try {
-      const res = await api.mutateTodo(sessionId, { action: 'remove', id });
-      onTodosChange(res.items || []);
-    } catch (err) {
-      onError(String(err));
-    }
-  };
-
-  const handleClearDone = async () => {
-    if (!sessionId) return;
-    try {
-      const res = await api.mutateTodo(sessionId, { action: 'clear_done' });
-      onTodosChange(res.items || []);
-    } catch (err) {
-      onError(String(err));
-    }
-  };
 
   const handleRewind = async (seq: number) => {
     if (!sessionId) return;
@@ -320,6 +256,43 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
     return 'unknown';
   };
 
+  // Canonical TUI status glyph/color (subagents.rs subagent_status_glyph):
+  // running spinner coral, completed check green, paused pause yellow,
+  // failed cross red, everything else hollow muted.
+  const subagentStatusGlyph = (st: string): { glyph: string; cls: string } => {
+    if (st === 'running') return { glyph: '\u280B', cls: 'is-running' };
+    if (st.startsWith('completed')) return { glyph: '\u2713', cls: 'is-completed' };
+    if (st.startsWith('paused')) return { glyph: '\u23F8', cls: 'is-paused' };
+    if (st.startsWith('failed') || st.startsWith('error')) return { glyph: '\u2716', cls: 'is-failed' };
+    return { glyph: '\u25CB', cls: 'is-other' };
+  };
+
+  // Drawer status word (subagents.rs drawer_status_word): title-case the
+  // head word, keep any detail verbatim (`completed (exit 0)` stays).
+  const drawerStatusWord = (raw: string): string => {
+    const word = raw.trim();
+    if (!word) return '\u2014';
+    const m = word.match(/^([^\s(:]+)(.*)$/s);
+    if (!m) return word;
+    const head = m[1];
+    const rest = m[2].trim();
+    const detail = rest.replace(/^:\s*/, '');
+    const titled: Record<string, string> = {
+      running: 'Running',
+      completed: 'Completed',
+      paused: 'Paused',
+      cancelled: 'Cancelled',
+      stopped: 'Stopped',
+      failed: 'Failed',
+      killed: 'Killed',
+      error: 'Error',
+    };
+    const label = titled[head.toLowerCase()];
+    if (!label) return raw;
+    if (!detail) return label;
+    return detail.startsWith('(') ? `${label} ${detail}` : `${label}: ${detail}`;
+  };
+
   const controlSubagent = async (
     taskId: string,
     action: 'steer' | 'queue' | 'interrupt' | 'talk' | 'resume' | 'resume_full',
@@ -378,7 +351,6 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   };
 
   const titles: Record<Exclude<ActiveDrawerTab, null>, string> = {
-    todos: 'Session Checklist',
     checkpoints: 'File Changes & Rewind',
     tasks: 'Goal Loop, Subagents & Jobs',
     usage: 'Usage, Cost & System Health',
@@ -405,70 +377,6 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
         </div>
 
         <div className="drawer-body">
-          {activeTab === 'todos' && (
-            <div className="drawer-section">
-              <form className="inline-row" onSubmit={handleAddTodo}>
-                <input
-                  type="text"
-                  className="form-input flex-1"
-                  placeholder="Add a task for this conversation…"
-                  value={newTodoText}
-                  onChange={(e) => setNewTodoText(e.target.value)}
-                />
-                <button type="submit" className="btn btn-primary" disabled={!newTodoText.trim()}>
-                  <Plus size={14} />
-                  <span>Add</span>
-                </button>
-              </form>
-
-              {todos.length === 0 ? (
-                <div className="empty-inline-flat">No tasks tracked in this session yet.</div>
-              ) : (
-                <div className="hairline-list">
-                  {todos.map((item) => (
-                    <div key={item.id} className="hairline-row">
-                      <button
-                        type="button"
-                        className="todo-status-btn"
-                        onClick={() => handleCycleTodo(item)}
-                        title="Click to cycle status"
-                      >
-                        {item.status === 'done' ? (
-                          <CheckCircle2 size={16} className="text-success" />
-                        ) : item.status === 'in_progress' ? (
-                          <PlayCircle size={16} className="text-accent" />
-                        ) : (
-                          <Circle size={16} className="text-muted" />
-                        )}
-                      </button>
-                      <span
-                        className={`todo-text ${item.status === 'done' ? 'todo-done' : ''}`}
-                      >
-                        {item.text}
-                      </span>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        onClick={() => handleRemoveTodo(item.id)}
-                        aria-label="Remove task"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {todos.some((t) => t.status === 'done') && (
-                <div className="drawer-footer-action">
-                  <button type="button" className="btn btn-secondary" onClick={handleClearDone}>
-                    Clear completed
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
           {activeTab === 'checkpoints' && (
             <div className="drawer-section">
               {loadingCheckpoints ? (
@@ -661,7 +569,24 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                     return (
                       <div key={s.id} className="hairline-row">
                         <div className="hairline-row-main">
-                          <div className="hairline-row-title">{s.goal}</div>
+                          <div className="subagent-row-head">
+                            {(() => {
+                              const g = subagentStatusGlyph(st);
+                              return (
+                                <span className={`subagent-status-glyph ${g.cls}`} aria-hidden="true">
+                                  {g.glyph}
+                                </span>
+                              );
+                            })()}
+                            <span className="hairline-row-title" title={s.goal}>
+                              {s.goal}
+                            </span>
+                            <span
+                              className={`subagent-status-word ${subagentStatusGlyph(st).cls}`}
+                            >
+                              {drawerStatusWord(st)}
+                            </span>
+                          </div>
                           <div className="hairline-row-meta">
                             {s.id} · {st}
                             {(() => {
@@ -784,10 +709,19 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                   {jobs.map((j) => (
                     <div key={j.id} className="hairline-row">
                       <div className="hairline-row-main">
-                        <div className="hairline-row-title mono-text">{j.command}</div>
-                        <div className="hairline-row-meta tabular-nums">
-                          {j.status} · {j.elapsed_secs}s
-                        </div>
+                        <div className="subagent-row-head">
+                            <span className="hairline-row-title mono-text" title={j.command}>
+                              {j.command}
+                            </span>
+                            <span
+                              className={`subagent-status-word ${subagentStatusGlyph(j.status.trim().toLowerCase()).cls}`}
+                            >
+                              {drawerStatusWord(j.status)}
+                            </span>
+                          </div>
+                          <div className="hairline-row-meta tabular-nums">
+                            {j.elapsed_secs}s
+                          </div>
                       </div>
                       {j.status === 'running' && sessionId && (
                         <button

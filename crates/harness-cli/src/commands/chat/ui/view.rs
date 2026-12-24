@@ -40,6 +40,10 @@ pub struct ChatUi {
     /// Whether a turn is in flight. Only the composer's hint reads it: the empty line says
     /// something different depending on whether Luna is idle or working.
     pub(super) turn_active: Arc<AtomicBool>,
+    /// Running background shell jobs for this session, refreshed by the TUI
+    /// loop's throttled daemon sync (see `set_background_job_count`).
+    pub(super) background_jobs: Arc<AtomicUsize>,
+    pub(super) active_background_jobs: Arc<Mutex<Vec<ActiveBackgroundJob>>>,
     pub(super) box_drawn: Arc<AtomicBool>,
     /// The fresh-session mark while its shower is running. `None` once the transcript starts or
     /// the screen is cleared: the mark then stays in the scrollback as the last frame drawn.
@@ -108,6 +112,25 @@ pub const PTY_PANE_IDLE_SECS: u64 = 600;
 /// which reads as the transcript having been swallowed.
 pub const MAX_CHROME_ROWS: usize = 6;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ActiveBackgroundJob {
+    pub id: String,
+    pub elapsed_secs: u64,
+    pub tail_lines: Vec<String>,
+}
+
+/// One running call as the TUI paints it.
+#[derive(Clone, Debug)]
+pub struct TuiLiveTool {
+    pub call: String,
+    pub tool_name: String,
+    pub arguments: serde_json::Value,
+    pub detail: Option<String>,
+    pub elapsed_secs: f32,
+    pub output_hidden: usize,
+    pub output_raw: Vec<String>,
+}
+
 /// The live snapshot the TUI paints: data, never ANSI-styled text.
 #[derive(Clone, Debug, Default)]
 pub struct TuiLiveSnapshot {
@@ -125,6 +148,9 @@ pub struct TuiLiveSnapshot {
     /// Elapsed seconds per in-flight call, keyed by its formatted call line, so a
     /// parallel batch's non-last running cards count from their own starts.
     pub tool_elapsed_secs: Vec<(String, f32)>,
+    /// Every in-flight call with its own output tail. A parallel batch can run several
+    /// tools at once, and each card must show only that call's output.
+    pub running_tools: Vec<TuiLiveTool>,
     pub activity_tool_output_hidden: usize,
     pub activity_tool_output_raw: Vec<String>,
     /// Whether Ctrl+O expanded the live tool tail for the running call.
@@ -148,6 +174,12 @@ pub struct TuiLiveSnapshot {
     pub todo_snapshot: Option<TodoSnapshot>,
     pub todo_collapsed: bool,
     pub delegate_count: usize,
+    /// Running background shell jobs owned by this session (daemon queue
+    /// list, refreshed on the loop's throttled sync). Drives the footer's
+    /// `↓ N shell ·` hint even after the foreground turn that spawned them
+    /// has ended — detached jobs outlive their turn.
+    pub background_job_count: usize,
+    pub active_background_jobs: Vec<ActiveBackgroundJob>,
     pub memory_notices: Vec<(String, String, Option<String>, String)>,
     pub memory_distilling: Option<(String, f32)>,
 }
@@ -171,6 +203,8 @@ impl ChatUi {
             delegate_history: Arc::new(Mutex::new(Vec::new())),
             memory_notices: Arc::new(Mutex::new(Vec::new())),
             turn_active: Arc::new(AtomicBool::new(false)),
+            background_jobs: Arc::new(AtomicUsize::new(0)),
+            active_background_jobs: Arc::new(Mutex::new(Vec::new())),
             box_drawn: Arc::new(AtomicBool::new(false)),
             landing: Arc::new(Mutex::new(None)),
             drawn_metrics: Arc::new(Mutex::new(None)),
@@ -346,7 +380,6 @@ impl ChatUi {
         live.content.clear();
         live.rows.clear();
         live.activities.clear();
-        live.tool_output.clear();
         live.tool_output_expanded = false;
         live.compaction = None;
         drop(live);
@@ -362,21 +395,42 @@ impl ChatUi {
                 .map(|started| started.elapsed().as_secs_f32());
             snap.thinking_encrypted = live.thinking_encrypted;
             snap.content = live.content.clone();
-            if let Some(act) = live.activities.last() {
+            let tail_limit = if live.tool_output_expanded {
+                40
+            } else {
+                // Honor the display block limit when set; the running
+                // card caps physical rows again at render time.
+                live.block_limit.unwrap_or(7)
+            };
+            snap.tool_elapsed_secs = live
+                .activities
+                .iter()
+                .map(|a| (a.call.clone(), a.started.elapsed().as_secs_f32()))
+                .collect();
+            snap.running_tools = live
+                .activities
+                .iter()
+                .map(|act| {
+                    let (hidden, raw_lines) = act.output.raw_tail(tail_limit);
+                    TuiLiveTool {
+                        call: act.call.clone(),
+                        tool_name: act.tool_name.clone(),
+                        arguments: act.arguments.clone(),
+                        detail: act.detail.clone(),
+                        elapsed_secs: act.started.elapsed().as_secs_f32(),
+                        output_hidden: hidden,
+                        output_raw: raw_lines,
+                    }
+                })
+                .collect();
+            if let Some(act) = snap.running_tools.last() {
                 snap.activity_call = Some(act.call.clone());
                 snap.activity_tool_name = Some(act.tool_name.clone());
                 snap.activity_args = Some(act.arguments.clone());
                 snap.activity_detail = act.detail.clone();
-                snap.activity_elapsed_secs = Some(act.started.elapsed().as_secs_f32());
-                snap.tool_elapsed_secs = live
-                    .activities
-                    .iter()
-                    .map(|a| (a.call.clone(), a.started.elapsed().as_secs_f32()))
-                    .collect();
-                let limit = if live.tool_output_expanded { 40 } else { 7 };
-                let (hidden, raw_lines) = live.tool_output.raw_tail(limit);
-                snap.activity_tool_output_hidden = hidden;
-                snap.activity_tool_output_raw = raw_lines;
+                snap.activity_elapsed_secs = Some(act.elapsed_secs);
+                snap.activity_tool_output_hidden = act.output_hidden;
+                snap.activity_tool_output_raw = act.output_raw.clone();
                 snap.tool_output_expanded = live.tool_output_expanded;
             }
             if let Some(comp) = &live.compaction {
@@ -421,6 +475,12 @@ impl ChatUi {
         }
         snap.queue_depth = self.queue_depth.load(Ordering::SeqCst);
         snap.transient_error = self.transient_error();
+        snap.background_job_count = self.background_jobs.load(Ordering::SeqCst);
+        snap.active_background_jobs = self
+            .active_background_jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
         snap.todo_snapshot = self
             .todo_snapshot
             .lock()

@@ -20,7 +20,6 @@ import type {
   ScheduleTask,
   SkillSummary,
   SudoRequestPayload,
-  TodoItem,
   TranscriptMessageDto,
   UpdateCheckResponse,
   WorkerProfile,
@@ -105,7 +104,7 @@ export const App: React.FC = () => {
   const [decisionGate, setDecisionGate] = useState<{
     text: string;
     images?: string[];
-    sendMode?: 'steer' | 'queue';
+    sendMode?: 'steer' | 'queue' | 'continue';
     needsModel: boolean;
     needsInstructions: boolean;
     draft: string;
@@ -148,7 +147,6 @@ export const App: React.FC = () => {
   const [contextTokens, setContextTokens] = useState(0);
   const [contextWindow, setContextWindow] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
-  const [todos, setTodos] = useState<TodoItem[]>([]);
   // Screenshots/images recorded for the active session (metadata only). Loaded on
   // session switch, appended live on `artifact_recorded`, synced by the drawer tab.
   const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
@@ -294,7 +292,6 @@ export const App: React.FC = () => {
       setContextTokens(st.context_tokens);
       setContextWindow(st.context_window);
       setQueuedCount(st.queued_messages ? st.queued_messages.length : 0);
-      setTodos(st.todos || []);
       setGoal(st.goal || null);
       setMemoryProjectFilter(st.memory_project_filter || null);
       setTurnRunning(st.turn_running);
@@ -501,9 +498,6 @@ export const App: React.FC = () => {
                 tool_calls: [],
               },
             ]);
-            if (event.name === 'todo_list') {
-              api.getTodos(event.session_id).then((r) => setTodos(r.items || [])).catch(() => {});
-            }
             if (
               event.name === 'plugin_create' ||
               event.name === 'plugin_reload' ||
@@ -838,7 +832,7 @@ export const App: React.FC = () => {
   );
 
   const handleSendMessage = useCallback(
-    async (text: string, images?: string[], sendMode?: 'steer' | 'queue') => {
+    async (text: string, images?: string[], sendMode?: 'steer' | 'queue' | 'continue') => {
       const sid = activeSessionIdRef.current;
       if (!sid) return;
 
@@ -848,11 +842,21 @@ export const App: React.FC = () => {
           : text;
 
       if (!turnRunning) {
-        optimisticQueryRef.current = { sid, query: composedDisplay };
+        // `/continue` sends no new prompt: the visible row is the command
+        // itself, not an empty user message.
+        const display = sendMode === 'continue' ? '/continue' : composedDisplay;
+        optimisticQueryRef.current = { sid, query: display };
         setTurnRunning(true);
         setMessages((prev) => [
           ...prev,
-          { role: 'user', content: composedDisplay, tool_calls: [] },
+          { role: 'user', content: display, tool_calls: [] },
+        ]);
+      } else if (sendMode === 'continue') {
+        // A wake while a turn runs: show that continue was requested; the
+        // daemon answers with a conflict in that case.
+        setMessages((prev) => [
+          ...prev,
+          { role: 'user', content: '/continue', tool_calls: [] },
         ]);
       }
 
@@ -1125,7 +1129,7 @@ export const App: React.FC = () => {
         return true;
       }
       if (cmd === '/todo') {
-        setActiveDrawer('todos');
+        pushNotice('Todos appear as cards in the conversation when the agent updates them.');
         return true;
       }
       if (cmd === '/diff' || cmd === '/rewind') {
@@ -1225,6 +1229,15 @@ export const App: React.FC = () => {
       if (cmd === '/settings') {
         setSettingsTab('general');
         setIsSettingsOpen(true);
+        return true;
+      }
+      if (cmd === '/continue') {
+        if (arg) {
+          showError('Usage: /continue — it takes no text.');
+          return true;
+        }
+        if (!sid) return true;
+        void handleSendMessage('', [], 'continue');
         return true;
       }
       if (cmd === '/new') {
@@ -1813,7 +1826,6 @@ export const App: React.FC = () => {
             contextTokens={contextTokens}
             contextWindow={contextWindow}
             queuedCount={queuedCount}
-            todos={todos}
             artifacts={artifacts}
             goal={goal}
             workers={workers}
@@ -1931,8 +1943,6 @@ export const App: React.FC = () => {
         activeTab={activeDrawer}
         onClose={() => setActiveDrawer(null)}
         sessionId={activeSessionId}
-        todos={todos}
-        onTodosChange={setTodos}
         artifacts={artifacts}
         onArtifactsChange={setArtifacts}
         goal={goal}

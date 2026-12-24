@@ -14,7 +14,7 @@ use super::super::actions::{
 };
 use super::super::state::{ActiveModal, TuiState};
 use super::modals::{close_modal_with_cancel, handle_modal_key};
-use super::mouse::clear_selection;
+use super::mouse::{clear_composer_selection, clear_selection};
 
 /// Dismiss the trailing slash-command output turn when idle, returning `true` if one was removed.
 pub(crate) fn dismiss_command_output(st: &mut TuiState) -> bool {
@@ -63,6 +63,10 @@ pub async fn handle_key(
                 super::mouse::copy_selection_to_clipboard(env, st);
                 return Ok(Flow::Continue);
             }
+        }
+        if super::mouse::composer_selection_range(st).is_some_and(|(a, b)| a < b) {
+            super::mouse::copy_composer_selection_to_clipboard(env, st);
+            return Ok(Flow::Continue);
         }
     }
 
@@ -117,6 +121,44 @@ pub async fn handle_key(
         return Ok(Flow::Continue);
     }
 
+    // Ctrl+D in the free composer moves a blocking foreground command to
+    // the background: the running terminal tool detaches its job, tells the
+    // agent, and the turn can end while the command keeps running. With
+    // nothing to detach it is a no-op with a hint (the drawer's Ctrl+D kill
+    // keeps its meaning while a modal owns the keys, above).
+    if key.modifiers.contains(KeyModifiers::CONTROL)
+        && (key.code == KeyCode::Char('d') || key.code == KeyCode::Char('D'))
+    {
+        if st.active_turn.is_some() || st.remote_turn_active {
+            // The detach signal is process-local to the queue that owns the
+            // running tool. In web-only mode that tool runs in the daemon, so
+            // forward Ctrl+D there — signalling this process's queue would
+            // show "Detaching…" while nothing actually detaches.
+            if let Some(bridge) = &env.web_bridge {
+                match bridge.request_job_detach(env.session_id).await {
+                    Ok(_) => env.ui.set_transient_error(Some(
+                        "Detaching the running command to the background…".to_string(),
+                    )),
+                    Err(error) => env
+                        .ui
+                        .set_transient_error(Some(format!("Ctrl+D detach failed: {error}"))),
+                }
+            } else {
+                env.bg_queue.request_detach();
+                env.ui.set_transient_error(Some(
+                    "Detaching the running command to the background…".to_string(),
+                ));
+            }
+        } else {
+            env.ui.set_transient_error(Some(
+                "Ctrl+D: nothing to detach — no command is running. \
+                 (Ctrl+B opens background work; Esc×2 stops a turn.)"
+                    .to_string(),
+            ));
+        }
+        return Ok(Flow::Continue);
+    }
+
     // Shift+Tab cycles Agent Mode (`Build` -> `Auto` -> `Plan`).
     if key.code == KeyCode::BackTab {
         apply_agent_mode(env, st, st.mode.cycle());
@@ -136,11 +178,7 @@ pub async fn handle_key(
     // before plain Ctrl+O: on terminals without kitty enhancement both
     // collapse to Char('o')+CONTROL and this arm simply never fires.
     if is_ctrl_shift_o(&key) {
-        // No panel, nothing to fold — a silent no-op keeps the press cheap
-        // instead of flipping a flag the next `set_todo_panel` would surprise.
-        if env.ui.has_todo_panel() {
-            env.ui.toggle_todo_collapsed();
-        }
+        // Todos are conversation cards now; nothing to fold.
         return Ok(Flow::Continue);
     }
 
@@ -157,9 +195,8 @@ pub async fn handle_key(
         return Ok(Flow::Continue);
     }
 
-    // Ctrl+T toggles todo panel collapse.
+    // Ctrl+T: todos are conversation cards now; nothing to fold.
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('t') {
-        env.ui.toggle_todo_collapsed();
         return Ok(Flow::Continue);
     }
 
@@ -265,7 +302,7 @@ pub async fn handle_key(
     // Escape clears a text selection first, then interrupts or clears the transient error.
     if key.code == KeyCode::Esc {
         st.voice_pending_autosend_at = None;
-        if st.selection.is_some() {
+        if st.selection.is_some() || st.composer_selection.is_some() {
             clear_selection(st);
             return Ok(Flow::Continue);
         }
@@ -310,6 +347,7 @@ pub async fn handle_key(
             if key.modifiers.contains(KeyModifiers::SHIFT)
                 || key.modifiers.contains(KeyModifiers::ALT)
             {
+                clear_composer_selection(st);
                 st.composer.insert_char('\n');
                 sync_slash_popup(env, st);
             } else {
@@ -318,6 +356,7 @@ pub async fn handle_key(
         }
         KeyCode::Backspace => {
             st.voice_pending_autosend_at = None;
+            clear_composer_selection(st);
             if key.modifiers.contains(KeyModifiers::CONTROL)
                 || key.modifiers.contains(KeyModifiers::ALT)
             {
@@ -329,14 +368,28 @@ pub async fn handle_key(
         }
         KeyCode::Delete => {
             st.voice_pending_autosend_at = None;
+            clear_composer_selection(st);
             st.composer.delete();
             sync_slash_popup(env, st);
         }
-        KeyCode::Left => st.composer.move_left(),
-        KeyCode::Right => st.composer.move_right(),
-        KeyCode::Home => st.composer.move_home(),
-        KeyCode::End => st.composer.move_end(),
+        KeyCode::Left => {
+            clear_composer_selection(st);
+            st.composer.move_left()
+        }
+        KeyCode::Right => {
+            clear_composer_selection(st);
+            st.composer.move_right()
+        }
+        KeyCode::Home => {
+            clear_composer_selection(st);
+            st.composer.move_home()
+        }
+        KeyCode::End => {
+            clear_composer_selection(st);
+            st.composer.move_end()
+        }
         KeyCode::Up => {
+            clear_composer_selection(st);
             if st.composer.is_on_first_line() {
                 st.composer.history_prev();
                 sync_slash_popup(env, st);
@@ -345,6 +398,7 @@ pub async fn handle_key(
             }
         }
         KeyCode::Down => {
+            clear_composer_selection(st);
             if st.composer.is_on_last_line() {
                 st.composer.history_next();
                 sync_slash_popup(env, st);
@@ -354,6 +408,7 @@ pub async fn handle_key(
         }
         KeyCode::Char(c) => {
             st.voice_pending_autosend_at = None;
+            clear_composer_selection(st);
             if key.modifiers.contains(KeyModifiers::CONTROL) {
                 match c {
                     'a' => st.composer.move_home(),

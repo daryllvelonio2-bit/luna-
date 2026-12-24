@@ -8,15 +8,56 @@ use super::terminal::get_terminal_width;
 use super::view::ChatUi;
 
 impl ChatUi {
-    /// The rows the todo panel is drawn from, empty when the list is.
-    pub fn todo_panel_rows(&self, width: usize) -> Vec<String> {
-        let snapshot = self.todo_snapshot.lock().unwrap_or_else(|e| e.into_inner());
-        match snapshot.as_ref() {
-            Some(snapshot) => {
-                super::super::todo::render_panel(snapshot, self.todo_collapsed(), width)
-            }
-            None => Vec::new(),
+    /// Record how many background shell jobs are running for this session.
+    /// Called by the TUI loop's throttled daemon sync; a changed count
+    /// repaints so the footer's `↓ N shell ·` hint appears/disappears live.
+    pub fn set_background_job_count(&self, count: usize) {
+        if self.background_jobs.swap(count, Ordering::SeqCst) != count {
+            self.notify_tui();
         }
+    }
+
+    /// Whether any background shell job is currently active, from either the
+    /// throttled job count or the live active-job list.
+    pub fn has_active_background_jobs(&self) -> bool {
+        self.background_jobs.load(Ordering::SeqCst) > 0
+            || !self
+                .active_background_jobs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+    }
+
+    /// Record the active background shell jobs (with live elapsed + output tail)
+    /// so detached/backgrounded tool cards keep animating while running.
+    pub fn set_active_background_jobs(&self, jobs: Vec<super::view::ActiveBackgroundJob>) {
+        let count = jobs.len();
+        let prev_count = self.background_jobs.swap(count, Ordering::SeqCst);
+        let changed = {
+            let mut guard = self
+                .active_background_jobs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *guard != jobs {
+                *guard = jobs;
+                true
+            } else {
+                false
+            }
+        };
+        if changed || prev_count != count {
+            self.notify_tui();
+        }
+    }
+
+    /// The rows the todo panel is drawn from.
+    ///
+    /// Todos are conversation entries now (`todo_list` tool cards), not a
+    /// pinned panel above the composer, so this always returns empty. The
+    /// snapshot is still tracked for compatibility (keys, refresh); it just
+    /// has no pinned rendering.
+    pub fn todo_panel_rows(&self, _width: usize) -> Vec<String> {
+        Vec::new()
     }
     /// Replace the session's list and redraw the composer, so the new list shows at
     /// once.
@@ -58,23 +99,6 @@ impl ChatUi {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
-    }
-    /// Whether the todo panel is folded to a single row.
-    pub fn todo_collapsed(&self) -> bool {
-        self.todo_collapsed.load(Ordering::SeqCst)
-    }
-    /// Fold or unfold the todo panel, and say which way it went.
-    pub fn toggle_todo_collapsed(&self) -> bool {
-        let folded = !self.todo_collapsed.load(Ordering::SeqCst);
-        self.todo_collapsed.store(folded, Ordering::SeqCst);
-        if self.is_tui_mode() {
-            self.notify_tui();
-            return folded;
-        }
-        if self.box_drawn.load(Ordering::SeqCst) {
-            self.redraw_box();
-        }
-        folded
     }
     /// Show a delegated child above the composer.
     pub fn start_delegate_task(&self, id: &str, goal: &str) {

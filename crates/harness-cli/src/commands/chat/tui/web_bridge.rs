@@ -147,7 +147,9 @@ async fn probe_running_web(base_url: &str, token: &str) -> bool {
     else {
         return false;
     };
-    let url = format!("{}/api/auth/status", base_url.trim_end_matches('/'));
+    // Authenticated endpoint: /api/auth/status is public and would accept any
+    // daemon regardless of token, seeding a later 401 against a stale daemon.
+    let url = format!("{}/api/heartbeat", base_url.trim_end_matches('/'));
     client
         .get(url)
         .header("X-Luna-Local-Token", token)
@@ -240,6 +242,11 @@ async fn ensure_web_running(config: &Config) -> Option<(String, String, Option<S
     ));
     let _ = std::fs::remove_file(&ready_path);
 
+    let spawn_port = std::env::var("LUNA_WEB_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+        .unwrap_or(3080)
+        .to_string();
     let mut cmd = std::process::Command::new(exe);
     cmd.args([
         "web",
@@ -248,9 +255,9 @@ async fn ensure_web_running(config: &Config) -> Option<(String, String, Option<S
         "--host",
         "127.0.0.1",
         "--port",
-        "3080",
-        "--ready-file",
     ])
+    .arg(&spawn_port)
+    .args(["--ready-file"])
     .arg(&ready_path)
     .stdin(std::process::Stdio::null())
     .stdout(std::process::Stdio::null())
@@ -569,6 +576,83 @@ impl WebBridge {
         resp.json::<RemoteActiveTurn>().await.ok()
     }
 
+    pub async fn fetch_command_bans(&self, session_id: &str) -> Option<Vec<String>> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/bans");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let value = resp.json::<serde_json::Value>().await.ok()?;
+        Some(
+            value
+                .get("bans")
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
+    }
+
+    pub async fn ban_command(
+        &self,
+        session_id: &str,
+        command: &str,
+    ) -> Result<Vec<String>, String> {
+        self.mutate_command_ban(session_id, command, "ban").await
+    }
+
+    pub async fn unban_command(
+        &self,
+        session_id: &str,
+        command: &str,
+    ) -> Result<Vec<String>, String> {
+        self.mutate_command_ban(session_id, command, "unban").await
+    }
+
+    async fn mutate_command_ban(
+        &self,
+        session_id: &str,
+        command: &str,
+        action: &str,
+    ) -> Result<Vec<String>, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/bans/{action}");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&serde_json::json!({ "command": command }))
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("command ban request failed: {}", resp.status()));
+        }
+        let value = resp
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("invalid response: {e}"))?;
+        Ok(value
+            .get("bans")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     pub async fn fetch_session_tasks(&self, session_id: &str) -> Option<Vec<SubagentTaskRecord>> {
         let now = Instant::now();
         if let Ok(guard) = self.session_tasks_memo.lock() {
@@ -690,6 +774,192 @@ impl WebBridge {
         resp.json().await.map_err(|e| e.to_string())
     }
 
+    /// GET the bypass state from the daemon (footer indicator + slash disarm check).
+    pub async fn get_opencode_free_bypass(&self) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// POST an explicit bypass arm/disarm to the daemon. Setup arms with
+    /// `set(true)` only after verify+confirm — never via toggle.
+    pub async fn set_opencode_free_bypass(&self, armed: bool) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/set");
+        let body = serde_json::json!({ "armed": armed });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// POST the post-IP-reset response-watch timeout (seconds) to the daemon.
+    pub async fn set_opencode_free_bypass_timeout(
+        &self,
+        secs: u64,
+    ) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/timeout");
+        let body = serde_json::json!({ "post_reset_timeout_secs": secs });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// POST read-only device details (name/model, serial, state, mobile-data)
+    /// for the setup confirmation popup.
+    pub async fn inspect_bypass_device(&self, serial: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/inspect");
+        let body = serde_json::json!({ "serial": serial });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// POST the bypass device connect+verify to the daemon (setup flow step 3).
+    pub async fn connect_bypass_device(&self, serial: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/connect");
+        let body = serde_json::json!({ "serial": serial });
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// POST the USB→TCP/IP enable step (guide Done): switch the USB device to
+    /// wireless debugging and connect to its Wi-Fi address.
+    pub async fn enable_bypass_tcpip(&self) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/enable-tcpip");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// GET the adb devices the daemon sees, for the bypass setup picker.
+    pub async fn list_bypass_devices(&self) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/devices");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// GET whether mobile data is on, per the daemon's configured device.
+    pub async fn bypass_mobile_data(&self) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/opencode-free/bypass/mobile-data");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("luna web returned {status}: {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
+    /// POST a Ctrl+D detach request to the daemon session: its running
+    /// terminal tool (same process as the daemon) detaches to the background.
+    pub async fn request_job_detach(&self, session_id: &str) -> Result<serde_json::Value, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/jobs/detach");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(format!("detach failed ({status}): {text}"));
+        }
+        resp.json().await.map_err(|e| e.to_string())
+    }
+
     pub async fn set_session_mode(&self, session_id: &str, mode: &str) -> Result<(), String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/mode");
@@ -726,6 +996,84 @@ impl WebBridge {
             return Err(format!("compact failed ({status}): {text}"));
         }
         Ok(())
+    }
+
+    /// Per-call outcomes of the most recent assistant turn, for headless
+    /// drivers that must report `denied`/`is_error` like the local path did.
+    /// Pairs transcript tool results (`is_error`) with their call names via
+    /// the preceding assistant message's `tool_calls`. Best-effort: empty on
+    /// any decode failure.
+    pub async fn fetch_last_turn_tool_outcomes(
+        &self,
+        session_id: &str,
+    ) -> Vec<(String, bool, String)> {
+        let Ok(transcript) = self.fetch_transcript(session_id).await else {
+            return Vec::new();
+        };
+        let Some(messages) = transcript.as_array() else {
+            return Vec::new();
+        };
+        // Find the last assistant message carrying tool_calls.
+        let mut call_names: Vec<(String, String)> = Vec::new();
+        for msg in messages.iter().rev() {
+            if msg.get("role").and_then(|v| v.as_str()) == Some("assistant") {
+                if let Some(calls) = msg.get("tool_calls").and_then(|v| v.as_array()) {
+                    if !calls.is_empty() {
+                        call_names = calls
+                            .iter()
+                            .map(|c| {
+                                (
+                                    c.get("id")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    c.get("name")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                )
+                            })
+                            .collect();
+                        break;
+                    }
+                }
+            }
+        }
+        if call_names.is_empty() {
+            return Vec::new();
+        }
+        let mut outcomes: Vec<(String, bool, String)> = Vec::new();
+        for msg in messages.iter().rev() {
+            let role = msg.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            if role != "tool" {
+                if role == "assistant" {
+                    break;
+                }
+                continue;
+            }
+            let cid = msg
+                .get("tool_call_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let name = call_names
+                .iter()
+                .find(|(id, _)| *id == cid)
+                .map(|(_, n)| n.clone())
+                .unwrap_or_default();
+            let is_error = msg
+                .get("is_error")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let content = msg
+                .get("content")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            outcomes.push((name, is_error, content));
+        }
+        outcomes.reverse();
+        outcomes
     }
 
     pub async fn interrupt_turn(&self, session_id: &str) -> Result<(), String> {
@@ -1509,6 +1857,7 @@ mod tests {
                 model_calls: 1,
                 model_retries: 0,
                 handoff: None,
+                replayed: None,
             },
             "s_active",
         ));

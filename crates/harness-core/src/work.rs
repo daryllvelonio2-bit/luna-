@@ -57,6 +57,15 @@ impl WorkingMode {
         }
     }
 
+    /// Parse a stored `sessions.working_mode` value, falling back to `Default`.
+    pub fn parse_stored(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "work" | "continuous" => WorkingMode::Work,
+            "plan" => WorkingMode::Plan,
+            _ => WorkingMode::Default,
+        }
+    }
+
     /// Tab order: Default -> Work -> Plan -> Default.
     pub fn cycle(self) -> Self {
         match self {
@@ -267,6 +276,17 @@ impl PersistentControls {
     /// user stops Work mid-turn (`/work off`) without cancelling the turn.
     pub fn disarm(&self) {
         self.lock().armed = false;
+    }
+
+    /// Re-arm Work mode (e.g. when `<goal_complete>` or a stall yield is
+    /// rejected because open todos remain in `todo_list`).
+    pub fn rearm(&self) {
+        self.lock().armed = true;
+    }
+
+    /// Reset the consecutive tool-free stall counter.
+    pub fn reset_stalled(&self) {
+        self.lock().consecutive_stalled = 0;
     }
 
     /// The armed objective, if any.
