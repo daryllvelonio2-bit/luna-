@@ -199,9 +199,7 @@ impl ToolRegistry for DefaultToolRegistry {
             if let Some(command) = call.arguments.get("command").and_then(|v| v.as_str()) {
                 if let Some(pattern) = self.command_bans.matching(command) {
                     return Ok(crate::command_bans::banned_result(
-                        &call.id,
-                        command,
-                        &pattern,
+                        &call.id, command, &pattern,
                     ));
                 }
             }

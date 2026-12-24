@@ -1140,7 +1140,6 @@ impl SubagentInspectorCache {
         self.key = Some(key);
         self.lines = lines;
     }
-
 }
 
 /// Result of an off-loop subagent drawer/inspector refresh, applied to `TuiState`

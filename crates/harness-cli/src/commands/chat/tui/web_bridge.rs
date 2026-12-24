@@ -603,7 +603,11 @@ impl WebBridge {
         )
     }
 
-    pub async fn ban_command(&self, session_id: &str, command: &str) -> Result<Vec<String>, String> {
+    pub async fn ban_command(
+        &self,
+        session_id: &str,
+        command: &str,
+    ) -> Result<Vec<String>, String> {
         self.mutate_command_ban(session_id, command, "ban").await
     }
 

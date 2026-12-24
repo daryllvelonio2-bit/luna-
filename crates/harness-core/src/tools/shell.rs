@@ -664,7 +664,9 @@ impl Tool for TerminalTool {
             .matching(command)
             .or_else(|| self.command_bans.matching(&effective_command));
         if let Some(pattern) = banned {
-            return Ok(crate::command_bans::banned_result(call_id, command, &pattern));
+            return Ok(crate::command_bans::banned_result(
+                call_id, command, &pattern,
+            ));
         }
 
         if let Some(ref allowlist) = self.allowlist {
