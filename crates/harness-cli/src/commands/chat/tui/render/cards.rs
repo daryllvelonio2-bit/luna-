@@ -2438,6 +2438,19 @@ pub(crate) fn render_active_turn_process(
                 emit_cached_active_item(out, hit_targets, entry, spinner_tick);
                 continue;
             }
+            // Held mid-turn user cards (a tool is running, so the message
+            // waits in InterruptHandle's pending queue) are right-click
+            // targets: the menu interrupts the tool and sends now, or
+            // edits. Left-click keeps its thinking-toggle hit target below.
+            let held_text = (item.is_user_message() && !open_thinking)
+                .then(|| {
+                    user_message_card_tag(item).and_then(|(label, _)| {
+                        (label.contains("held until") || label.contains("held by"))
+                            .then(|| item.output.clone())
+                    })
+                })
+                .flatten()
+                .filter(|t| !t.trim().is_empty());
             let mut tmp_out: Vec<Line<'static>> = Vec::new();
             let mut tmp_hits: Vec<(usize, TranscriptClickTarget)> = Vec::new();
             if item.is_thinking() {
@@ -2488,6 +2501,14 @@ pub(crate) fn render_active_turn_process(
                             TranscriptClickTarget::ToggleLiveThinkingStep(step_idx),
                         )),
                     );
+                    if let Some(held) = &held_text {
+                        for rel in 0..tmp_out.len() {
+                            tmp_hits.push((
+                                rel,
+                                TranscriptClickTarget::OpenHeldMessageMenu(held.clone()),
+                            ));
+                        }
+                    }
                     tmp_out.push(Line::default());
                 }
             } else if item.is_subagent_finished() || item.is_job_finished() {

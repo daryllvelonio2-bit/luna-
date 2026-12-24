@@ -397,6 +397,12 @@ pub async fn run_select_action(
             st.modal = ActiveModal::None;
             super::bans::ban_command(env, st, &command).await;
         }
+        SelectAction::HeldMessageMenu { key } => {
+            super::queued::run_held_message_menu_choice(env, st, key, choice).await;
+        }
+        SelectAction::HeldMessageEditConfirm { key } => {
+            super::queued::run_held_edit_confirm(env, st, key, choice).await;
+        }
         SelectAction::BanListUnban { bans } => {
             st.modal = ActiveModal::None;
             if let Some(command) = bans.get(choice) {

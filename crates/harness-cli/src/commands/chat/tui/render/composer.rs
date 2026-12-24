@@ -1051,6 +1051,20 @@ pub(crate) fn render_composer_hint_row(
         badge_hit = Some((x_start, x_end));
     }
 
+    // Same recompute for the queued-count badge: right-click opens the
+    // held-message menu for the first queued message. Like the subagent
+    // badge, a dropped/clipped span gets no hit box.
+    let mut queue_hit: Option<(u16, u16)> = None;
+    if let Some(pos) = right_spans
+        .iter()
+        .position(|s| s.content.contains("queued"))
+    {
+        let before_w: usize = right_spans[..pos].iter().map(|s| s.content.width()).sum();
+        let x_start = rect.x + left_w as u16 + spacer as u16 + before_w as u16;
+        let x_end = x_start.saturating_add(right_spans[pos].content.width() as u16);
+        queue_hit = Some((x_start, x_end));
+    }
+
     // Hover wash on the badge when the pointer is over it (modal closed only).
     let modal_none = matches!(
         st.modal,
@@ -1077,6 +1091,14 @@ pub(crate) fn render_composer_hint_row(
             x_start,
             x_end,
             target: TranscriptClickTarget::OpenSubagents,
+        });
+    }
+    if let Some((x_start, x_end)) = queue_hit {
+        st.hint_hit_boxes.push(HintHitBox {
+            y: rect.y,
+            x_start,
+            x_end,
+            target: TranscriptClickTarget::OpenHeldQueueMenu,
         });
     }
 

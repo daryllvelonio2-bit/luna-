@@ -35,3 +35,4 @@
 
 - **Build artifacts never enter git.** Generated outputs are not sources; keep them untracked.
 - **Bump versions per release.** Follow the project's versioning scheme on every release and keep every version location in sync.
+- **Every change bumps the patch version.** Any shipped change increments `[workspace.package] version` patch (`0.4.x` → `0.4.x+1`) in the same commit; never leave a change on an already-released version number.
