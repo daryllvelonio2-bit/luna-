@@ -1189,7 +1189,6 @@ fn make_bg_slot(
         expanded_live_thinking: HashSet::new(),
         expanded_live_tools: HashSet::new(),
         live_thinking_view: Default::default(),
-        process_expanded: false,
         scroll_from_bottom: 0,
         scroll_anchor_top: None,
         queue: VecDeque::new(),

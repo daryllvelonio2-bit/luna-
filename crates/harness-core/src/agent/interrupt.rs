@@ -198,6 +198,28 @@ mod tests {
     /// which planted a line the dead turn never drained and the next `begin_turn` had to
     /// swallow — and which leaked into the requeued turn once a cancel preserved held
     /// messages.
+    /// A soft interrupt (redirect) cuts only the in-flight model call. The
+    /// turn stays active so its next round can drain and answer the message —
+    /// unlike a hard turn cancel, which drops the turn guard and emits
+    /// `TurnFailed`.
+    #[test]
+    fn a_soft_interrupt_keeps_the_turn_active_for_the_redirect() {
+        let handle = InterruptHandle::new();
+        let turn = handle.begin_turn();
+        let call = handle.begin_call();
+        let call_token = call.token();
+
+        assert_eq!(handle.interrupt("steer next"), InterruptOutcome::Streaming);
+        assert!(call_token.is_cancelled(), "the streaming call is cut");
+        assert!(handle.turn_active(), "the turn itself stays active");
+
+        drop(call);
+        assert_eq!(handle.drain(), vec!["steer next".to_string()]);
+        assert!(handle.turn_active(), "the next round runs inside this turn");
+        drop(turn);
+        assert!(!handle.turn_active());
+    }
+
     #[test]
     fn cancel_call_cuts_the_call_without_queueing_a_line() {
         let handle = InterruptHandle::new();

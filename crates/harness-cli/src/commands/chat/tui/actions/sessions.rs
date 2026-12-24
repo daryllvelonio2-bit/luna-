@@ -361,7 +361,6 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         expanded_live_thinking: std::mem::take(&mut st.expanded_live_thinking),
         expanded_live_tools: std::mem::take(&mut st.expanded_live_tools),
         live_thinking_view: st.live_thinking_view,
-        process_expanded: st.process_expanded,
         scroll_from_bottom: st.scroll_from_bottom,
         scroll_anchor_top: st.scroll_anchor_top,
         queue: std::mem::take(&mut st.queue),
@@ -449,7 +448,8 @@ pub(crate) async fn restore_background_session(
     st.expanded_live_thinking = slot.expanded_live_thinking;
     st.expanded_live_tools = slot.expanded_live_tools;
     st.live_thinking_view = slot.live_thinking_view;
-    st.process_expanded = slot.process_expanded;
+    // `process_expanded` is sticky TuiState, not per-parked-session state:
+    // never restore an older slot value over the user's current choice.
     st.scroll_from_bottom = slot.scroll_from_bottom;
     st.scroll_anchor_top = slot.scroll_anchor_top;
     st.selection = None;
@@ -997,7 +997,7 @@ pub async fn apply_session_load(
                     st.expanded_live_thinking.clear();
                     st.expanded_live_tools.clear();
                     st.live_thinking_view = LiveThinkingView::Tail;
-                    st.process_expanded = false;
+                    // Keep `process_expanded` sticky across switches and resyncs.
                     st.jump_to_latest();
                     st.selection = None;
                     st.pending_transcript_click = None;
@@ -1078,7 +1078,7 @@ pub async fn apply_session_load(
                     st.expanded_live_thinking.clear();
                     st.expanded_live_tools.clear();
                     st.live_thinking_view = LiveThinkingView::Tail;
-                    st.process_expanded = false;
+                    // Keep `process_expanded` sticky across switches and resyncs.
                     st.jump_to_latest();
                     st.selection = None;
                     st.pending_transcript_click = None;

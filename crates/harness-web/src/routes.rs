@@ -1296,20 +1296,16 @@ async fn send_message(
                 q.push_back(composed.clone());
             }
         } else {
+            // A redirect is a *soft* interrupt: cut only the streaming model
+            // call with `cancel_call`, never cancel the turn's `active_cancel`
+            // token. Cancelling the turn token hard-aborts it as
+            // `TurnFailed(Cancelled)`, forcing the TUI to settle/collapse the
+            // process even though the turn is about to continue with this
+            // message. `InterruptHandle::interrupt` already cuts the in-flight
+            // call and queues the message for the same turn's next round.
             let rt = handle.runtime.lock().await;
             rt.interrupt_handle.interrupt(&composed);
-            // Also cancel any running tool call token so a redirecting message
-            // cuts through an active shell/tool call immediately instead of
-            // waiting for it to finish.
-            if let Some(c) = handle
-                .active_cancel
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_ref()
-                .cloned()
-            {
-                c.cancel();
-            }
+            rt.interrupt_handle.cancel_call();
         }
         // If the active turn ended right before we queued/steered, claim the idle slot so
         // the message is not stranded.
