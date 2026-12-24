@@ -1,6 +1,6 @@
 use harness_providers::{QuotaLine, TokenHarborPoolUsage};
 
-use super::tail::{Activity, ToolTail};
+use super::tail::Activity;
 
 /// A delegated child that is still running, as far as the composer is concerned.
 #[derive(Clone)]
@@ -95,11 +95,8 @@ pub(super) struct LiveRegion {
     pub(super) thinking_encrypted: bool,
     pub(super) content: String,
     /// One entry per in-flight call, oldest first. A parallel batch pushes several, and
-    /// each keeps its own start instant — the old single slot was overwritten by every
-    /// sibling's start, so the live timer (and the stamp read at completion) showed ~0.0s.
+    /// each keeps its own start instant and output tail.
     pub(super) activities: Vec<Activity>,
-    /// The newest lines of the running tool's output, drawn under its activity row.
-    pub(super) tool_output: ToolTail,
     /// Whether Ctrl+O asked for the whole buffered tail instead of the default eight rows.
     pub(super) tool_output_expanded: bool,
     /// The screen of the pty session the agent is driving, if any.

@@ -13,6 +13,9 @@ pub(super) struct Activity {
     pub(super) detail: Option<String>,
     pub(super) started: std::time::Instant,
     pub(super) frame: usize,
+    /// This call's own newest output. A parallel batch runs several calls at once, and
+    /// one shared tail showed the wrong sibling's output under whichever card was newest.
+    pub(super) output: ToolTail,
 }
 
 /// How many lines of a running command's output the live region shows by default.
@@ -34,7 +37,7 @@ const TOOL_TAIL_LINE_CHARS: usize = 2048;
 /// newline completes it. A lone `\r` returns the cursor to column 0 without clearing the line:
 /// the next printable character overwrites it, which is what makes a progress bar one row instead
 /// of one row per update.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub(super) struct ToolTail {
     lines: std::collections::VecDeque<String>,
     /// The line currently being written.
