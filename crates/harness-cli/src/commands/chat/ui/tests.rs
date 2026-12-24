@@ -19,11 +19,11 @@ fn a_running_command_keeps_only_its_newest_lines() {
     let ui = ChatUi::new(true);
     ui.start_activity("$ cargo build", "terminal", &serde_json::json!({}));
     for i in 0..20 {
-        ui.push_tool_output(&format!("line {i}\n"));
+        ui.push_tool_output_for("terminal", &format!("line {i}\n"));
     }
 
     let live = ui.live.lock().unwrap();
-    let rows = live.tool_output.rows(80, TOOL_TAIL_LINES);
+    let rows = live.activities[0].output.rows(80, TOOL_TAIL_LINES);
     assert_eq!(rows.len(), TOOL_TAIL_LINES, "the tail is bounded: {rows:?}");
     assert!(rows.last().unwrap().contains("line 19"));
     assert!(
@@ -40,12 +40,12 @@ fn a_running_command_keeps_only_its_newest_lines() {
 fn the_tool_tail_drops_ansi_and_keeps_the_newest_progress_update() {
     let ui = ChatUi::new(true);
     ui.start_activity("$ make", "terminal", &serde_json::json!({}));
-    ui.push_tool_output("\x1b[31mbuilding\x1b[0m\n");
-    ui.push_tool_output("10%\r50%\r");
+    ui.push_tool_output_for("terminal", "\x1b[31mbuilding\x1b[0m\n");
+    ui.push_tool_output_for("terminal", "10%\r50%\r");
 
     let live = ui.live.lock().unwrap();
-    let plain: Vec<String> = live
-        .tool_output
+    let plain: Vec<String> = live.activities[0]
+        .output
         .rows(80, TOOL_TAIL_LINES)
         .iter()
         .map(|row| dialoguer::console::strip_ansi_codes(row).to_string())
@@ -72,13 +72,13 @@ fn expanding_the_tail_reveals_the_buffered_lines_until_the_call_ends() {
     let ui = ChatUi::new(true);
     ui.start_activity("$ cargo build", "terminal", &serde_json::json!({}));
     for i in 0..20 {
-        ui.push_tool_output(&format!("line {i}\n"));
+        ui.push_tool_output_for("terminal", &format!("line {i}\n"));
     }
 
     assert!(ui.toggle_live_expanded());
     {
         let live = ui.live.lock().unwrap();
-        let rows = live.tool_output.rows(80, tool_tail_limit(&live));
+        let rows = live.activities[0].output.rows(80, tool_tail_limit(&live));
         assert_eq!(
             rows.len(),
             20,
@@ -114,20 +114,52 @@ fn live_tool_output_expanded_setter_round_trips_into_the_snapshot() {
 }
 
 #[test]
+fn parallel_tool_calls_keep_separate_output_tails() {
+    let ui = ChatUi::new(true);
+    ui.start_activity("$ first", "terminal", &serde_json::json!({}));
+    ui.push_tool_output_for("terminal", "first output\n");
+    ui.start_activity("🔎 second", "search_files", &serde_json::json!({}));
+    ui.push_tool_output_for("search_files", "src/a.rs:1: second output\n");
+
+    let snap = ui.tui_snapshot(80);
+    assert_eq!(snap.running_tools.len(), 2);
+    assert_eq!(snap.running_tools[0].tool_name, "terminal");
+    assert_eq!(snap.running_tools[0].output_raw, vec!["first output"]);
+    assert_eq!(snap.running_tools[1].tool_name, "search_files");
+    assert_eq!(
+        snap.running_tools[1].output_raw,
+        vec!["src/a.rs:1: second output"]
+    );
+    assert!(
+        snap.running_tools[0]
+            .output_raw
+            .iter()
+            .all(|line| !line.contains("second output")),
+        "a sibling's output must not leak into the first call's tail"
+    );
+}
+
+#[test]
 fn a_new_tool_call_starts_with_an_empty_tail() {
     let ui = ChatUi::new(true);
     ui.start_activity("$ one", "terminal", &serde_json::json!({}));
-    ui.push_tool_output("old output\n");
+    ui.push_tool_output_for("terminal", "old output\n");
 
     ui.start_activity("$ two", "terminal", &serde_json::json!({}));
+    let live = ui.live.lock().unwrap();
     assert!(
-        ui.live
-            .lock()
-            .unwrap()
-            .tool_output
+        !live.activities[0]
+            .output
             .rows(80, TOOL_TAIL_LINES)
             .is_empty(),
-        "the previous call's output does not leak into the next one"
+        "the first call keeps its own tail"
+    );
+    assert!(
+        live.activities[1]
+            .output
+            .rows(80, TOOL_TAIL_LINES)
+            .is_empty(),
+        "the previous call's output does not leak into the new one"
     );
 }
 

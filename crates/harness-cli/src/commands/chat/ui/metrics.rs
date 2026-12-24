@@ -42,9 +42,14 @@ pub(super) fn reasoning_window(live: &LiveRegion, width: usize, chrome: usize) -
         reasoning_rows(&live.reasoning, width)
     };
     let height = get_terminal_height();
+    let tail_rows = live
+        .activities
+        .last()
+        .map(|activity| activity.output.rows(width, tool_tail_limit(live)).len())
+        .unwrap_or(0);
     let reserved = usize::from(!live.activities.is_empty())
         + usize::from(live.compaction.is_some())
-        + live.tool_output.rows(width, tool_tail_limit(live)).len();
+        + tail_rows;
     let height_budget = height
         .saturating_sub(chrome + reserved + 1)
         .max(MIN_LIVE_REASONING_ROWS);

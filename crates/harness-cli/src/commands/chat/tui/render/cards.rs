@@ -2366,6 +2366,7 @@ pub(crate) fn render_active_turn_process(
                 && item.result_formatted.is_empty()
         });
     let auto_hide_thinking = auto_hide_thinking && tool_active;
+    let mut running_cards_rendered = 0usize;
 
     // Chronological settled thinking blocks, prose, and tool cards executed so far in this turn.
     // A completed step never changes again, so each is rendered once into the per-item cache
@@ -2574,84 +2575,162 @@ pub(crate) fn render_active_turn_process(
             }
             continue;
         }
-        if item.result_formatted.is_empty() && snap.activity_call.is_none() {
-            let click_target =
-                subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
-                    .or(Some(TranscriptClickTarget::ToggleLiveToolStep(step_idx)));
-            // This call's own elapsed from the activity queue, keyed by its call line —
-            // the hardcoded 0.0 here is what froze parallel siblings at "(0.0s)".
-            let secs = snap
-                .tool_elapsed_secs
+        if item.result_formatted.is_empty() {
+            let running_pos = in_flight_tools[..step_idx]
                 .iter()
-                .find(|(call, _)| call == &item.call_formatted)
-                .map(|(_, s)| *s)
-                .unwrap_or(0.0);
-            push_running_tool_card(
-                out,
-                hit_targets,
-                click_target,
-                open_tool,
-                block_limit,
-                &item.tool_name,
-                item.arguments.as_ref(),
-                Some(&item.call_formatted),
-                None,
-                secs,
-                0,
-                &[],
-                spinner_tick,
-                width,
-                card_inner_w,
-            );
+                .filter(|it| {
+                    !it.is_thinking()
+                        && !it.is_assistant_text()
+                        && !it.is_user_message()
+                        && it.result_formatted.is_empty()
+                })
+                .count();
+            if let Some(act) = snap.running_tools.get(running_pos) {
+                let click_target =
+                    subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
+                        .or(Some(TranscriptClickTarget::ToggleLiveToolStep(step_idx)));
+                let (hidden_lines, tail): (usize, &[String]) = if pty_pane_open {
+                    (0, &[])
+                } else {
+                    (act.output_hidden, &act.output_raw)
+                };
+                let open_running = process_expanded
+                    || expanded_live_tools.contains(&step_idx)
+                    || (snap.tool_output_expanded && running_pos + 1 == snap.running_tools.len());
+                push_running_tool_card(
+                    out,
+                    hit_targets,
+                    click_target,
+                    open_running,
+                    block_limit,
+                    &act.tool_name,
+                    Some(&act.arguments),
+                    Some(&act.call),
+                    act.detail.as_deref(),
+                    act.elapsed_secs,
+                    hidden_lines,
+                    tail,
+                    spinner_tick,
+                    width,
+                    card_inner_w,
+                );
+                running_cards_rendered += 1;
+            } else if snap.running_tools.is_empty() && snap.activity_call.is_none() {
+                let click_target =
+                    subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
+                        .or(Some(TranscriptClickTarget::ToggleLiveToolStep(step_idx)));
+                // This call's own elapsed from the activity queue, keyed by its call line —
+                // the hardcoded 0.0 here is what froze parallel siblings at "(0.0s)".
+                let secs = snap
+                    .tool_elapsed_secs
+                    .iter()
+                    .find(|(call, _)| call == &item.call_formatted)
+                    .map(|(_, s)| *s)
+                    .unwrap_or(0.0);
+                push_running_tool_card(
+                    out,
+                    hit_targets,
+                    click_target,
+                    open_tool,
+                    block_limit,
+                    &item.tool_name,
+                    item.arguments.as_ref(),
+                    Some(&item.call_formatted),
+                    None,
+                    secs,
+                    0,
+                    &[],
+                    spinner_tick,
+                    width,
+                    card_inner_w,
+                );
+            }
         }
     }
 
-    if let Some(ref call) = snap.activity_call {
-        let tool_name = snap.activity_tool_name.as_deref().unwrap_or("tool");
-        let secs = snap.activity_elapsed_secs.unwrap_or(0.0);
-        // When the side pane owns the output, the running card keeps only its header: two live
-        // copies of the same lines would cost rows in a column that just got narrower.
+    // Running calls the transcript's in-flight list does not know about (e.g. remote
+    // or just-started calls): still show each one with its own snapshot tail.
+    for (idx, act) in snap
+        .running_tools
+        .iter()
+        .enumerate()
+        .skip(running_cards_rendered)
+    {
         let (hidden_lines, tail): (usize, &[String]) = if pty_pane_open {
             (0, &[])
         } else {
-            (
-                snap.activity_tool_output_hidden,
-                &snap.activity_tool_output_raw,
-            )
+            (act.output_hidden, &act.output_raw)
         };
-        // The running call is the in-flight item that has not produced a result yet
-        // (pushed by the observer at ToolExecuting). Keying the click target and the
-        // open flag by that step index means expanding while it runs carries over to
-        // the completed card rendered for the same step. Ctrl+O's live-tail flag
-        // (`snap.tool_output_expanded`) expands the header too.
-        let running_idx = in_flight_tools.iter().rposition(|item| {
-            !item.is_thinking()
-                && !item.is_assistant_text()
-                && !item.is_user_message()
-                && item.result_formatted.is_empty()
-        });
-        let open_running = process_expanded
-            || snap.tool_output_expanded
-            || running_idx.is_some_and(|idx| expanded_live_tools.contains(&idx));
-        let click_target = subagent_click_target(tool_name, snap.activity_args.as_ref(), "")
-            .or_else(|| running_idx.map(TranscriptClickTarget::ToggleLiveToolStep));
+        let open_running =
+            process_expanded || (snap.tool_output_expanded && idx + 1 == snap.running_tools.len());
+        let click_target = subagent_click_target(&act.tool_name, Some(&act.arguments), "");
         push_running_tool_card(
             out,
             hit_targets,
             click_target,
             open_running,
             block_limit,
-            tool_name,
-            snap.activity_args.as_ref(),
-            Some(call),
-            snap.activity_detail.as_deref(),
-            secs,
+            &act.tool_name,
+            Some(&act.arguments),
+            Some(&act.call),
+            act.detail.as_deref(),
+            act.elapsed_secs,
             hidden_lines,
             tail,
             spinner_tick,
             width,
             card_inner_w,
         );
+    }
+
+    if snap.running_tools.is_empty() {
+        if let Some(ref call) = snap.activity_call {
+            let tool_name = snap.activity_tool_name.as_deref().unwrap_or("tool");
+            let secs = snap.activity_elapsed_secs.unwrap_or(0.0);
+            // When the side pane owns the output, the running card keeps only its header: two live
+            // copies of the same lines would cost rows in a column that just got narrower.
+            let (hidden_lines, tail): (usize, &[String]) = if pty_pane_open {
+                (0, &[])
+            } else {
+                (
+                    snap.activity_tool_output_hidden,
+                    &snap.activity_tool_output_raw,
+                )
+            };
+            // The running call is the in-flight item that has not produced a result yet
+            // (pushed by the observer at ToolExecuting). Keying the click target and the
+            // open flag by that step index means expanding while it runs carries over to
+            // the completed card rendered for the same step. Ctrl+O's live-tail flag
+            // (`snap.tool_output_expanded`) expands the header too.
+            let running_idx = in_flight_tools.iter().rposition(|item| {
+                !item.is_thinking()
+                    && !item.is_assistant_text()
+                    && !item.is_user_message()
+                    && item.result_formatted.is_empty()
+            });
+            let open_running = process_expanded
+                || snap.tool_output_expanded
+                || running_idx.is_some_and(|idx| expanded_live_tools.contains(&idx));
+            let click_target = subagent_click_target(tool_name, snap.activity_args.as_ref(), "")
+                .or_else(|| running_idx.map(TranscriptClickTarget::ToggleLiveToolStep));
+            push_running_tool_card(
+                out,
+                hit_targets,
+                click_target,
+                open_running,
+                block_limit,
+                tool_name,
+                snap.activity_args.as_ref(),
+                Some(call),
+                snap.activity_detail.as_deref(),
+                secs,
+                hidden_lines,
+                tail,
+                spinner_tick,
+                width,
+                card_inner_w,
+            );
+        }
     }
 
     // Encrypted reasoning (Zen/OpenRouter `reasoning.encrypted`, e.g. Muse Ember):
