@@ -145,14 +145,6 @@ impl ToolTail {
         }
     }
 
-    pub(super) fn clear(&mut self) {
-        self.lines.clear();
-        self.current.clear();
-        self.pending_cr = false;
-        self.dropped = 0;
-        self.escape = Escape::None;
-    }
-
     /// The tail as composer rows, newest last, at most `limit` physical rows wide.
     ///
     /// When more lines exist than the limit allows, the oldest visible row is replaced by a count
