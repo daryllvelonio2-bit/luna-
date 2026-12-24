@@ -347,6 +347,11 @@ pub trait ToolMiddleware: Send + Sync {
 
 #[async_trait]
 pub trait ToolRegistry: Send + Sync {
+    /// Session-scoped shell command bans enforced by the registry and the terminal tool.
+    fn command_bans(&self) -> Arc<crate::command_bans::CommandBans> {
+        Arc::new(crate::command_bans::CommandBans::new())
+    }
+
     /// Register a new tool
     async fn register(&self, tool: Arc<dyn Tool>) -> Result<(), HarnessError>;
 

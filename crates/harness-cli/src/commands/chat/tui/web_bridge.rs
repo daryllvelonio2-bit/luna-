@@ -576,6 +576,79 @@ impl WebBridge {
         resp.json::<RemoteActiveTurn>().await.ok()
     }
 
+    pub async fn fetch_command_bans(&self, session_id: &str) -> Option<Vec<String>> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/bans");
+        let resp = self
+            .client
+            .get(&url)
+            .header("X-Luna-Local-Token", tok)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let value = resp.json::<serde_json::Value>().await.ok()?;
+        Some(
+            value
+                .get("bans")
+                .and_then(|v| v.as_array())
+                .map(|list| {
+                    list.iter()
+                        .filter_map(|v| v.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
+    }
+
+    pub async fn ban_command(&self, session_id: &str, command: &str) -> Result<Vec<String>, String> {
+        self.mutate_command_ban(session_id, command, "ban").await
+    }
+
+    pub async fn unban_command(
+        &self,
+        session_id: &str,
+        command: &str,
+    ) -> Result<Vec<String>, String> {
+        self.mutate_command_ban(session_id, command, "unban").await
+    }
+
+    async fn mutate_command_ban(
+        &self,
+        session_id: &str,
+        command: &str,
+        action: &str,
+    ) -> Result<Vec<String>, String> {
+        let (base, tok) = self.auth_headers();
+        let url = format!("{base}/api/sessions/{session_id}/bans/{action}");
+        let resp = self
+            .client
+            .post(&url)
+            .header("X-Luna-Local-Token", tok)
+            .json(&serde_json::json!({ "command": command }))
+            .send()
+            .await
+            .map_err(|e| format!("failed to reach luna web: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("command ban request failed: {}", resp.status()));
+        }
+        let value = resp
+            .json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("invalid response: {e}"))?;
+        Ok(value
+            .get("bans")
+            .and_then(|v| v.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+
     pub async fn fetch_session_tasks(&self, session_id: &str) -> Option<Vec<SubagentTaskRecord>> {
         let now = Instant::now();
         if let Ok(guard) = self.session_tasks_memo.lock() {

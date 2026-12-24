@@ -418,6 +418,8 @@ fn slash_command_safe_mid_turn(
             | "/hb"
             | "/settings"
             | "/worker"
+            | "/ban"
+            | "/unban"
     ) {
         return true;
     }
@@ -541,6 +543,22 @@ pub async fn run_slash_command(
         }
         "/thinking" | "/think" | "/reasoning" if arg.is_none() => {
             open_thinking_picker(env, st).await;
+            return Ok(Flow::Continue);
+        }
+        "/ban" => {
+            super::bans::handle_ban_slash(env, st, arg).await?;
+            return Ok(Flow::Continue);
+        }
+        "/unban" => {
+            match arg.map(str::trim).filter(|value| !value.is_empty()) {
+                Some(pattern) => super::bans::unban_command(env, st, pattern).await,
+                None => {
+                    st.selection_notice = Some((
+                        "Usage: /unban <command or fragment>".to_string(),
+                        std::time::Instant::now(),
+                    ));
+                }
+            }
             return Ok(Flow::Continue);
         }
         "/skills" if arg.is_some_and(|a| a.starts_with("pin")) => {

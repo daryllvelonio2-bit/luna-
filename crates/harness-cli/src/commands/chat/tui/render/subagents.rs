@@ -338,6 +338,7 @@ pub(crate) fn subagent_inspector_fingerprint(item: &SubagentUiEntry) -> u64 {
     h
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn render_subagent_inspector_full_tui(
     frame: &mut Frame,
     area: Rect,

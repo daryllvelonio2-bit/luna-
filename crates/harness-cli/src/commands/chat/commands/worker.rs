@@ -311,6 +311,8 @@ pub(crate) const RESERVED_COMMAND_NAMES: &[&str] = &[
     "/subagents",
     "/usage",
     "/todo",
+    "/ban",
+    "/unban",
     "/clear",
     "/steer",
     "/queue",

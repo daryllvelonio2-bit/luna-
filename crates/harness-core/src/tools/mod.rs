@@ -169,6 +169,7 @@ pub async fn register_core_tools_shared_queue(
                     config.tools.terminal_timeout_secs,
                     config.tools.terminal_output_max_bytes,
                 )
+                .with_command_bans(registry.command_bans())
                 .with_background_queue(bg_queue.clone())
                 .with_extra_roots(extra_roots.clone())
                 .with_network_policy(config.tools.network)

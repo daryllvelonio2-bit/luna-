@@ -60,6 +60,8 @@ pub struct AppSessionOptions {
     pub approval_mode_override: Option<harness_core::ApprovalMode>,
     /// Optional shared subagent registry so reopened sessions keep task visibility.
     pub shared_subagent_registry: Option<harness_core::tools::SharedSubagentRegistry>,
+    /// Optional shared session command ban list, so bans survive runtime rebuilds.
+    pub command_bans: Option<Arc<harness_core::CommandBans>>,
 }
 
 pub struct AppSessionChannels {
@@ -86,6 +88,8 @@ pub struct AppRuntime {
     pub compact_model: Option<String>,
     pub feature_toggles: FeatureToggles,
     pub registry: Arc<DefaultToolRegistry>,
+    /// Session-scoped shell command bans enforced by the registry and terminal tool.
+    pub command_bans: Arc<harness_core::CommandBans>,
     pub memory: Arc<MemoryEngineKind>,
     pub notes: Arc<FileNotesEngine>,
     pub bg_queue: Arc<harness_core::tasks::BackgroundTaskQueue>,
@@ -465,7 +469,11 @@ impl AppRuntime {
             discovery.clone(),
         );
         let feature_toggles = FeatureToggles::from_config(&config);
-        let registry = Arc::new(DefaultToolRegistry::new());
+        let command_bans = options
+            .command_bans
+            .clone()
+            .unwrap_or_else(|| Arc::new(harness_core::CommandBans::new()));
+        let registry = Arc::new(DefaultToolRegistry::with_command_bans(command_bans.clone()));
 
         registry
             .register(Arc::new(SaveMemoryTool::new(memory.clone())))
@@ -786,6 +794,7 @@ impl AppRuntime {
             compact_model,
             feature_toggles,
             registry,
+            command_bans,
             memory,
             notes,
             bg_queue,

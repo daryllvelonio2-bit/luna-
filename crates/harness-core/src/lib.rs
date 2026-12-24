@@ -2,6 +2,7 @@ pub mod agent;
 pub mod approval;
 pub mod capability;
 pub mod checkpoint;
+pub mod command_bans;
 pub mod config;
 pub mod error;
 pub mod fsutil;
@@ -45,6 +46,7 @@ pub use approval::{
 /// [`approval::recent_conversation_context`]).
 pub use approval::recent_conversation_context;
 pub use capability::ModelCapabilities;
+pub use command_bans::{banned_result, ActiveBanGuard, CommandBans};
 pub use checkpoint::{
     Checkpoint, CheckpointController, CheckpointMiddleware, CheckpointStore, RestoreReport,
     TurnSnapshot, DEFAULT_KEEP_TURNS,

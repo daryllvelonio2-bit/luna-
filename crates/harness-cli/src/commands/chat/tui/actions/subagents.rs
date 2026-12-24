@@ -702,8 +702,8 @@ pub fn apply_subagent_refresh(
         jobs: fresh_jobs,
         ..
     } = snapshot;
-    let mut changed = false;
-    let mut inspector_relevant = false;
+    let changed: bool;
+    let inspector_relevant: bool;
     match &mut st.modal {
         ActiveModal::SubagentsModal {
             items,

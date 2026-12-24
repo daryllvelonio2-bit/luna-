@@ -123,6 +123,18 @@ pub fn create_router(state: Arc<WebState>) -> Router {
             "/api/sessions/{session_id}/active",
             get(get_session_active_turn),
         )
+        .route(
+            "/api/sessions/{session_id}/bans",
+            get(get_session_command_bans),
+        )
+        .route(
+            "/api/sessions/{session_id}/bans/ban",
+            post(ban_session_command),
+        )
+        .route(
+            "/api/sessions/{session_id}/bans/unban",
+            post(unban_session_command),
+        )
         .route("/api/sessions/{session_id}/send", post(send_message))
         .route(
             "/api/sessions/{session_id}/voice-companion",
@@ -705,6 +717,53 @@ async fn get_session_active_turn(
     Path(session_id): Path<String>,
 ) -> Json<crate::state::ActiveTurnSnapshot> {
     Json(state.active_turn_snapshot(&session_id))
+}
+
+#[derive(Deserialize)]
+struct CommandBanRequest {
+    command: String,
+}
+
+#[derive(Serialize)]
+struct CommandBansDto {
+    bans: Vec<String>,
+}
+
+async fn get_session_command_bans(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+) -> Json<CommandBansDto> {
+    Json(CommandBansDto {
+        bans: state.session_command_bans(&session_id).patterns(),
+    })
+}
+
+async fn ban_session_command(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<CommandBanRequest>,
+) -> Result<Json<CommandBansDto>, (StatusCode, String)> {
+    let command = req.command.trim();
+    if command.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "command must not be empty".to_string()));
+    }
+    let bans = state.session_command_bans(&session_id);
+    bans.ban(command);
+    Ok(Json(CommandBansDto {
+        bans: bans.patterns(),
+    }))
+}
+
+async fn unban_session_command(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<CommandBanRequest>,
+) -> Json<CommandBansDto> {
+    let bans = state.session_command_bans(&session_id);
+    bans.unban(req.command.trim());
+    Json(CommandBansDto {
+        bans: bans.patterns(),
+    })
 }
 
 async fn get_session_transcript(
