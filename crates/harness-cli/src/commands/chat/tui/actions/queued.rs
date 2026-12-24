@@ -14,8 +14,6 @@
 //! - **Edit** removes the held copy and puts the text back in the composer;
 //!   with a draft already present it asks Replace/Cancel first.
 
-use harness_core::HarnessError;
-
 use super::super::super::interactive::state::Env;
 use super::super::state::{ActiveModal, HeldMessageKey, SelectAction, TuiState};
 
@@ -208,14 +206,6 @@ pub async fn run_held_edit_confirm(
     };
     drop_held_card(env, st, &text);
     put_text_in_composer(st, &text);
-}
-
-/// Whether `text` still sits in any held store (menu re-validation).
-pub fn held_message_still_held(env: &Env<'_>, st: &TuiState, key: &HeldMessageKey) -> bool {
-    match key {
-        HeldMessageKey::LocalPending(text) => env.interrupt_handle.pending_contains(text),
-        HeldMessageKey::Queued { text, .. } => st.queue.iter().any(|q| q == text),
-    }
 }
 
 #[cfg(test)]
