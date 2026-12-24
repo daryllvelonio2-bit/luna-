@@ -518,13 +518,12 @@ impl WebBridge {
                                     break;
                                 }
                             }
-                            let msg = match tokio::time::timeout(WS_READ_TIMEOUT, stream.next())
-                                .await
-                            {
-                                Ok(Some(Ok(msg))) => msg,
-                                Ok(Some(Err(_))) | Ok(None) => break,
-                                Err(_elapsed) => break,
-                            };
+                            let msg =
+                                match tokio::time::timeout(WS_READ_TIMEOUT, stream.next()).await {
+                                    Ok(Some(Ok(msg))) => msg,
+                                    Ok(Some(Err(_))) | Ok(None) => break,
+                                    Err(_elapsed) => break,
+                                };
                             if matches!(
                                 msg,
                                 tokio_tungstenite::tungstenite::Message::Pong(_)
