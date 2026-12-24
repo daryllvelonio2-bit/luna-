@@ -313,6 +313,21 @@ pub async fn handle_mouse(
             clear_selection(st);
         }
         MouseEventKind::Down(MouseButton::Right) => {
+            // Queued-count hint badge: right-click acts on the first queued
+            // message (the same row the count names). Checked before the
+            // transcript so the composer row never falls through to a
+            // transcript target at the same coordinates.
+            if let Some(hb) = st.hint_hit_boxes.iter().find(|hb| {
+                mouse.row == hb.y && mouse.column >= hb.x_start && mouse.column < hb.x_end
+            }) {
+                if matches!(hb.target, TranscriptClickTarget::OpenHeldQueueMenu) {
+                    if let Some(text) = st.queue.front().cloned() {
+                        let key = super::super::state::HeldMessageKey::Queued { index: 0, text };
+                        super::super::actions::open_held_message_menu(env, st, key).await;
+                    }
+                    return Ok(Flow::Continue);
+                }
+            }
             let (tx, ty, tw, th) = st.transcript_area;
             let in_transcript = tw > 0
                 && th > 0
@@ -321,6 +336,24 @@ pub async fn handle_mouse(
                 && mouse.row >= ty
                 && mouse.row < ty.saturating_add(th);
             if in_transcript {
+                // Held mid-turn cards push a right-click target per line
+                // alongside their left-click toggle target; prefer it here
+                // so the menu opens instead of falling through to ban.
+                let held_text = st
+                    .transcript_hit_boxes
+                    .iter()
+                    .filter(|hb| {
+                        hb.y == mouse.row && mouse.column >= hb.x_start && mouse.column < hb.x_end
+                    })
+                    .find_map(|hb| match &hb.target {
+                        TranscriptClickTarget::OpenHeldMessageMenu(text) => Some(text.clone()),
+                        _ => None,
+                    });
+                if let Some(text) = held_text {
+                    let key = super::super::state::HeldMessageKey::LocalPending(text);
+                    super::super::actions::open_held_message_menu(env, st, key).await;
+                    return Ok(Flow::Continue);
+                }
                 let target = st
                     .transcript_hit_boxes
                     .iter()
@@ -788,6 +821,16 @@ pub async fn apply_transcript_click(
     match target {
         TranscriptClickTarget::OpenSubagents => {
             super::super::actions::open_subagents_list(env, st).await;
+        }
+        TranscriptClickTarget::OpenHeldMessageMenu(text) => {
+            let key = super::super::state::HeldMessageKey::LocalPending(text);
+            super::super::actions::open_held_message_menu(env, st, key).await;
+        }
+        TranscriptClickTarget::OpenHeldQueueMenu => {
+            if let Some(text) = st.queue.front().cloned() {
+                let key = super::super::state::HeldMessageKey::Queued { index: 0, text };
+                super::super::actions::open_held_message_menu(env, st, key).await;
+            }
         }
         TranscriptClickTarget::OpenSubagent(id) => {
             super::super::actions::open_subagent_inspector(env, st, &id).await;

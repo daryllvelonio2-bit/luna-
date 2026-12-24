@@ -147,6 +147,10 @@ mod tests {
             body.contains("Follow all active instructions"),
             "system prompt must tell the model to always follow existing instructions"
         );
+        assert!(
+            body.contains("Prefer non-blocking background work over waiting"),
+            "system prompt must prioritize background work over wait"
+        );
     }
 
     #[test]

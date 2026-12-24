@@ -81,6 +81,42 @@ impl InterruptHandle {
             .collect()
     }
 
+    /// Remove one pending message by exact text (the held-message right-click
+    /// menu owns it now). Returns whether it was present. Only the first
+    /// match goes: identical duplicates stay held.
+    pub fn remove_pending(&self, text: &str) -> bool {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        match pending.iter().position(|m| m == text) {
+            Some(pos) => {
+                pending.remove(pos);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Whether a message with this exact text is still pending.
+    pub fn pending_contains(&self, text: &str) -> bool {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .any(|m| m == text)
+    }
+
+    /// Re-deposit a message at the front of the pending queue (the held
+    /// Edit flow restores it while the composer-draft confirm is open).
+    pub fn push_pending(&self, text: &str) {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_front(trimmed.to_string());
+    }
+
     /// Cut the model call that is streaming without handing over a message.
     ///
     /// A hard stop (Esc, the web `/interrupt` endpoint) wants the in-flight call cut without
@@ -233,5 +269,25 @@ mod tests {
             handle.take_leftover().is_empty(),
             "a hard stop must not plant a placeholder message"
         );
+    }
+
+    #[test]
+    fn held_message_can_be_removed_and_restored_by_text() {
+        let handle = InterruptHandle::new();
+        let _turn = handle.begin_turn();
+        assert_eq!(handle.interrupt("hold this"), InterruptOutcome::Queued);
+        assert!(handle.pending_contains("hold this"));
+        assert!(handle.remove_pending("hold this"), "held copy taken out");
+        assert!(
+            !handle.remove_pending("hold this"),
+            "second take finds nothing"
+        );
+        assert!(!handle.pending_contains("hold this"));
+        handle.push_pending("hold this");
+        assert!(
+            handle.pending_contains("hold this"),
+            "restored for the confirm"
+        );
+        assert_eq!(handle.drain(), vec!["hold this".to_string()]);
     }
 }

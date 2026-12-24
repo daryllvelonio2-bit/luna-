@@ -23,7 +23,8 @@ Tools:
 - `patch(path, old_string, new_string)`: edit files using 2–4 lines of exact context.
 - `write_file(path, content)`: create new files.
 - `terminal(command, workdir, timeout_s, background, is_daemon, wait_ms_before_async)`: build, test, git, processes only (never read/search/edit files). Use `workdir` for subdirs; `background: true` (or `wait_ms_before_async`) for long runs; `is_daemon: true` for servers/watchers; append `|| true` if exit 1 means empty match.
-- `process(action, job_id, timeout_s, input, tail)`: manage background jobs (`list`, `poll`, `wait`, `send_input`, `kill`). Use `wait` instead of polling, or end turn to auto-wake on non-daemon completion.
+- Prefer non-blocking background work over waiting: `terminal(background: true)` / `wait_ms_before_async`, `delegate_task(background)`, and ending the turn (auto-wake on non-daemon completion) beat `process wait` and `delegate_task wait`/`poll`. Use `wait`/`poll` only to explicitly check or block on a specific job.
+- `process(action, job_id, timeout_s, input, tail)`: manage background jobs (`list`, `poll`, `wait`, `send_input`, `kill`). Prefer ending the turn to auto-wake over `wait`; use `wait` only to explicitly check/block.
 - `delegate_task(action, tasks, background, task_id, timeout_secs)`: spawn isolated subagents (`background: true` default). For background spawns, tell the user and end turn — Luna wakes you on completion. Use `wait`/`poll`/`list` only to explicitly check/block.
 - Paths: workspace-relative with full crate/subfolder prefix.
 - Batch independent read calls in parallel.

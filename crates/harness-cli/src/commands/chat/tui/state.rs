@@ -175,6 +175,36 @@ pub enum SelectAction {
     BanListUnban {
         bans: Vec<String>,
     },
+    /// Right-click on a held mid-turn message (or the queued hint row): the
+    /// popup offers Interrupt / Edit. `HeldKey` names which message it acts
+    /// on, so the choice still lands on the same message after other rows move.
+    HeldMessageMenu {
+        key: HeldMessageKey,
+    },
+    /// Edit tapped while the composer already holds a draft: replace the
+    /// draft with the held text, or cancel and keep the draft.
+    HeldMessageEditConfirm {
+        key: HeldMessageKey,
+    },
+}
+
+/// Which held message a right-click menu acts on.
+///
+/// Mid-turn messages sent while a tool runs live in two places: the local
+/// turn's `InterruptHandle` pending queue (matched by exact text), and —
+/// for the `st.queue` fallback (compaction, busy agent, remote-undelivered)
+/// — by index into `st.queue`. Remote mid-turn messages were already sent
+/// to the daemon as a redirect, so they carry no client-side copy and are
+/// never offered here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldMessageKey {
+    /// Local turn: `env.in_flight_tools` holds a user-message card with this
+    /// exact text and the held status; the owning pending entry is found by
+    /// text in `InterruptHandle` (see `actions::queued`).
+    LocalPending(String),
+    /// Fallback queue: index into `TuiState::queue` at menu-open time, plus a
+    /// text snapshot so resolution survives shifts while the menu is open.
+    Queued { index: usize, text: String },
 }
 
 /// Text a generic TUI input modal hands back to the action layer.
@@ -925,6 +955,12 @@ pub enum TranscriptClickTarget {
     OpenCredentialPriority(String),
     /// Copy a fenced code block; the payload is the raw code text.
     CopyCodeBlock(String),
+    /// Right-click on a held mid-turn user card: open its Interrupt/Edit menu.
+    /// Left-click keeps the existing toggle behaviour.
+    OpenHeldMessageMenu(String),
+    /// Right-click on the queued-count hint badge: menu for the first queued
+    /// message (`Queued(0)`).
+    OpenHeldQueueMenu,
 }
 
 #[derive(Debug, Clone)]
