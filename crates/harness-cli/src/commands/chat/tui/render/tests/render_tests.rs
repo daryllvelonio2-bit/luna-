@@ -1006,6 +1006,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
     let (voice_tx, voice_rx) = tokio::sync::mpsc::unbounded_channel();
     let (tabs_refresh_tx, tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (subagent_refresh_tx, subagent_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
     let (history_load_tx, history_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let mut st = TuiState {
         deferred_commands: std::collections::VecDeque::new(),
@@ -1097,6 +1098,10 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         picker_rx,
         tabs_refresh_tx,
         tabs_refresh_rx,
+        subagent_refresh_tx,
+        subagent_refresh_rx,
+        subagent_refresh_in_flight: false,
+        subagent_refresh_queued: false,
         history_load_tx,
         history_load_rx,
         startup_history_seed_len: 0,
@@ -1122,6 +1127,9 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         voice_tx,
         voice_rx,
         settled_cache: crate::commands::chat::tui::state::SettledTranscriptCache::default(),
+        subagent_inspector_cache:
+            crate::commands::chat::tui::state::SubagentInspectorCache::default(),
+        subagent_inspector_revision: 0,
         live_content_cache: crate::commands::chat::tui::state::LiveContentCache::default(),
         live_reasoning_cache: crate::commands::chat::tui::state::LiveReasoningCache::default(),
         template_agent: {

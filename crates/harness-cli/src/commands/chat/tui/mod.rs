@@ -745,6 +745,19 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                 }
             }
 
+            maybe_subagent_refresh = st.subagent_refresh_rx.recv() => {
+                if let Some(snapshot) = maybe_subagent_refresh {
+                    st.subagent_refresh_in_flight = false;
+                    if actions::apply_subagent_refresh(&env, &mut st, snapshot) {
+                        needs_redraw = true;
+                    }
+                    if st.subagent_refresh_queued {
+                        st.subagent_refresh_queued = false;
+                        actions::refresh_subagents_if_open(&env, &mut st);
+                    }
+                }
+            }
+
             maybe_session_load = st.session_load_rx.recv() => {
                 if let Some(load) = maybe_session_load {
                     actions::apply_session_load(&mut env, &mut st, load).await;
@@ -850,7 +863,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(SUBAGENT_REFRESH_INTERVAL_MS))
                 {
                     last_subagent_refresh = Some(now);
-                    actions::refresh_subagents_if_open(&env, &mut st).await;
+                    actions::refresh_subagents_if_open(&env, &mut st);
                 }
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
@@ -1065,6 +1078,7 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     let initial_turns_len = turns.len();
     let (picker_tx, picker_rx) = tokio::sync::mpsc::unbounded_channel();
     let (tabs_refresh_tx, tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (subagent_refresh_tx, subagent_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
     let (history_load_tx, history_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (session_load_tx, session_load_rx) = tokio::sync::mpsc::unbounded_channel();
     let (approval_reply_tx, approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -1179,6 +1193,8 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         voice_tx,
         voice_rx,
         settled_cache: state::SettledTranscriptCache::default(),
+        subagent_inspector_cache: state::SubagentInspectorCache::default(),
+        subagent_inspector_revision: 0,
         live_content_cache: state::LiveContentCache::default(),
         live_reasoning_cache: state::LiveReasoningCache::default(),
         template_agent,
@@ -1210,6 +1226,10 @@ async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
         remote_turn_active: false,
         tabs_refresh_tx,
         tabs_refresh_rx,
+        subagent_refresh_tx,
+        subagent_refresh_rx,
+        subagent_refresh_in_flight: false,
+        subagent_refresh_queued: false,
         history_load_tx,
         history_load_rx,
         startup_history_seed_len,

@@ -3,183 +3,319 @@
 use super::super::state::DrawerTab;
 use super::*;
 
-pub async fn collect_subagent_entries(
-    env: &Env<'_>,
-    web_bridge: Option<&crate::commands::chat::tui::web_bridge::WebBridge>,
-) -> (
-    Vec<SubagentUiEntry>,
-    std::collections::HashMap<String, harness_core::tools::delegate::SubagentTaskRecord>,
-) {
-    // Web-only: the daemon owns subagents/jobs. Local queues stay empty.
-    let mut entries = Vec::new();
-    let mut tasks: Vec<harness_core::tasks::JobSummary> = Vec::new();
-    let mut sub_records: std::collections::HashMap<
-        String,
-        harness_core::tools::delegate::SubagentTaskRecord,
-    > = std::collections::HashMap::new();
+/// Owned snapshot of everything the subagent drawer/inspector collection needs
+/// from `Env`, so the slow part (daemon RPCs, transcript replay, model lookup,
+/// log-tail reads) can run on a spawned task instead of the UI event loop.
+#[derive(Clone)]
+pub(crate) struct SubagentRefreshContext {
+    web_bridge: Option<crate::commands::chat::tui::web_bridge::WebBridge>,
+    ui: Arc<crate::commands::chat::ui::ChatUi>,
+    store: Arc<harness_core::SqliteSessionStore>,
+    session_id: String,
+    resume_max_messages: usize,
+    default_provider: String,
+    default_model: String,
+}
 
-    if let Some(bridge) = web_bridge {
-        if let Some(remote_tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
-            let now = chrono::Utc::now();
-            for rec in remote_tasks {
-                tasks.push(crate::commands::chat::viewer::subagent_record_to_summary(
-                    &rec, now,
-                ));
-                sub_records.insert(rec.id.clone(), rec);
-            }
+impl SubagentRefreshContext {
+    fn from_env(env: &Env<'_>) -> Self {
+        Self {
+            web_bridge: env.web_bridge.clone(),
+            ui: env.ui.clone(),
+            store: env.store.clone(),
+            session_id: env.session_id.clone(),
+            resume_max_messages: env.config.session.resume_max_messages,
+            default_provider: env.config.model.provider.clone(),
+            default_model: env.config.model.default.clone(),
         }
     }
 
-    let live_tasks: std::collections::HashMap<String, (String, String)> = env
-        .ui
-        .active_delegate_tasks()
-        .into_iter()
-        .map(|(id, goal, act)| (id, (goal, act)))
-        .collect();
+    async fn collect(
+        &self,
+    ) -> (
+        Vec<SubagentUiEntry>,
+        std::collections::HashMap<String, harness_core::tools::delegate::SubagentTaskRecord>,
+    ) {
+        // Web-only: the daemon owns subagents/jobs. Local queues stay empty.
+        let mut entries = Vec::new();
+        let mut tasks: Vec<harness_core::tasks::JobSummary> = Vec::new();
+        let mut sub_records: std::collections::HashMap<
+            String,
+            harness_core::tools::delegate::SubagentTaskRecord,
+        > = std::collections::HashMap::new();
 
-    let mut seen_ids = std::collections::HashSet::new();
-    for task in tasks {
-        seen_ids.insert(task.id.clone());
-        let is_worker = task.command.starts_with("worker:");
-        let is_sub =
-            task.id.starts_with("sub_") || is_worker || task.command.starts_with("subagent:");
+        if let Some(bridge) = self.web_bridge.as_ref() {
+            if let Some(remote_tasks) = bridge.fetch_session_tasks(self.session_id.as_str()).await {
+                let now = chrono::Utc::now();
+                for rec in remote_tasks {
+                    tasks.push(crate::commands::chat::viewer::subagent_record_to_summary(
+                        &rec, now,
+                    ));
+                    sub_records.insert(rec.id.clone(), rec);
+                }
+            }
+        }
 
-        let agent = if is_worker {
-            sub_records
-                .get(&task.id)
-                .and_then(|rec| worker_label_from_context(rec.context.as_deref()))
-                .unwrap_or_else(|| "Worker".to_string())
-        } else if let Some(stripped) = task.command.strip_prefix("subagent: ") {
-            if let Some(pos) = stripped.find(':') {
-                let cand = stripped[..pos].trim();
-                if !cand.is_empty()
-                    && cand
-                        .chars()
-                        .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
-                {
-                    cand.to_string()
+        let live_tasks: std::collections::HashMap<String, (String, String)> = self
+            .ui
+            .active_delegate_tasks()
+            .into_iter()
+            .map(|(id, goal, act)| (id, (goal, act)))
+            .collect();
+
+        let mut seen_ids = std::collections::HashSet::new();
+        for task in tasks {
+            seen_ids.insert(task.id.clone());
+            let is_worker = task.command.starts_with("worker:");
+            let is_sub =
+                task.id.starts_with("sub_") || is_worker || task.command.starts_with("subagent:");
+
+            let agent = if is_worker {
+                sub_records
+                    .get(&task.id)
+                    .and_then(|rec| worker_label_from_context(rec.context.as_deref()))
+                    .unwrap_or_else(|| "Worker".to_string())
+            } else if let Some(stripped) = task.command.strip_prefix("subagent: ") {
+                if let Some(pos) = stripped.find(':') {
+                    let cand = stripped[..pos].trim();
+                    if !cand.is_empty()
+                        && cand
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || c == '_' || c == '-')
+                    {
+                        cand.to_string()
+                    } else {
+                        "Subagent".to_string()
+                    }
                 } else {
                     "Subagent".to_string()
                 }
-            } else {
+            } else if task.id.starts_with("sub_") {
                 "Subagent".to_string()
-            }
-        } else if task.id.starts_with("sub_") {
-            "Subagent".to_string()
-        } else {
-            "Job".to_string()
-        };
-
-        let title = task
-            .command
-            .strip_prefix("worker: ")
-            .or_else(|| task.command.strip_prefix("subagent: "))
-            .unwrap_or(&task.command)
-            .to_string();
-
-        let live_act = live_tasks.get(&task.id).map(|(_, a)| a.clone());
-        let activity = live_act.unwrap_or_else(|| {
-            if task.status == "running" {
-                "running".to_string()
             } else {
-                task.status.clone()
-            }
-        });
+                "Job".to_string()
+            };
 
-        let mut turns = Vec::new();
-        let mut log_tail = Vec::new();
-        if is_sub {
-            if let Ok(outcome) = env
-                .store
-                .replay_transcript(&task.id, env.config.session.resume_max_messages)
-                .await
-            {
-                let parsed = parse_turns_from_history(&outcome.history);
-                turns = if is_worker {
-                    worker_turns_from_history(parsed, &title, &task.status)
+            let title = task
+                .command
+                .strip_prefix("worker: ")
+                .or_else(|| task.command.strip_prefix("subagent: "))
+                .unwrap_or(&task.command)
+                .to_string();
+
+            let live_act = live_tasks.get(&task.id).map(|(_, a)| a.clone());
+            let activity = live_act.unwrap_or_else(|| {
+                if task.status == "running" {
+                    "running".to_string()
                 } else {
-                    parsed
-                };
+                    task.status.clone()
+                }
+            });
+
+            let mut turns = Vec::new();
+            let mut log_tail = Vec::new();
+            if is_sub {
+                if let Ok(outcome) = self
+                    .store
+                    .replay_transcript(&task.id, self.resume_max_messages)
+                    .await
+                {
+                    let parsed = parse_turns_from_history(&outcome.history);
+                    turns = if is_worker {
+                        worker_turns_from_history(parsed, &title, &task.status)
+                    } else {
+                        parsed
+                    };
+                }
+                if turns.is_empty() || task.status == "running" {
+                    log_tail = read_subagent_log_tail(&task.log_path, 80);
+                }
+            } else {
+                let log_body = std::fs::read_to_string(&task.log_path).unwrap_or_default();
+                turns.push(TurnRecord {
+                    user_query: task.command.clone(),
+                    reasoning: None,
+                    tools: Vec::new(),
+                    tool_items: Vec::new(),
+                    duration: std::time::Duration::from_secs(task.elapsed_secs),
+                    reply: if log_body.is_empty() {
+                        "(no output yet)".to_string()
+                    } else {
+                        log_body
+                    },
+                    command_output: false,
+                    stats: None,
+                });
             }
-            if turns.is_empty() || task.status == "running" {
-                log_tail = read_subagent_log_tail(&task.log_path, 80);
-            }
-        } else {
-            let log_body = std::fs::read_to_string(&task.log_path).unwrap_or_default();
-            turns.push(TurnRecord {
-                user_query: task.command.clone(),
-                reasoning: None,
-                tools: Vec::new(),
-                tool_items: Vec::new(),
-                duration: std::time::Duration::from_secs(task.elapsed_secs),
-                reply: if log_body.is_empty() {
-                    "(no output yet)".to_string()
-                } else {
-                    log_body
-                },
-                command_output: false,
-                stats: None,
+
+            let model = resolve_subagent_model(
+                self.store.as_ref(),
+                &task.id,
+                self.session_id.as_str(),
+                &self.default_provider,
+                &self.default_model,
+            )
+            .await;
+
+            entries.push(SubagentUiEntry {
+                id: task.id,
+                agent,
+                title,
+                status: task.status,
+                activity,
+                elapsed_secs: task.elapsed_secs,
+                model,
+                turns,
+                log_tail,
             });
         }
 
-        let model = resolve_subagent_model(
-            env.store.as_ref(),
-            &task.id,
-            env.session_id.as_str(),
-            &env.config.model.provider,
-            &env.config.model.default,
-        )
-        .await;
-
-        entries.push(SubagentUiEntry {
-            id: task.id,
-            agent,
-            title,
-            status: task.status,
-            activity,
-            elapsed_secs: task.elapsed_secs,
-            model,
-            turns,
-            log_tail,
-        });
-    }
-
-    for rec in env.ui.delegate_task_records() {
-        if !seen_ids.insert(rec.id.clone()) {
-            continue;
+        for rec in self.ui.delegate_task_records() {
+            if !seen_ids.insert(rec.id.clone()) {
+                continue;
+            }
+            let (agent, title) = parse_delegate_goal(&rec.goal);
+            let turns = if rec.id.starts_with("sub_") {
+                self.store
+                    .replay_transcript(&rec.id, self.resume_max_messages)
+                    .await
+                    .map(|outcome| parse_turns_from_history(&outcome.history))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let model = resolve_subagent_model(
+                self.store.as_ref(),
+                &rec.id,
+                self.session_id.as_str(),
+                &self.default_provider,
+                &self.default_model,
+            )
+            .await;
+            entries.push(SubagentUiEntry {
+                id: rec.id,
+                agent,
+                title,
+                status: rec.status,
+                activity: rec.activity,
+                elapsed_secs: rec.elapsed_secs,
+                model,
+                turns,
+                log_tail: rec.log_tail,
+            });
         }
-        let (agent, title) = parse_delegate_goal(&rec.goal);
-        let turns = if rec.id.starts_with("sub_") {
-            env.store
-                .replay_transcript(&rec.id, env.config.session.resume_max_messages)
-                .await
-                .map(|outcome| parse_turns_from_history(&outcome.history))
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
-        let model = resolve_subagent_model(
-            env.store.as_ref(),
-            &rec.id,
-            env.session_id.as_str(),
-            &env.config.model.provider,
-            &env.config.model.default,
-        )
-        .await;
-        entries.push(SubagentUiEntry {
-            id: rec.id,
-            agent,
-            title,
-            status: rec.status,
-            activity: rec.activity,
-            elapsed_secs: rec.elapsed_secs,
-            model,
-            turns,
-            log_tail: rec.log_tail,
-        });
+
+        (entries, sub_records)
     }
 
-    (entries, sub_records)
+    async fn collect_jobs(&self) -> Vec<harness_core::tasks::JobSummary> {
+        match &self.web_bridge {
+            Some(bridge) => bridge
+                .fetch_job_summaries(self.session_id.as_str())
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
+    }
+
+    async fn collect_snapshot(&self, with_progress: bool) -> SubagentRefreshSnapshot {
+        let (mut items, sub_records) = self.collect().await;
+        let jobs = self.collect_jobs().await;
+        let now = chrono::Utc::now();
+        for item in items.iter_mut() {
+            let snapshot: Option<harness_core::tools::delegate::SubagentProgressSnapshot> =
+                if with_progress
+                    && self.web_bridge.is_some()
+                    && (item.status == "running" || item.status == "paused")
+                {
+                    match &self.web_bridge {
+                        Some(bridge) => bridge
+                            .control_subagent(self.session_id.as_str(), &item.id, "progress", None)
+                            .await
+                            .ok()
+                            .and_then(|v| {
+                                serde_json::from_value(
+                                    v.get("progress").cloned().unwrap_or_default(),
+                                )
+                                .ok()
+                            }),
+                        None => None,
+                    }
+                } else {
+                    None
+                };
+            if let Some(rec) = sub_records.get(&item.id) {
+                let (status_str, end_at) = match &rec.status {
+                    harness_core::tools::delegate::SubagentStatus::Running => {
+                        ("running".to_string(), now)
+                    }
+                    harness_core::tools::delegate::SubagentStatus::Paused { .. } => {
+                        ("paused".to_string(), now)
+                    }
+                    harness_core::tools::delegate::SubagentStatus::Completed {
+                        finished_at,
+                        ..
+                    } => ("completed".to_string(), *finished_at),
+                    harness_core::tools::delegate::SubagentStatus::Failed {
+                        error,
+                        finished_at,
+                    } => (format!("failed: {error}"), *finished_at),
+                };
+                item.status = status_str;
+                item.elapsed_secs = (end_at - rec.started_at).num_seconds().max(0) as u64;
+            } else {
+                // No remote record: a locally-finished delegate leaves
+                // `delegate_task_records()` terminal but still lands
+                // here as `running` when it was collected while live.
+                // `active_delegate_tasks()` is the live set (empty for
+                // a finished id), so the helper can settle it.
+                let is_live = self
+                    .ui
+                    .active_delegate_tasks()
+                    .iter()
+                    .any(|(id, _, _)| id == &item.id);
+                // `delegate_task_records` already carries the terminal
+                // status for a locally finished task; prefer it over
+                // the generic completed fallback when present.
+                if !is_live {
+                    if let Some(rec) = self
+                        .ui
+                        .delegate_task_records()
+                        .iter()
+                        .find(|r| r.id == item.id && r.status != "running")
+                    {
+                        item.status = rec.status.clone();
+                        item.activity = rec.activity.clone();
+                        item.elapsed_secs = rec.elapsed_secs;
+                    } else {
+                        finish_stale_running(item, is_live);
+                    }
+                }
+            }
+            if let Some(snap) = snapshot {
+                if item.status == "running" || item.status == "paused" {
+                    let label = snap
+                        .activity_label
+                        .clone()
+                        .unwrap_or_else(|| item.activity.clone());
+                    let pending = if snap.pending_messages > 0 {
+                        format!(" (+{} queued)", snap.pending_messages)
+                    } else {
+                        String::new()
+                    };
+                    item.activity = format!("{label}{pending}");
+                }
+            }
+            if item.status != "running" && item.status != "paused" {
+                item.activity = item.status.clone();
+            }
+        }
+        SubagentRefreshSnapshot {
+            session_id: self.session_id.clone(),
+            items,
+            jobs,
+        }
+    }
 }
 
 async fn resolve_subagent_model(
@@ -237,17 +373,6 @@ fn parse_delegate_goal(goal: &str) -> (String, String) {
             trimmed.to_string()
         },
     )
-}
-
-/// Web-only: jobs live on the daemon; without a bridge there are none locally.
-async fn drawer_jobs(env: &Env<'_>, _st: &TuiState) -> Vec<harness_core::tasks::JobSummary> {
-    match &env.web_bridge {
-        Some(bridge) => bridge
-            .fetch_job_summaries(env.session_id.as_str())
-            .await
-            .unwrap_or_default(),
-        None => Vec::new(),
-    }
 }
 
 fn is_job_active(status: &str) -> bool {
@@ -378,7 +503,7 @@ pub async fn interrupt_job(env: &Env<'_>, st: &mut TuiState, id: &str) {
             .ui
             .set_transient_error(Some(format!("Stop job failed: {e}"))),
     }
-    refresh_subagents_if_open(env, st).await;
+    refresh_subagents_if_open(env, st);
 }
 
 pub async fn pause_or_resume_subagent(env: &Env<'_>, st: &mut TuiState, id: &str) {
@@ -426,12 +551,13 @@ pub async fn pause_or_resume_subagent(env: &Env<'_>, st: &mut TuiState, id: &str
             .ui
             .set_transient_error(Some(format!("Could not pause/resume subagent [{id}]"))),
     }
-    refresh_subagents_if_open(env, st).await;
+    refresh_subagents_if_open(env, st);
 }
 
 pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
-    let (items, _sub_records) = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
-    let jobs = drawer_jobs(env, st).await;
+    let collector = SubagentRefreshContext::from_env(env);
+    let (items, _sub_records) = collector.collect().await;
+    let jobs = collector.collect_jobs().await;
     if items.is_empty() && jobs.is_empty() {
         env.ui
             .emit_above("No background tasks or subagents active or recorded");
@@ -451,15 +577,18 @@ pub async fn open_subagents_list(env: &Env<'_>, st: &mut TuiState) {
 }
 
 pub async fn open_subagent_inspector(env: &Env<'_>, st: &mut TuiState, target_id: &str) {
-    let (items, _sub_records) = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
+    let collector = SubagentRefreshContext::from_env(env);
+    let (items, _sub_records) = collector.collect().await;
     if items.is_empty() {
         env.ui.emit_above("No subagents found");
         return;
     }
+    let jobs = collector.collect_jobs().await;
     let current_idx = items.iter().position(|e| e.id == target_id).unwrap_or(0);
+    st.subagent_inspector_revision = st.subagent_inspector_revision.wrapping_add(1);
     st.modal = ActiveModal::SubagentInspector {
         items,
-        jobs: drawer_jobs(env, st).await,
+        jobs,
         current_idx,
         scroll: usize::MAX,
     };
@@ -483,6 +612,7 @@ pub async fn interrupt_subagent(env: &Env<'_>, st: &mut TuiState, id: &str) {
             if let Some(item) = items.iter_mut().find(|i| i.id == id) {
                 item.status = "cancelled".to_string();
                 item.activity = "cancelled by user".to_string();
+                st.subagent_inspector_revision = st.subagent_inspector_revision.wrapping_add(1);
             }
         }
         ActiveModal::SubagentInspector {
@@ -492,6 +622,7 @@ pub async fn interrupt_subagent(env: &Env<'_>, st: &mut TuiState, id: &str) {
                 if item.id == id {
                     item.status = "cancelled".to_string();
                     item.activity = "cancelled by user".to_string();
+                    st.subagent_inspector_revision = st.subagent_inspector_revision.wrapping_add(1);
                 }
             }
         }
@@ -499,16 +630,80 @@ pub async fn interrupt_subagent(env: &Env<'_>, st: &mut TuiState, id: &str) {
     }
 }
 
-pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
+fn job_summaries_equal(
+    a: &[harness_core::tasks::JobSummary],
+    b: &[harness_core::tasks::JobSummary],
+) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            x.id == y.id
+                && x.command == y.command
+                && x.workdir == y.workdir
+                && x.status == y.status
+                && x.elapsed_secs == y.elapsed_secs
+                && x.log_path == y.log_path
+                && x.is_daemon == y.is_daemon
+        })
+}
+
+/// Fields that can change what the subagent inspector renders. `elapsed_secs`
+/// and `activity` tick on every refresh and must not invalidate the rendered
+/// transcript cache.
+fn inspector_relevant_changed(old: &[SubagentUiEntry], new: &[SubagentUiEntry]) -> bool {
+    old.len() != new.len()
+        || old.iter().zip(new).any(|(a, b)| {
+            a.id != b.id
+                || a.title != b.title
+                || a.model != b.model
+                || a.status != b.status
+                || a.log_tail != b.log_tail
+                || a.turns != b.turns
+        })
+}
+
+/// Kick off an off-loop refresh of the open subagent drawer/inspector.
+/// Collection (daemon RPCs, transcript replay, model lookup, log-tail reads)
+/// can take long enough to stall key input, so it runs on a spawned task and
+/// the resulting snapshot is folded in by the event loop via
+/// `apply_subagent_refresh`.
+pub fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
     if !matches!(
         st.modal,
         ActiveModal::SubagentInspector { .. } | ActiveModal::SubagentsModal { .. }
     ) {
         return;
     }
-    let (fresh_items, sub_records) = collect_subagent_entries(env, env.web_bridge.as_ref()).await;
-    let fresh_jobs = drawer_jobs(env, st).await;
-    let now = chrono::Utc::now();
+    if st.subagent_refresh_in_flight {
+        st.subagent_refresh_queued = true;
+        return;
+    }
+    st.subagent_refresh_in_flight = true;
+    let collector = SubagentRefreshContext::from_env(env);
+    let with_progress = matches!(st.modal, ActiveModal::SubagentsModal { .. });
+    let tx = st.subagent_refresh_tx.clone();
+    tokio::spawn(async move {
+        let snapshot = collector.collect_snapshot(with_progress).await;
+        let _ = tx.send(snapshot);
+    });
+}
+
+/// Fold a completed background subagent snapshot into the open modal,
+/// preserving cursor/filter state. Returns true when something visible changed.
+pub fn apply_subagent_refresh(
+    env: &Env<'_>,
+    st: &mut TuiState,
+    snapshot: SubagentRefreshSnapshot,
+) -> bool {
+    if snapshot.session_id != *env.session_id {
+        return false;
+    }
+    let SubagentRefreshSnapshot {
+        items: fresh_items,
+        jobs: fresh_jobs,
+        ..
+    } = snapshot;
+    let mut changed = false;
+    let mut inspector_relevant = false;
     match &mut st.modal {
         ActiveModal::SubagentsModal {
             items,
@@ -523,92 +718,17 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
             let old_job_ids: Vec<String> = jobs.iter().map(|j| j.id.clone()).collect();
             let old_sel_sub = *selected_sub;
             let old_sel_job = *selected_job;
+            let old_selected = *selected;
+            let old_active_only = *active_only;
+            let items_changed = *items != fresh_items;
+            let jobs_changed = !job_summaries_equal(jobs, &fresh_jobs);
+            inspector_relevant = inspector_relevant_changed(items, &fresh_items);
             *items = fresh_items;
             *jobs = fresh_jobs;
-            for item in items.iter_mut() {
-                let snapshot: Option<harness_core::tools::delegate::SubagentProgressSnapshot> =
-                    match &env.web_bridge {
-                        Some(bridge) => bridge
-                            .control_subagent(env.session_id.as_str(), &item.id, "progress", None)
-                            .await
-                            .ok()
-                            .and_then(|v| {
-                                serde_json::from_value(
-                                    v.get("progress").cloned().unwrap_or_default(),
-                                )
-                                .ok()
-                            }),
-                        None => None,
-                    };
-                if let Some(rec) = sub_records.get(&item.id) {
-                    let (status_str, end_at) = match &rec.status {
-                        harness_core::tools::delegate::SubagentStatus::Running => {
-                            ("running".to_string(), now)
-                        }
-                        harness_core::tools::delegate::SubagentStatus::Paused { .. } => {
-                            ("paused".to_string(), now)
-                        }
-                        harness_core::tools::delegate::SubagentStatus::Completed {
-                            finished_at,
-                            ..
-                        } => ("completed".to_string(), *finished_at),
-                        harness_core::tools::delegate::SubagentStatus::Failed {
-                            error,
-                            finished_at,
-                        } => (format!("failed: {error}"), *finished_at),
-                    };
-                    item.status = status_str;
-                    item.elapsed_secs = (end_at - rec.started_at).num_seconds().max(0) as u64;
-                } else {
-                    // No remote record: a locally-finished delegate leaves
-                    // `delegate_task_records()` terminal but still lands
-                    // here as `running` when it was collected while live.
-                    // `active_delegate_tasks()` is the live set (empty for
-                    // a finished id), so the helper can settle it.
-                    let is_live = env
-                        .ui
-                        .active_delegate_tasks()
-                        .iter()
-                        .any(|(id, _, _)| id == &item.id);
-                    // `delegate_task_records` already carries the terminal
-                    // status for a locally finished task; prefer it over
-                    // the generic completed fallback when present.
-                    if !is_live {
-                        if let Some(rec) = env
-                            .ui
-                            .delegate_task_records()
-                            .iter()
-                            .find(|r| r.id == item.id && r.status != "running")
-                        {
-                            item.status = rec.status.clone();
-                            item.activity = rec.activity.clone();
-                            item.elapsed_secs = rec.elapsed_secs;
-                        } else {
-                            finish_stale_running(item, is_live);
-                        }
-                    }
-                }
-                if let Some(snap) = snapshot {
-                    if item.status == "running" || item.status == "paused" {
-                        let label = snap
-                            .activity_label
-                            .clone()
-                            .unwrap_or_else(|| item.activity.clone());
-                        let pending = if snap.pending_messages > 0 {
-                            format!(" (+{} queued)", snap.pending_messages)
-                        } else {
-                            String::new()
-                        };
-                        item.activity = format!("{label}{pending}");
-                    }
-                }
-                if item.status != "running" && item.status != "paused" {
-                    item.activity = item.status.clone();
-                }
-            }
-            // Decide after the authoritative record rewrite above: a row
-            // collected as `running` may just have finished in `sub_records`,
-            // and the filter must not hide that finished persistent agent.
+            // Decide after the authoritative record rewrite in the snapshot:
+            // a row collected as `running` may just have finished in
+            // `sub_records`, and the filter must not hide that finished
+            // persistent agent.
             if should_clear_active_only(*active_only, items, jobs) {
                 *active_only = false;
             }
@@ -622,6 +742,12 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
                 DrawerTab::Subagents => *selected_sub,
                 _ => *selected_job,
             };
+            changed = items_changed
+                || jobs_changed
+                || *selected_sub != old_sel_sub
+                || *selected_job != old_sel_job
+                || *selected != old_selected
+                || *active_only != old_active_only;
         }
         ActiveModal::SubagentInspector {
             items,
@@ -630,6 +756,9 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
             ..
         } => {
             let old_id = items.get(*current_idx).map(|i| i.id.clone());
+            let old_idx = *current_idx;
+            let items_changed = *items != fresh_items;
+            inspector_relevant = inspector_relevant_changed(items, &fresh_items);
             *items = fresh_items;
             *jobs = fresh_jobs;
             if let Some(id) = old_id {
@@ -640,9 +769,14 @@ pub async fn refresh_subagents_if_open(env: &Env<'_>, st: &mut TuiState) {
             if *current_idx >= items.len() {
                 *current_idx = items.len().saturating_sub(1);
             }
+            changed = items_changed || *current_idx != old_idx;
         }
-        _ => {}
+        _ => return false,
     }
+    if inspector_relevant {
+        st.subagent_inspector_revision = st.subagent_inspector_revision.wrapping_add(1);
+    }
+    changed || inspector_relevant
 }
 
 pub(crate) async fn open_task_list(env: &Env<'_>, st: &mut TuiState) {
