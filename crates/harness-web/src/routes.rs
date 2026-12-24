@@ -745,7 +745,10 @@ async fn ban_session_command(
 ) -> Result<Json<CommandBansDto>, (StatusCode, String)> {
     let command = req.command.trim();
     if command.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "command must not be empty".to_string()));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "command must not be empty".to_string(),
+        ));
     }
     let bans = state.session_command_bans(&session_id);
     bans.ban(command);

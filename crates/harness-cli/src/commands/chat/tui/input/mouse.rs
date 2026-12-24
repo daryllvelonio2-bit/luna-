@@ -325,9 +325,7 @@ pub async fn handle_mouse(
                     .transcript_hit_boxes
                     .iter()
                     .find(|hb| {
-                        hb.y == mouse.row
-                            && mouse.column >= hb.x_start
-                            && mouse.column < hb.x_end
+                        hb.y == mouse.row && mouse.column >= hb.x_start && mouse.column < hb.x_end
                     })
                     .map(|hb| hb.target.clone());
                 if let Some(TranscriptClickTarget::ToggleLiveToolStep(step_idx)) = target {

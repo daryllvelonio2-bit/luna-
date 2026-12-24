@@ -2,7 +2,7 @@
 
 use harness_core::HarnessError;
 
-use super::super::interactive::state::Env;
+use super::super::super::interactive::state::Env;
 use super::super::state::{ActiveModal, SelectAction, TuiState};
 
 fn normalize_pattern(raw: &str) -> String {
@@ -60,7 +60,10 @@ pub async fn unban_command(env: &mut Env<'_>, st: &mut TuiState, pattern: &str) 
         return;
     }
     if let Some(bridge) = &env.web_bridge {
-        match bridge.unban_command(env.session_id.as_str(), &pattern).await {
+        match bridge
+            .unban_command(env.session_id.as_str(), &pattern)
+            .await
+        {
             Ok(_) => {}
             Err(error) => {
                 env.ui
@@ -82,7 +85,11 @@ pub async fn unban_command(env: &mut Env<'_>, st: &mut TuiState, pattern: &str) 
 }
 
 /// `/ban` (list, pick one to unban), `/ban <fragment>`, and `/unban <fragment>`.
-pub async fn handle_ban_slash(env: &mut Env<'_>, st: &mut TuiState, arg: Option<&str>) -> Result<(), HarnessError> {
+pub async fn handle_ban_slash(
+    env: &mut Env<'_>,
+    st: &mut TuiState,
+    arg: Option<&str>,
+) -> Result<(), HarnessError> {
     match arg {
         Some(raw) if !raw.trim().is_empty() => ban_command(env, st, raw).await,
         _ => {
@@ -106,11 +113,7 @@ pub async fn handle_ban_slash(env: &mut Env<'_>, st: &mut TuiState, arg: Option<
 }
 
 /// Open the right-click menu for a running tool call.
-pub async fn open_ban_context_menu(
-    env: &mut Env<'_>,
-    st: &mut TuiState,
-    command: String,
-) {
+pub async fn open_ban_context_menu(env: &mut Env<'_>, st: &mut TuiState, command: String) {
     let command = command.trim().to_string();
     if command.is_empty() {
         return;

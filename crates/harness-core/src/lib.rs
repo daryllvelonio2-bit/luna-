@@ -46,11 +46,11 @@ pub use approval::{
 /// [`approval::recent_conversation_context`]).
 pub use approval::recent_conversation_context;
 pub use capability::ModelCapabilities;
-pub use command_bans::{banned_result, ActiveBanGuard, CommandBans};
 pub use checkpoint::{
     Checkpoint, CheckpointController, CheckpointMiddleware, CheckpointStore, RestoreReport,
     TurnSnapshot, DEFAULT_KEEP_TURNS,
 };
+pub use command_bans::{banned_result, ActiveBanGuard, CommandBans};
 pub use config::{
     resolve, CheckpointSettings, Config, DisplaySettings, FeatureSettings, GoalSettings,
     HooksSettings, Layers, MemoryMode, MemorySettings, ModelSettings, OrchestratorConfig,
