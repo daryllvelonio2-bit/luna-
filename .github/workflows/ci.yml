@@ -175,6 +175,15 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      # .cargo/config.toml pins linker=clang (and -fuse-ld=lld) for the host
+      # and aarch64 targets. The cross container has no clang, so even host
+      # build scripts fail with "linker `clang` not found". Move it aside in
+      # this job only and let cross use its own musl toolchain defaults.
+      - name: Neutralize local linker config for cross
+        run: |
+          if [ -f .cargo/config.toml ]; then
+            mv .cargo/config.toml .cargo/config.toml.ci-bak
+          fi
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-unknown-linux-musl
