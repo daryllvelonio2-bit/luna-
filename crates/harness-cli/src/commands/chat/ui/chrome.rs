@@ -17,6 +17,17 @@ impl ChatUi {
         }
     }
 
+    /// Whether any background shell job is currently active, from either the
+    /// throttled job count or the live active-job list.
+    pub fn has_active_background_jobs(&self) -> bool {
+        self.background_jobs.load(Ordering::SeqCst) > 0
+            || !self
+                .active_background_jobs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .is_empty()
+    }
+
     /// Record the active background shell jobs (with live elapsed + output tail)
     /// so detached/backgrounded tool cards keep animating while running.
     pub fn set_active_background_jobs(&self, jobs: Vec<super::view::ActiveBackgroundJob>) {

@@ -125,7 +125,6 @@ pub struct BackgroundSession {
     pub expanded_live_thinking: HashSet<usize>,
     pub expanded_live_tools: HashSet<usize>,
     pub live_thinking_view: LiveThinkingView,
-    pub process_expanded: bool,
     pub scroll_from_bottom: usize,
     pub scroll_anchor_top: Option<usize>,
     pub queue: VecDeque<String>,
