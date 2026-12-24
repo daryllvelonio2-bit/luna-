@@ -167,6 +167,14 @@ pub enum SelectAction {
     BypassTimeoutPicker {
         options: Vec<u64>,
     },
+    /// Right-click on a running tool call: ban its shell command pattern.
+    BanToolCommand {
+        command: String,
+    },
+    /// `/ban` list: selecting one removes that ban.
+    BanListUnban {
+        bans: Vec<String>,
+    },
 }
 
 /// Text a generic TUI input modal hands back to the action layer.
@@ -1133,10 +1141,6 @@ impl SubagentInspectorCache {
         self.lines = lines;
     }
 
-    pub fn clear(&mut self) {
-        self.key = None;
-        self.lines.clear();
-    }
 }
 
 /// Result of an off-loop subagent drawer/inspector refresh, applied to `TuiState`

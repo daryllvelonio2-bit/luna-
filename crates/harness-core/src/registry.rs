@@ -19,15 +19,24 @@ pub struct DefaultToolRegistry {
     /// Names refused at dispatch. Unlike `hidden`, a banned tool does not run: the caller gets
     /// an error result, so a role that must never edit cannot do so by emitting the call anyway.
     banned: RwLock<HashSet<String>>,
+    command_bans: Arc<crate::command_bans::CommandBans>,
 }
 
 impl DefaultToolRegistry {
+    pub fn with_command_bans(command_bans: Arc<crate::command_bans::CommandBans>) -> Self {
+        Self {
+            command_bans,
+            ..Self::new()
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             tools: RwLock::new(HashMap::new()),
             middlewares: RwLock::new(Vec::new()),
             hidden: RwLock::new(HashSet::new()),
             banned: RwLock::new(HashSet::new()),
+            command_bans: Arc::new(crate::command_bans::CommandBans::new()),
         }
     }
 
@@ -48,6 +57,11 @@ impl DefaultToolRegistry {
     /// Whether `name` is currently banned at dispatch.
     pub async fn is_tool_banned(&self, name: &str) -> bool {
         self.banned.read().await.contains(name)
+    }
+
+    /// The session-scoped shell command ban list shared with the terminal tool.
+    pub fn command_bans(&self) -> Arc<crate::command_bans::CommandBans> {
+        self.command_bans.clone()
     }
 
     /// Hide or reveal names in the list advertised to the model. Hidden tools are still
@@ -78,6 +92,10 @@ impl DefaultToolRegistry {
 
 #[async_trait]
 impl ToolRegistry for DefaultToolRegistry {
+    fn command_bans(&self) -> Arc<crate::command_bans::CommandBans> {
+        self.command_bans.clone()
+    }
+
     async fn register(&self, tool: Arc<dyn Tool>) -> Result<(), HarnessError> {
         let mut map = self.tools.write().await;
         map.insert(tool.name().to_string(), tool);
@@ -175,6 +193,19 @@ impl ToolRegistry for DefaultToolRegistry {
             "read" => "read_file",
             other => other,
         };
+        // Shell command bans are enforced before the tool body: a banned command never spawns,
+        // and the model gets the refusal text in-band so it can choose another approach.
+        if matches!(resolved_name, "terminal") {
+            if let Some(command) = call.arguments.get("command").and_then(|v| v.as_str()) {
+                if let Some(pattern) = self.command_bans.matching(command) {
+                    return Ok(crate::command_bans::banned_result(
+                        &call.id,
+                        command,
+                        &pattern,
+                    ));
+                }
+            }
+        }
         if self.is_tool_banned(resolved_name).await || self.is_tool_banned(&call.name).await {
             return Ok(ToolResult::error(
                 &call.id,

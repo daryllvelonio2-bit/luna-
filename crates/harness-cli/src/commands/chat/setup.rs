@@ -51,6 +51,8 @@ pub(super) struct ChatRuntime {
     pub(super) skills_readout: Option<String>,
     pub(super) bg_queue: Arc<harness_core::tasks::BackgroundTaskQueue>,
     pub(super) delegate_tool: Arc<harness_core::tools::DelegateTaskTool>,
+    /// Session-scoped shell command bans (shared with the local stub registry).
+    pub(super) command_bans: Arc<harness_core::CommandBans>,
     pub(super) is_attended: bool,
     pub(super) ui: Arc<ChatUi>,
     pub(super) approval_rx: mpsc::UnboundedReceiver<(
@@ -334,6 +336,7 @@ pub(super) async fn web_only(
         Some(config.paths.notes_db.clone()),
     )?);
     let stub_registry = Arc::new(DefaultToolRegistry::new());
+    let command_bans = stub_registry.command_bans();
     let mut stub_agent = Agent::new(
         stub_provider,
         stub_memory,
@@ -447,6 +450,7 @@ pub(super) async fn web_only(
         skills_readout,
         bg_queue,
         delegate_tool,
+        command_bans,
         is_attended,
         ui,
         approval_rx,

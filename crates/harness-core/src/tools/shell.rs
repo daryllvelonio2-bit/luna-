@@ -45,6 +45,7 @@ pub struct TerminalTool {
     prefix: Option<String>,
     allowlist: Option<Vec<String>>,
     rtk_rewrite: bool,
+    command_bans: Arc<crate::command_bans::CommandBans>,
 }
 
 impl TerminalTool {
@@ -66,6 +67,7 @@ impl TerminalTool {
             prefix: None,
             allowlist: None,
             rtk_rewrite: true,
+            command_bans: Arc::new(crate::command_bans::CommandBans::new()),
         }
     }
 
@@ -98,6 +100,11 @@ impl TerminalTool {
 
     pub fn with_background_queue(mut self, queue: Arc<crate::tasks::BackgroundTaskQueue>) -> Self {
         self.queue = Some(queue);
+        self
+    }
+
+    pub fn with_command_bans(mut self, bans: Arc<crate::command_bans::CommandBans>) -> Self {
+        self.command_bans = bans;
         self
     }
 
@@ -652,6 +659,13 @@ impl Tool for TerminalTool {
         };
 
         let effective_command = self.resolve_command(command).await;
+        let banned = self
+            .command_bans
+            .matching(command)
+            .or_else(|| self.command_bans.matching(&effective_command));
+        if let Some(pattern) = banned {
+            return Ok(crate::command_bans::banned_result(call_id, command, &pattern));
+        }
 
         if let Some(ref allowlist) = self.allowlist {
             if !allowlist.is_empty() {
@@ -710,6 +724,8 @@ impl Tool for TerminalTool {
             ));
         }
 
+        let ban_guard = self.command_bans.register_active(&effective_command);
+
         let is_daemon = args
             .get("is_daemon")
             .and_then(|b| b.as_bool())
@@ -756,6 +772,7 @@ impl Tool for TerminalTool {
                 enum WaitDone {
                     Waited(Result<crate::tasks::JobWaitResult, HarnessError>),
                     Detached,
+                    Banned,
                 }
                 let wait_done = {
                     let fut = queue.wait(
@@ -767,10 +784,23 @@ impl Tool for TerminalTool {
                     tokio::pin!(fut);
                     tokio::select! {
                         () = signal.requested() => WaitDone::Detached,
+                        _ = ban_guard.token().cancelled() => WaitDone::Banned,
                         res = &mut fut => WaitDone::Waited(res),
                     }
                 };
                 match wait_done {
+                    WaitDone::Banned => {
+                        let _ = queue.kill(&job_id);
+                        let pattern = self
+                            .command_bans
+                            .matching(&effective_command)
+                            .unwrap_or_default();
+                        return Ok(crate::command_bans::banned_result(
+                            call_id,
+                            &effective_command,
+                            &pattern,
+                        ));
+                    }
                     WaitDone::Detached => {
                         signal.take();
                         let job = queue.poll_peek(&job_id, 40);
@@ -853,6 +883,7 @@ impl Tool for TerminalTool {
                         &effective_command,
                         &resolved_workdir,
                         cancel_token,
+                        &ban_guard,
                         progress,
                         timeout_secs,
                     )
@@ -888,6 +919,18 @@ impl Tool for TerminalTool {
         let output_cap = self.output_max_bytes.saturating_add(1);
 
         tokio::select! {
+            _ = ban_guard.token().cancelled() => {
+                kill_process_group(child_pid);
+                let pattern = self
+                    .command_bans
+                    .matching(&effective_command)
+                    .unwrap_or_default();
+                Ok(crate::command_bans::banned_result(
+                    call_id,
+                    &effective_command,
+                    &pattern,
+                ))
+            }
             _ = cancel_token.cancelled() => {
                 kill_process_group(child_pid);
                 Ok(ToolResult::error(call_id, "Command cancelled"))
@@ -1074,6 +1117,7 @@ impl TerminalTool {
         effective_command: &str,
         resolved_workdir: &Path,
         cancel_token: &CancellationToken,
+        ban_guard: &crate::command_bans::ActiveBanGuard,
         progress: Option<&ToolProgress>,
         timeout_secs: u64,
     ) -> Result<ToolResult, HarnessError> {
@@ -1208,8 +1252,10 @@ impl TerminalTool {
             Finished(Result<crate::tasks::JobWaitResult, HarnessError>),
             Detached,
             Cancelled,
+            Banned,
         }
         let done = tokio::select! {
+            _ = ban_guard.token().cancelled() => Done::Banned,
             _ = cancel_token.cancelled() => Done::Cancelled,
             () = signal.requested() => Done::Detached,
             res = &mut outcome => Done::Finished(res),
@@ -1220,6 +1266,18 @@ impl TerminalTool {
         };
 
         match done {
+            Done::Banned => {
+                let _ = queue.kill(&job_id);
+                let pattern = self
+                    .command_bans
+                    .matching(effective_command)
+                    .unwrap_or_default();
+                Ok(crate::command_bans::banned_result(
+                    call_id,
+                    effective_command,
+                    &pattern,
+                ))
+            }
             Done::Cancelled => {
                 let _ = queue.kill(&job_id);
                 Ok(ToolResult::error(call_id, "Command cancelled"))
