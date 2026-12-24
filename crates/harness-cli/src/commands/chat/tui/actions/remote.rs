@@ -1338,21 +1338,22 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             // stored system message + resume turn already carry the data;
             // this is only the visible transcript line. Output tail is not
             // on the event — the turn's own replay/log holds the rest.
-            let mut tools = env
-                .in_flight_tools
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if !tools
-                .iter()
-                .any(|t| t.is_job_finished() && t.call_formatted.contains(&job_id))
             {
-                tools.push(
-                    crate::commands::chat::render::TurnProcessItem::job_finished(
-                        &job_id, &status, &command, "",
-                    ),
-                );
+                let mut tools = env
+                    .in_flight_tools
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !tools
+                    .iter()
+                    .any(|t| t.is_job_finished() && t.call_formatted.contains(&job_id))
+                {
+                    tools.push(
+                        crate::commands::chat::render::TurnProcessItem::job_finished(
+                            &job_id, &status, &command, "",
+                        ),
+                    );
+                }
             }
-            drop(tools);
             // Seed the watchdog set so the periodic sweep does not re-pend
             // a completion the event already handled.
             st.watchdog_known_jobs.remove(&job_id);
@@ -1372,9 +1373,12 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 session_id: Some(env.session_id.clone()),
             };
             let message = harness_core::Message::system(
-                &crate::commands::chat::render::format_job_system_message(&completion),
+                crate::commands::chat::render::format_job_system_message(&completion),
             );
-            let _ = env.store.append(env.session_id.as_str(), &message, false).await;
+            let _ = env
+                .store
+                .append(env.session_id.as_str(), &message, false)
+                .await;
             st.pending_job_turn
                 .get_or_insert_with(|| (env.session_id.clone(), std::time::Instant::now()));
         }
@@ -1392,27 +1396,28 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
         } => {
             env.ui
                 .finish_delegate_task_with_result(&id, success, &summary);
-            let mut tools = env
-                .in_flight_tools
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            if !tools.iter().any(|t| {
-                t.is_subagent_finished()
-                    && t.call_formatted
-                        == if success {
-                            "↳ Subagent finished"
-                        } else {
-                            "↳ Subagent failed"
-                        }
-                    && t.output == summary
-            }) {
-                tools.push(
-                    crate::commands::chat::render::TurnProcessItem::subagent_finished(
-                        success, summary,
-                    ),
-                );
+            {
+                let mut tools = env
+                    .in_flight_tools
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if !tools.iter().any(|t| {
+                    t.is_subagent_finished()
+                        && t.call_formatted
+                            == if success {
+                                "↳ Subagent finished"
+                            } else {
+                                "↳ Subagent failed"
+                            }
+                        && t.output == summary
+                }) {
+                    tools.push(
+                        crate::commands::chat::render::TurnProcessItem::subagent_finished(
+                            success, summary,
+                        ),
+                    );
+                }
             }
-            drop(tools);
             st.watchdog_known_subs.remove(&id);
             // Same wake as JobCompleted: store the child's result and pend
             // a reacting turn so an idle/dead session resumes instead of
