@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use harness_app::events::AppEvent;
 use harness_core::tools::delegate::SubagentTaskRecord;
 use harness_core::Config;
