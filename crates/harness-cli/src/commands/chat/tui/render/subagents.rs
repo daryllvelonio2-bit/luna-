@@ -1576,7 +1576,7 @@ mod tests {
                     0,
                     &mut scroll,
                     0,
-                    &mut super::super::state::SubagentInspectorCache::default(),
+                    &mut crate::commands::chat::tui::state::SubagentInspectorCache::default(),
                     0,
                 );
             })

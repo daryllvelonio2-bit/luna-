@@ -1,6 +1,6 @@
 //! subagents
 
-use super::super::state::DrawerTab;
+use super::super::state::{DrawerTab, SubagentRefreshSnapshot};
 use super::*;
 
 /// Owned snapshot of everything the subagent drawer/inspector collection needs
