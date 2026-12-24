@@ -321,6 +321,23 @@ pub(crate) fn render_drawer(
 /// since the drawer already lists titles/status), and the bottom input-box area
 /// is replaced by the subagent list drawer + model/key-hint row. Returns the
 /// drawer `Rect` for mouse click hit-testing.
+pub(crate) fn subagent_inspector_fingerprint(item: &SubagentUiEntry) -> u64 {
+    let mut h = super::FNV_SEED;
+    super::fnv_str(&mut h, &item.id);
+    super::fnv_str(&mut h, &item.title);
+    super::fnv_str(&mut h, &item.model);
+    super::fnv_str(&mut h, &item.status);
+    super::fnv_mix(&mut h, item.turns.len() as u64);
+    for turn in &item.turns {
+        super::fnv_str(&mut h, &turn.user_query);
+        super::fnv_str(&mut h, &turn.reply);
+        super::fnv_mix(&mut h, turn.tool_items.len() as u64);
+        super::fnv_mix(&mut h, turn.tools.len() as u64);
+    }
+    super::fnv_mix(&mut h, item.log_tail.len() as u64);
+    h
+}
+
 pub(crate) fn render_subagent_inspector_full_tui(
     frame: &mut Frame,
     area: Rect,
@@ -329,6 +346,8 @@ pub(crate) fn render_subagent_inspector_full_tui(
     current_idx: usize,
     scroll: &mut usize,
     spinner_tick: usize,
+    cache: &mut super::super::state::SubagentInspectorCache,
+    revision: u64,
 ) -> Rect {
     let margin = if area.width >= 48 { 2 } else { 1 };
     let content_x = area.x + margin;
@@ -356,15 +375,30 @@ pub(crate) fn render_subagent_inspector_full_tui(
                 width: content_w,
                 height: body_h,
             };
-            let content_lines = build_subagent_inspector_lines(item, content_w as usize);
+            let card_inner_w = (content_w as usize).saturating_sub(4).max(10);
+            let key = super::super::state::SubagentInspectorCacheKey {
+                item_id: item.id.clone(),
+                revision,
+                fingerprint: subagent_inspector_fingerprint(item),
+                width: content_w as usize,
+                card_inner_w,
+                theme: crate::commands::chat::tui::theme::active_theme(),
+                theme_variant: crate::commands::chat::tui::theme::active_variant(),
+            };
+            if !cache.matches(&key) {
+                let lines = build_subagent_inspector_lines(item, content_w as usize);
+                cache.store(key, lines);
+            }
+            let content_lines = &cache.lines;
             let visible_h = body_h as usize;
             let max_scroll = content_lines.len().saturating_sub(visible_h);
             let clamped_scroll = (*scroll).min(max_scroll);
             *scroll = clamped_scroll;
             let rows: Vec<Line<'static>> = content_lines
-                .into_iter()
+                .iter()
                 .skip(clamped_scroll)
                 .take(visible_h)
+                .cloned()
                 .collect();
             frame.render_widget(Paragraph::new(rows), body_rect);
         }
@@ -1541,6 +1575,8 @@ mod tests {
                     &[],
                     0,
                     &mut scroll,
+                    0,
+                    &mut super::super::state::SubagentInspectorCache::default(),
                     0,
                 );
             })

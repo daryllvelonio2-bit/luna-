@@ -1098,6 +1098,55 @@ pub struct LiveReasoningCache {
     pub rendered_at: Option<std::time::Instant>,
 }
 
+/// Identity of one rendered subagent inspector transcript. The inspector
+/// renderer builds a key from the selected entry id + revision + a cheap shape
+/// fingerprint + the layout/theme inputs, and rebuilds its cached lines only
+/// when that key differs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentInspectorCacheKey {
+    pub item_id: String,
+    pub revision: u64,
+    pub fingerprint: u64,
+    pub width: usize,
+    pub card_inner_w: usize,
+    pub theme: harness_core::ThemeMode,
+    pub theme_variant: harness_core::ThemeVariant,
+}
+
+/// Cached rendered transcript lines for the full-screen subagent inspector.
+/// Opening a subagent used to re-parse markdown and re-wrap every line on each
+/// animation frame; this keeps the `Vec<Line<'static>>` until the selected
+/// entry, width, or theme actually changes.
+#[derive(Debug, Default, Clone)]
+pub struct SubagentInspectorCache {
+    pub key: Option<SubagentInspectorCacheKey>,
+    pub lines: Vec<Line<'static>>,
+}
+
+impl SubagentInspectorCache {
+    pub fn matches(&self, key: &SubagentInspectorCacheKey) -> bool {
+        self.key.as_ref() == Some(key)
+    }
+
+    pub fn store(&mut self, key: SubagentInspectorCacheKey, lines: Vec<Line<'static>>) {
+        self.key = Some(key);
+        self.lines = lines;
+    }
+
+    pub fn clear(&mut self) {
+        self.key = None;
+        self.lines.clear();
+    }
+}
+
+/// Result of an off-loop subagent drawer/inspector refresh, applied to `TuiState`
+/// by the event loop once the background collection task lands.
+pub struct SubagentRefreshSnapshot {
+    pub session_id: String,
+    pub items: Vec<SubagentUiEntry>,
+    pub jobs: Vec<harness_core::tasks::JobSummary>,
+}
+
 pub use modals::*;
 
 mod modals;
@@ -1319,6 +1368,11 @@ pub struct TuiState {
     /// Receiver polled by the event loop for voice events.
     pub voice_rx: tokio::sync::mpsc::UnboundedReceiver<crate::commands::voice::VoiceEvent>,
     pub settled_cache: SettledTranscriptCache,
+    pub subagent_inspector_cache: SubagentInspectorCache,
+    /// Bumped whenever the subagent entries in the active inspector/drawer are
+    /// replaced or mutated, so the inspector cache can skip content checks on
+    /// ordinary frames.
+    pub subagent_inspector_revision: u64,
     pub live_content_cache: LiveContentCache,
     pub live_reasoning_cache: LiveReasoningCache,
     /// Per-item render cache for the active turn's completed steps, indexed by step.
@@ -1379,6 +1433,16 @@ pub struct TuiState {
     /// Off-loop settle replay in flight (see [`SettleReplayPending`]); applied
     /// by the event loop as soon as the spawned replay task lands.
     pub(crate) settle_replay: Option<SettleReplayPending>,
+    /// Sender handed to the spawned subagent refresh task.
+    pub(crate) subagent_refresh_tx: tokio::sync::mpsc::UnboundedSender<SubagentRefreshSnapshot>,
+    /// Receiver polled by the event loop for completed subagent refreshes.
+    pub(crate) subagent_refresh_rx: tokio::sync::mpsc::UnboundedReceiver<SubagentRefreshSnapshot>,
+    /// True while a background subagent refresh task is still running.
+    pub(crate) subagent_refresh_in_flight: bool,
+    /// A refresh was requested while one was already in flight; run one more
+    /// as soon as the current snapshot lands so action-triggered updates are
+    /// never lost to an older collection.
+    pub(crate) subagent_refresh_queued: bool,
     /// Sender handed to the deferred settle-path tab refresh task. The task
     /// lists sessions off-loop and sends the records here; the event loop
     /// applies them via `apply_session_tabs`, so the settled-transcript frame
