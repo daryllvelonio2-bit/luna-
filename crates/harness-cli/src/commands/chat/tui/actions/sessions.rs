@@ -377,6 +377,9 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         pending_images: st.pending_images.clone(),
         pending_job_turn: st.pending_job_turn.take(),
         pending_delegate_turn: st.pending_delegate_turn.take(),
+        last_watchdog_sweep: st.last_watchdog_sweep.take(),
+        watchdog_known_jobs: std::mem::take(&mut st.watchdog_known_jobs),
+        watchdog_known_subs: std::mem::take(&mut st.watchdog_known_subs),
         memory_project_filter: st.memory_project_filter.take(),
         feature_toggles: env.feature_toggles.snapshot(),
         compacted_added: st.compacted_added,
@@ -469,6 +472,9 @@ pub(crate) async fn restore_background_session(
     st.pending_images = slot.pending_images;
     st.pending_job_turn = slot.pending_job_turn;
     st.pending_delegate_turn = slot.pending_delegate_turn;
+    st.last_watchdog_sweep = slot.last_watchdog_sweep;
+    st.watchdog_known_jobs = slot.watchdog_known_jobs;
+    st.watchdog_known_subs = slot.watchdog_known_subs;
     st.memory_project_filter = slot.memory_project_filter;
     st.compacted_added = slot.compacted_added;
     st.compacted_deleted = slot.compacted_deleted;

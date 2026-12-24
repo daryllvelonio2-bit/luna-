@@ -4226,6 +4226,18 @@ pub(crate) fn push_running_tool_card(
     };
     let suffix = if is_subagent {
         String::new()
+    } else if raw_tail.is_empty() && hidden_lines == 0 && secs >= 2.0 {
+        // Silent so far (redirected to /dev/null, a long network wait, a
+        // quiet build): say so instead of a bare spinner, so "no output
+        //
+
+[tool argument clipped when replayed: middle omitted]
+
+er than a broken stream.
+        match detail {
+            Some(d) => format!(" {d} · no output yet ({secs:.1}s)"),
+            None => format!(" · no output yet ({secs:.1}s)"),
+        }
     } else {
         match detail {
             Some(d) => format!(" {d} ({secs:.1}s)"),
