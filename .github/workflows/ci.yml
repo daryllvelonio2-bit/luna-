@@ -166,10 +166,51 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/prune_old_builds.py --artifacts-only --keep 3
 
+  release-aarch64-musl:
+    # Cross-compile the release binary for aarch64-unknown-linux-musl
+    # (Alpine/musl target) using cross (Docker). The ubuntu x86_64 artifact
+    # cannot run on this device (exit 127 on musl hosts), so this job
+    # produces the binary the env branch needs.
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-linux-musl
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm run typecheck
+          npm run build
+      - name: Install cross
+        run: cargo install cross --locked
+      - name: cargo build release (aarch64 musl)
+        run: cross build --release --bin luna --target aarch64-unknown-linux-musl
+      - name: Verify built binary
+        run: file target/aarch64-unknown-linux-musl/release/luna
+      - name: Upload luna aarch64 musl binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-binary-aarch64-musl
+          path: target/aarch64-unknown-linux-musl/release/luna
+          retention-days: 3
+      - name: Prune old artifacts (keep latest 3 per name)
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/prune_old_builds.py --artifacts-only --keep 3
+
   # Kept as the single aggregator so any branch-protection rule requiring the
   # old `verify` check keeps working after the split into parallel jobs.
   verify:
-    needs: [fmt, clippy, test, release]
+    needs: [fmt, clippy, test, release, release-aarch64-musl]
     runs-on: ubuntu-latest
     steps:
       - run: echo "fmt, clippy, test and release all passed"

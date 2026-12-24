@@ -287,13 +287,13 @@ def _is_shiina_musl_sandbox():
 
 def main():
     if _is_shiina_musl_sandbox():
+        # On the aarch64 Alpine/musl Shiina sandbox the x86_64 CI artifact
+        # cannot run. Use the aarch64 musl CI artifact instead.
         print(
-            "ERROR: this is the aarch64 Alpine/musl Shiina sandbox; CI "
-            "artifacts are x86_64/glibc and cannot run here.\n"
-            "Build natively instead: scripts/build-musl.sh",
-            file=sys.stderr,
+            "Shiina aarch64/Alpine/musl sandbox detected; "
+            "using the aarch64 musl CI artifact."
         )
-        sys.exit(2)
+        globals()["ARTIFACT_NAME"] = "luna-binary-aarch64-musl"
     if not GITHUB_TOKEN:
         print("ERROR: GITHUB_TOKEN environment variable is required.", file=sys.stderr)
         sys.exit(2)
