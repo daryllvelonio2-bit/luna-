@@ -421,7 +421,7 @@ pub(super) fn launch_continue_turn(
 /// has something to send), a draft or attached image (the user is mid-thought), a modal (the
 /// screen is owned by a dialog), or plan mode (the agent must not act before a plan is approved).
 /// A false answer only defers: the tick asks again when it is idle.
-pub(super) fn can_auto_resume(
+pub(crate) fn can_auto_resume(
     turn_active: bool,
     compacting: bool,
     queued: usize,

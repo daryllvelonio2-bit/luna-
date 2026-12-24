@@ -78,6 +78,14 @@ impl RemoteSessionStatuses {
     }
 }
 
+/// Client ping cadence on the TUI↔daemon socket: proves the link is alive.
+const WS_PING_INTERVAL: Duration = Duration::from_secs(15);
+/// A read that produces nothing for this long means the link is dead
+/// (half-open TCP after a silent drop); break out and reconnect. Must
+/// exceed [`WS_PING_INTERVAL`] so a healthy idle socket's own ping/pong
+/// traffic never trips it.
+const WS_READ_TIMEOUT: Duration = Duration::from_secs(45);
+
 #[derive(Clone)]
 #[allow(clippy::type_complexity)]
 pub(crate) struct WebBridge {
@@ -490,10 +498,40 @@ impl WebBridge {
                             notifier.notify_one();
                         }
                         has_connected_once = true;
-                        while let Some(msg) = stream.next().await {
-                            let Ok(msg) = msg else {
-                                break;
+                        // Bounded reads + client ping: a silent drop (Wi-Fi
+                        // loss, suspend) leaves TCP half-open with no error
+                        // and no FIN, so an unbounded `stream.next()` would
+                        // wait forever and completions would never arrive.
+                        // A read timeout means the link is dead: break out
+                        // and let the reconnect loop below re-dial + resync.
+                        let mut last_ping = std::time::Instant::now();
+                        loop {
+                            if last_ping.elapsed() >= WS_PING_INTERVAL {
+                                last_ping = std::time::Instant::now();
+                                if stream
+                                    .send(tokio_tungstenite::tungstenite::Message::Ping(
+                                        Vec::new().into(),
+                                    ))
+                                    .await
+                                    .is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            let msg = match tokio::time::timeout(WS_READ_TIMEOUT, stream.next())
+                                .await
+                            {
+                                Ok(Some(Ok(msg))) => msg,
+                                Ok(Some(Err(_))) | Ok(None) => break,
+                                Err(_elapsed) => break,
                             };
+                            if matches!(
+                                msg,
+                                tokio_tungstenite::tungstenite::Message::Pong(_)
+                                    | tokio_tungstenite::tungstenite::Message::Ping(_)
+                            ) {
+                                continue;
+                            }
                             if let tokio_tungstenite::tungstenite::Message::Text(txt) = msg {
                                 if let Ok(evt) = serde_json::from_str::<AppEvent>(&txt) {
                                     let current_sid = active_session

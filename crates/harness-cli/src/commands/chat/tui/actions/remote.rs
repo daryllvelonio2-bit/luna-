@@ -602,6 +602,118 @@ pub(crate) fn drain_active_queue(env: &Env<'_>, st: &mut TuiState) -> bool {
     true
 }
 
+/// How often the idle watchdog re-checks daemon ground truth (job/delegate
+/// completion) when no completion event has arrived. Poll results are
+/// authoritative: a completion lost to a dead socket or a lagged broadcast
+/// is still detected here within one interval.
+pub(crate) const WATCHDOG_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether a `JobSummary` status string means the job stopped.
+fn job_status_stopped(status: &str) -> bool {
+    !status.eq_ignore_ascii_case("running")
+}
+
+/// Whether a subagent record reached a terminal state.
+fn subagent_terminal(record: &harness_core::tools::delegate::SubagentTaskRecord) -> bool {
+    matches!(
+        record.status,
+        harness_core::tools::delegate::SubagentStatus::Completed { .. }
+            | harness_core::tools::delegate::SubagentStatus::Failed { .. }
+    )
+}
+
+/// Poll the daemon for this session's jobs/subagents and pend a reacting
+/// turn for anything that transitioned running→done since the last sweep
+/// (or since the matching completion event, which seeds the same sets).
+/// Seeding on first sweep avoids waking on history that finished long ago.
+pub(crate) async fn watchdog_sweep(env: &Env<'_>, st: &mut TuiState) {
+    let Some(bridge) = env.web_bridge.as_ref() else {
+        return;
+    };
+    let first = st.last_watchdog_sweep.is_none();
+    st.last_watchdog_sweep = Some(std::time::Instant::now());
+    let sid = env.session_id.as_str();
+
+    if let Some(jobs) = bridge.fetch_job_summaries(sid).await {
+        for job in &jobs {
+            if job_status_stopped(&job.status) {
+                if !first && st.watchdog_known_jobs.remove(&job.id) {
+                    st.pending_job_turn
+                        .get_or_insert_with(|| (sid.to_string(), std::time::Instant::now()));
+                }
+            } else {
+                st.watchdog_known_jobs.insert(job.id.clone());
+            }
+        }
+    }
+    if let Some(records) = bridge.fetch_session_tasks(sid).await {
+        for rec in &records {
+            if subagent_terminal(rec) {
+                if !first && st.watchdog_known_subs.remove(&rec.id) {
+                    st.pending_delegate_turn
+                        .get_or_insert_with(|| (sid.to_string(), std::time::Instant::now()));
+                }
+            } else {
+                st.watchdog_known_subs.insert(rec.id.clone());
+            }
+        }
+    }
+}
+
+/// Drain a pended completion turn (job or delegate) when the composer is
+/// quiet — the TUI twin of the classic REPL tick's auto-resume block.
+/// Returns true when a turn was launched.
+pub(crate) fn drain_pending_completion_turn(env: &Env<'_>, st: &mut TuiState) -> bool {
+    // A turn that started after the completion already replayed its stored
+    // system message; starting another would double-answer it.
+    let job_ready = st.pending_job_turn.as_ref().is_some_and(|(sid, at)| {
+        sid == env.session_id.as_str() && !(st.is_turn_active() && st.turn_start > *at)
+    });
+    let sub_ready = st.pending_delegate_turn.as_ref().is_some_and(|(sid, at)| {
+        sid == env.session_id.as_str() && !(st.is_turn_active() && st.turn_start > *at)
+    });
+    if job_ready {
+        st.pending_job_turn = None;
+    }
+    if sub_ready {
+        st.pending_delegate_turn = None;
+    }
+    if !job_ready && !sub_ready {
+        return false;
+    }
+    let draft = st.composer.text.clone();
+    let images = st
+        .pending_images
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
+    if !crate::commands::chat::turn::can_auto_resume(
+        st.is_turn_active(),
+        env.compacting.load(Ordering::SeqCst),
+        st.queue.len(),
+        &draft,
+        images,
+        !matches!(st.modal, ActiveModal::None),
+        env.plan_mode.load(Ordering::SeqCst),
+    ) {
+        // Still busy: keep the pend for the next idle hook.
+        if job_ready {
+            st.pending_job_turn = Some((env.session_id.clone(), std::time::Instant::now()));
+        }
+        if sub_ready {
+            st.pending_delegate_turn = Some((env.session_id.clone(), std::time::Instant::now()));
+        }
+        return false;
+    }
+    let prompt = if job_ready {
+        crate::commands::chat::render::background_job_resume_prompt()
+    } else {
+        crate::commands::chat::render::background_subagent_resume_prompt()
+    };
+    launch_remote_or_local_turn_with_mode(&prompt, None, Some("continue"), env, st);
+    true
+}
+
 /// Refresh the session-tab strip after a remote turn settles, deferred off-loop.
 ///
 /// The tab listing aggregates every session, so it must not delay the frame
@@ -1219,6 +1331,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             job_id,
             command,
             status,
+            elapsed_secs,
             ..
         } => {
             // Plain arrow notice, same design as subagent finishes: the
@@ -1239,6 +1352,31 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                     ),
                 );
             }
+            drop(tools);
+            // Seed the watchdog set so the periodic sweep does not re-pend
+            // a completion the event already handled.
+            st.watchdog_known_jobs.remove(&job_id);
+            // Wake the session even if the turn that spawned the job has
+            // already ended: store the completion the way the classic REPL
+            // does (`tick::job`) and pend a reacting turn, drained by the
+            // idle hook in the event loop. Without this the notice is the
+            // only trace and an ended turn never resumes — the completion
+            // strands until the user types something.
+            let completion = harness_core::tasks::JobCompletion {
+                id: job_id.clone(),
+                command: command.clone(),
+                status: status.clone(),
+                elapsed_secs,
+                log_path: String::new(),
+                output_tail: String::new(),
+                session_id: Some(env.session_id.clone()),
+            };
+            let message = harness_core::Message::system(
+                &crate::commands::chat::render::format_job_system_message(&completion),
+            );
+            let _ = env.store.append(env.session_id.as_str(), &message, false).await;
+            st.pending_job_turn
+                .get_or_insert_with(|| (env.session_id.clone(), std::time::Instant::now()));
         }
         AppEvent::SubagentStarted { id, goal, .. } => {
             env.ui.start_delegate_task(&id, &goal);
@@ -1274,6 +1412,17 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                     ),
                 );
             }
+            drop(tools);
+            st.watchdog_known_subs.remove(&id);
+            // Same wake as JobCompleted: store the child's result and pend
+            // a reacting turn so an idle/dead session resumes instead of
+            // stranding the finished card. The daemon already persisted
+            // the completion notice; appending the system message here is
+            // idempotent-enough for replay (deduped by the resume sentinel
+            // on the next turn) and matches the classic REPL contract.
+            let _ = success;
+            st.pending_delegate_turn
+                .get_or_insert_with(|| (env.session_id.clone(), std::time::Instant::now()));
         }
         _ => {}
     }
