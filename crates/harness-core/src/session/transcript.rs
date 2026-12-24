@@ -444,12 +444,18 @@ fn elide_stale_reasoning(messages: &mut [Message]) {
 /// conversation the model needs to remember that it wrote a file, not the file itself; the result
 /// message already carries what happened. Recursing instead of replacing the whole value means a
 /// short `path` beside a long `content` stays readable.
+///
+/// `terminal` is exempt: its `command` is executable code, not a body payload. Splicing a
+/// placeholder into an old heredoc produced a syntax error when the clipped call was replayed.
 fn elide_stale_tool_arguments(messages: &mut [Message]) {
     let mut seen = 0usize;
     for message in messages.iter_mut().rev() {
         for call in message.tool_calls.iter_mut().rev() {
             if seen < REPLAYED_TOOL_CALL_ARGUMENTS {
                 seen += 1;
+                continue;
+            }
+            if call.name == "terminal" {
                 continue;
             }
             clip_argument_strings(&mut call.arguments, STALE_ARGUMENT_STRING_CHARS);
@@ -865,6 +871,50 @@ mod tests {
                 Some(body.as_str()),
                 "the newest rounds keep their arguments whole"
             );
+        }
+    }
+
+    /// Old terminal commands are executable code, not body payloads: clipping one inserts a
+    /// placeholder into the script and turns a replayed command into a syntax error.
+    #[test]
+    fn old_terminal_commands_are_never_clipped() {
+        let command = format!(
+            "python3 - <<'PY'\n{}print('done')\nPY",
+            "print('a long line of code')\n".repeat(100)
+        );
+        assert!(command.len() > STALE_ARGUMENT_STRING_CHARS);
+        let mut history = vec![stored(1, Message::user("go"))];
+        for index in 0..8 {
+            let id = format!("call-{index}");
+            let mut tool_call = call(&id);
+            tool_call.name = "terminal".to_string();
+            tool_call.arguments = serde_json::json!({ "command": command });
+            history.push(stored(
+                2 + index * 2,
+                Message::assistant_with_tools(vec![tool_call]),
+            ));
+            history.push(stored(
+                3 + index * 2,
+                Message::tool(crate::types::ToolResult::success(&id, "done")),
+            ));
+        }
+
+        let messages = sendable_messages(&history);
+        let calls: Vec<&crate::types::ToolCall> = messages
+            .iter()
+            .flat_map(|message| message.tool_calls.iter())
+            .collect();
+        assert_eq!(calls.len(), 8);
+        for tool_call in &calls {
+            assert_eq!(
+                tool_call.arguments["command"].as_str(),
+                Some(command.as_str()),
+                "the entire terminal command survives replay"
+            );
+            assert!(!tool_call.arguments["command"]
+                .as_str()
+                .unwrap()
+                .contains(TOOL_ARGUMENT_CLIPPED));
         }
     }
 
