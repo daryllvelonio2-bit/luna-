@@ -1188,7 +1188,10 @@ pub(crate) fn build_active_and_notice_lines(
     let mut active_hit_targets: Vec<(usize, TranscriptClickTarget)> = Vec::new();
 
     if turn_active {
+        // `/continue` is a wake-up command, not a user message: keep it out
+        // of the transcript and just let the resumed turn stream.
         if !st.current_query.trim().is_empty()
+            && st.current_query.trim() != "/continue"
             && !push_background_resume_notice_if_sentinel(
                 &mut active_lines,
                 &st.current_query,
