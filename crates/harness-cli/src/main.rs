@@ -92,8 +92,25 @@ pub enum VoiceSubcommand {
     },
 }
 
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+pub enum ThemeSubcommand {
+    /// Write the documented external appearance & animation template (~/.luna/appearance.yaml)
+    Init {
+        /// Overwrite an existing appearance file
+        #[arg(long)]
+        force: bool,
+    },
+    /// Show the resolved external appearance file path and whether it exists
+    Path,
+}
+
 #[derive(Subcommand, Debug)]
 enum Commands {
+    /// Manage Luna's external colors & animations file (~/.luna/appearance.yaml)
+    Theme {
+        #[command(subcommand)]
+        subcommand: ThemeSubcommand,
+    },
     /// Interactive chat session with Luna agent
     Chat {
         /// Provider id; without it, `model.provider` from the config file
@@ -741,6 +758,23 @@ async fn dispatch_command(
             }
             None => {
                 run_voice_loop(config, cred_manager, discovery).await?;
+            }
+        },
+        Some(Commands::Theme { subcommand }) => match subcommand {
+            ThemeSubcommand::Init { force } => {
+                let path = commands::chat::tui::appearance::appearance_file_path();
+                commands::chat::tui::appearance::write_default_template(&path, force)
+                    .map_err(HarnessError::ConfigurationError)?;
+                println!("Wrote appearance template to {}", path.display());
+            }
+            ThemeSubcommand::Path => {
+                let path = commands::chat::tui::appearance::appearance_file_path();
+                let status = if path.exists() {
+                    "exists"
+                } else {
+                    "not created yet (using built-in defaults)"
+                };
+                println!("{} ({status})", path.display());
             }
         },
         Some(Commands::Hooks { json }) => {

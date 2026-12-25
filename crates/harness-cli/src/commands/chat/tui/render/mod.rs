@@ -9,9 +9,10 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use harness_core::ReasoningEffort;
 
+#[cfg(test)]
+use super::super::render::SPINNER_FRAMES;
 use super::super::render::{
     format_elapsed_secs, reply_for_display, shorten_path, shorten_paths_in_text, truncate_to_cells,
-    SPINNER_FRAMES,
 };
 use super::super::ui::{TuiLiveSnapshot, TuiPtyPane, MAX_CHROME_ROWS};
 use super::markdown::{
@@ -144,7 +145,7 @@ fn render_session_loading(
         "    ししし",
         "  (˶ᵔᵕᵔ˶)",
     ];
-    let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
+    let spinner = crate::commands::chat::tui::appearance::spinner_frame(st.spinner_tick);
     let elapsed = switching.started.elapsed();
     let elapsed_text = {
         let secs = elapsed.as_secs_f64();
@@ -647,7 +648,7 @@ pub(crate) fn render_tab_bar(
         start_idx += 1;
     }
 
-    let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
+    let spinner = crate::commands::chat::tui::appearance::spinner_frame(st.spinner_tick);
     // Hidden-tab affordance: when earliest tabs were dropped to fit, say
     // how many and make the indicator itself open the picker (same target
     // as the `<N` count label). Without this, overflow is invisible.

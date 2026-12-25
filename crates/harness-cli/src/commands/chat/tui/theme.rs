@@ -336,7 +336,7 @@ static ACTIVE_VARIANT: AtomicU8 = AtomicU8::new(0);
 
 /// `NO_COLOR` (any value, per spec) or `TERM=dumb` requests the mono
 /// palette. Checked once and cached: env vars do not change mid-run.
-fn mono_requested() -> bool {
+pub(crate) fn mono_requested() -> bool {
     static MONO: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *MONO.get_or_init(|| {
         std::env::var_os("NO_COLOR").is_some() || std::env::var("TERM").is_ok_and(|t| t == "dumb")
@@ -430,22 +430,23 @@ pub const LIGHT_COLOURFUL_PALETTE: ThemePalette = {
 };
 
 #[inline]
-pub fn palette_for(mode: ThemeMode, variant: ThemeVariant) -> &'static ThemePalette {
+pub fn palette_for(mode: ThemeMode, variant: ThemeVariant) -> ThemePalette {
     if mono_requested() {
-        return &MONO_PALETTE;
+        return MONO_PALETTE;
     }
-    match (mode, variant) {
-        (ThemeMode::Light, ThemeVariant::Colourful) => &LIGHT_COLOURFUL_PALETTE,
-        (ThemeMode::Transparent, ThemeVariant::Colourful) => &TRANSPARENT_COLOURFUL_PALETTE,
-        (ThemeMode::Dark, ThemeVariant::Colourful) => &DARK_COLOURFUL_PALETTE,
-        (ThemeMode::Light, ThemeVariant::Default) => &LIGHT_PALETTE,
-        (ThemeMode::Transparent, ThemeVariant::Default) => &TRANSPARENT_PALETTE,
-        (ThemeMode::Dark, ThemeVariant::Default) => &DARK_PALETTE,
-    }
+    let base = match (mode, variant) {
+        (ThemeMode::Light, ThemeVariant::Colourful) => LIGHT_COLOURFUL_PALETTE,
+        (ThemeMode::Transparent, ThemeVariant::Colourful) => TRANSPARENT_COLOURFUL_PALETTE,
+        (ThemeMode::Dark, ThemeVariant::Colourful) => DARK_COLOURFUL_PALETTE,
+        (ThemeMode::Light, ThemeVariant::Default) => LIGHT_PALETTE,
+        (ThemeMode::Transparent, ThemeVariant::Default) => TRANSPARENT_PALETTE,
+        (ThemeMode::Dark, ThemeVariant::Default) => DARK_PALETTE,
+    };
+    super::appearance::current().apply_palette(mode, variant, base)
 }
 
 #[inline]
-pub fn palette() -> &'static ThemePalette {
+pub fn palette() -> ThemePalette {
     palette_for(active_theme(), active_variant())
 }
 

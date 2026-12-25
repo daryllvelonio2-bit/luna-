@@ -2,13 +2,6 @@
 /// still shows this much: below it the region stops saying anything at all.
 pub const MIN_LIVE_REASONING_ROWS: usize = 4;
 
-/// How often the live region advances a spinner frame and refreshes its elapsed time.
-pub const ANIMATION_INTERVAL: std::time::Duration = std::time::Duration::from_millis(80);
-
-/// How often the landing shower advances a frame. Faster than [`ANIMATION_INTERVAL`] because the
-/// stars move across the mark: a spinner reads fine at twelve frames a second, a meteor does not.
-pub const LANDING_FRAME_INTERVAL: std::time::Duration = std::time::Duration::from_millis(33);
-
 /// How often the quota countdown is re-rendered.
 ///
 /// The rendered text only changes on a minute boundary, so a one-second cadence tracks it
