@@ -82,10 +82,6 @@ pub(in crate::commands::chat) struct Env<'a> {
         &'a mut mpsc::UnboundedReceiver<harness_core::tasks::JobCompletion>,
     pub(in crate::commands::chat) delegate_rx:
         &'a mut mpsc::UnboundedReceiver<harness_core::tools::delegate::SubagentTaskRecord>,
-    /// Retained so a session switch can rewire the delegate notifier onto this channel.
-    #[allow(dead_code)]
-    pub(in crate::commands::chat) delegate_tx:
-        mpsc::UnboundedSender<harness_core::tools::delegate::SubagentTaskRecord>,
     pub(in crate::commands::chat) config: &'a mut Config,
     pub(in crate::commands::chat) session_id: &'a mut String,
     pub(in crate::commands::chat) current_provider: &'a mut String,
@@ -199,7 +195,6 @@ impl<'a> Env<'a> {
             clarify_rx: &mut rt.clarify_rx,
             job_rx: &mut rt.job_rx,
             delegate_rx: &mut rt.delegate_rx,
-            delegate_tx: rt.delegate_tx.clone(),
             config: &mut rt.config,
             session_id: &mut rt.session_id,
             current_provider: &mut rt.current_provider,

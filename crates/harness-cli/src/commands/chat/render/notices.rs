@@ -177,7 +177,7 @@ pub fn interrupted_message_resume_prompt() -> String {
 
 /// Render a delegated task notification line:
 /// "delegate: title > last tool call (total running time)"
-#[allow(dead_code)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn format_delegate_notification(
     glyph: &str,
     title: &str,

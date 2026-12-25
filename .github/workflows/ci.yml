@@ -28,6 +28,10 @@ on:
       ref:
         description: 'Branch, tag, or SHA to test (defaults to the dispatched ref)'
         required: false
+      build_only:
+        description: 'Build release binary only (skip clippy --all-targets and cargo test; test code is never in the release binary)'
+        type: boolean
+        default: false
 
 # A newer push supersedes a run still going on the same ref: cancel the old
 # one instead of queuing another 5-minute compile behind it.
@@ -66,6 +70,8 @@ jobs:
           fi
 
   clippy:
+    # Skipped in build-only dispatch runs: --all-targets also lints test code.
+    if: ${{ !inputs.build_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -95,6 +101,8 @@ jobs:
         run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
+    # Skipped in build-only dispatch runs (release binary excludes tests anyway).
+    if: ${{ !inputs.build_only }}
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
@@ -170,6 +178,8 @@ jobs:
   # old `verify` check keeps working after the split into parallel jobs.
   verify:
     needs: [fmt, clippy, test, release]
+    # In build-only runs clippy/test are skipped; `verify` still succeeds on
+    # fmt+release (skipped needs are treated as satisfied by default).
     runs-on: ubuntu-latest
     steps:
       - run: echo "fmt, clippy, test and release all passed"

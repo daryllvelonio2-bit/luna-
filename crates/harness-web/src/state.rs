@@ -173,10 +173,6 @@ impl WebState {
                 return false;
             }
         };
-        {
-            let mut cfg = self.config.write().await;
-            *cfg = fresh.clone();
-        }
         harness_core::quota_recovery::set_post_reset_timeout_secs(
             fresh.usage.ip_reset.post_reset_timeout_secs,
         );
@@ -185,6 +181,11 @@ impl WebState {
                 &fresh.usage.ip_reset.device_serial,
             );
         }
+        {
+            let mut cfg = self.config.write().await;
+            *cfg = fresh.clone();
+        }
+        let instructions = harness_core::active_bodies(&harness_core::load_instructions(&fresh));
         let sessions: Vec<_> = self.sessions.lock().await.values().cloned().collect();
         for handle in sessions {
             let rt = handle.runtime.lock().await;
@@ -192,9 +193,7 @@ impl WebState {
             rt.agent
                 .lock()
                 .await
-                .set_priority_instructions(harness_core::active_bodies(
-                    &harness_core::load_instructions(&fresh),
-                ));
+                .set_priority_instructions(instructions.clone());
         }
         true
     }

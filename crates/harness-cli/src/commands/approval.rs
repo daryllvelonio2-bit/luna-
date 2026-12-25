@@ -195,9 +195,6 @@ pub struct ChatApprover {
     config_mode: ApprovalMode,
     stats: harness_core::ApprovalStats,
     activity: Arc<Notify>,
-    /// The `auto` decision model, when one is configured. Set only via the shared *cell* below
-    /// so a mid-session pick takes effect; the plain field stays for direct construction.
-    decider: Option<Arc<AutoDecider>>,
     /// Shared decider cell: the runtime rebuilds the decider here when Settings changes the
     /// approval pair, so a live session picks it up without a reopen.
     decider_cell: Option<Arc<std::sync::Mutex<Option<Arc<AutoDecider>>>>>,
@@ -206,7 +203,6 @@ pub struct ChatApprover {
     fallback_notifier: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
-#[allow(dead_code)]
 impl ChatApprover {
     pub fn new(
         request_tx: mpsc::UnboundedSender<(
@@ -225,7 +221,6 @@ impl ChatApprover {
             config_mode: ApprovalMode::Ask,
             stats: harness_core::ApprovalStats::default(),
             activity: Arc::new(Notify::new()),
-            decider: None,
             decider_cell: None,
             fallback_notifier: None,
         }
@@ -243,20 +238,6 @@ impl ChatApprover {
         self
     }
 
-    /// Wire the `auto` decision model directly (tests / embedding): mutating calls are judged
-    /// against the user's priority instructions before the level rules apply.
-    #[allow(dead_code)]
-    pub fn with_decider(mut self, decider: Arc<AutoDecider>) -> Self {
-        self.decider = Some(decider);
-        self
-    }
-
-    /// The live `auto` decider, when one is configured (used by the send gate).
-    #[allow(dead_code)]
-    pub fn decider_handle(&self) -> Option<Arc<AutoDecider>> {
-        self.current_decider()
-    }
-
     /// Wire the shared decider cell: the loops rebuild the decider there after approval-model
     /// picks and `/instructions` edits, so a live session tracks them.
     pub fn with_decider_cell(
@@ -267,17 +248,14 @@ impl ChatApprover {
         self
     }
 
-    /// The decider to consult for one call: the shared cell's current value when wired,
-    /// else the directly-constructed decider.
+    /// The decider to consult for one call: the shared cell's current value.
     fn current_decider(&self) -> Option<Arc<AutoDecider>> {
         if let Some(cell) = &self.decider_cell {
             if let Ok(guard) = cell.lock() {
-                let d = guard.clone();
-                drop(guard);
-                return d;
+                return guard.clone();
             }
         }
-        self.decider.clone()
+        None
     }
 
     /// Hook fired on every decider fallback (timeout/error/unconfigured), before the human
@@ -314,10 +292,6 @@ impl ChatApprover {
             ApprovalMode::Deny => ApprovalLevel::Deny,
             ApprovalMode::Ask => ApprovalLevel::Ask,
         }
-    }
-
-    pub fn activity_handle(&self) -> Arc<Notify> {
-        self.activity.clone()
     }
 }
 
@@ -478,16 +452,6 @@ pub fn approval_settings(config: &Config) -> ApprovalSettings {
         timeout: Duration::from_secs(config.tools.approval_timeout_secs),
         mutating_overrides: config.tools.mutating_overrides.clone(),
         auto_decider_active: false,
-    }
-}
-
-/// Gate knobs for a session whose approver carries an `auto` decider.
-#[allow(dead_code)]
-pub fn approval_settings_with_decider(config: &Config, decider_active: bool) -> ApprovalSettings {
-    ApprovalSettings {
-        timeout: Duration::from_secs(config.tools.approval_timeout_secs),
-        mutating_overrides: config.tools.mutating_overrides.clone(),
-        auto_decider_active: decider_active,
     }
 }
 

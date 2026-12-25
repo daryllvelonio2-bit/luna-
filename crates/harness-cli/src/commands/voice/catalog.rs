@@ -9,26 +9,6 @@ pub struct VoiceCatalogEntry {
     pub description: &'static str,
 }
 
-#[allow(dead_code)]
-pub fn is_openai_voice(voice: &str) -> bool {
-    matches!(
-        voice.trim(),
-        "alloy"
-            | "ash"
-            | "ballad"
-            | "coral"
-            | "echo"
-            | "fable"
-            | "nova"
-            | "onyx"
-            | "sage"
-            | "shimmer"
-            | "verse"
-            | "marin"
-            | "cedar"
-    )
-}
-
 /// Return all available built-in voices across Gemini/Antigravity, OpenAI, and Edge TTS.
 pub fn available_voices() -> Vec<VoiceCatalogEntry> {
     vec![
