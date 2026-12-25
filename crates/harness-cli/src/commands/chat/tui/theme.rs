@@ -603,18 +603,6 @@ pub fn tool_generic_accent() -> Color {
     palette().tool_generic_accent
 }
 #[inline]
-pub fn todo_done() -> Color {
-    palette().todo_done
-}
-#[inline]
-pub fn todo_active() -> Color {
-    palette().todo_active
-}
-#[inline]
-pub fn todo_pending() -> Color {
-    palette().todo_pending
-}
-#[inline]
 pub fn steer_accent() -> Color {
     palette().steer_accent
 }

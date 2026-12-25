@@ -781,13 +781,6 @@ pub fn cursor_frame(tick: usize) -> String {
     frames[tick % frames.len()].clone()
 }
 
-/// Pick the in-progress todo glyph for `tick` from the active appearance config.
-pub fn todo_active_frame(tick: usize) -> String {
-    let app = current();
-    let frames = &app.animations.todo_active_frames;
-    frames[tick % frames.len()].clone()
-}
-
 /// Pick the background-job arrow glyph for `tick` from the active appearance config.
 pub fn job_arrow_frame(tick: usize) -> String {
     let app = current();
