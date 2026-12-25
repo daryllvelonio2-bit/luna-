@@ -24,7 +24,6 @@ pub(crate) mod interactive;
 pub(crate) mod keys;
 pub(crate) mod memory_writer;
 pub(crate) mod modal;
-pub(crate) mod notify;
 pub(crate) mod observers;
 pub(crate) mod piped;
 pub(crate) mod prompts;

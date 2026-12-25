@@ -215,7 +215,7 @@ struct InstructionReq {
 async fn list_instructions(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<Vec<InstructionDto>>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let items = harness_core::load_instructions(&cfg)
         .into_iter()
         .map(|i| InstructionDto {
@@ -235,7 +235,7 @@ async fn upsert_instruction(
     if body.is_empty() {
         return Err((StatusCode::BAD_REQUEST, "instruction body is empty".into()));
     }
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let mut items = harness_core::load_instructions(&cfg);
     let item = PriorityInstruction {
         id: harness_core::next_instruction_id(),
@@ -258,7 +258,7 @@ async fn update_instruction_handler(
     Path(id): Path<String>,
     Json(payload): Json<InstructionReq>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let mut items = harness_core::load_instructions(&cfg);
     let mut found = false;
     for it in items.iter_mut() {
@@ -286,7 +286,7 @@ async fn delete_instruction_handler(
     State(state): State<Arc<WebState>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let mut items = harness_core::load_instructions(&cfg);
     items.retain(|i| i.id != id);
     harness_core::save_instructions(&cfg, &items)
@@ -1361,7 +1361,7 @@ async fn set_session_config(
         .get_or_open_session(&session_id, None)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    let cfg_snap = state.config.read().await.clone();
+    let cfg_snap = state.config.read().await;
     let mut rt = handle.runtime.lock().await;
     let agent = rt.agent.clone();
     let mut ag = agent.lock().await;
@@ -2201,7 +2201,7 @@ async fn run_worker(
         ));
     }
 
-    let cfg_snap = state.config.read().await.clone();
+    let cfg_snap = state.config.read().await;
     let worker_client = GenericProviderClient::new(
         profile.provider.clone(),
         profile.model.clone(),
@@ -2255,7 +2255,7 @@ async fn get_usage(
     State(state): State<Arc<WebState>>,
     Query(query): Query<UsageQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let ledger = UsageLedger::open(Some(cfg.paths.usage_db.clone()))
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -2295,7 +2295,7 @@ async fn get_usage(
 async fn get_bypass_state(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     // Global persistent reset total (all sessions/restarts), read from the
     // ledger like /api/usage; an unreadable ledger reports 0 rather than
     // failing the state poll the TUI footer depends on.
@@ -2411,7 +2411,7 @@ async fn inspect_bypass_device(
     State(state): State<Arc<WebState>>,
     Json(req): Json<BypassConnectReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let serial = req
         .serial
         .filter(|s| !s.trim().is_empty())
@@ -2436,7 +2436,7 @@ async fn connect_bypass_device(
     State(state): State<Arc<WebState>>,
     Json(req): Json<BypassConnectReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let serial = req
         .serial
         .filter(|s| !s.trim().is_empty())
@@ -2471,7 +2471,7 @@ async fn connect_bypass_device(
 async fn enable_bypass_tcpip(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let outcome = harness_providers::ip_segment::adb_enable_tcpip_and_connect(
         &cfg.usage.ip_reset.adb_path,
         5555,
@@ -2492,7 +2492,7 @@ async fn enable_bypass_tcpip(
 async fn get_bypass_mobile_data(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let on = harness_providers::ip_segment::adb_mobile_data_on(
         &cfg.usage.ip_reset.adb_path,
         &cfg.usage.ip_reset.device_serial,
@@ -2510,7 +2510,7 @@ async fn get_bypass_mobile_data(
 async fn list_bypass_devices(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let mut devices =
         harness_providers::ip_segment::list_adb_devices(&cfg.usage.ip_reset.adb_path).await;
     let configured = cfg.usage.ip_reset.device_serial.trim().to_string();
@@ -2537,7 +2537,7 @@ async fn list_bypass_devices(
 async fn get_tokenharbor_usage(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
+    let cfg = state.config.read().await;
     let creds = state.cred_manager.get_credentials("tokenharbor").await;
     let provider_override = cfg.providers.get("tokenharbor").cloned();
     let base_url = resolve_descriptor("tokenharbor", provider_override.as_ref())
@@ -2749,7 +2749,7 @@ async fn update_settings(
     }
 
     // Apply live to active session if present
-    let cfg_snap = state.config.read().await.clone();
+    let cfg_snap = state.config.read().await;
     if let Some(sid) = payload.session_id.as_deref() {
         let handle = state.sessions.lock().await.get(sid).cloned();
         if let Some(h) = handle {

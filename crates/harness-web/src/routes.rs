@@ -407,7 +407,8 @@ async fn build_providers_snapshot(
     let configured_set = state.cred_manager.configured_providers_snapshot().await;
     let cached_models = state.discovery.cached_models_snapshot();
     let catalog = get_provider_catalog();
-    let cfg_providers = state.config.read().await.providers.clone();
+    let mut cfg_guard = state.config.read().await;
+    let cfg_providers = &cfg_guard.providers;
 
     let mut providers = Vec::with_capacity(catalog.len() + cfg_providers.len());
     let mut seen_ids = std::collections::HashSet::new();
@@ -424,7 +425,7 @@ async fn build_providers_snapshot(
         let (rotation_strategy, accounts) = accounts_for_provider(state, &p.id, session_id).await;
         let base_url = cfg_providers.get(&p.id).and_then(|o| o.base_url.clone());
         let usage_count = accounts.iter().map(|a| a.usage_count).sum();
-        let last_used = accounts.iter().filter_map(|a| a.last_used.clone()).max();
+        let last_used = accounts.iter().filter_map(|a| a.last_used.as_ref()).max().cloned();
         providers.push(GuiProviderInfo {
             id: p.id,
             display_name: p.display_name,
@@ -453,7 +454,7 @@ async fn build_providers_snapshot(
             let models = cached_models.get(id).cloned().unwrap_or_default();
             let (rotation_strategy, accounts) = accounts_for_provider(state, id, session_id).await;
             let usage_count = accounts.iter().map(|a| a.usage_count).sum();
-            let last_used = accounts.iter().filter_map(|a| a.last_used.clone()).max();
+            let last_used = accounts.iter().filter_map(|a| a.last_used.as_ref()).max().cloned();
             providers.push(GuiProviderInfo {
                 id: id.clone(),
                 display_name: format!("Custom ({id})"),
@@ -468,6 +469,7 @@ async fn build_providers_snapshot(
             });
         }
     }
+    drop(cfg_guard);
 
     providers
 }

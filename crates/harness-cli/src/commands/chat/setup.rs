@@ -73,9 +73,6 @@ pub(super) struct ChatRuntime {
     /// the loop stores each result in its parent session and wakes an idle parent.
     pub(super) delegate_rx:
         mpsc::UnboundedReceiver<harness_core::tools::delegate::SubagentTaskRecord>,
-    /// Retained so session switches can rewire the notifier onto the same channel.
-    pub(super) delegate_tx:
-        mpsc::UnboundedSender<harness_core::tools::delegate::SubagentTaskRecord>,
     pub(super) allow_all_session: Arc<AtomicBool>,
     pub(super) plan_mode: Arc<AtomicBool>,
     /// True exactly while the working mode is `WorkingMode::Work`.
@@ -100,8 +97,6 @@ pub(super) struct ChatRuntime {
     pub(super) web_bridge: Option<WebBridge>,
     pub(super) remote_event_rx:
         Option<tokio::sync::mpsc::UnboundedReceiver<harness_app::events::AppEvent>>,
-    #[allow(dead_code)]
-    pub(super) remote_notifier: Arc<tokio::sync::Notify>,
 }
 
 /// The session row, model choice and todo scope resolved before anything is built.
@@ -113,12 +108,8 @@ struct SessionSetup {
     /// Thinking level the session last ran with, so a reopen restores it
     /// instead of defaulting to off.
     reasoning_effort: Option<harness_core::ReasoningEffort>,
-    #[allow(dead_code)]
-    record_compact_model: Option<(String, String)>,
     compact_provider: Option<String>,
     compact_model: Option<String>,
-    #[allow(dead_code)]
-    record_credential_priorities: std::collections::HashMap<String, String>,
     record_pinned_skills: Vec<String>,
 }
 
@@ -203,10 +194,8 @@ async fn prepare_session(
         current_provider,
         current_model,
         reasoning_effort: record.reasoning_effort,
-        record_compact_model: record.compact_model,
         compact_provider,
         compact_model,
-        record_credential_priorities: record.credential_priorities,
         record_pinned_skills: record.pinned_skills,
     })
 }
@@ -394,7 +383,7 @@ pub(super) async fn web_only(
         oneshot::Sender<crate::commands::clarify::ClarifyResponse>,
     )>();
     let (_job_tx, job_rx) = mpsc::unbounded_channel::<harness_core::tasks::JobCompletion>();
-    let (delegate_tx, delegate_rx) = mpsc::unbounded_channel();
+    let (_delegate_tx, delegate_rx) = mpsc::unbounded_channel();
 
     // Session-pinned skills readout is informational only in web-only mode.
     let skills_readout = if session.record_pinned_skills.is_empty() {
@@ -459,7 +448,6 @@ pub(super) async fn web_only(
         clarify_rx,
         job_rx,
         delegate_rx,
-        delegate_tx,
         allow_all_session,
         plan_mode,
         work_mode,
@@ -475,6 +463,5 @@ pub(super) async fn web_only(
         decider_cell,
         web_bridge: Some(web_bridge),
         remote_event_rx: Some(remote_event_rx),
-        remote_notifier,
     })
 }

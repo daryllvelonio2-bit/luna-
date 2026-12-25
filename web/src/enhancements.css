@@ -123,12 +123,6 @@
 }
 
 /* Header enhancement bar controls */
-.header-quick-tools {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
-
 .header-chip-btn {
   display: inline-flex;
   align-items: center;
@@ -230,7 +224,6 @@
 .tok-com { color: var(--syntax-comment); font-style: italic; }
 .tok-fn { color: var(--syntax-fn); }
 .tok-type { color: var(--syntax-type); }
-.tok-op { color: var(--syntax-operator); }
 .tok-add { color: var(--syntax-add); background: var(--syntax-add-bg); display: inline-block; width: 100%; }
 .tok-del { color: var(--syntax-del); background: var(--syntax-del-bg); display: inline-block; width: 100%; }
 
@@ -620,15 +613,6 @@
   color: var(--text-primary);
   background: var(--accent-soft);
   border-color: var(--accent);
-}
-
-.sidebar-section-label {
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-  color: var(--text-muted);
-  padding: 8px 8px 4px;
 }
 
 .session-stack-row {

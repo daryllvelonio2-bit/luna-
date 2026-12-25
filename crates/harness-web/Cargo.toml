@@ -27,7 +27,6 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 thiserror = { workspace = true }
 axum = { version = "0.8", features = ["ws"] }
-tower-http = { version = "0.6", features = ["fs", "cors", "trace"] }
 rust-embed = { version = "8.14", features = ["axum-ex"] }
 mime_guess = "2.0"
 colored = { workspace = true }

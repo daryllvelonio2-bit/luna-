@@ -7,6 +7,9 @@ use std::sync::Arc;
 use harness_core::tools::{ReadCache, WriteFileTool};
 use harness_core::*;
 
+mod common;
+use common::*;
+
 struct Fixture {
     _tmp: tempfile::TempDir,
     workspace: std::path::PathBuf,
@@ -314,58 +317,6 @@ impl ModelProvider for WriteProvider {
 
     async fn embed(&self, _texts: &[String]) -> Result<Vec<Vec<f32>>, HarnessError> {
         Ok(vec![])
-    }
-}
-
-struct NoMemory;
-#[async_trait::async_trait]
-impl MemoryEngine for NoMemory {
-    async fn retrieve(&self, _q: &str, _l: usize) -> Result<Vec<MemoryRecord>, HarnessError> {
-        Ok(vec![])
-    }
-    async fn save(&self, _r: &MemoryRecord) -> Result<(), HarnessError> {
-        Ok(())
-    }
-    async fn update(&self, _i: &str, _r: &MemoryRecord) -> Result<(), HarnessError> {
-        Ok(())
-    }
-    async fn forget(&self, _i: &str) -> Result<(), HarnessError> {
-        Ok(())
-    }
-    async fn add_note_pointer(&self, _i: &str, _p: &str) -> Result<(), HarnessError> {
-        Ok(())
-    }
-    fn format_as_system_prompt(&self, _m: &[MemoryRecord]) -> String {
-        String::new()
-    }
-}
-
-struct NoNotes;
-#[async_trait::async_trait]
-impl NotesEngine for NoNotes {
-    async fn save_note(&self, _t: &str, _c: &str, _tags: &[String]) -> Result<Note, HarnessError> {
-        unreachable!("not used by this test")
-    }
-    async fn search_notes(&self, _q: &str, _l: usize) -> Result<Vec<Note>, HarnessError> {
-        Ok(vec![])
-    }
-    async fn list_notes(&self, _l: usize, _o: usize) -> Result<Vec<Note>, HarnessError> {
-        Ok(vec![])
-    }
-    async fn read_note(&self, _i: &str) -> Result<Note, HarnessError> {
-        unreachable!("not used by this test")
-    }
-    async fn update_note(
-        &self,
-        _i: &str,
-        _t: Option<&str>,
-        _c: Option<&str>,
-        _tags: Option<&[String]>,
-    ) -> Result<Note, HarnessError> {
-        unreachable!("not used by this test")
-    }
-    async fn delete_note(&self, _i: &str) -> Result<bool, HarnessError> {
-        unreachable!("not used by this test")
     }
 }
 

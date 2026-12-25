@@ -434,12 +434,3 @@ impl SystemOps for LinuxDesktopAdapter {
         })
     }
 }
-
-/// The delivery a refused action carries.
-#[allow(dead_code)]
-fn not_delivered() -> harness_desktop::error::DeliverySemantics {
-    harness_desktop::error::DeliverySemantics {
-        delivery: DeliveryDisposition::NotDelivered,
-        retry: harness_desktop::error::RetryDisposition::Safe,
-    }
-}

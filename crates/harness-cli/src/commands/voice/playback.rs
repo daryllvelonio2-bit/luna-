@@ -68,8 +68,6 @@ pub fn select_player_tool() -> Option<String> {
 
 /// Dedicated streaming process wrapper for low-latency playback via PipeWire/PulseAudio/ALSA.
 pub struct NativePlayerProcess {
-    #[allow(dead_code)]
-    pub tool: String,
     pub rate: u32,
     child: std::process::Child,
     stdin: std::process::ChildStdin,
@@ -142,7 +140,6 @@ impl NativePlayerProcess {
 
         let now = std::time::Instant::now();
         Ok(Self {
-            tool: tool.to_string(),
             rate,
             child,
             stdin,

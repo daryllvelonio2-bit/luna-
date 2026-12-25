@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react';
 import { api, DecisionModelNotConfiguredError } from './api';
 import type {
   AgentMode,
@@ -28,23 +28,36 @@ import type {
 import { Sidebar } from './components/Sidebar';
 import { ChatView, parseTodoLines, type TodoLine } from './components/ChatView';
 import { UpdateAvailableModal } from './components/UpdateAvailableModal';
-import { AutomationsView } from './components/AutomationsView';
-import { PluginsView } from './components/PluginsView';
-import { MemoryNotesView } from './components/MemoryNotesView';
-import { SettingsModal, type SettingsTab } from './components/SettingsModal';
-import { ModelPickerModal } from './components/ModelPickerModal';
+const AutomationsView = lazy(() =>
+  import('./components/AutomationsView').then((m) => ({ default: m.AutomationsView })),
+);
+const PluginsView = lazy(() =>
+  import('./components/PluginsView').then((m) => ({ default: m.PluginsView })),
+);
+const MemoryNotesView = lazy(() =>
+  import('./components/MemoryNotesView').then((m) => ({ default: m.MemoryNotesView })),
+);
+const SettingsModal = lazy(() =>
+  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
+);
+const ModelPickerModal = lazy(() =>
+  import('./components/ModelPickerModal').then((m) => ({ default: m.ModelPickerModal })),
+);
+const ParityInspectorModal = lazy(() =>
+  import('./components/ParityInspectorModal').then((m) => ({ default: m.ParityInspectorModal })),
+);
 import { WorkspaceModal } from './components/WorkspaceModal';
 import { SkillPinModal } from './components/SkillPinModal';
 import { DecisionModelGateModal } from './components/DecisionModelGateModal';
 import { SessionDrawers, type ActiveDrawerTab } from './components/SessionDrawers';
 import { NARROW_QUERY, useIsNarrowViewport, useVisualViewportHeight } from './hooks/useMediaQuery';
 import { CommandPalette, ShortcutsModal } from './components/CommandPalette';
-import {
-  ParityInspectorModal,
-  type ContentWidthMode,
-  type ParityTab,
-  type WebThemeMode,
-  type WebThemeVariant,
+import type { SettingsTab } from './components/SettingsModal';
+import type {
+  ContentWidthMode,
+  ParityTab,
+  WebThemeMode,
+  WebThemeVariant,
 } from './components/ParityInspectorModal';
 
 /**
@@ -2285,7 +2298,8 @@ export const App: React.FC = () => {
         )}
 
         {currentTab === 'automations' && (
-          <AutomationsView
+          <Suspense fallback={null}>
+            <AutomationsView
             tasks={schedules}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
@@ -2297,11 +2311,13 @@ export const App: React.FC = () => {
             onStartAutomationConversation={handleStartAutomationConversation}
             onOpenSession={handleOpenAutomationSession}
             onRefresh={() => api.listSchedules().then(setSchedules).catch(() => {})}
-          />
+            />
+          </Suspense>
         )}
 
         {currentTab === 'plugins' && (
-          <PluginsView
+          <Suspense fallback={null}>
+            <PluginsView
             plugins={plugins}
             theme={theme}
             sidebarOpen={sidebarOpen}
@@ -2323,18 +2339,21 @@ export const App: React.FC = () => {
             onChatWithAgent={handleChatWithPluginAgent}
             onEditWithLuna={handleEditPluginWithLuna}
             onNotify={pushNotice}
-          />
+            />
+          </Suspense>
         )}
 
         {currentTab === 'memories' && (
-          <MemoryNotesView
+          <Suspense fallback={null}>
+            <MemoryNotesView
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
             onSearchMemories={api.searchMemories.bind(api)}
             onSearchNotes={api.searchNotes.bind(api)}
             onGetNote={api.getNote.bind(api)}
             onGetKnowledgeGraph={api.getKnowledgeGraph.bind(api)}
-          />
+            />
+          </Suspense>
         )}
       </main>
 
@@ -2354,7 +2373,9 @@ export const App: React.FC = () => {
         onError={showError}
       />
 
-      <ModelPickerModal
+      {isModelPickerOpen && (
+        <Suspense fallback={null}>
+          <ModelPickerModal
         isOpen={isModelPickerOpen}
         onClose={() => {
           setIsModelPickerOpen(false);
@@ -2375,7 +2396,9 @@ export const App: React.FC = () => {
         onResetCooldowns={handleResetCooldowns}
         onAddCustomProvider={handleAddCustomProvider}
         onRemoveCustomProvider={handleRemoveCustomProvider}
-      />
+          />
+        </Suspense>
+      )}
 
       <WorkspaceModal
         isOpen={isWorkspacePickerOpen}
@@ -2402,7 +2425,9 @@ export const App: React.FC = () => {
         }}
       />
 
-      <SettingsModal
+      {isSettingsOpen && (
+        <Suspense fallback={null}>
+          <SettingsModal
         isOpen={isSettingsOpen}
         initialTab={settingsTab}
         onClose={() => setIsSettingsOpen(false)}
@@ -2457,7 +2482,9 @@ export const App: React.FC = () => {
         onWorkersChange={setWorkers}
         updateInfo={updateInfo}
         onCheckForUpdates={handleCheckForUpdates}
-      />
+          />
+        </Suspense>
+      )}
 
       <DecisionModelGateModal
         isOpen={decisionGate !== null}
@@ -2603,7 +2630,9 @@ export const App: React.FC = () => {
 
       <ShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
-      <ParityInspectorModal
+      {inspectorOpen && (
+        <Suspense fallback={null}>
+          <ParityInspectorModal
         isOpen={inspectorOpen}
         initialTab={inspectorTab}
         sessionId={activeSessionId}
@@ -2642,7 +2671,9 @@ export const App: React.FC = () => {
         }}
         waveSettings={waveSettings}
         onChangeWaveSettings={setWaveSettings}
-      />
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

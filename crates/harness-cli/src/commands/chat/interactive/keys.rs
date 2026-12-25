@@ -252,7 +252,7 @@ fn paste_clipboard(env: &mut Env<'_>, st: &mut ReplState) {
             let marker = format!("[image: {}x{}]", img.width, img.height);
             // Insert via the caret-aware primitive in input.rs: it cannot
             // deadlock on the held buffer lock the way a second
-            // `set_caret_index` under it would (that one locks input_buf).
+            // caret-slot write under it would (that one locks input_buf).
             let mut snippet = String::new();
             {
                 let b = env.ui.input_buf.lock().unwrap_or_else(|e| e.into_inner());
