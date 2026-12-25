@@ -278,6 +278,13 @@ export const App: React.FC = () => {
   const [contextTokens, setContextTokens] = useState(0);
   const [contextWindow, setContextWindow] = useState(0);
   const [queuedCount, setQueuedCount] = useState(0);
+  // Messages sent while a turn runs (steer/queue/redirect): shown instantly
+  // as pending bubbles until the daemon consumes them into the transcript.
+  const [pendingMessages, setPendingMessages] = useState<
+    Array<{ id: string; sid: string; text: string; mode: 'steer' | 'queue' | 'redirect'; images?: string[] }>
+  >([]);
+  const pendingMessagesRef = useRef<typeof pendingMessages>([]);
+  pendingMessagesRef.current = pendingMessages;
   // Screenshots/images recorded for the active session (metadata only). Loaded on
   // session switch, appended live on `artifact_recorded`, synced by the drawer tab.
   const [artifacts, setArtifacts] = useState<ArtifactInfo[]>([]);
@@ -520,6 +527,14 @@ export const App: React.FC = () => {
         const hist = await api.getTranscript(sid, 150);
         if (activeSessionIdRef.current === sid) {
           setMessages(hist);
+          // Transcript now holds the real rows: settle any pending bubbles
+          // whose text already appears, so they never render twice.
+          const histText = hist
+            .map((m) => (typeof m.content === 'string' ? m.content : ''))
+            .join('\n');
+          setPendingMessages((prev) =>
+            prev.filter((p) => p.sid !== sid || !p.text.trim() || !histText.includes(p.text.trim().slice(0, 60))),
+          );
         }
         refreshSessionState(sid);
       } catch (e) {
@@ -633,6 +648,9 @@ export const App: React.FC = () => {
           if (event.session_id === currSid) {
             setTurnRunning(true);
             liveToolCallsRef.current = [];
+            // A queued message just became this turn's prompt: settle its
+            // pending bubble (the real user row renders from here on).
+            setPendingMessages((prev) => prev.filter((p) => !(p.sid === event.session_id && p.mode === 'queue')));
             const opt = optimisticQueryRef.current;
             if (opt && opt.sid === event.session_id && opt.query === event.query) {
               optimisticQueryRef.current = null;
@@ -862,6 +880,20 @@ export const App: React.FC = () => {
 
         case 'steered':
           if (event.session_id === currSid) {
+            // The agent picked the steer up: settle matching pending bubbles
+            // (by text prefix, since events carry no id). Keep the toast
+            // short-lived confirmation only; the bubble is the record.
+            setPendingMessages((prev) =>
+              prev.filter(
+                (p) =>
+                  !(
+                    p.sid === event.session_id &&
+                    p.text.trim() &&
+                    (p.text.trim().startsWith(event.text.trim().slice(0, 40)) ||
+                      event.text.trim().startsWith(p.text.trim().slice(0, 40)))
+                  ),
+              ),
+            );
             pushNotice(`Steered turn: "${event.text.slice(0, 60)}"`);
           }
           break;
@@ -963,6 +995,7 @@ export const App: React.FC = () => {
       setPendingClarify(null);
       setMessages([]);
       setSubagentProgress({});
+      setPendingMessages((prev) => prev.filter((p) => p.sid === sid));
       setTranscriptLoading(true);
       setTurnRunning(false);
       loadTranscript(sid);
@@ -1083,17 +1116,38 @@ export const App: React.FC = () => {
           ...prev,
           { role: 'user', content: '/continue', tool_calls: [] },
         ]);
+      } else {
+        // Mid-turn send (steer / queue / plain Enter redirect): show the
+        // message IMMEDIATELY as a pending bubble so it never looks lost
+        // while the agent is still working. Settled on `steered` /
+        // `turn_started` / transcript reload; rolled back on send failure.
+        const pendingId = `pm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const pendingMode: 'steer' | 'queue' | 'redirect' =
+          sendMode === 'queue' ? 'queue' : sendMode === 'steer' ? 'steer' : 'redirect';
+        setPendingMessages((prev) => [
+          ...prev,
+          { id: pendingId, sid, text, mode: pendingMode, images },
+        ]);
+        // Follow the tail so the new bubble is seen even if scrolled up.
+        requestAnimationFrame(() => {
+          const el = document.querySelector('.messages-area');
+          if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+        });
       }
 
       try {
         await api.sendMessage(sid, text, { images, mode: sendMode });
         if (turnRunning && sendMode === 'queue') {
           setQueuedCount((c) => c + 1);
-          pushNotice('Message queued for next turn.');
+          // The pending bubble is the record; no toast needed.
         }
       } catch (e) {
         optimisticQueryRef.current = null;
         if (!turnRunning) setTurnRunning(false);
+        // Roll back the optimistic pending bubble for this send.
+        if (turnRunning) {
+          setPendingMessages((prev) => prev.filter((p) => p.sid !== sid || p.text !== text));
+        }
         // `auto` gate: hold the text, open the setup popup, and auto-send once
         // the decision model and an active instruction are both in place.
         if (e instanceof DecisionModelNotConfiguredError) {
@@ -1770,6 +1824,15 @@ export const App: React.FC = () => {
     [refreshProviders]
   );
 
+  const handleRemoveCustomProvider = useCallback(
+    async (providerId: string) => {
+      await api.removeCustomProvider(providerId);
+      await refreshProviders();
+      pushNotice(`Removed custom provider "${providerId}".`);
+    },
+    [refreshProviders, pushNotice]
+  );
+
   const handleSelectWorkspace = useCallback(
     async (path: string, scope: 'session' | 'global' = 'session', reset = false) => {
       const res = await api.setWorkspace(path, scope, reset);
@@ -2142,6 +2205,10 @@ export const App: React.FC = () => {
             provider={activeProvider}
             model={activeModel}
             accountLabel={activeAccount?.label || null}
+            pendingMessages={pendingMessages
+              .filter((p) => p.sid === activeSessionId)
+              .map((p) => ({ id: p.id, text: p.text, mode: p.mode, images: p.images }))}
+            onRemovePendingMessage={(id) => setPendingMessages((prev) => prev.filter((p) => p.id !== id))}
             mode={sessionMode}
             approvalsEnabled={approvalsEnabled}
             reasoningEffort={reasoningEffort}
@@ -2307,6 +2374,7 @@ export const App: React.FC = () => {
         onSetRotationStrategy={handleSetRotationStrategy}
         onResetCooldowns={handleResetCooldowns}
         onAddCustomProvider={handleAddCustomProvider}
+        onRemoveCustomProvider={handleRemoveCustomProvider}
       />
 
       <WorkspaceModal
@@ -2374,6 +2442,7 @@ export const App: React.FC = () => {
         onResetWorkspace={() => handleSelectWorkspace('', 'session', true)}
         onSaveCredential={handleSaveCredential}
         onRemoveCredential={handleRemoveCredential}
+        onRemoveCustomProvider={handleRemoveCustomProvider}
         onSetPriorityAccount={handleSetPriorityAccount}
         onSetRotationStrategy={handleSetRotationStrategy}
         onResetCooldowns={handleResetCooldowns}

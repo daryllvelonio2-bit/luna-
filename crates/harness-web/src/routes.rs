@@ -56,6 +56,10 @@ pub struct GuiProviderInfo {
     pub rotation_strategy: String,
     pub is_custom: bool,
     pub base_url: Option<String>,
+    /// Aggregate credential usage (sum over accounts), for most-used-first ordering.
+    pub usage_count: u64,
+    /// Most recent account `last_used`, for recency tie-breaks.
+    pub last_used: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -419,6 +423,8 @@ async fn build_providers_snapshot(
         }
         let (rotation_strategy, accounts) = accounts_for_provider(state, &p.id, session_id).await;
         let base_url = cfg_providers.get(&p.id).and_then(|o| o.base_url.clone());
+        let usage_count = accounts.iter().map(|a| a.usage_count).sum();
+        let last_used = accounts.iter().filter_map(|a| a.last_used.clone()).max();
         providers.push(GuiProviderInfo {
             id: p.id,
             display_name: p.display_name,
@@ -428,6 +434,8 @@ async fn build_providers_snapshot(
             rotation_strategy,
             is_custom: false,
             base_url,
+            usage_count,
+            last_used,
         });
     }
 
@@ -444,6 +452,8 @@ async fn build_providers_snapshot(
         if has_endpoint && seen_ids.insert(lower.clone()) {
             let models = cached_models.get(id).cloned().unwrap_or_default();
             let (rotation_strategy, accounts) = accounts_for_provider(state, id, session_id).await;
+            let usage_count = accounts.iter().map(|a| a.usage_count).sum();
+            let last_used = accounts.iter().filter_map(|a| a.last_used.clone()).max();
             providers.push(GuiProviderInfo {
                 id: id.clone(),
                 display_name: format!("Custom ({id})"),
@@ -453,6 +463,8 @@ async fn build_providers_snapshot(
                 rotation_strategy,
                 is_custom: true,
                 base_url: ovr.base_url.clone(),
+                usage_count,
+                last_used,
             });
         }
     }

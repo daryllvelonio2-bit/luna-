@@ -222,7 +222,9 @@ class ApiClient {
           errMsg = body.message || body.error || text;
         } catch (e) {
           if (e instanceof DecisionModelNotConfiguredError) throw e;
-          errMsg = text;
+          errMsg = '<!doctype'.test(text.slice(0, 64).toLowerCase()) || text.trimStart().startsWith('<')
+            ? `Request failed: ${res.status} ${res.statusText} (unexpected HTML response — session may have expired; reload the page)`
+            : text;
         }
       }
       throw new Error(errMsg);
@@ -231,7 +233,17 @@ class ApiClient {
     if (!text) {
       return undefined as T;
     }
-    return JSON.parse(text) as T;
+    try {
+      return JSON.parse(text) as T;
+    } catch {
+      // A 200 HTML body here means the SPA fallback answered instead of the
+      // API (expired session cookie / wrong route). Surface that clearly
+      // instead of the raw "Unexpected token '<' … is not valid JSON".
+      const preview = text.slice(0, 200);
+      throw new Error(
+        `Unexpected non-JSON response from ${path} (${res.status}): the server returned HTML instead of data. Your session may have expired — reload the page and sign in again via the launch URL. Preview: ${preview}`,
+      );
+    }
   }
 
   public async bootstrap(sessionId?: string | null): Promise<BootstrapPayload> {
@@ -690,6 +702,13 @@ class ApiClient {
     return this.request('/api/providers/custom', {
       method: 'POST',
       body: JSON.stringify(payload),
+    });
+  }
+
+  /** Delete a custom provider everywhere (config override + credential pool). */
+  public async removeCustomProvider(providerId: string): Promise<{ ok: boolean; id: string }> {
+    return this.request(`/api/providers/custom/${encodeURIComponent(providerId)}`, {
+      method: 'DELETE',
     });
   }
 

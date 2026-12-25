@@ -728,6 +728,16 @@
   flex-direction: column;
   padding: 0;
   overflow: hidden;
+  /* Studio popup must be fully opaque/readable in every theme, including
+     transparent glass mode (which otherwise bleeds chat text through). */
+  background-color: #14161c;
+  background-image: none;
+  color: var(--text-primary);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
 }
 
 .parity-tabs {
@@ -747,12 +757,13 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
+  background-color: #14161c;
 }
 
 .wave-preview-box {
   border-radius: 14px;
   border: 1px solid var(--border-subtle);
-  background: var(--bg-elevated);
+  background: #1c1e24;
   padding: 18px 20px;
   display: flex;
   flex-direction: column;
@@ -782,8 +793,8 @@
   padding: 12px;
   border-radius: 10px;
   border: 1px solid var(--border-subtle);
-  background: var(--bg-code);
-  color: var(--text-primary);
+  background: #0a0b0e;
+  color: #eef0f4;
   resize: vertical;
 }
 

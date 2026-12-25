@@ -75,6 +75,39 @@ export interface ProviderInfo {
   rotation_strategy: RotationStrategy;
   is_custom?: boolean;
   base_url?: string | null;
+  /** Aggregate credential usage across accounts, or derived client-side. */
+  usage_count?: number;
+  /** Most recent account activity (ISO timestamp), or derived client-side. */
+  last_used?: string | null;
+}
+
+/** Provider usage aggregates for “most used first” ordering. */
+export function providerUsage(p: ProviderInfo): { used: number; lastUsedMs: number } {
+  const used = typeof p.usage_count === 'number' ? p.usage_count : p.accounts.reduce((n, a) => n + (a.usage_count || 0), 0);
+  const last = p.last_used || p.accounts.reduce<string | null>((acc, a) => {
+    if (!a.last_used) return acc;
+    return !acc || a.last_used > acc ? a.last_used : acc;
+  }, null);
+  const lastUsedMs = last ? Date.parse(last) || 0 : 0;
+  return { used, lastUsedMs };
+}
+
+/** Active provider first, then most-used, then most-recently-used. */
+export function compareProvidersMostUsed(a: ProviderInfo, b: ProviderInfo, activeProvider?: string): number {
+  if (activeProvider) {
+    if (a.id === activeProvider && b.id !== activeProvider) return -1;
+    if (b.id === activeProvider && a.id !== activeProvider) return 1;
+  }
+  const au = providerUsage(a);
+  const bu = providerUsage(b);
+  if (bu.used !== au.used) return bu.used - au.used;
+  if (bu.lastUsedMs !== au.lastUsedMs) return bu.lastUsedMs - au.lastUsedMs;
+  return a.display_name.localeCompare(b.display_name);
+}
+
+/** A provider is usable when configured or it has at least one account. */
+export function isProviderConfigured(p: ProviderInfo): boolean {
+  return p.configured || p.accounts.length > 0;
 }
 
 export type RotationStrategy =

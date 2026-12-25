@@ -898,6 +898,20 @@ impl CredentialManager {
         Ok(removed)
     }
 
+    /// Remove an entire provider pool (all credentials + strategy). Used to
+    /// delete stale custom providers so they stop surfacing in pickers.
+    pub async fn remove_provider_pool(&self, provider: &str) -> Result<bool, HarnessError> {
+        let provider_lower = canonical_key(provider);
+        let mut removed = false;
+        let disk = self
+            .mutate_store_on_disk(|store| {
+                removed = store.providers.remove(&provider_lower).is_some();
+            })
+            .await?;
+        self.sync_memory_from_disk(&disk).await;
+        Ok(removed)
+    }
+
     pub async fn set_rotation_strategy(
         &self,
         provider: &str,

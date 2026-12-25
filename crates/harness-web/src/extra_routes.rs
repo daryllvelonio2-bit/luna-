@@ -57,6 +57,10 @@ pub fn extra_router() -> Router<Arc<WebState>> {
         .route("/api/credentials/reset-cooldowns", post(reset_cooldowns))
         .route("/api/credentials/import", post(import_credentials))
         .route("/api/providers/custom", post(add_custom_provider))
+        .route(
+            "/api/providers/custom/{provider_id}",
+            delete(remove_custom_provider),
+        )
         // Session controls, state, mode, reasoning, compaction, summarize, memory scope
         .route("/api/sessions/{session_id}/state", get(get_session_state))
         .route("/api/sessions/{session_id}/mode", post(set_session_mode))
@@ -756,6 +760,37 @@ async fn add_custom_provider(
         "id": id,
         "base_url": base_url,
     })))
+}
+
+/// Delete a custom provider: remove its `providers.<id>` override from config
+/// and its whole credential pool, so stale entries stop listing anywhere.
+async fn remove_custom_provider(
+    State(state): State<Arc<WebState>>,
+    Path(provider_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let id = provider_id.trim().to_ascii_lowercase();
+    if id.is_empty() {
+        return Err((StatusCode::BAD_REQUEST, "Provider id is required".into()));
+    }
+    // Refuse to delete built-in catalog providers via this custom-only route.
+    let is_catalog = get_provider_catalog().iter().any(|p| p.id == id);
+    if is_catalog {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "Built-in providers cannot be removed here; remove their accounts instead.".into(),
+        ));
+    }
+    {
+        let mut cfg = state.config.write().await;
+        if cfg.providers.remove(&id).is_none() {
+            // Also try the raw id spelling stored in config.
+            cfg.providers.remove(&provider_id);
+        }
+        persist_config(&cfg)?;
+    }
+    let _ = state.cred_manager.remove_provider_pool(&id).await;
+    state.invalidate_idle_sessions().await;
+    Ok(Json(serde_json::json!({ "ok": true, "id": id })))
 }
 
 // ---------------------------------------------------------------------------

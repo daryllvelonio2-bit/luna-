@@ -72,6 +72,14 @@ interface ChatViewProps {
   provider: string;
   model: string;
   accountLabel?: string | null;
+  /** Messages sent while a turn runs, shown instantly as pending bubbles. */
+  pendingMessages?: Array<{
+    id: string;
+    text: string;
+    mode: 'steer' | 'queue' | 'redirect';
+    images?: string[];
+  }>;
+  onRemovePendingMessage?: (id: string) => void;
   mode: AgentMode;
   approvalsEnabled?: boolean;
   reasoningEffort: string | null;
@@ -174,7 +182,7 @@ type ActivityEntry =
   | { kind: 'note'; key: string; text: string };
 
 type RenderTurn =
-  | { kind: 'user'; content: string; key: string }
+  | { kind: 'user'; content: string; key: string; pendingId?: string; pendingMode?: 'steer' | 'queue' | 'redirect' }
   | {
       kind: 'background_event';
       events: BackgroundEvent[];
@@ -476,6 +484,79 @@ const TodoResultPreview: React.FC<{ output: string; compact?: boolean }> = ({ ou
   return <TodoListCard rows={rows} compact={compact} />;
 };
 
+/** Line diff of patch old/new strings — common prefix trimmed, +/- rows. */
+function diffPatchLines(oldStr: string, newStr: string): Array<{ kind: 'add' | 'del' | 'ctx'; text: string }> {
+  const a = oldStr.split('\n');
+  const b = newStr.split('\n');
+  let p = 0;
+  while (p < a.length && p < b.length && a[p] === b[p]) p++;
+  let s = 0;
+  while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
+  const rows: Array<{ kind: 'add' | 'del' | 'ctx'; text: string }> = [];
+  if (p > 0) rows.push({ kind: 'ctx', text: `⋮ ${p} unchanged line${p === 1 ? '' : 's'}` });
+  for (let i = p; i < a.length - s; i++) rows.push({ kind: 'del', text: a[i] });
+  for (let i = p; i < b.length - s; i++) rows.push({ kind: 'add', text: b[i] });
+  if (s > 0) rows.push({ kind: 'ctx', text: `⋮ ${s} unchanged line${s === 1 ? '' : 's'}` });
+  if (rows.length === 0) rows.push({ kind: 'ctx', text: '(no line changes)' });
+  return rows;
+}
+
+/**
+ * Patch preview: the actual change first (~70% of the block), metadata as a
+ * single compact header row (~30%), after the diff. No tall header stack.
+ */
+const PatchPreview: React.FC<{ path: string; oldStr: string; newStr: string; output: string; isError?: boolean }> = ({
+  path,
+  oldStr,
+  newStr,
+  output,
+  isError,
+}) => {
+  const [copied, setCopied] = useState(false);
+  const rows = diffPatchLines(oldStr, newStr);
+  const adds = rows.filter((r) => r.kind === 'add').length;
+  const dels = rows.filter((r) => r.kind === 'del').length;
+  const visible = rows.slice(0, 80);
+  return (
+    <div className={`patch-preview ${isError ? 'is-error' : ''}`}>
+      <div className="patch-diff" role="table" aria-label={`Patch diff for ${path}`}>
+        {visible.map((r, i) => (
+          <div key={i} className={`diff-row is-${r.kind}`} role="row">
+            <span className="diff-sign" aria-hidden="true">{r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ''}</span>
+            <span className="diff-code">{r.text || ' '}</span>
+          </div>
+        ))}
+        {rows.length > visible.length && (
+          <div className="diff-row is-ctx" role="row">
+            <span className="diff-sign" aria-hidden="true">⋮</span>
+            <span className="diff-code">+{rows.length - visible.length} more lines</span>
+          </div>
+        )}
+      </div>
+      <div className="patch-meta">
+        <span className="patch-path" title={path}>{path}</span>
+        <span className="patch-stat" aria-label={`${adds} additions, ${dels} deletions`}>
+          <span className="patch-add">+{adds}</span>
+          <span className="patch-del">−{dels}</span>
+        </span>
+        {isError && <span className="patch-error" title={output}>{firstOutputLine(output) || 'Error'}</span>}
+        <button
+          type="button"
+          className="turn-action-btn patch-copy"
+          onClick={() => {
+            copyToClipboard(output)
+              .then(() => { setCopied(true); setTimeout(() => setCopied(false), 1800); })
+              .catch(() => {});
+          }}
+        >
+          {copied ? <Check size={12} /> : <Copy size={12} />}
+          <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+    </div>
+  );
+};
+
 /**
  * Result preview with a bounded "show all" (first 200 lines) and a copy action.
  * The full text is one click away via Copy — it is not dumped into the transcript.
@@ -687,7 +768,7 @@ function toolLabel(name: string): string {
   return name;
 }
 
-function buildRenderTurns(messages: TranscriptMessageDto[]): RenderTurn[] {
+function buildRenderTurns(messages: TranscriptMessageDto[], pendingMessages: ChatViewProps['pendingMessages'] = []): RenderTurn[] {
   const turns: RenderTurn[] = [];
   let currentAssistant: Extract<RenderTurn, { kind: 'assistant' }> | null = null;
   const toolStepById = new Map<string, PairedToolStep>();
@@ -820,6 +901,23 @@ function buildRenderTurns(messages: TranscriptMessageDto[]): RenderTurn[] {
   });
 
   flushAssistant();
+
+  // Pending mid-turn sends (steer/queue/redirect): appended optimistically
+  // by App while the turn runs so the user sees their message instantly.
+  // Loaded transcripts never contain these (they settle into real user
+  // rows once consumed), so appending here cannot duplicate them.
+  for (const p of pendingMessages ?? []) {
+    const body = [p.text, ...(p.images ?? [])].filter(Boolean).join('\n\n');
+    if (!body.trim()) continue;
+    flushAssistant();
+    turns.push({
+      kind: 'user',
+      content: body,
+      key: `pending-${p.id}`,
+      pendingId: p.id,
+      pendingMode: p.mode,
+    });
+  }
 
   // Todo dedupe: within a turn keep only the latest todo_list snapshot expanded;
   // older snapshots render as a collapsed summary (supersededTodo).
@@ -1383,7 +1481,15 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
 
                       {open && (
                         <div className="tool-step-drawer">
-                          {tc.hasOutput ? (
+                          {tc.name === 'patch' || tc.name === 'replace_string' ? (
+                            <PatchPreview
+                              path={primary?.raw && typeof primary.raw === 'string' ? primary.raw : shortenPath(primary?.value ?? '', workspaceRoot)}
+                              oldStr={argsString(tc.arguments, 'old_string', 'oldString', 'oldText') ?? ''}
+                              newStr={argsString(tc.arguments, 'new_string', 'newString', 'newText') ?? ''}
+                              output={tc.output ?? ''}
+                              isError={tc.isError}
+                            />
+                          ) : tc.hasOutput ? (
                             tc.name === 'todo_list' && tc.supersededTodo ? (
                               <TodoListCard rows={todoRows} compact />
                             ) : (
@@ -1688,6 +1794,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   provider,
   model,
   accountLabel,
+  pendingMessages = [],
+  onRemovePendingMessage,
   mode,
   approvalsEnabled,
   reasoningEffort,
@@ -1806,7 +1914,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const messagesAreaRef = useRef<HTMLDivElement>(null);
   const prevTurnRunningRef = useRef(turnRunning);
 
-  const turns = useMemo(() => buildRenderTurns(messages), [messages]);
+  const turns = useMemo(() => buildRenderTurns(messages, pendingMessages), [messages, pendingMessages]);
   const hiddenTurnCount = Math.max(0, turns.length - visibleTurnLimit);
   const visibleTurns = useMemo(
     () => (hiddenTurnCount > 0 ? turns.slice(hiddenTurnCount) : turns),
@@ -2116,18 +2224,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
           )}
 
-          {onOpenCommandPalette && (
-            <button
-              type="button"
-              className="header-chip-btn"
-              onClick={onOpenCommandPalette}
-              title="Command Palette (Ctrl+K)"
-            >
-              <Search size={13} />
-              <span>Commands</span>
-              <span className="header-kbd">Ctrl+K</span>
-            </button>
-          )}
+          {/* Commands/Ctrl+K pill removed from header (user request).
+              Ctrl+K still opens the palette; see onOpenCommandPalette. */}
 
           {onCycleContentWidth && (
             <button
@@ -2657,9 +2755,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
               if (turn.kind === 'user') {
                 const parsed = parseUserMessageParts(turn.content);
+                const pendingLabel =
+                  turn.pendingMode === 'steer'
+                    ? 'Steering live turn…'
+                    : turn.pendingMode === 'queue'
+                      ? 'Queued for next turn'
+                      : turn.pendingMode === 'redirect'
+                        ? 'Redirecting live turn…'
+                        : null;
                 return (
-                  <div key={turn.key} className="turn-user">
-                    <div className="user-bubble">
+                  <div key={turn.key} className={`turn-user${turn.pendingId ? ' is-pending' : ''}`}>
+                    <div className={`user-bubble${turn.pendingId ? ' is-pending' : ''}`}>
                       {parsed.images.length > 0 && (
                         <div className="user-bubble-images">
                           {parsed.images.map((src, i) => (
@@ -2668,6 +2774,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         </div>
                       )}
                       {parsed.text && <div>{parsed.text}</div>}
+                      {turn.pendingId && (
+                        <div className="pending-message-meta">
+                          <span className="pending-message-dot" aria-hidden="true" />
+                          <span>{pendingLabel}</span>
+                          {onRemovePendingMessage && (
+                            <button
+                              type="button"
+                              className="action-btn pending-message-remove"
+                              aria-label="Remove pending message"
+                              title="Remove (undoes the local preview; the agent may still receive it)"
+                              onClick={() => onRemovePendingMessage(turn.pendingId!)}
+                            >
+                              <X size={12} />
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
