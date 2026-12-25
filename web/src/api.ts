@@ -222,7 +222,7 @@ class ApiClient {
           errMsg = body.message || body.error || text;
         } catch (e) {
           if (e instanceof DecisionModelNotConfiguredError) throw e;
-          errMsg = '<!doctype'.test(text.slice(0, 64).toLowerCase()) || text.trimStart().startsWith('<')
+          errMsg = /<!doctype/i.test(text.slice(0, 64)) || text.trimStart().startsWith('<')
             ? `Request failed: ${res.status} ${res.statusText} (unexpected HTML response — session may have expired; reload the page)`
             : text;
         }
