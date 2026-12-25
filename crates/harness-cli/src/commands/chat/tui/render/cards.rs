@@ -4,9 +4,6 @@ use super::*;
 
 const COMMAND_HEADER_COLLAPSED_LINES: usize = 3;
 
-/// Rotating bar frames for the in-progress todo row, indexed by spinner tick.
-const TODO_ACTIVE_FRAMES: [&str; 4] = ["|", "/", "-", r"\"];
-
 /// Smooth triangle wave in `0..=max_pos` (no abrupt wrap-around jump).
 pub(crate) fn ping_pong(step: usize, max_pos: usize) -> usize {
     if max_pos == 0 {
@@ -292,7 +289,10 @@ fn build_determinate_progress_spans(
             label.push_str(" · ");
             label.push_str(&parts.join(" · "));
         }
-        return build_indeterminate_track_spans(&label, spinner_tick, card_inner_w);
+        return vec![Span::styled(
+            truncate_str(&label, card_inner_w),
+            Style::default().fg(text_muted()).bg(bg_surface()),
+        )];
     };
 
     let pct_text = format!("{:.0}%", pct.clamp(0.0, 100.0));
@@ -363,64 +363,6 @@ fn build_determinate_progress_spans(
             ));
         }
     }
-    spans
-}
-
-/// Low-noise indeterminate shimmer bar (`────━━━─────────────  preparing diff…`)
-/// rendered inside a running tool card when no stdout tail has arrived yet.
-fn build_indeterminate_track_spans(
-    label: &str,
-    spinner_tick: usize,
-    card_inner_w: usize,
-) -> Vec<Span<'static>> {
-    let label_w = label.width();
-    if card_inner_w < label_w + 12 {
-        return vec![Span::styled(
-            truncate_str(label, card_inner_w),
-            Style::default().fg(text_dim()).bg(bg_surface()),
-        )];
-    }
-    let track_len = card_inner_w.saturating_sub(label_w + 2).clamp(10, 22);
-    let head = if spinner_tick == 0 || crate::commands::chat::tui::reduced_motion() {
-        0
-    } else {
-        ping_pong(spinner_tick, track_len.saturating_sub(1))
-    };
-
-    let mut spans: Vec<Span<'static>> = Vec::with_capacity(6);
-    let mut run_text = String::new();
-    let mut run_color: Option<Color> = None;
-
-    for i in 0..track_len {
-        let dist = head.abs_diff(i);
-        let (ch, color) = match dist {
-            0 => ('━', scanner_color(0)),
-            1 => ('━', scanner_color(1)),
-            2 => ('─', scanner_color(2)),
-            _ => ('─', border_subtle()),
-        };
-        if run_color == Some(color) {
-            run_text.push(ch);
-        } else {
-            if let Some(prev_color) = run_color.replace(color) {
-                spans.push(Span::styled(
-                    std::mem::take(&mut run_text),
-                    Style::default().fg(prev_color).bg(bg_surface()),
-                ));
-            }
-            run_text.push(ch);
-        }
-    }
-    if let Some(prev_color) = run_color {
-        spans.push(Span::styled(
-            run_text,
-            Style::default().fg(prev_color).bg(bg_surface()),
-        ));
-    }
-    spans.push(Span::styled(
-        format!("  {label}"),
-        Style::default().fg(text_dim()).bg(bg_surface()),
-    ));
     spans
 }
 
@@ -597,7 +539,7 @@ pub(crate) fn build_chrome_lines(
     // No compaction row here: a fold is drawn as a card in the conversation itself
     // (`push_compaction_running_card`), not as chrome above the composer.
     if let Some((ref model, secs)) = snap.memory_distilling {
-        let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
+        let spinner = crate::commands::chat::tui::appearance::spinner_frame(st.spinner_tick);
         let model_label = if model.is_empty() {
             String::new()
         } else {
@@ -761,7 +703,7 @@ pub(crate) fn build_chrome_lines(
         && snap.reasoning.trim().is_empty()
         && snap.activity_call.is_none()
     {
-        let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
+        let spinner = crate::commands::chat::tui::appearance::spinner_frame(st.spinner_tick);
         let status = luna_thinking_line(
             snap,
             in_flight_tools,
@@ -2764,15 +2706,28 @@ pub(crate) fn render_active_turn_process(
         && snap.activity_call.is_none()
     {
         let secs = snap.reasoning_secs.unwrap_or(turn_secs);
-        let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
-        let rail_color = running_rail_color(0, 4, spinner_tick);
-        out.push(Line::from(vec![
+        let spinner = crate::commands::chat::tui::appearance::spinner_frame(spinner_tick);
+        let rail_color = crate::commands::chat::tui::appearance::wave_rail_color(
+            running_rail_color(0, 4, spinner_tick),
+            0,
+            width,
+            spinner_tick,
+            crate::commands::chat::tui::appearance::WaveSurface::Thinking,
+        );
+        let line = Line::from(vec![
             Span::styled("  │ ", Style::default().fg(rail_color).bg(bg_canvas())),
             Span::styled(
                 format!("{spinner} Thought: {secs:.1}s (encrypted)"),
                 Style::default().fg(thinking_accent()).bg(bg_canvas()),
             ),
-        ]));
+        ]);
+        out.push(crate::commands::chat::tui::appearance::apply_wave_to_line(
+            line,
+            0,
+            width,
+            spinner_tick,
+            crate::commands::chat::tui::appearance::WaveSurface::Thinking,
+        ));
     }
 
     // Current round's live reasoning block (positioned after all earlier tools/thinking)
@@ -2790,7 +2745,8 @@ pub(crate) fn render_active_turn_process(
         };
         let actively_thinking = snap.content.trim().is_empty() && snap.activity_call.is_none();
         if actively_thinking {
-            let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
+            let spinner = crate::commands::chat::tui::appearance::spinner_frame(spinner_tick);
+            let thinking_start = out.len();
             if view_mode != LiveThinkingView::Collapsed {
                 let reasoning_inner_w = card_inner_w.saturating_sub(2);
                 // The tail view only ever shows the last `block_limit` lines, so render a
@@ -2881,6 +2837,16 @@ pub(crate) fn render_active_turn_process(
                 ]));
                 hit_targets.push((header_idx, TranscriptClickTarget::ToggleLiveThinking));
             }
+            for (row_off, line) in out[thinking_start..].iter_mut().enumerate() {
+                let original = std::mem::take(line);
+                *line = crate::commands::chat::tui::appearance::apply_wave_to_line(
+                    original,
+                    row_off,
+                    width,
+                    spinner_tick,
+                    crate::commands::chat::tui::appearance::WaveSurface::Thinking,
+                );
+            }
             out.push(Line::default());
         } else {
             let open = view_mode != LiveThinkingView::Collapsed;
@@ -2941,17 +2907,17 @@ pub(crate) fn render_active_turn_process(
         // Smooth breathing streaming cursor on the last arriving line so
         // incoming response text visibly flows in the same accent palette.
         if let Some(last_line) = out.last_mut() {
-            const CURSOR_FRAMES: [&str; 4] = ["▍", "▌", "▍", "▏"];
+            let cursor_owned =
+                crate::commands::chat::tui::appearance::cursor_frame(spinner_tick / 2);
             let (cursor, cursor_color) =
                 if spinner_tick == 0 || crate::commands::chat::tui::reduced_motion() {
                     ("▍", reply_accent())
                 } else {
-                    let c = CURSOR_FRAMES[(spinner_tick / 2) % CURSOR_FRAMES.len()];
                     let col = scanner_color(ping_pong(spinner_tick / 2, 3));
-                    (c, col)
+                    (cursor_owned.as_str(), col)
                 };
             last_line.spans.push(Span::styled(
-                cursor,
+                cursor.to_string(),
                 Style::default().fg(cursor_color).bg(bg_canvas()),
             ));
         }
@@ -4073,6 +4039,8 @@ pub(crate) fn push_todo_card_body(
                 .unwrap_or(0);
             ms / 160
         });
+        let todo_active_glyph =
+            crate::commands::chat::tui::appearance::todo_active_frame(anim_tick);
         let (glyph, glyph_color, text_color) = match status {
             TodoStatus::Done => {
                 let g = if changed {
@@ -4083,10 +4051,7 @@ pub(crate) fn push_todo_card_body(
                 };
                 (g, todo_done(), text_muted())
             }
-            TodoStatus::InProgress => {
-                let frame = TODO_ACTIVE_FRAMES[anim_tick % TODO_ACTIVE_FRAMES.len()];
-                (frame, todo_active(), text_primary())
-            }
+            TodoStatus::InProgress => (todo_active_glyph.as_str(), todo_active(), text_primary()),
             TodoStatus::Pending => {
                 let g = if changed {
                     const PENDING_FRAMES: [&str; 4] = ["[·]", "[ ]", "[•]", "[ ]"];
@@ -4193,7 +4158,7 @@ pub(crate) fn push_running_tool_card(
     width: usize,
     card_inner_w: usize,
 ) {
-    let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
+    let spinner = crate::commands::chat::tui::appearance::spinner_frame(spinner_tick);
     let is_subagent = matches!(tool_name, "delegate_task" | "subagent");
     let is_file_edit = matches!(
         tool_name,
@@ -4285,7 +4250,6 @@ pub(crate) fn push_running_tool_card(
     } else {
         None
     };
-    let show_indeterminate_track = !is_subagent && !has_tail && parsed_progress.is_none();
     // A collapsed diff tail adds one `({n} more diff lines)` row past the
     // visible rows; count it so the rail pulse height stays exact.
     let diff_more_row = usize::from(is_diff_tail && !open && raw_tail.len() > visible_tail);
@@ -4298,17 +4262,25 @@ pub(crate) fn push_running_tool_card(
                 + visible_tail
                 + diff_more_row
         } else {
-            usize::from(show_indeterminate_track || parsed_progress.is_some())
+            usize::from(parsed_progress.is_some())
         }
         + 1;
 
     let mut rail_row = 0usize;
     let mut next_rail = || -> Color {
-        let c = running_rail_color(rail_row, total_card_rows, spinner_tick);
+        let base = running_rail_color(rail_row, total_card_rows, spinner_tick);
+        let c = crate::commands::chat::tui::appearance::wave_rail_color(
+            base,
+            rail_row,
+            width,
+            spinner_tick,
+            crate::commands::chat::tui::appearance::WaveSurface::Tool,
+        );
         rail_row += 1;
         c
     };
 
+    let card_start = out.len();
     if !is_subagent {
         push_card_blank_row(
             out,
@@ -4546,15 +4518,6 @@ pub(crate) fn push_running_tool_card(
             width,
             build_determinate_progress_spans(prog, progress_label, spinner_tick, card_inner_w),
         );
-    } else if show_indeterminate_track {
-        push_card_row(
-            out,
-            Some(hit_targets),
-            click_target.as_ref(),
-            next_rail(),
-            width,
-            build_indeterminate_track_spans(progress_label, spinner_tick, card_inner_w),
-        );
     }
 
     if !is_subagent {
@@ -4565,6 +4528,16 @@ pub(crate) fn push_running_tool_card(
             next_rail(),
             width,
         );
+        for (row_off, line) in out[card_start..].iter_mut().enumerate() {
+            let original = std::mem::take(line);
+            *line = crate::commands::chat::tui::appearance::apply_wave_to_line(
+                original,
+                row_off,
+                width,
+                spinner_tick,
+                crate::commands::chat::tui::appearance::WaveSurface::Tool,
+            );
+        }
     }
     out.push(Line::default());
 }
@@ -4640,16 +4613,13 @@ pub(crate) fn push_compaction_running_card(
     spinner_tick: usize,
     width: usize,
 ) {
-    // Same pacing as the classic compaction line: hold each glyph 2 ticks
-    // so a long fold reads as a pulse, not a flicker (classic: 160ms/frame).
-    let spinner = SPINNER_FRAMES[(spinner_tick
-        / crate::commands::chat::render::COMPACTION_SPIN_HOLD)
-        % SPINNER_FRAMES.len()];
+    let hold = crate::commands::chat::tui::appearance::compaction_spin_hold();
+    let spinner = crate::commands::chat::tui::appearance::spinner_frame(spinner_tick / hold);
     let why = if forced { "requested" } else { "automatic" };
     out.push(Line::default());
     push_compaction_divider(out, width);
     out.push(Line::default());
-    out.push(Line::from(vec![
+    let row = Line::from(vec![
         Span::styled("  ", Style::default().bg(bg_canvas())),
         Span::styled(
             format!("{spinner} "),
@@ -4659,7 +4629,14 @@ pub(crate) fn push_compaction_running_card(
             format!("Compaction in progress — {why} · {secs:.1}s"),
             Style::default().fg(text_muted()).bg(bg_canvas()),
         ),
-    ]));
+    ]);
+    out.push(crate::commands::chat::tui::appearance::apply_wave_to_line(
+        row,
+        0,
+        width,
+        spinner_tick,
+        crate::commands::chat::tui::appearance::WaveSurface::Compaction,
+    ));
 }
 
 pub(crate) fn push_user_card(
@@ -5349,7 +5326,7 @@ mod tests {
     }
 
     #[test]
-    fn running_patch_card_uses_surface_box_with_progress_track_and_filename() {
+    fn running_patch_card_uses_full_box_wave_without_indeterminate_track() {
         let mut out = Vec::new();
         let mut hits = Vec::new();
         let args = serde_json::json!({ "path": "src/render/cards.rs" });
@@ -5366,7 +5343,7 @@ mod tests {
             0.4,
             0,
             &[],
-            4,
+            16,
             80,
             76,
         );
@@ -5376,22 +5353,25 @@ mod tests {
             "expected patch-in-progress header with filename, got:\n{joined}"
         );
         assert!(
-            joined.contains("preparing diff…"),
-            "expected indeterminate diff progress label, got:\n{joined}"
+            !joined.contains("preparing diff…"),
+            "old indeterminate text track must be replaced by full-box wave:\n{joined}"
         );
-        // Boxed card invariant: top & bottom padding rows start with `│` on bg_surface.
+        // Boxed card invariant: top & bottom padding rows start with `│`.
         assert!(is_card_blank_row(&out[0]), "top padding row must be boxed");
         assert!(
             is_card_blank_row(&out[out.len() - 2]),
             "bottom padding row must stay boxed"
         );
-        assert!(
-            out[0]
-                .spans
-                .iter()
-                .all(|s| s.style.bg == Some(bg_surface())),
-            "running card uses bg_surface consistently"
-        );
+        // When animating on a color terminal, wave blends multiple RGB spans across the box.
+        if !crate::commands::chat::tui::theme::mono_requested()
+            && !crate::commands::chat::tui::reduced_motion()
+        {
+            assert!(
+                out[0].spans.len() > 2,
+                "expected smooth multi-span RGB wave on running card padding row, got {:?}",
+                out[0].spans
+            );
+        }
         assert!(
             hits.iter()
                 .any(|(_, t)| *t == TranscriptClickTarget::ToggleLiveToolStep(0)),

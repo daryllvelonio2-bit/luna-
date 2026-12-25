@@ -308,16 +308,7 @@ pub(crate) fn build_antigravity_footer_line(
 }
 
 pub(crate) fn voice_waveform_bars(tick: usize, level: f32) -> String {
-    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-    let amp = level.clamp(0.15, 1.0);
-    let mut out = String::with_capacity(15);
-    for i in 0..5usize {
-        let phase = ((tick + i * 2) % 8) as f32 / 7.0;
-        let wave = 0.45 + 0.55 * (1.0 - (phase - 0.5).abs() * 2.0);
-        let idx = ((amp * wave) * 7.0).round().clamp(0.0, 7.0) as usize;
-        out.push(BARS[idx]);
-    }
-    out
+    crate::commands::chat::tui::appearance::voice_waveform_bars(tick, level)
 }
 
 pub(crate) fn render_composer_card(
@@ -427,7 +418,7 @@ pub(crate) fn render_composer_card(
             let bars = voice_waveform_bars(st.spinner_tick, st.voice_audio_level);
             (format!("{bars}  Listening to your voice..."), green_ok())
         } else if st.voice_transcribing {
-            let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
+            let spinner = crate::commands::chat::tui::appearance::spinner_frame(st.spinner_tick);
             (format!("{spinner}  Transcribing voice..."), cyan_link())
         } else if st.voice_active {
             let hint = if st.voice_auto_send {
@@ -675,7 +666,8 @@ pub(crate) fn render_composer_card(
                 let bars = voice_waveform_bars(st.spinner_tick, st.voice_audio_level);
                 (format!("🎙 {bars} Listening"), green_ok())
             } else if st.voice_transcribing {
-                let spinner = SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()];
+                let spinner =
+                    crate::commands::chat::tui::appearance::spinner_frame(st.spinner_tick);
                 (format!("🎙 {spinner} Transcribing"), cyan_link())
             } else if st
                 .voice_is_playing
@@ -786,16 +778,16 @@ pub(crate) fn render_composer_hint_row(
     st.hint_hit_boxes.clear();
 
     if st.is_turn_active() {
-        // Animated OpenCode-style coral scanner bar (`▪▪▪▪▪▪▪▪ esc interrupt`)
-        const SCANNER_LEN: usize = 8;
-        let cycle = (SCANNER_LEN - 1) * 2;
+        // Animated coral scanner bar (`▪▪▪▪▪▪▪▪ esc interrupt`)
+        let scanner_len = crate::commands::chat::tui::appearance::scanner_len();
+        let cycle = (scanner_len - 1) * 2;
         let pos_step = st.spinner_tick % cycle;
-        let head = if pos_step < SCANNER_LEN {
+        let head = if pos_step < scanner_len {
             pos_step
         } else {
             cycle - pos_step
         };
-        for i in 0..SCANNER_LEN {
+        for i in 0..scanner_len {
             let dist = head.abs_diff(i);
             let color = scanner_color(dist);
             left_spans.push(Span::styled(
@@ -894,8 +886,8 @@ pub(crate) fn render_composer_hint_row(
             // Live pulse: cycle ↓ → ↘ → → → ↗ as a "still running" bounce
             // so a detached job visibly progresses even at idle (the loop's
             // animation arm advances `spinner_tick` while jobs run).
-            const ARROW_FRAMES: [&str; 4] = ["↓", "↘", "→", "↗"];
-            let arrow = ARROW_FRAMES[(st.spinner_tick / 4) % ARROW_FRAMES.len()];
+            let arrow =
+                crate::commands::chat::tui::appearance::job_arrow_frame(st.spinner_tick / 4);
             right_spans.push(Span::styled(
                 format!("{arrow} {} shell · ", s.background_job_count),
                 Style::default().fg(accent_coral()).bg(bg_canvas()),

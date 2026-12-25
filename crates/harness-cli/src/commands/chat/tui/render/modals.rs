@@ -288,7 +288,7 @@ pub(crate) fn render_modal(
                     (
                         format!(
                             " {} Loading providers…",
-                            SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()]
+                            crate::commands::chat::tui::appearance::spinner_frame(st.spinner_tick)
                         ),
                         accent_coral(),
                     )
@@ -378,7 +378,7 @@ pub(crate) fn render_modal(
                     (
                         format!(
                             " {} Loading models…",
-                            SPINNER_FRAMES[st.spinner_tick % SPINNER_FRAMES.len()]
+                            crate::commands::chat::tui::appearance::spinner_frame(st.spinner_tick)
                         ),
                         accent_coral(),
                     )
@@ -1168,7 +1168,7 @@ pub(crate) fn render_modal(
             }
 
             if *asking && status_rows > 0 {
-                let spinner = SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()];
+                let spinner = crate::commands::chat::tui::appearance::spinner_frame(spinner_tick);
                 lines.push(Line::from(Span::styled(
                     format!(" {spinner} Asking…"),
                     Style::default().fg(accent_coral()).bg(bg_approval()),
