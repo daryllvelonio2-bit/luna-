@@ -183,7 +183,6 @@ pub fn render_approval_box(
 /// true exactly in `WorkingMode::Plan` — mutating calls never run there,
 /// whatever `/approvals` says), then the approvals gate (session policy
 /// against config). Neither gate reads the other's state.
-
 // Constructed only in tests (prod approval goes through harness-app);
 // keep lint-visible under --all-targets test builds.
 #[cfg_attr(not(test), allow(dead_code))]
@@ -245,6 +244,7 @@ impl ChatApprover {
 
     /// Wire the shared decider cell: the loops rebuild the decider there after approval-model
     /// picks and `/instructions` edits, so a live session tracks them.
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub fn with_decider_cell(
         mut self,
         cell: Arc<std::sync::Mutex<Option<Arc<AutoDecider>>>>,
@@ -265,6 +265,7 @@ impl ChatApprover {
 
     /// Hook fired on every decider fallback (timeout/error/unconfigured), before the human
     /// prompt goes out — the host's cue to raise an OS/device notification.
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub fn with_fallback_notifier(mut self, notifier: Arc<dyn Fn(String) + Send + Sync>) -> Self {
         self.fallback_notifier = Some(notifier);
         self

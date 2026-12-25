@@ -415,6 +415,7 @@ impl WebBridge {
             .unwrap_or(false)
     }
 
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub fn has_any_busy(&self) -> bool {
         self.statuses
             .read()
@@ -795,6 +796,7 @@ impl WebBridge {
 
     /// POST the bypass toggle to the daemon (where recovery actually runs in web-only
     /// mode — the TUI process's own flag would be invisible to it).
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn toggle_opencode_free_bypass(&self) -> Result<serde_json::Value, String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/opencode-free/bypass");
@@ -961,6 +963,7 @@ impl WebBridge {
     }
 
     /// GET whether mobile data is on, per the daemon's configured device.
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn bypass_mobile_data(&self) -> Result<serde_json::Value, String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/opencode-free/bypass/mobile-data");
@@ -1042,6 +1045,7 @@ impl WebBridge {
     /// Pairs transcript tool results (`is_error`) with their call names via
     /// the preceding assistant message's `tool_calls`. Best-effort: empty on
     /// any decode failure.
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn fetch_last_turn_tool_outcomes(
         &self,
         session_id: &str,
@@ -1332,6 +1336,7 @@ impl WebBridge {
         Ok(value)
     }
 
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn fetch_transcript(&self, session_id: &str) -> Result<serde_json::Value, String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/transcript");
@@ -1488,6 +1493,7 @@ impl WebBridge {
             .ok_or_else(|| "kill job response missing killed".to_string())
     }
 
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn send_job_input(
         &self,
         session_id: &str,
@@ -1513,6 +1519,7 @@ impl WebBridge {
         Ok(())
     }
 
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn set_workspace(
         &self,
         path: Option<&str>,
@@ -1570,6 +1577,7 @@ impl WebBridge {
             .ok_or_else(|| "create session response missing id".to_string())
     }
 
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn delete_session(&self, session_id: &str) -> Result<(), String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}");
@@ -1586,6 +1594,7 @@ impl WebBridge {
         Ok(())
     }
 
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn rename_session(&self, session_id: &str, name: &str) -> Result<(), String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/rename");
@@ -1646,6 +1655,7 @@ impl WebBridge {
         Ok(())
     }
 
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn summarize_session(&self, session_id: &str) -> Result<serde_json::Value, String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}/summarize");
@@ -1710,6 +1720,7 @@ impl WebBridge {
         Ok(())
     }
 
+    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn run_worker(
         &self,
         session_id: &str,
