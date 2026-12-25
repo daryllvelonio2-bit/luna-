@@ -183,6 +183,10 @@ pub fn render_approval_box(
 /// true exactly in `WorkingMode::Plan` — mutating calls never run there,
 /// whatever `/approvals` says), then the approvals gate (session policy
 /// against config). Neither gate reads the other's state.
+
+// Constructed only in tests (prod approval goes through harness-app);
+// keep lint-visible under --all-targets test builds.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct ChatApprover {
     request_tx: mpsc::UnboundedSender<(
         Option<String>,
@@ -203,6 +207,7 @@ pub struct ChatApprover {
     fallback_notifier: Option<Arc<dyn Fn(String) + Send + Sync>>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl ChatApprover {
     pub fn new(
         request_tx: mpsc::UnboundedSender<(
@@ -368,6 +373,7 @@ impl Approver for ChatApprover {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl ChatApprover {
     fn notify_fallback(&self, reason: &str) {
         if let Some(notifier) = &self.fallback_notifier {

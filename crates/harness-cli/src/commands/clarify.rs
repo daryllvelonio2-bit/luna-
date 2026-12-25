@@ -13,6 +13,8 @@ pub use harness_core::{ClarifyAnswer, ClarifyItem, ClarifyRequest, ClarifyRespon
 
 /// ClarifyTool enables the assistant to ask interactive multiple-choice
 /// and free-text questions to the user during conversation turns.
+// Constructed only in tests; keep lint-visible under --all-targets.
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct ClarifyTool {
     tx: mpsc::UnboundedSender<(
         Option<String>,
@@ -21,6 +23,7 @@ pub struct ClarifyTool {
     )>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl ClarifyTool {
     pub fn new(
         tx: mpsc::UnboundedSender<(

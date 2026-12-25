@@ -326,6 +326,9 @@ async fn ensure_web_running(config: &Config) -> Option<(String, String, Option<S
         .map(|(b, t)| (b, t, None))
 }
 
+// Test-only helpers (`has_any_busy` etc.) are exercised only by tests;
+// keep them lint-visible under --all-targets.
+#[cfg_attr(not(test), allow(dead_code))]
 impl WebBridge {
     /// Connect to a running `luna web` daemon (auto-starting it detached if needed)
     /// and spawn a background WebSocket listener forwarding `AppEvent`s for the
