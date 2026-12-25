@@ -378,6 +378,7 @@ pub fn clean_user_display_text(raw: &str) -> String {
 
     // Internal harness-initiated turns are not user-authored text.
     if text.starts_with("[background job finished]")
+        || text.starts_with("[background subagent finished]")
         || text.starts_with(crate::GOAL_ITERATION_PREFIX)
     {
         return String::new();
@@ -462,6 +463,11 @@ mod tests {
 
         assert_eq!(
             clean_user_display_text("[background job finished]\nsome internal info"),
+            ""
+        );
+
+        assert_eq!(
+            clean_user_display_text("[background subagent finished]\nSubagent 1 completed: goal\n\nResult:\nbody"),
             ""
         );
     }

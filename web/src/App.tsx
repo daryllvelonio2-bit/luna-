@@ -19,6 +19,7 @@ import type {
   RotationStrategy,
   ScheduleTask,
   SkillSummary,
+  SubagentProgressInfo,
   SudoRequestPayload,
   TranscriptMessageDto,
   UpdateCheckResponse,
@@ -36,6 +37,7 @@ import { WorkspaceModal } from './components/WorkspaceModal';
 import { SkillPinModal } from './components/SkillPinModal';
 import { DecisionModelGateModal } from './components/DecisionModelGateModal';
 import { SessionDrawers, type ActiveDrawerTab } from './components/SessionDrawers';
+import { NARROW_QUERY, useIsNarrowViewport, useVisualViewportHeight } from './hooks/useMediaQuery';
 import { CommandPalette, ShortcutsModal } from './components/CommandPalette';
 import {
   ParityInspectorModal,
@@ -103,7 +105,13 @@ export const App: React.FC = () => {
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
     try {
       const n = Number(localStorage.getItem('luna.sidebarWidth.v1'));
-      return Number.isFinite(n) && n >= 200 && n <= 440 ? n : 260;
+      if (!Number.isFinite(n) || n < 200 || n > 440) return 260;
+      // Clamp the persisted width against the live viewport so a width saved
+      // on a wide monitor can't swallow a small window on load.
+      if (typeof window !== 'undefined') {
+        return Math.max(200, Math.min(n, 440, Math.max(200, window.innerWidth - 280)));
+      }
+      return n;
     } catch {
       return 260;
     }
@@ -149,8 +157,50 @@ export const App: React.FC = () => {
     });
   }, []);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
-    typeof window !== 'undefined' ? window.innerWidth > 768 : true
+    typeof window !== 'undefined'
+      ? typeof window.matchMedia === 'function'
+        ? !window.matchMedia(NARROW_QUERY).matches
+        : window.innerWidth > 768
+      : true
   );
+  const isNarrowViewport = useIsNarrowViewport();
+  // Publisher/consumer bridge for App-level chrome (visualViewport var).
+  useVisualViewportHeight();
+
+  // Responsive sidebar bands (items 56-70):
+  //  <=768px crossing down closes the docked sidebar (overlay + scrim);
+  //  crossing back up restores it. Orientation changes fire the same MQ.
+  //  Zen exit at narrow widths reopens as the overlay instead of staying shut.
+  const prevNarrowRef = useRef(isNarrowViewport);
+  useEffect(() => {
+    const wasNarrow = prevNarrowRef.current;
+    prevNarrowRef.current = isNarrowViewport;
+    if (wasNarrow === isNarrowViewport) return;
+    if (isNarrowViewport) {
+      setSidebarOpen(false);
+    } else {
+      setSidebarOpen(true);
+    }
+  }, [isNarrowViewport]);
+
+  const prevZenRef = useRef(zenMode);
+  useEffect(() => {
+    const wasZen = prevZenRef.current;
+    prevZenRef.current = zenMode;
+    if (wasZen && !zenMode && isNarrowViewport) {
+      setSidebarOpen(true);
+    }
+  }, [zenMode, isNarrowViewport]);
+
+  // Overlay scrim dismissal: tap-outside (button) and Escape while narrow.
+  useEffect(() => {
+    if (!isNarrowViewport || !sidebarOpen || zenMode) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [isNarrowViewport, sidebarOpen, zenMode]);
 
   const [isSkillPinOpen, setIsSkillPinOpen] = useState(false);
   const [globalPinnedSkills, setGlobalPinnedSkills] = useState<string[]>([]);
@@ -163,6 +213,7 @@ export const App: React.FC = () => {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [composerPrefill, setComposerPrefill] = useState<string | null>(null);
   const [messages, setMessages] = useState<TranscriptMessageDto[]>([]);
+  const [subagentProgress, setSubagentProgress] = useState<Record<string, SubagentProgressInfo>>({});
   const [turnRunning, setTurnRunning] = useState(false);
 
   const [workspaceRoot, setWorkspaceRoot] = useState('');
@@ -353,11 +404,15 @@ export const App: React.FC = () => {
     return () => window.removeEventListener('keydown', onGlobalKey);
   }, [cycleContentWidth, currentTab]);
 
-  // Sidebar drag-resize listeners.
+  // Sidebar drag-resize listeners. Ignored while the docked sidebar is in
+  // overlay mode (<=768px there is nothing docked to resize) and clamped
+  // so the main pane always keeps >=280px.
   useEffect(() => {
     if (!draggingSidebar) return;
     const onMove = (e: MouseEvent) => {
-      const next = Math.max(200, Math.min(440, e.clientX));
+      if (isNarrowViewport) return;
+      const maxW = Math.max(200, Math.min(440, window.innerWidth - 280));
+      const next = Math.max(200, Math.min(maxW, e.clientX));
       setSidebarWidth(next);
     };
     const onUp = () => {
@@ -374,7 +429,7 @@ export const App: React.FC = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
     };
-  }, [draggingSidebar, sidebarWidth]);
+  }, [draggingSidebar, sidebarWidth, isNarrowViewport]);
 
   const flushBufferedDeltas = useCallback(() => {
     if (rafIdRef.current !== null) {
@@ -771,12 +826,31 @@ export const App: React.FC = () => {
           }
           break;
 
+        case 'subagent_progress':
+          if (event.session_id === currSid) {
+            setSubagentProgress((prev) => ({
+              ...prev,
+              [event.id]: { activity: event.activity, ts: Date.now() },
+            }));
+          }
+          break;
+
         case 'subagent_finished':
           if (event.session_id === currSid) {
-            pushNotice(
-              `Subagent ${event.success ? 'finished' : 'failed'}: ${event.summary.slice(0, 80)}`,
-              event.success ? 'info' : 'err'
-            );
+            setSubagentProgress((prev) => {
+              const next = { ...prev };
+              delete next[event.id];
+              return next;
+            });
+            // Dedupe: the slim background-event row already shows this in the
+            // transcript. Toast only when viewing this session and the parent
+            // is idle, so a busy/off-session finish never double-notifies.
+            if (!turnRunningRef.current) {
+              pushNotice(
+                `Subagent ${event.success ? 'finished' : 'failed'}: ${event.summary.slice(0, 80)}`,
+                event.success ? 'info' : 'err'
+              );
+            }
           }
           break;
 
@@ -888,10 +962,11 @@ export const App: React.FC = () => {
       setPendingApproval(null);
       setPendingClarify(null);
       setMessages([]);
+      setSubagentProgress({});
       setTranscriptLoading(true);
       setTurnRunning(false);
       loadTranscript(sid);
-      if (window.innerWidth <= 768) {
+      if (window.matchMedia?.(NARROW_QUERY).matches ?? window.innerWidth <= 768) {
         setSidebarOpen(false);
       }
     },
@@ -957,6 +1032,7 @@ export const App: React.FC = () => {
           } else {
             setActiveSessionId(null);
             setMessages([]);
+            setSubagentProgress({});
             setTranscriptLoading(false);
           }
         }
@@ -1996,7 +2072,16 @@ export const App: React.FC = () => {
         }}
       />
 
-      {sidebarOpen && !zenMode && (
+      {sidebarOpen && isNarrowViewport && !zenMode && (
+        <button
+          type="button"
+          className="sidebar-scrim"
+          aria-label="Close sidebar"
+          onClick={() => setSidebarOpen(false)}
+        />
+      )}
+
+      {sidebarOpen && !zenMode && !isNarrowViewport && (
         <div
           className={`sidebar-resizer ${draggingSidebar ? 'dragging' : ''}`}
           role="separator"
@@ -2101,6 +2186,7 @@ export const App: React.FC = () => {
             onAskApprovalQuestion={api.askApprovalQuestion.bind(api)}
             pinnedSkills={effectivePinnedSkills}
             onOpenSkillPin={() => setIsSkillPinOpen(true)}
+            subagentProgress={subagentProgress}
           />
         )}
 
