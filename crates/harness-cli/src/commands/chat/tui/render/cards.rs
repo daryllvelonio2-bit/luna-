@@ -1364,16 +1364,9 @@ pub(crate) fn render_completed_turn_process_with_jobs(
 
     let mut items_iter = turn.tool_items.iter().peekable();
     while let Some(item) = items_iter.next() {
-        // Collapse consecutive `todo_list` updates into the latest box so the
-        // checklist updates in place instead of spawning duplicate cards.
-        if item.tool_name == "todo_list"
-            && !item.is_error
-            && items_iter
-                .peek()
-                .is_some_and(|next| next.tool_name == "todo_list" && !next.is_error)
-        {
-            continue;
-        }
+        // `todo_list` calls render as one-line tool rows (the header line
+        // names the touched task); the checklist itself lives in the
+        // persistent Tasks panel, not in a per-call card in the transcript.
         if item.is_thinking() {
             let trimmed = item.output.trim();
             if !trimmed.is_empty() {
@@ -3700,8 +3693,9 @@ pub(crate) fn push_completed_tool_card(
             );
         }
     } else if item.tool_name == "todo_list" && !item.is_error {
-        let todo_limit = if open { None } else { block_limit };
-        push_todo_card_body(
+        // One-line delta row only: the header already names the touched
+        // task; the full checklist lives in the persistent Tasks panel.
+        push_todo_delta_row(
             out,
             hit_targets,
             &click_target,
@@ -3709,8 +3703,6 @@ pub(crate) fn push_completed_tool_card(
             border_color,
             width,
             card_inner_w,
-            spinner_tick,
-            todo_limit,
         );
     } else if is_background_subagent_spawn_card(item) {
         push_subagent_background_card_body(
@@ -3830,97 +3822,14 @@ pub(crate) fn push_completed_tool_card(
     out.push(Line::default());
 }
 
-/// One parsed todo row from a `todo_list` tool result (`[id] status text`,
-/// the core tool's `render` shape). Unparseable lines fall back to plain text.
-fn parse_todo_result_line(
-    line: &str,
-) -> Option<(u64, harness_core::tools::todo::TodoStatus, &str)> {
-    use harness_core::tools::todo::TodoStatus;
-    let rest = line.trim().strip_prefix('[')?;
-    let (id_str, rest) = rest.split_once(']')?;
-    let id: u64 = id_str.trim().parse().ok()?;
-    let rest = rest.trim_start();
-    let status = if rest.starts_with("in_progress") {
-        TodoStatus::InProgress
-    } else if rest.starts_with("pending") {
-        TodoStatus::Pending
-    } else if rest.starts_with("done") {
-        TodoStatus::Done
-    } else {
-        return None;
-    };
-    let text = match status {
-        TodoStatus::InProgress => rest.strip_prefix("in_progress")?,
-        TodoStatus::Pending => rest.strip_prefix("pending")?,
-        TodoStatus::Done => rest.strip_prefix("done")?,
-    }
-    .trim_start();
-    Some((id, status, text))
-}
-
-/// Index of the row this `todo_list` call changed, for the collapsed
-/// window anchor + highlight: `update`/`remove` name an `id`; `add` names
-/// its texts (first matching row wins). `list`/`clear_done` change no
-/// single row, so nothing is anchored.
-fn todo_changed_row_index(
-    item: &crate::commands::chat::render::TurnProcessItem,
-    rows: &[(harness_core::tools::todo::TodoStatus, u64, String)],
-) -> Option<usize> {
-    let fallback_id = {
-        let c = item.call_formatted.as_str();
-        c.find('#').and_then(|idx| {
-            let digits: String = c[idx + 1..]
-                .chars()
-                .take_while(|ch| ch.is_ascii_digit())
-                .collect();
-            digits.parse::<u64>().ok()
-        })
-    };
-    let Some(args) = item.arguments.as_ref() else {
-        return fallback_id.and_then(|id| rows.iter().position(|(_, rid, _)| *rid == id));
-    };
-    let action = args
-        .get("action")
-        .and_then(|a| a.as_str())
-        .unwrap_or("list");
-    match action {
-        "update" | "remove" => {
-            let id = args
-                .get("id")
-                .and_then(|i| {
-                    i.as_u64()
-                        .or_else(|| i.as_str()?.trim().parse::<u64>().ok())
-                })
-                .or(fallback_id)?;
-            rows.iter().position(|(_, rid, _)| *rid == id)
-        }
-        "add" => {
-            let texts: Vec<&str> = args
-                .get("tasks")
-                .or_else(|| args.get("items"))
-                .and_then(|t| t.as_array())
-                .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-                .or_else(|| {
-                    args.get("text")
-                        .and_then(|t| t.as_str())
-                        .map(|t| t.lines().map(str::trim).filter(|l| !l.is_empty()).collect())
-                })
-                .unwrap_or_default();
-            // Added rows are the tail (fresh ids, or reused 0.. after a
-            // finished-list reset); anchor the first added text's row.
-            let first = texts.first()?;
-            rows.iter()
-                .position(|(_, _, text)| text.trim() == first.trim())
-        }
-        _ => fallback_id.and_then(|id| rows.iter().position(|(_, rid, _)| *rid == id)),
-    }
-}
-
-/// Body of a settled `todo_list` call: the full list as it stands after the
-/// call, one check row per task — the conversation form of the old pinned
-/// panel. Done ticks green, in-progress triangles yellow, pending hollow.
+/// Body of a settled `todo_list` call: ONE muted delta line.
+///
+/// The transcript must not spawn a checklist card per call — the header
+/// already names the touched task (`todo::format_call`) and the persistent
+/// Tasks panel carries the full list. Old sessions whose results still hold
+/// a full render collapse to the same first (confirmation) line.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn push_todo_card_body(
+pub(crate) fn push_todo_delta_row(
     out: &mut Vec<Line<'static>>,
     hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
     click_target: &TranscriptClickTarget,
@@ -3928,215 +3837,60 @@ pub(crate) fn push_todo_card_body(
     _border_color: Color,
     width: usize,
     card_inner_w: usize,
-    spinner_tick: Option<usize>,
-    block_limit: Option<usize>,
 ) {
-    use harness_core::tools::todo::TodoStatus;
-    // To-Do cards are blue-bordered on purpose: the border is the instant
-    // "this is a todo"tell in a long transcript, distinct from every other
-    // tool card's subtle grey. Header text rides the same accent.
-    let border_color = accent_plan();
     let output = item.output.trim();
-    if output.is_empty() {
+    if output.is_empty() || output == "[todo list is empty]" {
         return;
     }
+    // First non-empty line is the delta (`added [3] …`, `[1] done … (x/y)`,
+    // `removed [1] …`). Anything after a blank line in legacy results is the
+    // old full render — dropped here by design.
+    let first = output.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
     push_card_blank_row(
         out,
         Some(hit_targets),
         Some(click_target),
-        border_color,
+        _border_color,
         width,
     );
-    if output == "[todo list is empty]" {
-        push_card_row(
-            out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![Span::styled(
-                truncate_str("  [ ] No tasks", card_inner_w),
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            )],
-        );
-        return;
-    }
-    let mut done = 0usize;
-    let mut total = 0usize;
-    // First pass only counts, for the header line under the card title.
-    let mut rows: Vec<(TodoStatus, u64, String)> = Vec::new();
-    for line in output.lines() {
-        if let Some((id, status, text)) = parse_todo_result_line(line) {
-            total += 1;
-            if status == TodoStatus::Done {
-                done += 1;
-            }
-            rows.push((status, id, text.to_string()));
-        }
-    }
-    if rows.is_empty() {
-        // Not a list-shaped result (one-off `added [0] …` confirmations and
-        // friends): show it verbatim like any other tool card.
-        for line in output.lines() {
-            push_card_row(
-                out,
-                Some(hit_targets),
-                Some(click_target),
-                border_color,
-                width,
-                vec![Span::styled(
-                    truncate_str(line, card_inner_w),
-                    Style::default().fg(text_primary()).bg(bg_surface()),
-                )],
-            );
-        }
-        return;
-    }
+    // `add` replies carry `(pending):` after the id; show the row verbatim
+    // (one line, ellipsised) instead of re-styling per status.
+    let glyph = status_glyph_for_delta(first);
     push_card_row(
         out,
         Some(hit_targets),
         Some(click_target),
-        border_color,
+        _border_color,
         width,
-        vec![Span::styled(
-            truncate_str(
-                &format!("  To-Do Tasks - [ ] {done}/{total} done"),
-                card_inner_w,
+        vec![
+            Span::styled(
+                "  ".to_string(),
+                Style::default().fg(text_muted()).bg(bg_surface()),
             ),
-            Style::default()
-                .fg(text_muted())
-                .bg(bg_surface())
-                .add_modifier(Modifier::BOLD),
-        )],
+            Span::styled(
+                format!("{glyph} "),
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            ),
+            Span::styled(
+                truncate_str(first.trim(), card_inner_w.saturating_sub(6)),
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            ),
+        ],
     );
-    let total_rows = rows.len();
-    // Collapsed window anchored at the row this call changed, so the user
-    // sees *what* updated without expanding: `update` names its id, `add`
-    // names its texts (matched by row text). The changed row renders bold
-    // in the blue accent; rows above the window fold into the footer count.
-    let changed_at: Option<usize> = todo_changed_row_index(item, &rows);
-    let window_start = match (block_limit, changed_at) {
-        (Some(l), Some(ci)) if l > 0 && ci >= l => ci + 1 - l,
-        _ => 0,
-    };
-    let window_end = match block_limit {
-        Some(l) if l > 0 => (window_start + l).min(total_rows),
-        _ => total_rows,
-    };
-    let above = window_start;
-    let below = total_rows.saturating_sub(window_end);
-    for (idx, (status, id, text)) in rows
-        .into_iter()
-        .enumerate()
-        .skip(window_start)
-        .take(window_end - window_start)
-    {
-        let changed = changed_at == Some(idx);
-        let anim_tick = spinner_tick.unwrap_or_else(|| {
-            let ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_millis() as usize)
-                .unwrap_or(0);
-            ms / 160
-        });
-        let todo_active_glyph =
-            crate::commands::chat::tui::appearance::todo_active_frame(anim_tick);
-        let (glyph, glyph_color, text_color) = match status {
-            TodoStatus::Done => {
-                let g = if changed {
-                    const DONE_FRAMES: [&str; 4] = ["[·]", "[•]", "[✓]", "[✓]"];
-                    DONE_FRAMES[anim_tick % DONE_FRAMES.len()]
-                } else {
-                    "[✓]"
-                };
-                (g, todo_done(), text_muted())
-            }
-            TodoStatus::InProgress => (todo_active_glyph.as_str(), todo_active(), text_primary()),
-            TodoStatus::Pending => {
-                let g = if changed {
-                    const PENDING_FRAMES: [&str; 4] = ["[·]", "[ ]", "[•]", "[ ]"];
-                    PENDING_FRAMES[anim_tick % PENDING_FRAMES.len()]
-                } else {
-                    "[ ]"
-                };
-                (g, todo_pending(), text_primary())
-            }
-        };
-        let bold = if status == TodoStatus::InProgress || changed {
-            Modifier::BOLD
-        } else {
-            Modifier::empty()
-        };
-        let row_text_color = if changed { accent_plan() } else { text_color };
-        let id_label = format!("#{id}");
-        let prefix_w = 2 + glyph.width() + 1 + id_label.width() + 1;
-        let shown_text = truncate_str(&text, card_inner_w.saturating_sub(prefix_w));
-        // In-progress rows carry the rotating bar in a fixed 3-cell box so
-        // the text column stays aligned with the [ ]/[✓] rows; settled
-        // replay (spinner_tick None) holds the first frame.
-        let glyph_cell = if status == TodoStatus::InProgress {
-            let inner = glyph;
-            let pad = 3usize.saturating_sub(inner.width());
-            let left = pad / 2;
-            format!("{}{}{}", " ".repeat(left), inner, " ".repeat(pad - left))
-        } else {
-            glyph.to_string()
-        };
-        let row_bg = if changed {
-            bg_selection()
-        } else {
-            bg_surface()
-        };
-        let row_text = format!(" {id_label} {shown_text}");
-        let row_used = 2 + glyph_cell.width() + row_text.width();
-        let trailing_pad = if changed && card_inner_w > row_used {
-            " ".repeat(card_inner_w - row_used)
-        } else {
-            String::new()
-        };
-        push_card_row(
-            out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![
-                Span::styled(
-                    "  ".to_string(),
-                    Style::default().fg(row_text_color).bg(row_bg),
-                ),
-                Span::styled(
-                    glyph_cell,
-                    Style::default()
-                        .fg(glyph_color)
-                        .bg(row_bg)
-                        .add_modifier(bold),
-                ),
-                Span::styled(
-                    row_text,
-                    Style::default()
-                        .fg(row_text_color)
-                        .bg(row_bg)
-                        .add_modifier(bold),
-                ),
-                Span::styled(trailing_pad, Style::default().bg(row_bg)),
-            ],
-        );
-    }
-    let hidden_total = above + below;
-    if hidden_total > 0 {
-        let noun = if hidden_total == 1 { "line" } else { "lines" };
-        push_card_row(
-            out,
-            Some(hit_targets),
-            Some(click_target),
-            border_color,
-            width,
-            vec![Span::styled(
-                truncate_str(&format!("… ({hidden_total} more {noun})"), card_inner_w),
-                Style::default().fg(text_dim()).bg(bg_surface()),
-            )],
-        );
+}
+
+fn status_glyph_for_delta(line: &str) -> &'static str {
+    let t = line.trim();
+    if t.starts_with("added") {
+        "○"
+    } else if t.starts_with("removed") || t.starts_with("cleared") {
+        "✖"
+    } else if t.contains(" done ") || t.contains("] done") {
+        "✓"
+    } else if t.contains(" in_progress") {
+        "▸"
+    } else {
+        "○"
     }
 }
 

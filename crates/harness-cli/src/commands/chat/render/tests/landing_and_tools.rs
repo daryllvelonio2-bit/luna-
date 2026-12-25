@@ -1182,14 +1182,11 @@ fn a_coloured_verdict_counts_as_a_verdict() {
     assert!(!has_verdict("read src/lib.rs"));
 }
 
-/// Todos are transcript now: a `todo_list` result formats as checklist lines
-/// in the conversation, and there is no pinned panel renderer left.
+/// Todos are one-line deltas now: a `todo_list` result formats as a single
+/// muted line in the conversation; the checklist lives in the Tasks panel.
 #[test]
-fn todo_results_format_as_conversation_checklist_lines() {
-    let lines = crate::commands::chat::todo::format_result_lines(
-        "[0] pending write the parser\n[1] done test it",
-    );
-    assert_eq!(lines[0], "To-Do Tasks - [ ] 1/2 done");
-    assert_eq!(lines[1], "[ ] #0 write the parser");
-    assert_eq!(lines[2], "[✓] #1 test it");
+fn todo_results_format_as_single_delta_line() {
+    let lines =
+        crate::commands::chat::todo::format_result_lines("[1] done test it (1/2 tasks completed)");
+    assert_eq!(lines, vec!["[1] done test it (1/2 tasks completed)"]);
 }
