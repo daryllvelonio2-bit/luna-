@@ -33,7 +33,7 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sidebar-width: 260px;
-  --reading-width: 720px;
+  --reading-width: min(94%, 1440px);
   /* TUI-canonical tokens (theme.rs DARK_PALETTE) — subagent/modal surfaces. */
   --tui-bg-canvas: #050507;
   --tui-bg-surface: #0f1014;
@@ -790,7 +790,7 @@ select {
 
 .chat-landing-hero {
   width: 100%;
-  max-width: 660px;
+  max-width: min(94%, 920px);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1938,7 +1938,7 @@ select {
 }
 
 .page-container {
-  max-width: 880px;
+  max-width: var(--reading-width);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -4784,7 +4784,7 @@ select {
 }
 
 .auto-container {
-  max-width: 1080px;
+  max-width: var(--reading-width);
   width: 100%;
   margin: 0 auto;
   padding: 24px 28px 48px;
@@ -6043,7 +6043,7 @@ select {
 }
 
 .know-container {
-  max-width: 1220px;
+  max-width: var(--reading-width);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
