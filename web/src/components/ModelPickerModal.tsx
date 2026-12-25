@@ -18,6 +18,7 @@ import {
   RotateCcw,
 } from 'lucide-react';
 import { useModalA11y } from '../hooks/useModalA11y';
+import { useIsNarrowViewport } from '../hooks/useMediaQuery';
 
 interface ModelPickerModalProps {
   isOpen: boolean;
@@ -152,6 +153,21 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   const searchRef = useRef<HTMLInputElement>(null);
 
   const cardRef = useModalA11y<HTMLDivElement>(isOpen, onClose);
+
+  // Resize guard (item 88): an anchored popover positioned from a stale
+  // anchor rect drifts off-screen after a resize/rotation. Close it when
+  // the viewport crosses into the narrow band; CSS renders a sheet there.
+  const isNarrowNow = useIsNarrowViewport();
+  const narrowRef = useRef(isNarrowNow);
+  narrowRef.current = isNarrowNow;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onResize = () => {
+      if (narrowRef.current) onClose();
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [isOpen, onClose]);
 
   useEffect(() => {
     if (!isOpen) return;

@@ -38,6 +38,7 @@ import {
   LoaderCircle,
 } from 'lucide-react';
 import { useModalA11y } from '../hooks/useModalA11y';
+import { TodoListCard, type TodoLine } from './ChatView';
 
 export type ActiveDrawerTab = 'checkpoints' | 'tasks' | 'usage' | 'artifacts' | null;
 
@@ -95,6 +96,8 @@ interface SessionDrawersProps {
   sessionId: string | null;
   artifacts: ArtifactInfo[];
   onArtifactsChange: (items: ArtifactInfo[]) => void;
+  /** Latest `todo_list` snapshot for the persistent Tasks panel (item 112). */
+  latestTodos?: TodoLine[];
   goal: GoalStatus | null;
   onGoalChange: (goal: GoalStatus | null) => void;
   workers: Record<string, WorkerProfile>;
@@ -110,6 +113,7 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   sessionId,
   artifacts,
   onArtifactsChange,
+  latestTodos = [],
   goal,
   onGoalChange,
   workers,
@@ -531,6 +535,19 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
 
           {activeTab === 'tasks' && (
             <div className="drawer-section">
+              <div className="drawer-subhead">
+                <ListChecks size={13} aria-hidden="true" /> Plan
+                {latestTodos.length > 0 && (
+                  <span className="tabular-nums">
+                    ({latestTodos.filter((r) => r.status === 'done').length}/{latestTodos.length})
+                  </span>
+                )}
+              </div>
+              {latestTodos.length === 0 ? (
+                <div className="empty-inline-flat">No tasks tracked in this session yet.</div>
+              ) : (
+                <TodoListCard rows={latestTodos} />
+              )}
               <div className="drawer-subhead">Autonomous Goal Loop</div>
               {goal && goal.running ? (
                 <div className="goal-active-bar">
