@@ -479,8 +479,10 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  height: 34px;
-  padding: 0 10px;
+  /* Titles may use up to two lines; fixed 34px forced early truncation. */
+  min-height: 34px;
+  height: auto;
+  padding: 5px 10px;
   border-radius: 8px;
   border: none;
   background: transparent;
@@ -536,12 +538,19 @@ select {
 }
 
 .session-name {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
-  white-space: nowrap;
+  /* Use the available row width: wrap to a second line instead of
+     truncating after a few words. Full title stays in the tooltip. */
+  white-space: normal;
   overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   font-size: 13px;
+  line-height: 1.35;
 }
 
 .session-actions {
@@ -550,12 +559,28 @@ select {
   gap: 2px;
   opacity: 0;
   flex-shrink: 0;
+  /* Overlay on the right edge instead of reserving layout width. With
+     opacity-only hiding, the four 22px buttons still squeezed every
+     title even when no row was hovered. */
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  background-color: var(--bg-elevated);
+  border-radius: 6px;
+  padding: 1px 2px;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+  pointer-events: none;
   transition: opacity 120ms ease;
 }
 
+.session-item { position: relative; }
+
 .session-item:hover .session-actions,
+.session-item:focus-within .session-actions,
 .session-actions.visible {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .action-btn {
@@ -951,6 +976,39 @@ select {
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Mid-turn sends (steer/queue/redirect): visible instantly while the agent
+   is still working, until the daemon consumes them into the transcript. */
+.user-bubble.is-pending {
+  border-style: dashed;
+  border-color: var(--accent);
+  background-color: var(--accent-soft);
+  animation: luna-msg-enter-right 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.pending-message-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.pending-message-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background-color: var(--warning);
+  animation: pulse 1.3s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.pending-message-remove {
+  margin-left: auto;
+  width: 20px;
+  height: 20px;
 }
 
 /* Assistant turn: borderless prose directly on canvas */
@@ -1757,10 +1815,12 @@ select {
   background-color: var(--composer-surface);
   border: 1px solid var(--border-strong);
   border-radius: 22px;
-  padding: clamp(8px, 1.6vw, 14px) clamp(10px, 2vw, 16px) clamp(8px, 1.4vw, 11px);
+  /* Compact vertical rhythm: the textarea sits directly above one toolbar
+     row instead of floating in a tall empty box. */
+  padding: 10px 14px 8px;
   display: flex;
   flex-direction: column;
-  gap: clamp(6px, 1.2vw, 10px);
+  gap: 6px;
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
@@ -1877,9 +1937,21 @@ select {
   align-items: center;
   justify-content: space-between;
   gap: clamp(6px, 1.4vw, 12px);
-  flex-wrap: wrap;
+  /* One compact toolbar row at normal widths. Wrap is only a narrow-width
+     fallback; without nowrap the two groups could split rows needlessly. */
+  flex-wrap: nowrap;
   overflow: hidden;
   max-width: 100%;
+}
+
+/* Genuinely narrow composers may use the fallback two-row layout. The
+   shell container is the trigger, so a docked sidebar also counts. */
+@container (max-width: 640px) {
+  .composer-footer { flex-wrap: wrap; }
+}
+
+@media (max-width: 640px) {
+  .composer-footer { flex-wrap: wrap; }
 }
 
 .composer-meta {
@@ -1888,7 +1960,10 @@ select {
   flex-wrap: wrap;
   gap: clamp(4px, 1vw, 10px);
   min-width: 0;
-  flex: 1 1 auto;
+  /* Do not claim the whole footer line. The old flex:1 1 auto made meta
+     grow to 100% and wrapped .composer-actions onto a second row even on
+     fullscreen, leaving a large empty band beside the left controls. */
+  flex: 0 1 auto;
 }
 
 .composer-model-btn {
@@ -2466,7 +2541,7 @@ select {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
-  background-color: var(--bg-code);
+  background-color: #0a0b0e;
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   padding: 12px;
@@ -2475,6 +2550,102 @@ select {
   max-height: 240px;
   overflow-y: auto;
 }
+
+/* Checkpoint diff: one row per line, sign gutter, no wrapping (scrolls
+   horizontally inside the block instead of garbling alignment). */
+.diff-view-table {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  background-color: #0a0b0e;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 6px 0;
+  max-height: 300px;
+  overflow-y: auto;
+  overflow-x: auto;
+}
+
+.diff-row {
+  display: flex;
+  align-items: baseline;
+  gap: 0;
+  min-width: max-content;
+  padding: 0 10px 0 4px;
+  white-space: pre;
+}
+
+.diff-sign {
+  display: inline-block;
+  width: 18px;
+  flex: 0 0 18px;
+  text-align: center;
+  font-weight: 700;
+  user-select: none;
+}
+
+.diff-code { white-space: pre; color: var(--text-primary); }
+
+.diff-row.is-add { background: rgba(74, 214, 128, 0.13); }
+.diff-row.is-add .diff-sign, .diff-row.is-add .diff-code { color: #4ad680; }
+.diff-row.is-del { background: rgba(248, 92, 108, 0.13); }
+.diff-row.is-del .diff-sign, .diff-row.is-del .diff-code { color: #f85c6c; text-decoration: line-through; text-decoration-color: rgba(248, 92, 108, 0.55); }
+.diff-row.is-hunk { background: rgba(76, 110, 245, 0.12); }
+.diff-row.is-hunk .diff-sign, .diff-row.is-hunk .diff-code { color: #8ea2ff; }
+.diff-row.is-ctx .diff-code { color: var(--text-secondary); }
+
+/* Patch preview in tool drawers: diff owns ~70% of the block height;
+   path/stats/copy collapse into one compact meta row underneath (~30%
+   max, usually one line). No extra-large header stack. */
+.patch-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.patch-diff {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.55;
+  background-color: #0a0b0e;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 6px 0;
+  max-height: min(340px, 45dvh);
+  overflow-y: auto;
+  overflow-x: auto;
+}
+
+.patch-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 11.5px;
+}
+
+.patch-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.patch-stat { display: inline-flex; gap: 6px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.patch-add { color: #4ad680; font-weight: 600; }
+.patch-del { color: #f85c6c; font-weight: 600; }
+.patch-error {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--danger);
+}
+.patch-copy { margin-left: auto; flex-shrink: 0; }
 
 .qa-list {
   display: flex;
@@ -3818,6 +3989,10 @@ select {
   flex-shrink: 1;
   flex-wrap: wrap;
   justify-content: flex-end;
+  /* Stay on the meta row whenever the combined toolbar fits. Wrapping is
+     still allowed for genuinely narrow widths, via footer flex-wrap. */
+  flex: 0 1 auto;
+  margin-left: auto;
 }
 
 .composer-run-btn {
@@ -4019,10 +4194,16 @@ select {
   width: min(620px, 94vw);
   max-width: min(620px, 94vw);
   max-height: min(84dvh, calc(100dvh - 24px));
-  background-color: var(--bg-sidebar);
+  /* Opaque in every theme (incl. transparent-glass): --bg-sidebar is
+     translucent there and chat text bled through the popup. */
+  background-color: #14161c;
+  background-image: none;
+  color: var(--text-primary);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
-  box-shadow: var(--shadow-elevated);
+  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.55);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -4040,6 +4221,7 @@ select {
   padding: 18px;
   overflow-y: auto;
   flex: 1;
+  background-color: #14161c;
 }
 
 .drawer-section {

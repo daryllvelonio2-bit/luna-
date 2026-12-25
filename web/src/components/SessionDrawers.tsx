@@ -519,7 +519,24 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                                       +{f.additions} -{f.deletions} ({f.kind})
                                     </span>
                                   </div>
-                                  {f.diff && <pre className="diff-view">{f.diff}</pre>}
+                                  {f.diff && (
+                                    <div className="diff-view-table" role="table" aria-label={`Diff for ${f.path}`}>
+                                      {f.diff.split('\n').map((ln, li) => {
+                                        const isAdd = ln.startsWith('+') && !ln.startsWith('+++');
+                                        const isDel = ln.startsWith('-') && !ln.startsWith('---');
+                                        const isHunk = ln.startsWith('@@') || ln.startsWith('diff ') || ln.startsWith('index ') || ln.startsWith('--- ') || ln.startsWith('+++ ');
+                                        const cls = isAdd ? 'add' : isDel ? 'del' : isHunk ? 'hunk' : 'ctx';
+                                        const sign = isAdd ? '+' : isDel ? '−' : ln.startsWith(' ') ? ' ' : '';
+                                        const body = ln.startsWith('+') || ln.startsWith('-') || ln.startsWith(' ') ? ln.slice(1) : ln;
+                                        return (
+                                          <div key={li} className={`diff-row is-${cls}`} role="row">
+                                            <span className="diff-sign" aria-hidden="true">{sign}</span>
+                                            <span className="diff-code">{body || ' '}</span>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
                                 </div>
                               ))
                             )}

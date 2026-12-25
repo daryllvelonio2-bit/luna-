@@ -556,13 +556,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
                     }
                     title={`${entry.label} (${entry.items.length} grouped runs)`}
                   >
-                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0, flex: '1 1 auto' }}>
                       {isOpenStack ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                       <span
                         style={{
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
+                          minWidth: 0,
                         }}
                       >
                         {entry.label}

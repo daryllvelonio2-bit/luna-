@@ -15,6 +15,7 @@ import type {
   UsagePayload,
   WorkerProfile,
 } from '../types';
+import { compareProvidersMostUsed, isProviderConfigured, providerUsage } from '../types';
 import {
   X,
   Key,
@@ -76,6 +77,8 @@ interface SettingsModalProps {
   onResetWorkspace: () => Promise<void>;
   onSaveCredential: (provider: string, key: string, label?: string) => Promise<void>;
   onRemoveCredential: (provider: string, credId: string) => Promise<void>;
+  /** Delete a stale custom provider (config + credential pool). */
+  onRemoveCustomProvider?: (providerId: string) => Promise<void>;
   onSetPriorityAccount: (
     provider: string,
     credId: string,
@@ -132,6 +135,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onResetWorkspace,
   onSaveCredential,
   onRemoveCredential,
+  onRemoveCustomProvider,
   onSetPriorityAccount,
   onSetRotationStrategy,
   onResetCooldowns,
@@ -205,6 +209,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     memoryProjectFilter,
   ]);
 
+  // Default the editor to the most-used configured provider (not merely the
+  // global default), falling back to the default when nothing is configured.
+  useEffect(() => {
+    if (!isOpen) return;
+    const configured = providers.filter(isProviderConfigured);
+    if (configured.length === 0) return;
+    const ranked = [...configured].sort((a, b) => compareProvidersMostUsed(a, b, defaultProvider));
+    if (!configured.some((p) => p.id === selectedProvider)) {
+      setSelectedProvider(ranked[0].id);
+    }
+    if (!configured.some((p) => p.id === newWorkerProvider)) {
+      setNewWorkerProvider(ranked[0].id);
+    }
+    // Only on open: user selection thereafter is theirs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+
   const loadProfiles = useCallback(() => {
     api
       .listProfiles()
@@ -226,18 +247,22 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const filteredProviders = useMemo(() => {
     const q = providerQuery.trim().toLowerCase();
+    // Most-used first (configured providers lead; unconfigured catalog rows
+    // remain listed here only so a key can be added, ranked last).
     return [...providers]
-      .sort((a, b) => {
-        if (a.configured !== b.configured) return a.configured ? -1 : 1;
-        return a.display_name.localeCompare(b.display_name);
-      })
+      .sort((a, b) => compareProvidersMostUsed(a, b, selectedProvider))
       .filter(
         (p) =>
           !q ||
           p.display_name.toLowerCase().includes(q) ||
           p.id.toLowerCase().includes(q)
       );
-  }, [providers, providerQuery]);
+  }, [providers, providerQuery, selectedProvider]);
+
+  const configuredProviders = useMemo(
+    () => providers.filter(isProviderConfigured).sort((a, b) => compareProvidersMostUsed(a, b, selectedProvider)),
+    [providers, selectedProvider],
+  );
 
   if (!isOpen) return null;
 
@@ -828,7 +853,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </div>
                     <div className="cred-scroll">
-                      {filteredProviders.map((p) => (
+                      {filteredProviders.map((p) => {
+                        const used = providerUsage(p).used;
+                        return (
                         <button
                           key={p.id}
                           type="button"
@@ -843,11 +870,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             />
                             <span className="picker-provider-name">{p.display_name}</span>
                           </span>
-                          {p.accounts.length > 0 && (
+                          {used > 0 ? (
+                            <span className="picker-count">{used}× used</span>
+                          ) : p.accounts.length > 0 ? (
                             <span className="picker-count">{p.accounts.length}</span>
-                          )}
+                          ) : null}
                         </button>
-                      ))}
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -857,6 +887,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {activeProviderObj?.display_name || selectedProvider}
                       </span>
                       <div className="inline-row">
+                        {activeProviderObj?.is_custom && onRemoveCustomProvider && (
+                          <button
+                            type="button"
+                            className="picker-mini-btn"
+                            title="Remove this custom provider (config + saved keys)"
+                            onClick={() => {
+                              if (window.confirm(`Remove custom provider "${activeProviderObj.display_name}"? This deletes its config and saved keys.`)) {
+                                void onRemoveCustomProvider(activeProviderObj.id)
+                                  .then(() => setStatusMsg({ kind: 'ok', text: `Removed custom provider "${activeProviderObj.id}".` }))
+                                  .catch((e) => setStatusMsg({ kind: 'err', text: String(e) }));
+                              }
+                            }}
+                          >
+                            <Trash2 size={11} />
+                            <span>Remove provider</span>
+                          </button>
+                        )}
                         <select
                           className="picker-inline-select"
                           value={activeProviderObj?.rotation_strategy || 'round_robin'}
@@ -1144,14 +1191,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={newWorkerName}
                     onChange={(e) => setNewWorkerName(e.target.value)}
                   />
-                  <input
-                    type="text"
-                    className="form-input"
-                    style={{ width: 110 }}
-                    placeholder="provider"
+                  <select
+                    className="picker-inline-select"
                     value={newWorkerProvider}
                     onChange={(e) => setNewWorkerProvider(e.target.value)}
-                  />
+                    title="Configured providers only (most used first)"
+                  >
+                    {configuredProviders.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.display_name}
+                      </option>
+                    ))}
+                    {configuredProviders.length === 0 && (
+                      <option value="">{`No configured providers`}</option>
+                    )}
+                  </select>
                   <input
                     type="text"
                     className="form-input flex-1 mono-input"
