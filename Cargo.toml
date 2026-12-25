@@ -91,8 +91,14 @@ debug = 0
 opt-level = 0
 debug = 0
 
-# Faster release compiles on CI: many small codegen units parallelize the
-# 93k-line harness-cli crate. Binary-size/perf impact is negligible for this
-# tool; mold (see .github/workflows) handles the link step.
+# Release size/perf trim (shipped binary only; dev/test profiles above are
+# untouched so local checks stay fast):
+# - strip = true: drops symtab/strtab (~27% measured on the shipped binary).
+# - lto = "thin": cross-crate dead-code elimination without the long full-LTO
+#   link; keeps panic=unwind because delegate.rs relies on catch_unwind.
+# - codegen-units 16 (from 256): far less duplicated generic/inline code,
+#   still enough parallelism for CI; mold handles the link step.
 [profile.release]
-codegen-units = 256
+strip = true
+lto = "thin"
+codegen-units = 16

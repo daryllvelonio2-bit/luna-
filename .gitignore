@@ -10,3 +10,5 @@ __pycache__/
 
 web/node_modules/
 web/dist/
+*.kate-swp
+.*.kate-swp
