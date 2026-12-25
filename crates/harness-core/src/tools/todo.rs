@@ -652,11 +652,17 @@ mod tests {
         let r = run(&t, json!({"action": "update", "id": 1, "status": "done"})).await;
         assert!(r.content.contains("[1] done"));
         assert!(!r.is_error);
-        // The update reply carries the FULL list, not just the touched row,
-        // so the transcript card never shows a lone finished item.
+        // Delta only: the reply carries just the touched row + counts, never
+        // the full list (that is `action: list`). Regression: a 139-item
+        // list cost ~4.5k tokens per update when every reply re-rendered it.
         assert!(
-            r.content.contains("[0] pending write the parser"),
-            "update reply must carry the full list: {}",
+            !r.content.contains("[0] pending write the parser"),
+            "update reply must be a delta, not the full list: {}",
+            r.content
+        );
+        assert!(
+            r.content.contains("(1/2 tasks completed)"),
+            "got: {}",
             r.content
         );
 

@@ -1362,8 +1362,7 @@ pub(crate) fn render_completed_turn_process_with_jobs(
         }
     }
 
-    let mut items_iter = turn.tool_items.iter().peekable();
-    while let Some(item) = items_iter.next() {
+    for item in turn.tool_items.iter() {
         // `todo_list` calls render as one-line tool rows (the header line
         // names the touched task); the checklist itself lives in the
         // persistent Tasks panel, not in a per-call card in the transcript.
@@ -3433,7 +3432,7 @@ pub(crate) fn push_completed_tool_card(
     block_limit: Option<usize>,
     width: usize,
     card_inner_w: usize,
-    spinner_tick: Option<usize>,
+    _spinner_tick: Option<usize>,
 ) {
     if item.is_user_message() {
         let trimmed = item.output.trim();
