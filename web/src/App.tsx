@@ -21,6 +21,7 @@ import type {
   SkillSummary,
   SubagentProgressInfo,
   SudoRequestPayload,
+  TodoItem,
   TranscriptMessageDto,
   UpdateCheckResponse,
   WorkerProfile,
@@ -2078,32 +2079,111 @@ export const App: React.FC = () => {
     return combined;
   }, [globalPinnedSkills, activeSessionPinnedSkills]);
 
-  // Persistent Tasks-panel todos (item 112): latest `todo_list` snapshot in
-  // the active transcript, derived live so the drawer mirrors agent updates.
-  const latestTodos = useMemo(() => {
+  // Persistent Tasks-panel todos: authoritative state lives in the session's
+  // todo file (GET /api/sessions/:id/todos), NOT in full `todo_list` results
+  // in the transcript — mutating replies are now one-line deltas. Fetch on
+  // session switch / drawer open, and replay deltas locally for live turns
+  // (seeded by the last fetch; `list` snapshots in old transcripts reset it).
+  const [serverTodos, setServerTodos] = useState<TodoLine[]>([]);
+  const loadServerTodos = useCallback(async (sid: string) => {
+    try {
+      const res = await api.getTodos(sid);
+      if (activeSessionIdRef.current === sid) {
+        setServerTodos((res.items || []).map((i: TodoItem) => ({ id: String(i.id), status: i.status, text: i.text })));
+      }
+    } catch {
+      // Drawer falls back to the delta replay below.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (activeSessionId) void loadServerTodos(activeSessionId);
+    else setServerTodos([]);
+  }, [activeSessionId, loadServerTodos]);
+
+  const latestTodos = useMemo((): TodoLine[] => {
     const byId = new Map<string, string>();
     for (const m of messages) {
       for (const tc of m.tool_calls || []) {
         if (tc.id) byId.set(tc.id, tc.name);
       }
     }
-    let latest: TodoLine[] = [];
-    for (const m of messages) {
-      if (m.role === 'tool' && m.tool_call_id && byId.get(m.tool_call_id) === 'todo_list') {
-        const rows = parseTodoLines(m.content || '');
-        if (rows.length > 0) latest = rows;
+    // Seed from the server snapshot, then replay every todo_list delta in
+    // transcript order so mid-turn updates show before the next fetch.
+    const rows = new Map<string, TodoLine>(serverTodos.map((r) => [r.id, { ...r }]));
+    const order: string[] = serverTodos.map((r) => r.id);
+    const upsert = (r: TodoLine) => {
+      if (!rows.has(r.id)) order.push(r.id);
+      rows.set(r.id, r);
+    };
+    const parseDelta = (line: string): TodoLine | null => {
+      const m = /^\[(\d+)\]\s+(pending|in_progress|done)\s+(.*)$/.exec(line.trim());
+      return m ? { id: m[1], status: m[2], text: m[3] } : null;
+    };
+    const applyOutput = (content: string, isList: boolean) => {
+      const lines = (content || '').split('\n');
+      const deltaRe = /^\[(\d+)\]\s+(pending|in_progress|done)\s+/;
+      if (isList) {
+        // Legacy full render / `list` reply: reset to this snapshot.
+        rows.clear(); order.length = 0;
+        for (const r of parseTodoLines(content)) upsert(r);
+        return;
       }
-      for (const tc of m.tool_calls || []) {
-        if (tc.name === 'todo_list') {
-          const args = (tc.arguments ?? {}) as { output?: unknown; result?: unknown };
-          const text = typeof args.output === 'string' ? args.output : typeof args.result === 'string' ? args.result : '';
-          const rows = parseTodoLines(text);
-          if (rows.length > 0) latest = rows;
+      for (const raw of lines) {
+        const line = raw.trim();
+        if (!line) continue;
+        const added = /^added \[(\d+)\] \(pending\):\s*(.*)$/.exec(line);
+        if (added) { upsert({ id: added[1], status: 'pending', text: added[2] }); continue; }
+        const removed = /^removed \[(\d+)\]/.exec(line);
+        if (removed) { rows.delete(removed[1]); const ix = order.indexOf(removed[1]); if (ix >= 0) order.splice(ix, 1); continue; }
+        if (/^cleared all\b/.test(line)) { rows.clear(); order.length = 0; continue; }
+        if (/^cleared \d+ done task/.test(line)) {
+          // Done rows were dropped server-side; replay can't know which.
+          // Keep the map — the next fetch/`list` snapshot reconciles.
+          continue;
+        }
+        if (deltaRe.test(line)) {
+          const r = parseDelta(line);
+          if (r) upsert(r);
         }
       }
+    };
+    for (const m of messages) {
+      if (m.role === 'tool' && m.tool_call_id && byId.get(m.tool_call_id) === 'todo_list') {
+        const content = m.content || '';
+        const isList = content.trim() === '[todo list is empty]' || !/^added |^removed |^cleared |^\[\d+\]/.test(content.trim());
+        applyOutput(content, isList && !m.is_error);
+      }
     }
-    return latest;
-  }, [messages]);
+    // Live (not yet persisted as tool messages) calls: apply by arguments.
+    for (const m of messages) {
+      for (const tc of m.tool_calls || []) {
+        if (tc.name !== 'todo_list') continue;
+        const a = (tc.arguments ?? {}) as { action?: string; id?: number | string; status?: string; text?: string; tasks?: string[] };
+        if (a.action === 'update' && a.id != null) {
+          const id = String(a.id);
+          const prev = rows.get(id);
+          upsert({ id, status: a.status ?? prev?.status ?? 'pending', text: a.text ?? prev?.text ?? '' });
+        } else if (a.action === 'remove' && a.id != null) {
+          const id = String(a.id);
+          rows.delete(id); const ix = order.indexOf(id); if (ix >= 0) order.splice(ix, 1);
+        } else if (a.action === 'clear_done') {
+          for (const [id, r] of rows) if (r.status === 'done') rows.delete(id);
+          for (let i = order.length - 1; i >= 0; i--) if (!rows.has(order[i])) order.splice(i, 1);
+        } else if (a.action === 'clear' || a.action === 'clear_all' || a.action === 'reset') {
+          rows.clear(); order.length = 0;
+        }
+        // `add` rows arrive via their tool-result delta above (ids known only
+        // there); pre-result they are reconciled on the next fetch.
+      }
+    }
+    return order.map((id) => rows.get(id)!).filter(Boolean);
+  }, [messages, serverTodos]);
+
+  // Re-fetch authoritative todos when the Tasks drawer opens / a turn settles.
+  useEffect(() => {
+    if (activeDrawer === 'tasks' && activeSessionId) void loadServerTodos(activeSessionId);
+  }, [activeDrawer, activeSessionId, loadServerTodos]);
 
   const sessionPluginId = activeSessionItem?.plugin_agent_id
     ? plugins.find(

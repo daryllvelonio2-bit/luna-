@@ -939,10 +939,11 @@ fn subagent_finished_card_shows_arrow_title_and_four_line_preview() {
 }
 
 #[test]
-fn finished_todo_update_shows_full_list_and_anchors_changed_row() {
-    // A single `update id=N done` result must render the FULL checklist
-    // (every row), with only that row's mark changed — never a lone row.
-    // Shape matches the tool reply: confirmation line, then the full list.
+fn finished_todo_update_shows_only_the_delta_line() {
+    // A settled `todo_list` call renders ONE muted delta line — never a
+    // per-call checklist card. The full list lives in the Tasks panel.
+    // Legacy outputs (confirmation line + old full render) collapse to the
+    // first line.
     let output = "[1] done test it (1/3 tasks completed)\n\n\
                   [0] pending write the parser\n[1] done test it\n[2] pending ship it";
     let item = TurnProcessItem {
@@ -959,7 +960,7 @@ fn finished_todo_update_shows_full_list_and_anchors_changed_row() {
     };
     let mut out = Vec::new();
     let mut hits = Vec::new();
-    push_todo_card_body(
+    push_todo_delta_row(
         &mut out,
         &mut hits,
         &TranscriptClickTarget::ToggleTurnTools(0, 0),
@@ -967,23 +968,17 @@ fn finished_todo_update_shows_full_list_and_anchors_changed_row() {
         border_subtle(),
         90,
         86,
-        None,
-        Some(2),
     );
     let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    // Full list present (the confirmation line repeats ids, so dedupe by
-    // requiring every distinct task text and the header count).
-    assert!(joined.contains("To-Do Tasks - [ ]"), "{joined}");
-    assert!(joined.contains("write the parser"), "{joined}");
-    // Collapsed at 2 rows: the changed row (index 1) is inside the window
-    // starting at 0, so both it and row 0 show; row 2 folds to the footer
-    // (proving the full 3-row list was parsed, not a lone updated row).
-    assert!(!joined.contains("ship it"), "{joined}");
     assert!(
-        joined.contains("[✓]") || joined.contains("[·]") || joined.contains("[•]"),
+        joined.contains("[1] done test it (1/3 tasks completed)"),
         "{joined}"
     );
-    assert!(joined.contains("more lines"), "{joined}");
+    assert!(joined.contains("✓"), "{joined}");
+    // The old full render must NOT leak into the transcript.
+    assert!(!joined.contains("write the parser"), "{joined}");
+    assert!(!joined.contains("ship it"), "{joined}");
+    assert!(!joined.contains("To-Do Tasks"), "{joined}");
 }
 
 #[test]

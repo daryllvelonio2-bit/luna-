@@ -160,8 +160,6 @@ interface PairedToolStep {
   output?: string;
   hasOutput: boolean;
   isError?: boolean;
-  /** Superseded `todo_list` snapshot: only the latest per turn renders expanded. */
-  supersededTodo?: boolean;
 }
 
 export interface BackgroundEvent {
@@ -476,12 +474,15 @@ export const TodoListCard: React.FC<{ rows: TodoLine[]; compact?: boolean }> = (
   );
 };
 
-const TodoResultPreview: React.FC<{ output: string; compact?: boolean }> = ({ output, compact = false }) => {
-  const rows = parseTodoLines(output);
-  if (rows.length === 0) {
+const TodoResultPreview: React.FC<{ output: string }> = ({ output }) => {
+  // One muted delta line, never a checklist card: the full list lives in the
+  // persistent Tasks drawer. Legacy outputs (first line = confirmation,
+  // rest = old full render) collapse to that first line.
+  const lines = (output || '').split('\n').filter((l) => l.trim());
+  if (lines.length === 0) {
     return <div className="tool-result-empty">No tasks tracked in this session yet.</div>;
   }
-  return <TodoListCard rows={rows} compact={compact} />;
+  return <div className="todo-delta-line" title={lines[0]}>{lines[0].trim()}</div>;
 };
 
 /** Line diff of patch old/new strings — common prefix trimmed, +/- rows. */
@@ -561,16 +562,15 @@ const PatchPreview: React.FC<{ path: string; oldStr: string; newStr: string; out
  * Result preview with a bounded "show all" (first 200 lines) and a copy action.
  * The full text is one click away via Copy — it is not dumped into the transcript.
  */
-const ToolResultPreview: React.FC<{ output: string; isError?: boolean; toolName?: string; compactTodo?: boolean }> = ({
+const ToolResultPreview: React.FC<{ output: string; isError?: boolean; toolName?: string }> = ({
   output,
   isError,
   toolName,
-  compactTodo = false,
 }) => {
   const [showAll, setShowAll] = useState(false);
   const [copied, setCopied] = useState(false);
   if (toolName === 'todo_list' && !isError) {
-    return <TodoResultPreview output={output} compact={compactTodo} />;
+    return <TodoResultPreview output={output} />;
   }
   if (!output.trim()) {
     return <div className="tool-result-empty">No output</div>;
@@ -917,23 +917,6 @@ function buildRenderTurns(messages: TranscriptMessageDto[], pendingMessages: Cha
       pendingId: p.id,
       pendingMode: p.mode,
     });
-  }
-
-  // Todo dedupe: within a turn keep only the latest todo_list snapshot expanded;
-  // older snapshots render as a collapsed summary (supersededTodo).
-  for (const turn of turns) {
-    if (turn.kind !== 'assistant') continue;
-    let lastTodoIdx = -1;
-    turn.activities.forEach((act, i) => {
-      if (act.kind === 'tool' && act.step.name === 'todo_list') lastTodoIdx = i;
-    });
-    if (lastTodoIdx >= 0) {
-      turn.activities.forEach((act, i) => {
-        if (i !== lastTodoIdx && act.kind === 'tool' && act.step.name === 'todo_list') {
-          act.step.supersededTodo = true;
-        }
-      });
-    }
   }
 
   return turns;
@@ -1309,8 +1292,9 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                   const isSubagent = Boolean(subHeader);
                   const todoRows = tc.name === 'todo_list' && tc.hasOutput ? parseTodoLines(tc.output ?? '') : [];
                   const todoDone = todoRows.filter((r) => r.status === 'done').length;
+                  // `list` results parse as many rows; delta results parse 0-1.
                   const todoLabel = tc.name === 'todo_list'
-                    ? (todoRows.length > 0 ? `Todos: ${todoDone}/${todoRows.length} done` : 'Todos')
+                    ? (todoRows.length > 1 ? `Todos: ${todoDone}/${todoRows.length} done` : null)
                     : null;
                   // Live subagent status: prefer the streamed progress map
                   // (keyed by subagent id when the step carries one; otherwise
@@ -1440,7 +1424,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                           <span className="tool-step-icon">{getToolIcon(tc.name)}</span>
                           {todoLabel ? (
                             <span className="tool-step-subagent-label" title={todoLabel}>
-                              {tc.name === 'todo_list' && tc.supersededTodo ? `${todoLabel} · earlier snapshot` : todoLabel}
+                              {todoLabel}
                             </span>
                           ) : (
                             <>
@@ -1490,11 +1474,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                               isError={tc.isError}
                             />
                           ) : tc.hasOutput ? (
-                            tc.name === 'todo_list' && tc.supersededTodo ? (
-                              <TodoListCard rows={todoRows} compact />
-                            ) : (
-                              <ToolResultPreview output={tc.output ?? ''} isError={tc.isError} toolName={tc.name} compactTodo={tc.name === 'todo_list' && !tc.supersededTodo} />
-                            )
+                            <ToolResultPreview output={tc.output ?? ''} isError={tc.isError} toolName={tc.name} />
                           ) : (
                             !isActiveRunning && (
                               <div className="tool-result-empty">No output recorded</div>

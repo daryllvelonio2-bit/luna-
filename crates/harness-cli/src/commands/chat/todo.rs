@@ -5,9 +5,9 @@
 //! the finished ones ticked — instead of the raw `todo_list` argument dump the model
 //! happened to send.
 //!
-//! Todos render as conversation entries (`todo_list` tool cards), not as a pinned
-//! panel above the composer: each call settles into the transcript like any other
-//! tool call, carrying the checklist as it stood after the call.
+//! Todos render as ONE-LINE delta rows in the transcript (`todo_list` tool
+//! rows naming the touched task); the checklist itself lives in the
+//! persistent Tasks panel, not in a per-call card.
 
 use colored::Colorize;
 use harness_core::tools::todo::{read_snapshot, TodoScope, TodoSnapshot, TodoStatus};
@@ -140,10 +140,12 @@ pub fn format_call(arguments: &serde_json::Value, scope: &TodoScope) -> String {
     }
 }
 
-/// A `todo_list` result as checklist lines for the classic transcript:
-/// `[✓] #1 done task`-style rows, with a `To-Do Tasks - [ ] done/total`
-/// header. In-progress rows carry the rotating-bar frame `|` (static here;
-/// the TUI animates it). Non-list results pass through trimmed.
+/// A `todo_list` result as ONE muted delta line for the classic transcript.
+///
+/// The full checklist lives in the persistent Tasks panel; the transcript
+/// only echoes what this call changed (`added [3] …`, `[1] done … (x/y)`,
+/// `removed [1] …`). Legacy results whose first line is the confirmation and
+/// whose remainder is the old full render collapse to that first line.
 pub fn format_result_lines(output: &str) -> Vec<String> {
     let trimmed = output.trim();
     if trimmed.is_empty() {
@@ -152,51 +154,10 @@ pub fn format_result_lines(output: &str) -> Vec<String> {
     if trimmed == "[todo list is empty]" {
         return vec!["[ ] No tasks".to_string()];
     }
-    let mut rows: Vec<String> = Vec::new();
-    let mut done = 0usize;
-    let mut total = 0usize;
-    for line in trimmed.lines() {
-        let line = line.trim();
-        let Some(rest) = line.strip_prefix('[') else {
-            rows.clear();
-            break;
-        };
-        let Some((id_str, rest)) = rest.split_once(']') else {
-            rows.clear();
-            break;
-        };
-        let Ok(id) = id_str.trim().parse::<u64>() else {
-            rows.clear();
-            break;
-        };
-        let rest = rest.trim_start();
-        let (status, text) = if let Some(t) = rest.strip_prefix("in_progress") {
-            (TodoStatus::InProgress, t.trim_start())
-        } else if let Some(t) = rest.strip_prefix("pending") {
-            (TodoStatus::Pending, t.trim_start())
-        } else if let Some(t) = rest.strip_prefix("done") {
-            (TodoStatus::Done, t.trim_start())
-        } else {
-            rows.clear();
-            break;
-        };
-        total += 1;
-        if status == TodoStatus::Done {
-            done += 1;
-        }
-        let mark = match status {
-            TodoStatus::Done => "[✓]",
-            TodoStatus::InProgress => " | ",
-            TodoStatus::Pending => "[ ]",
-        };
-        rows.push(format!("{mark} #{id} {text}"));
+    match trimmed.lines().find(|l| !l.trim().is_empty()) {
+        Some(first) => vec![first.trim().to_string()],
+        None => Vec::new(),
     }
-    if rows.is_empty() || total == 0 {
-        return trimmed.lines().map(|l| l.to_string()).collect();
-    }
-    let mut out = vec![format!("To-Do Tasks - [ ] {done}/{total} done")];
-    out.extend(rows);
-    out
 }
 
 /// The task texts an `add` call carries, whether they came as a list or as one string.
@@ -253,14 +214,17 @@ mod tests {
     }
 
     #[test]
-    fn result_lines_show_every_task_with_its_check() {
-        let output = "[0] pending write the parser\n[1] done test it\n[2] in_progress ship it";
-        let lines = format_result_lines(output);
-        let text = lines.join("\n");
-        assert!(text.contains("To-Do Tasks - [ ] 1/3 done"), "got: {}", text);
-        assert!(text.contains("[ ] #0 write the parser"), "got: {}", text);
-        assert!(text.contains("[✓] #1 test it"), "got: {}", text);
-        assert!(text.contains(" |  #2 ship it"), "got: {}", text);
+    fn result_lines_show_only_the_delta_line() {
+        // Mutating replies are one-line deltas; the transcript echoes just
+        // the first (confirmation) line, never a per-call checklist.
+        let lines = format_result_lines("[1] done test it (1/3 tasks completed)");
+        assert_eq!(lines, vec!["[1] done test it (1/3 tasks completed)"]);
+        // Legacy full-render output collapses to its confirmation line.
+        let legacy = "[1] done test it (1/3 tasks completed)\n\n[0] pending write the parser\n[1] done test it";
+        assert_eq!(
+            format_result_lines(legacy),
+            vec!["[1] done test it (1/3 tasks completed)"]
+        );
     }
 
     #[test]

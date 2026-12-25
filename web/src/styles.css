@@ -1329,6 +1329,14 @@ select {
   color: var(--text-muted);
 }
 
+.todo-delta-line {
+  font-size: 12px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .tool-params {
   display: flex;
   flex-direction: column;

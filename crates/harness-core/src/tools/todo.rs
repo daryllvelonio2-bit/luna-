@@ -423,20 +423,21 @@ impl Tool for TodoListTool {
                     return Ok(bad(format!("no task with id {}", id)));
                 }
                 self.store(&file)?;
-                let mut reply = format!("removed [{}]", id);
-                reply.push_str("\n\n");
-                reply.push_str(&Self::render(&file));
-                reply
+                // Delta only: hosts mirror the persistent Tasks panel from
+                // arguments/outputs; re-rendering the whole list into every
+                // result bloats model context (one snapshot per call).
+                format!("removed [{}] ({} tasks remaining)", id, file.items.len())
             }
             "clear_done" => {
                 let removed = file.items.len();
                 file.items.retain(|item| item.status != TodoStatus::Done);
                 let removed = removed - file.items.len();
                 self.store(&file)?;
-                let mut reply = format!("cleared {} done task(s)", removed);
-                reply.push_str("\n\n");
-                reply.push_str(&Self::render(&file));
-                reply
+                format!(
+                    "cleared {} done task(s) ({} tasks remaining)",
+                    removed,
+                    file.items.len()
+                )
             }
             "clear" | "clear_all" | "reset" => {
                 let count = file.items.len();
@@ -513,10 +514,10 @@ impl TodoListTool {
             )
         };
         out.push_str("\n\nReminder: Keep this checklist updated in real time. Call `todo_list(action: \"update\", id: <id>, status: \"in_progress\"|\"done\")` immediately after each step is finished so the user sees live progress.");
-        // Full list after the change, same reason as `update`: the card shows
-        // the whole checklist, capped at render time by the block limit.
-        out.push_str("\n\n");
-        out.push_str(&Self::render(file));
+        // Delta only. Do NOT append `Self::render(file)` here: hosts mirror
+        // the persistent Tasks panel from arguments/outputs, and re-rendering
+        // the full list into every result multiplied a ~140-item list's
+        // tokens on each update. `action: list` still returns the full list.
         Ok(ActionOutcome::Reply(out))
     }
 
@@ -564,14 +565,14 @@ impl TodoListTool {
             .iter()
             .filter(|i| i.status == TodoStatus::Done)
             .count();
-        // Carry the full list after the change, not just the touched row: the
-        // transcript card must show the whole checklist with this item's new
-        // mark, never a lone finished row. `render` already emits every item.
+        // Delta only: just the touched row + progress counts. Returning the
+        // full checklist here made a 139-item list cost ~4.5k tokens per
+        // update (19 marks ≈ 85k persisted). Hosts render the single
+        // persistent Tasks panel; `action: list` returns the full list.
         Ok(ActionOutcome::Reply(format!(
-            "{rendered} ({}/{} tasks completed)\n\n{}",
+            "{rendered} ({}/{} tasks completed)",
             done,
-            file.items.len(),
-            Self::render(file)
+            file.items.len()
         )))
     }
 }
