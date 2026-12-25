@@ -467,7 +467,9 @@ mod tests {
         );
 
         assert_eq!(
-            clean_user_display_text("[background subagent finished]\nSubagent 1 completed: goal\n\nResult:\nbody"),
+            clean_user_display_text(
+                "[background subagent finished]\nSubagent 1 completed: goal\n\nResult:\nbody"
+            ),
             ""
         );
     }
