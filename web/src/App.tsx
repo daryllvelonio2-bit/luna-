@@ -26,7 +26,7 @@ import type {
   WorkerProfile,
 } from './types';
 import { Sidebar } from './components/Sidebar';
-import { ChatView } from './components/ChatView';
+import { ChatView, parseTodoLines, type TodoLine } from './components/ChatView';
 import { UpdateAvailableModal } from './components/UpdateAvailableModal';
 import { AutomationsView } from './components/AutomationsView';
 import { PluginsView } from './components/PluginsView';
@@ -2002,6 +2002,33 @@ export const App: React.FC = () => {
     return combined;
   }, [globalPinnedSkills, activeSessionPinnedSkills]);
 
+  // Persistent Tasks-panel todos (item 112): latest `todo_list` snapshot in
+  // the active transcript, derived live so the drawer mirrors agent updates.
+  const latestTodos = useMemo(() => {
+    const byId = new Map<string, string>();
+    for (const m of messages) {
+      for (const tc of m.tool_calls || []) {
+        if (tc.id) byId.set(tc.id, tc.name);
+      }
+    }
+    let latest: TodoLine[] = [];
+    for (const m of messages) {
+      if (m.role === 'tool' && m.tool_call_id && byId.get(m.tool_call_id) === 'todo_list') {
+        const rows = parseTodoLines(m.content || '');
+        if (rows.length > 0) latest = rows;
+      }
+      for (const tc of m.tool_calls || []) {
+        if (tc.name === 'todo_list') {
+          const args = (tc.arguments ?? {}) as { output?: unknown; result?: unknown };
+          const text = typeof args.output === 'string' ? args.output : typeof args.result === 'string' ? args.result : '';
+          const rows = parseTodoLines(text);
+          if (rows.length > 0) latest = rows;
+        }
+      }
+    }
+    return latest;
+  }, [messages]);
+
   const sessionPluginId = activeSessionItem?.plugin_agent_id
     ? plugins.find(
         (p) =>
@@ -2250,6 +2277,7 @@ export const App: React.FC = () => {
         sessionId={activeSessionId}
         artifacts={artifacts}
         onArtifactsChange={setArtifacts}
+        latestTodos={latestTodos}
         goal={goal}
         onGoalChange={setGoal}
         workers={workers}

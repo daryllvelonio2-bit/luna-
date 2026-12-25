@@ -360,10 +360,10 @@ function previewOutput(output: string, isError?: boolean): OutputPreview {
   return { summary, lines: body.slice(0, 10), total: body.length };
 }
 
-interface TodoLine { id: string; status: string; text: string; }
+export interface TodoLine { id: string; status: string; text: string; }
 
 /** Parse a `todo_list` result (`[id] status text` lines, core render) into rows. */
-function parseTodoLines(output: string): TodoLine[] {
+export function parseTodoLines(output: string): TodoLine[] {
   const rows: TodoLine[] = [];
   for (const raw of output.split('\n')) {
     const m = raw.match(/^\[(\d+)\]\s+(pending|in_progress|done)\s+(.*)$/);
@@ -407,7 +407,7 @@ type TodoFilter = 'all' | 'pending' | 'active' | 'done';
  * rows with real checkbox visuals (Lucide icons, never raw glyph text).
  * Collapsed summary mode when >10 items: progress + current + next only.
  */
-const TodoListCard: React.FC<{ rows: TodoLine[]; compact?: boolean }> = ({ rows, compact = false }) => {
+export const TodoListCard: React.FC<{ rows: TodoLine[]; compact?: boolean }> = ({ rows, compact = false }) => {
   const [expanded, setExpanded] = useState(false);
   const [filter, setFilter] = useState<TodoFilter>('all');
   if (rows.length === 0) {
@@ -1875,6 +1875,34 @@ export const ChatView: React.FC<ChatViewProps> = ({
     });
     return () => cancelAnimationFrame(raf);
   }, [messages, turnRunning, sessionId]);
+
+  // Resize scroll-preserve (items 82-83): anchor distance-from-bottom across
+  // viewport resizes/reflows so widening/narrowing never jumps the reader,
+  // including mid-stream. Skips the first observation and is a no-op while
+  // already pinned to the bottom (followRef handles tail-following).
+  useEffect(() => {
+    const el = messagesAreaRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    let lastDist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    let first = true;
+    const ro = new ResizeObserver(() => {
+      if (first) {
+        first = false;
+        lastDist = el.scrollHeight - el.scrollTop - el.clientHeight;
+        return;
+      }
+      if (followRef.current) {
+        lastDist = el.scrollHeight - el.scrollTop - el.clientHeight;
+        return;
+      }
+      const nextDist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (Math.abs(nextDist - lastDist) < 1) return;
+      el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - lastDist);
+      lastDist = el.scrollHeight - el.scrollTop - el.clientHeight;
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   const toggleActivity = useCallback((turnKey: string, isLive: boolean) => {
     if (isLive) {
