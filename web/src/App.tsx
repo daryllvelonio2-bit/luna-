@@ -36,6 +36,14 @@ import { WorkspaceModal } from './components/WorkspaceModal';
 import { SkillPinModal } from './components/SkillPinModal';
 import { DecisionModelGateModal } from './components/DecisionModelGateModal';
 import { SessionDrawers, type ActiveDrawerTab } from './components/SessionDrawers';
+import { CommandPalette, ShortcutsModal } from './components/CommandPalette';
+import {
+  ParityInspectorModal,
+  type ContentWidthMode,
+  type ParityTab,
+  type WebThemeMode,
+  type WebThemeVariant,
+} from './components/ParityInspectorModal';
 
 /**
  * Raise a browser notification for a decider fallback. Permission is requested lazily (the app
@@ -68,6 +76,78 @@ export const App: React.FC = () => {
     'chat'
   );
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [webThemeOverride, setWebThemeOverride] = useState<WebThemeMode | null>(() => {
+    try {
+      const v = localStorage.getItem('luna.webTheme.v1');
+      return v === 'dark' || v === 'light' || v === 'transparent' ? v : null;
+    } catch {
+      return null;
+    }
+  });
+  const [themeVariant, setThemeVariant] = useState<WebThemeVariant>(() => {
+    try {
+      const v = localStorage.getItem('luna.webVariant.v1');
+      return v === 'colourful' ? 'colourful' : 'default';
+    } catch {
+      return 'default';
+    }
+  });
+  const [contentWidth, setContentWidth] = useState<ContentWidthMode>(() => {
+    try {
+      const v = localStorage.getItem('luna.contentWidth.v1');
+      return v === 'focused' || v === 'balanced' || v === 'wide' || v === 'full' ? v : 'wide';
+    } catch {
+      return 'wide';
+    }
+  });
+  const [sidebarWidth, setSidebarWidth] = useState<number>(() => {
+    try {
+      const n = Number(localStorage.getItem('luna.sidebarWidth.v1'));
+      return Number.isFinite(n) && n >= 200 && n <= 440 ? n : 260;
+    } catch {
+      return 260;
+    }
+  });
+  const [draggingSidebar, setDraggingSidebar] = useState(false);
+  const [zenMode, setZenMode] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(false);
+  const [inspectorTab, setInspectorTab] = useState<ParityTab>('theme');
+  const [findOpen, setFindOpen] = useState(false);
+  const [waveSettings, setWaveSettings] = useState(() => {
+    const fallback = {
+      color: '255, 255, 255',
+      strength: 0.16,
+      duration: 2.8,
+      angle: 108,
+      direction: 'normal' as 'normal' | 'reverse' | 'alternate',
+      size: 260,
+    };
+    try {
+      const raw = localStorage.getItem('luna.wave.v1');
+      return raw ? { ...fallback, ...JSON.parse(raw) } : fallback;
+    } catch {
+      return fallback;
+    }
+  });
+  const effectiveThemeMode: WebThemeMode = webThemeOverride ?? theme;
+  const openInspector = useCallback((tab: ParityTab = 'theme') => {
+    setInspectorTab(tab);
+    setInspectorOpen(true);
+  }, []);
+  const cycleContentWidth = useCallback(() => {
+    const order: ContentWidthMode[] = ['focused', 'balanced', 'wide', 'full'];
+    setContentWidth((prev) => {
+      const next = order[(order.indexOf(prev) + 1) % order.length];
+      try {
+        localStorage.setItem('luna.contentWidth.v1', next);
+      } catch {
+        // ignore quota
+      }
+      return next;
+    });
+  }, []);
   const [sidebarOpen, setSidebarOpen] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth > 768 : true
   );
@@ -224,8 +304,77 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
-  }, [theme]);
+    document.documentElement.setAttribute('data-theme', effectiveThemeMode);
+    document.documentElement.setAttribute('data-variant', themeVariant);
+    document.documentElement.setAttribute('data-content-width', contentWidth);
+    document.documentElement.style.setProperty('--sidebar-width', `${sidebarWidth}px`);
+    document.documentElement.style.setProperty('--wave-color', waveSettings.color);
+    document.documentElement.style.setProperty('--wave-strength', String(waveSettings.strength));
+    document.documentElement.style.setProperty('--wave-duration', `${waveSettings.duration}s`);
+    document.documentElement.style.setProperty('--wave-angle', `${waveSettings.angle}deg`);
+    document.documentElement.style.setProperty('--wave-direction', waveSettings.direction);
+    document.documentElement.style.setProperty('--wave-size', `${waveSettings.size}%`);
+  }, [effectiveThemeMode, themeVariant, contentWidth, sidebarWidth, waveSettings]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('luna.wave.v1', JSON.stringify(waveSettings));
+    } catch {
+      // ignore quota
+    }
+  }, [waveSettings]);
+
+  // Global keyboard shortcuts (TUI parity: Ctrl+K/P Palette, Ctrl+B Sidebar,
+  // Ctrl+Shift+W Width, Ctrl+Shift+Z Zen, Ctrl+F Find, Ctrl+/ Shortcuts).
+  useEffect(() => {
+    const onGlobalKey = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && (e.key.toLowerCase() === 'k' || e.key.toLowerCase() === 'p') && !e.shiftKey) {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      } else if (mod && e.key.toLowerCase() === 'b' && !e.shiftKey) {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'w') {
+        e.preventDefault();
+        cycleContentWidth();
+      } else if (mod && e.shiftKey && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        setZenMode((v) => !v);
+      } else if (mod && e.key === '/') {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+      } else if (mod && e.key.toLowerCase() === 'f' && !e.shiftKey && currentTab === 'chat') {
+        e.preventDefault();
+        setFindOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onGlobalKey);
+    return () => window.removeEventListener('keydown', onGlobalKey);
+  }, [cycleContentWidth, currentTab]);
+
+  // Sidebar drag-resize listeners.
+  useEffect(() => {
+    if (!draggingSidebar) return;
+    const onMove = (e: MouseEvent) => {
+      const next = Math.max(200, Math.min(440, e.clientX));
+      setSidebarWidth(next);
+    };
+    const onUp = () => {
+      setDraggingSidebar(false);
+      try {
+        localStorage.setItem('luna.sidebarWidth.v1', String(sidebarWidth));
+      } catch {
+        // ignore quota
+      }
+    };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [draggingSidebar, sidebarWidth]);
 
   const flushBufferedDeltas = useCallback(() => {
     if (rafIdRef.current !== null) {
@@ -1132,8 +1281,44 @@ export const App: React.FC = () => {
         pushNotice('Todos appear as cards in the conversation when the agent updates them.');
         return true;
       }
-      if (cmd === '/diff' || cmd === '/rewind') {
+      if (cmd === '/diff') {
+        openInspector('diff');
+        return true;
+      }
+      if (cmd === '/rewind') {
         setActiveDrawer('checkpoints');
+        return true;
+      }
+      if (cmd === '/theme' || cmd === '/appearance') {
+        openInspector('theme');
+        return true;
+      }
+      if (cmd === '/mcp') {
+        openInspector('mcp');
+        return true;
+      }
+      if (cmd === '/hooks') {
+        openInspector('hooks');
+        return true;
+      }
+      if (cmd === '/pair') {
+        openInspector('pair');
+        return true;
+      }
+      if (cmd === '/kg') {
+        openInspector('kg');
+        return true;
+      }
+      if (cmd === '/shortcuts' || cmd === '/help') {
+        setShortcutsOpen(true);
+        return true;
+      }
+      if (cmd === '/wide') {
+        cycleContentWidth();
+        return true;
+      }
+      if (cmd === '/zen') {
+        setZenMode((v) => !v);
         return true;
       }
       if (cmd === '/subagents' || cmd === '/tasks') {
@@ -1776,7 +1961,7 @@ export const App: React.FC = () => {
     (activeProviderObj?.accounts.length === 1 ? activeProviderObj.accounts[0] : undefined);
 
   return (
-    <div className="app-container">
+    <div className={`app-container ${zenMode ? 'zen-mode' : ''}`}>
       <Sidebar
         isOpen={sidebarOpen}
         onOpen={() => setSidebarOpen(true)}
@@ -1801,9 +1986,34 @@ export const App: React.FC = () => {
         onToggleTheme={() => {
           const next = theme === 'dark' ? 'light' : 'dark';
           setTheme(next);
+          setWebThemeOverride(next);
+          try {
+            localStorage.setItem('luna.webTheme.v1', next);
+          } catch {
+            // ignore quota
+          }
           handleUpdateSettings({ theme: next }).catch(() => {});
         }}
       />
+
+      {sidebarOpen && !zenMode && (
+        <div
+          className={`sidebar-resizer ${draggingSidebar ? 'dragging' : ''}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize sidebar"
+          title="Drag to resize sidebar (double-click to reset)"
+          onMouseDown={() => setDraggingSidebar(true)}
+          onDoubleClick={() => {
+            setSidebarWidth(260);
+            try {
+              localStorage.setItem('luna.sidebarWidth.v1', '260');
+            } catch {
+              // ignore quota
+            }
+          }}
+        />
+      )}
 
       <main className="main-content">
         {!wsConnected && (
@@ -1845,6 +2055,15 @@ export const App: React.FC = () => {
             turnRunning={turnRunning}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}
+            contentWidth={contentWidth}
+            onCycleContentWidth={cycleContentWidth}
+            onOpenCommandPalette={() => setPaletteOpen(true)}
+            onOpenInspector={openInspector}
+            zenMode={zenMode}
+            onToggleZen={() => setZenMode((v) => !v)}
+            onOpenShortcuts={() => setShortcutsOpen(true)}
+            findOpen={findOpen}
+            onToggleFind={() => setFindOpen((v) => !v)}
             onOpenModelPicker={(rect) => {
               setModelPickerAnchor(rect ?? null);
               setModelPickerTarget('session');
@@ -2087,6 +2306,159 @@ export const App: React.FC = () => {
         installing={isUpdating}
         onUpdateNow={handleTriggerUpdate}
         onUpdateLater={handleUpdateLater}
+      />
+
+      <CommandPalette
+        isOpen={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        sessions={sessions}
+        onSelectSession={(id) => {
+          handleSelectSession(id);
+          setCurrentTab('chat');
+        }}
+        actions={[
+          {
+            id: 'new-chat',
+            label: 'New Chat',
+            description: 'Start a fresh conversation',
+            group: 'Actions',
+            iconKey: 'zap',
+            run: () => handleNewSession(null),
+          },
+          {
+            id: 'find',
+            label: 'Find in Conversation',
+            group: 'Actions',
+            shortcut: 'Ctrl+F',
+            iconKey: 'zap',
+            run: () => setFindOpen(true),
+          },
+          {
+            id: 'cycle-width',
+            label: `Cycle Content Width (${contentWidth})`,
+            description: 'Focused → Balanced → Wide → Full',
+            group: 'Layout & Theme',
+            shortcut: 'Ctrl+Shift+W',
+            iconKey: 'width',
+            run: cycleContentWidth,
+          },
+          {
+            id: 'zen',
+            label: zenMode ? 'Exit Zen Mode' : 'Enter Zen Mode',
+            description: 'Hide sidebar and maximize chat canvas',
+            group: 'Layout & Theme',
+            shortcut: 'Ctrl+Shift+Z',
+            iconKey: 'width',
+            run: () => setZenMode((v) => !v),
+          },
+          {
+            id: 'theme-studio',
+            label: 'Theme & Wave Studio',
+            description: 'Edit ~/.luna/appearance.yaml colors & smooth wave live',
+            group: 'Layout & Theme',
+            iconKey: 'theme',
+            run: () => openInspector('theme'),
+          },
+          {
+            id: 'diff',
+            label: 'Session Diff Viewer',
+            description: 'Inspect git diffs across checkpoint turns',
+            group: 'TUI Parity',
+            iconKey: 'diff',
+            run: () => openInspector('diff'),
+          },
+          {
+            id: 'mcp',
+            label: 'MCP Servers & Tools',
+            description: 'Inspect connected MCP servers and tool schemas',
+            group: 'TUI Parity',
+            iconKey: 'mcp',
+            run: () => openInspector('mcp'),
+          },
+          {
+            id: 'hooks',
+            label: 'Hooks Inspector',
+            description: 'View registered user & project hooks',
+            group: 'TUI Parity',
+            iconKey: 'hooks',
+            run: () => openInspector('hooks'),
+          },
+          {
+            id: 'skills',
+            label: 'Skills Catalog',
+            description: 'Browse all installed Luna skills',
+            group: 'TUI Parity',
+            iconKey: 'skills',
+            run: () => openInspector('skills'),
+          },
+          {
+            id: 'kg',
+            label: 'Memory Knowledge Graph & Journal',
+            description: 'Reindex, propose cross-links, edit journal',
+            group: 'TUI Parity',
+            iconKey: 'kg',
+            run: () => openInspector('kg'),
+          },
+          {
+            id: 'pair',
+            label: 'Pair Mobile Device',
+            description: 'Generate pairing token & manage devices',
+            group: 'TUI Parity',
+            iconKey: 'pair',
+            run: () => openInspector('pair'),
+          },
+          {
+            id: 'shortcuts',
+            label: 'Keyboard Shortcuts',
+            group: 'Actions',
+            shortcut: 'Ctrl+/',
+            iconKey: 'keys',
+            run: () => setShortcutsOpen(true),
+          },
+        ]}
+      />
+
+      <ShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
+      <ParityInspectorModal
+        isOpen={inspectorOpen}
+        initialTab={inspectorTab}
+        sessionId={activeSessionId}
+        onClose={() => setInspectorOpen(false)}
+        onNotify={(msg) => pushNotice(msg)}
+        themeMode={effectiveThemeMode}
+        onSetThemeMode={(mode) => {
+          setWebThemeOverride(mode);
+          try {
+            localStorage.setItem('luna.webTheme.v1', mode);
+          } catch {
+            // ignore quota
+          }
+          if (mode === 'dark' || mode === 'light') {
+            setTheme(mode);
+            handleUpdateSettings({ theme: mode }).catch(() => {});
+          }
+        }}
+        themeVariant={themeVariant}
+        onSetThemeVariant={(variant) => {
+          setThemeVariant(variant);
+          try {
+            localStorage.setItem('luna.webVariant.v1', variant);
+          } catch {
+            // ignore quota
+          }
+        }}
+        contentWidth={contentWidth}
+        onSetContentWidth={(w) => {
+          setContentWidth(w);
+          try {
+            localStorage.setItem('luna.contentWidth.v1', w);
+          } catch {
+            // ignore quota
+          }
+        }}
+        waveSettings={waveSettings}
+        onChangeWaveSettings={setWaveSettings}
       />
     </div>
   );
