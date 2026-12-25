@@ -1005,6 +1005,112 @@ class ApiClient {
       method: 'POST',
     });
   }
+
+  // ---- TUI Parity & Advanced Backend Routes ------------------------------
+
+  public async getHooks(): Promise<{ hooks: Array<Record<string, unknown>>; user_file?: string; project_file?: string }> {
+    return this.request('/api/hooks');
+  }
+
+  public async getMcpServers(): Promise<{ servers: Array<Record<string, unknown>> }> {
+    return this.request('/api/mcp');
+  }
+
+  public async getMcpTools(): Promise<{ tools: Array<Record<string, unknown>> }> {
+    return this.request('/api/mcp/tools');
+  }
+
+  public async getSkillsCatalog(): Promise<{ skills: Array<Record<string, unknown>> }> {
+    return this.request('/api/skills');
+  }
+
+  public async getSessionDiff(
+    sessionId: string,
+    statOnly = false
+  ): Promise<{ session_id: string; turns: Array<Record<string, unknown>> }> {
+    const qs = statOnly ? '?stat=true' : '';
+    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/diff${qs}`);
+  }
+
+  public async linkNoteProject(slug: string, root: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/notes/projects/${encodeURIComponent(slug)}/link`, {
+      method: 'POST',
+      body: JSON.stringify({ root }),
+    });
+  }
+
+  public async getAppearance(): Promise<{ path: string; exists: boolean; yaml: string }> {
+    return this.request('/api/appearance');
+  }
+
+  public async saveAppearance(yaml: string): Promise<{ ok: boolean; path: string; bytes: number }> {
+    return this.request('/api/appearance', {
+      method: 'POST',
+      body: JSON.stringify({ yaml }),
+    });
+  }
+
+  public async createMobilePairing(): Promise<Record<string, unknown>> {
+    return this.request('/api/mobile/pairing', { method: 'POST' });
+  }
+
+  public async listMobileDevices(): Promise<Record<string, unknown>> {
+    return this.request('/api/mobile/devices');
+  }
+
+  public async revokeMobileDevice(deviceId: string): Promise<Record<string, unknown>> {
+    return this.request(`/api/mobile/devices/${encodeURIComponent(deviceId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  public async getMemoryKgStats(): Promise<Record<string, unknown>> {
+    return this.request('/api/memory/kg/stats');
+  }
+
+  public async getMemoryKg(q = ''): Promise<Record<string, unknown>> {
+    const qs = q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+    return this.request(`/api/memory/kg${qs}`);
+  }
+
+  public async getMemoryJournal(): Promise<Record<string, unknown>> {
+    return this.request('/api/memory/journal');
+  }
+
+  public async writeMemoryJournal(content: string): Promise<Record<string, unknown>> {
+    return this.request('/api/memory/journal', {
+      method: 'POST',
+      body: JSON.stringify({ content }),
+    });
+  }
+
+  public async getMemoryRules(): Promise<Record<string, unknown>> {
+    return this.request('/api/memory/rules');
+  }
+
+  public async reindexMemory(): Promise<Record<string, unknown>> {
+    return this.request('/api/memory/reindex', { method: 'POST' });
+  }
+
+  public async listMemoryCrosslinks(): Promise<Record<string, unknown>> {
+    return this.request('/api/memory/crosslinks');
+  }
+
+  public async proposeMemoryCrosslinks(): Promise<Record<string, unknown>> {
+    return this.request('/api/memory/crosslinks/propose', { method: 'POST' });
+  }
+
+  public async synthesizeSpeech(text: string): Promise<Blob> {
+    const res = await fetch('/api/voice/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text }),
+    });
+    if (!res.ok) {
+      throw new Error(`TTS failed (${res.status})`);
+    }
+    return res.blob();
+  }
 }
 
 export const api = new ApiClient();

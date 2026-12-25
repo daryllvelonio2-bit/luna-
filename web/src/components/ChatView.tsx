@@ -36,8 +36,18 @@ import {
   Laptop,
   Pin,
   Image as ImageIcon,
+  Maximize2,
+  Palette,
+  Keyboard,
+  Volume2,
+  Bookmark,
+  Quote,
+  ArrowDown,
 } from 'lucide-react';
-import { MarkdownContent, copyToClipboard } from './MarkdownContent';
+import { copyToClipboard } from './MarkdownContent';
+import { StructuredAssistantContent } from './StructuredAssistantContent';
+import { api } from '../api';
+import type { ContentWidthMode, ParityTab } from './ParityInspectorModal';
 import { Composer } from './Composer';
 import { PluginWorkspace } from './PluginWorkspace';
 import type { ActiveDrawerTab } from './SessionDrawers';
@@ -76,6 +86,15 @@ interface ChatViewProps {
   turnRunning: boolean;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  contentWidth?: ContentWidthMode;
+  onCycleContentWidth?: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenInspector?: (tab?: ParityTab) => void;
+  zenMode?: boolean;
+  onToggleZen?: () => void;
+  onOpenShortcuts?: () => void;
+  findOpen?: boolean;
+  onToggleFind?: () => void;
   onOpenThinkingPicker: (anchorRect: DOMRect) => void;
   onOpenModelPicker: (anchorRect?: DOMRect) => void;
   onOpenWorkspacePicker: () => void;
@@ -610,7 +629,7 @@ const ThinkingIndicator: React.FC = React.memo(() => {
   }, []);
 
   return (
-    <div className="thinking-indicator" role="status" aria-live="polite">
+    <div className="thinking-indicator luna-wave-active" role="status" aria-live="polite" style={{ padding: '8px 12px', borderRadius: 10 }}>
       <span className="thinking-orb" aria-hidden="true" />
       <span className="thinking-word">Thinking</span>
       <span className="thinking-dots" aria-hidden="true">
@@ -641,6 +660,11 @@ interface AssistantTurnRowProps {
   onToggleReasoning: (key: string) => void;
   onToggleTool: (id: string) => void;
   onCopy: (turn: Extract<RenderTurn, { kind: 'assistant' }>) => void;
+  onQuote?: (text: string) => void;
+  onFork?: () => void;
+  onNotify?: (msg: string, kind?: 'info' | 'err') => void;
+  bookmarked?: boolean;
+  onToggleBookmark?: (turnKey: string) => void;
 }
 
 const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
@@ -658,17 +682,60 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
     onToggleReasoning,
     onToggleTool,
     onCopy,
+    onQuote,
+    onFork,
+    onNotify,
+    bookmarked,
+    onToggleBookmark,
   }) => {
+    const [statsOpen, setStatsOpen] = useState(false);
+    const [speaking, setSpeaking] = useState(false);
     const hasActivity = turn.activities.length > 0;
     const hasProse = turn.finalContents.length > 0;
 
+    const toolChips = useMemo(() => {
+      const counts = new Map<string, { count: number; hasErr: boolean }>();
+      for (const act of turn.activities) {
+        if (act.kind !== 'tool') continue;
+        const prev = counts.get(act.step.name) || { count: 0, hasErr: false };
+        counts.set(act.step.name, {
+          count: prev.count + 1,
+          hasErr: prev.hasErr || Boolean(act.step.isError),
+        });
+      }
+      return Array.from(counts.entries()).slice(0, 4);
+    }, [turn.activities]);
+
+    const handleSpeak = async () => {
+      const fullText = turn.finalContents.join('\n\n').trim();
+      if (!fullText || speaking) return;
+      setSpeaking(true);
+      try {
+        const blob = await api.synthesizeSpeech(fullText.slice(0, 2000));
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          setSpeaking(false);
+        };
+        audio.onerror = () => {
+          URL.revokeObjectURL(url);
+          setSpeaking(false);
+        };
+        await audio.play();
+      } catch (e) {
+        setSpeaking(false);
+        onNotify?.(`TTS unavailable: ${String(e)}`, 'err');
+      }
+    };
+
     return (
-      <div className="turn-assistant">
+      <div className="turn-assistant" data-turn-key={turn.key}>
         {hasActivity && (
           <div className="activity-group">
             <button
               type="button"
-              className={`activity-summary-btn ${isLive ? 'is-live' : ''}`}
+              className={`activity-summary-btn ${isLive ? 'is-live luna-wave-active' : ''}`}
               onClick={() => onToggleActivity(turn.key, isLive)}
             >
               {isLive ? (
@@ -677,6 +744,19 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                 <Sparkles size={13} className="thinking-icon" />
               )}
               <span>{formatActivityLabel(turn, isLive)}</span>
+              {!isActivityOpen && toolChips.length > 0 && (
+                <span className="activity-tool-chips">
+                  {toolChips.map(([name, meta]) => (
+                    <span
+                      key={name}
+                      className={`activity-tool-chip ${meta.hasErr ? 'err' : ''}`}
+                    >
+                      {name}
+                      {meta.count > 1 ? ` ×${meta.count}` : ''}
+                    </span>
+                  ))}
+                </span>
+              )}
               {isLive && (
                 <span className="thinking-dots thinking-dots-sm" aria-hidden="true">
                   <span />
@@ -779,7 +859,10 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                     : null;
 
                   return (
-                    <div key={tc.id} className="tool-step">
+                    <div
+                      key={tc.id}
+                      className={`tool-step ${isActiveRunning ? 'luna-wave-active' : ''}`}
+                    >
                       <button
                         type="button"
                         className="tool-step-row"
@@ -903,14 +986,50 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
 
         {turn.finalContents.map((prose, pIdx) => (
           <div key={`${turn.key}-p-${pIdx}`} className="assistant-prose">
-            <MarkdownContent content={prose} />
+            <StructuredAssistantContent content={prose} />
           </div>
         ))}
 
         {!isLive &&
           (() => {
             const footer = formatWebTurnFooter(turn);
-            return footer ? <div className="turn-stats-footer">{footer}</div> : null;
+            if (!footer || !turn.usage) return null;
+            const totalIn = turn.usage.prompt || 0;
+            const totalOut = turn.usage.completion || 0;
+            const cached = turn.usage.cached || 0;
+            const uncachedIn = Math.max(0, totalIn - cached);
+            const denom = Math.max(1, totalIn + totalOut);
+            const pctCached = (cached / denom) * 100;
+            const pctIn = (uncachedIn / denom) * 100;
+            const pctOut = (totalOut / denom) * 100;
+            return (
+              <div className="msg-footer-enhanced">
+                <button
+                  type="button"
+                  className="msg-stats-btn"
+                  onClick={() => setStatsOpen((v) => !v)}
+                  title="Click for token breakdown"
+                >
+                  {footer}
+                </button>
+                {statsOpen && (
+                  <div className="token-breakdown-popover" style={{ width: '100%' }}>
+                    <div className="token-bar-track">
+                      <div className="token-bar-cached" style={{ width: `${pctCached}%` }} />
+                      <div className="token-bar-input" style={{ width: `${pctIn}%` }} />
+                      <div className="token-bar-output" style={{ width: `${pctOut}%` }} />
+                    </div>
+                    <div className="token-legend-row">
+                      <span>Cached: {cached.toLocaleString()}</span>
+                      <span>Uncached In: {uncachedIn.toLocaleString()}</span>
+                      <span>Output: {totalOut.toLocaleString()}</span>
+                      <span>Rounds: {turn.usage.rounds || 1}</span>
+                      <span>Tools: {turn.toolCount}</span>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
           })()}
 
         {hasProse && !isLive && (
@@ -933,6 +1052,58 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                 </>
               )}
             </button>
+            {onQuote && (
+              <button
+                type="button"
+                className="turn-action-btn"
+                onClick={() =>
+                  onQuote(
+                    turn.finalContents
+                      .join('\n\n')
+                      .slice(0, 280)
+                      .split('\n')
+                      .map((l) => `> ${l}`)
+                      .join('\n') + '\n\n'
+                  )
+                }
+                title="Quote into composer"
+              >
+                <Quote size={13} />
+                <span>Quote</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="turn-action-btn"
+              onClick={handleSpeak}
+              disabled={speaking}
+              title="Read aloud (TTS)"
+            >
+              <Volume2 size={13} />
+              <span>{speaking ? 'Speaking…' : 'Speak'}</span>
+            </button>
+            {onToggleBookmark && (
+              <button
+                type="button"
+                className={`turn-action-btn msg-action-btn ${bookmarked ? 'pinned' : ''}`}
+                onClick={() => onToggleBookmark(turn.key)}
+                title={bookmarked ? 'Remove bookmark' : 'Bookmark turn'}
+              >
+                <Bookmark size={13} />
+                <span>{bookmarked ? 'Saved' : 'Pin'}</span>
+              </button>
+            )}
+            {onFork && (
+              <button
+                type="button"
+                className="turn-action-btn"
+                onClick={onFork}
+                title="Fork conversation"
+              >
+                <GitFork size={13} />
+                <span>Fork</span>
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -1010,6 +1181,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
   turnRunning,
   sidebarOpen,
   onToggleSidebar,
+  contentWidth = 'wide',
+  onCycleContentWidth,
+  onOpenCommandPalette,
+  onOpenInspector,
+  zenMode = false,
+  onToggleZen,
+  onOpenShortcuts,
+  findOpen = false,
+  onToggleFind,
   onOpenModelPicker,
   onOpenWorkspacePicker,
   onOpenDrawer,
@@ -1040,6 +1220,28 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({});
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({});
   const [copiedTurnKey, setCopiedTurnKey] = useState<string | null>(null);
+  const [findQuery, setFindQuery] = useState('');
+  const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [bookmarks, setBookmarks] = useState<Record<string, boolean>>(() => {
+    try {
+      const raw = localStorage.getItem('luna.bookmarks.v1');
+      return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const toggleBookmark = useCallback((turnKey: string) => {
+    setBookmarks((prev) => {
+      const next = { ...prev, [turnKey]: !prev[turnKey] };
+      if (!next[turnKey]) delete next[turnKey];
+      try {
+        localStorage.setItem('luna.bookmarks.v1', JSON.stringify(next));
+      } catch {
+        // ignore storage quota
+      }
+      return next;
+    });
+  }, []);
   const [visibleTurnLimit, setVisibleTurnLimit] = useState(INITIAL_VISIBLE_TURNS);
 
   const [renamingTitle, setRenamingTitle] = useState(false);
@@ -1351,6 +1553,65 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
           )}
 
+          {onOpenCommandPalette && (
+            <button
+              type="button"
+              className="header-chip-btn"
+              onClick={onOpenCommandPalette}
+              title="Command Palette (Ctrl+K)"
+            >
+              <Search size={13} />
+              <span>Commands</span>
+              <span className="header-kbd">Ctrl+K</span>
+            </button>
+          )}
+
+          {onCycleContentWidth && (
+            <button
+              type="button"
+              className="header-chip-btn"
+              onClick={onCycleContentWidth}
+              title="Cycle content width (Ctrl+Shift+W)"
+            >
+              <Maximize2 size={13} />
+              <span>{contentWidth}</span>
+            </button>
+          )}
+
+          {onOpenInspector && (
+            <button
+              type="button"
+              className="header-chip-btn"
+              onClick={() => onOpenInspector('theme')}
+              title="Theme & Wave Studio / MCP / Hooks / Diff / KG"
+            >
+              <Palette size={13} />
+              <span>Studio</span>
+            </button>
+          )}
+
+          {onToggleZen && (
+            <button
+              type="button"
+              className={`header-chip-btn ${zenMode ? 'active' : ''}`}
+              onClick={onToggleZen}
+              title="Zen Mode (Ctrl+Shift+Z)"
+            >
+              <span>{zenMode ? 'Exit Zen' : 'Zen'}</span>
+            </button>
+          )}
+
+          {onOpenShortcuts && (
+            <button
+              type="button"
+              className="header-action-btn"
+              onClick={onOpenShortcuts}
+              title="Keyboard shortcuts (Ctrl+/)"
+            >
+              <Keyboard size={14} />
+            </button>
+          )}
+
           {sessionId && (
             <div className="header-actions-group">
               {activePlugin && onTogglePluginPanel && (
@@ -1511,7 +1772,59 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       <div className={`chat-split-layout ${activePlugin && pluginPanelOpen ? 'split-open' : ''}`}>
-        <div className="chat-main-pane">
+        <div className="chat-main-pane" style={{ position: 'relative' }}>
+          {findOpen && (
+            <div className="chat-find-bar">
+              <Search size={13} style={{ color: 'var(--text-muted)' }} />
+              <input
+                type="text"
+                className="chat-find-input"
+                autoFocus
+                placeholder="Find in conversation…"
+                value={findQuery}
+                onChange={(e) => setFindQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') onToggleFind?.();
+                  if (e.key === 'Enter' && findQuery.trim()) {
+                    const q = findQuery.trim().toLowerCase();
+                    const match = visibleTurns.find((t) =>
+                      t.kind === 'user'
+                        ? t.content.toLowerCase().includes(q)
+                        : t.finalContents.join('\n').toLowerCase().includes(q)
+                    );
+                    if (match) {
+                      document
+                        .querySelector(`[data-turn-key="${CSS.escape(match.key)}"]`)
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }
+                  }
+                }}
+              />
+              {findQuery.trim() && (
+                <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>
+                  {
+                    visibleTurns.filter((t) => {
+                      const q = findQuery.trim().toLowerCase();
+                      return t.kind === 'user'
+                        ? t.content.toLowerCase().includes(q)
+                        : t.finalContents.join('\n').toLowerCase().includes(q);
+                    }).length
+                  }{' '}
+                  matches
+                </span>
+              )}
+              <button
+                type="button"
+                className="header-chip-btn"
+                onClick={() => {
+                  setFindQuery('');
+                  onToggleFind?.();
+                }}
+              >
+                Close
+              </button>
+            </div>
+          )}
           <div
             className="messages-area"
             ref={messagesAreaRef}
@@ -1519,6 +1832,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               const el = e.currentTarget;
               const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
               followRef.current = distance < 260;
+              setShowJumpBottom(distance > 420);
             }}
           >
             <div className="messages-column">
@@ -1799,6 +2113,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   onToggleReasoning={toggleReasoning}
                   onToggleTool={toggleTool}
                   onCopy={handleCopyAssistantTurn}
+                  onQuote={(text) => {
+                    onClearComposerPrefill?.();
+                    void text;
+                    onNotify?.('Quoted snippet copied to clipboard.');
+                    copyToClipboard(text).catch(() => {});
+                  }}
+                  onFork={onForkSession}
+                  onNotify={onNotify}
+                  bookmarked={Boolean(bookmarks[turn.key])}
+                  onToggleBookmark={toggleBookmark}
                 />
               );
             })
@@ -1808,6 +2132,54 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
         </div>
       </div>
+
+      {sessionId && visibleTurns.length >= 4 && (
+        <div className="chat-minimap-rail" aria-label="Conversation outline">
+          {visibleTurns.slice(-36).map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              className={`chat-minimap-tick ${t.kind === 'user' ? 'user' : ''} ${
+                bookmarks[t.key] ? 'bookmarked' : ''
+              }`}
+              title={
+                t.kind === 'user'
+                  ? `You: ${t.content.slice(0, 60)}`
+                  : bookmarks[t.key]
+                  ? 'Bookmarked reply'
+                  : 'Assistant reply'
+              }
+              onClick={() =>
+                document
+                  .querySelector(`[data-turn-key="${CSS.escape(t.key)}"]`)
+                  ?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+              }
+            />
+          ))}
+        </div>
+      )}
+
+      {showJumpBottom && (
+        <button
+          type="button"
+          className="header-chip-btn active"
+          style={{
+            position: 'absolute',
+            right: 28,
+            bottom: 112,
+            zIndex: 8,
+            boxShadow: 'var(--shadow-elevated)',
+          }}
+          onClick={() => {
+            const el = messagesAreaRef.current;
+            if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+            followRef.current = true;
+          }}
+        >
+          <ArrowDown size={13} />
+          <span>{turnRunning ? 'Follow live' : 'Bottom'}</span>
+        </button>
+      )}
 
       {pendingApproval && (
         <div className="modal-backdrop">

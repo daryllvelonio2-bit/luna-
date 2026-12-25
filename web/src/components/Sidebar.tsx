@@ -18,6 +18,9 @@ import {
   FolderOpen,
   Search,
   Calendar,
+  Pin,
+  ChevronRight,
+  ChevronDown,
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -66,6 +69,28 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     const [editingName, setEditingName] = useState('');
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     const [filter, setFilter] = useState('');
+    const [chip, setChip] = useState<'all' | 'pinned' | 'auto'>('all');
+    const [expandedStacks, setExpandedStacks] = useState<Record<string, boolean>>({});
+    const [pinnedIds, setPinnedIds] = useState<Record<string, boolean>>(() => {
+      try {
+        const raw = localStorage.getItem('luna.pinnedSessions.v1');
+        return raw ? (JSON.parse(raw) as Record<string, boolean>) : {};
+      } catch {
+        return {};
+      }
+    });
+    const togglePin = (sid: string) => {
+      setPinnedIds((prev) => {
+        const next = { ...prev, [sid]: !prev[sid] };
+        if (!next[sid]) delete next[sid];
+        try {
+          localStorage.setItem('luna.pinnedSessions.v1', JSON.stringify(next));
+        } catch {
+          // ignore quota
+        }
+        return next;
+      });
+    };
     const [visibleLimit, setVisibleLimit] = useState(40);
     const filterInputRef = useRef<HTMLInputElement>(null);
     const pendingSearchFocusRef = useRef(false);
@@ -81,16 +106,73 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
 
     const filteredSessions = useMemo(() => {
       const q = filter.trim().toLowerCase();
-      if (!q) return sessions;
       return sessions.filter((s) => {
-        const label = (s.record.name || s.record.title || s.record.id).toLowerCase();
-        return label.includes(q);
+        const sid = s.record.id;
+        const label = (s.record.name || s.record.title || sid).toLowerCase();
+        if (chip === 'pinned' && !pinnedIds[sid]) return false;
+        if (chip === 'auto' && !label.includes('⚡') && !label.includes('watch')) return false;
+        if (q && !label.includes(q)) return false;
+        return true;
       });
-    }, [sessions, filter]);
+    }, [sessions, filter, chip, pinnedIds]);
+
+    // Collapse repeated automation/worker runs (e.g. 20x "⚡ shiina-session-wa...")
+    // into clean expandable stacks so real chats never get buried.
+    type SidebarEntry =
+      | { kind: 'single'; item: GuiSessionItem }
+      | { kind: 'stack'; key: string; label: string; items: GuiSessionItem[] };
+
+    const groupedEntries = useMemo<SidebarEntry[]>(() => {
+      const pinned: GuiSessionItem[] = [];
+      const rest: GuiSessionItem[] = [];
+      for (const s of filteredSessions) {
+        if (pinnedIds[s.record.id]) pinned.push(s);
+        else rest.push(s);
+      }
+
+      const entries: SidebarEntry[] = [];
+      for (const p of pinned) entries.push({ kind: 'single', item: p });
+
+      const byPrefix = new Map<string, GuiSessionItem[]>();
+      const orderedKeys: Array<{ key: string; isStackCandidate: boolean; item?: GuiSessionItem }> = [];
+      for (const s of rest) {
+        const raw = (s.record.name || s.record.title || s.record.id).trim();
+        const isAuto = raw.startsWith('⚡') || raw.includes('-session-watch');
+        if (isAuto) {
+          const base = raw.split(/\s*[\u2014–·#]\s*/)[0].slice(0, 26).trim();
+          const list = byPrefix.get(base) || [];
+          if (list.length === 0) {
+            orderedKeys.push({ key: base, isStackCandidate: true });
+          }
+          list.push(s);
+          byPrefix.set(base, list);
+        } else {
+          orderedKeys.push({ kind: undefined, key: s.record.id, isStackCandidate: false, item: s } as {
+            key: string;
+            isStackCandidate: boolean;
+            item?: GuiSessionItem;
+          });
+        }
+      }
+
+      for (const ok of orderedKeys) {
+        if (!ok.isStackCandidate && ok.item) {
+          entries.push({ kind: 'single', item: ok.item });
+        } else {
+          const list = byPrefix.get(ok.key) || [];
+          if (list.length >= 2) {
+            entries.push({ kind: 'stack', key: ok.key, label: ok.key, items: list });
+          } else if (list[0]) {
+            entries.push({ kind: 'single', item: list[0] });
+          }
+        }
+      }
+      return entries;
+    }, [filteredSessions, pinnedIds]);
 
     const visibleSessions = useMemo(
-      () => filteredSessions.slice(0, visibleLimit),
-      [filteredSessions, visibleLimit]
+      () => groupedEntries.slice(0, visibleLimit),
+      [groupedEntries, visibleLimit]
     );
 
     if (!isOpen) {
@@ -323,119 +405,183 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
               onChange={(e) => setFilter(e.target.value)}
             />
           </div>
+          <div className="sidebar-filter-chips">
+            {(
+              [
+                ['all', 'All'],
+                ['pinned', 'Pinned'],
+                ['auto', 'Auto'],
+              ] as const
+            ).map(([id, label]) => (
+              <button
+                key={id}
+                type="button"
+                className={`sidebar-chip ${chip === id ? 'active' : ''}`}
+                onClick={() => setChip(id)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
           <div className="session-list">
-            {visibleSessions.map((item) => {
-              const sid = item.record.id;
-              const isActive = sid === activeSessionId && currentTab === 'chat';
-              const displayName =
-                item.record.name || item.record.title || `Session ${sid.slice(0, 7)}`;
+            {visibleSessions.map((entry) => {
+              const renderSessionRow = (item: GuiSessionItem, nested = false) => {
+                const sid = item.record.id;
+                const isActive = sid === activeSessionId && currentTab === 'chat';
+                const isPinned = Boolean(pinnedIds[sid]);
+                const displayName =
+                  item.record.name || item.record.title || `Session ${sid.slice(0, 7)}`;
 
-              if (editingId === sid) {
+                if (editingId === sid) {
+                  return (
+                    <div key={sid} className="session-item session-item-editing">
+                      <input
+                        type="text"
+                        className="session-rename-input"
+                        value={editingName}
+                        autoFocus
+                        onChange={(e) => setEditingName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') commitRename(sid);
+                          if (e.key === 'Escape') setEditingId(null);
+                        }}
+                        onBlur={() => commitRename(sid)}
+                      />
+                    </div>
+                  );
+                }
+
                 return (
-                  <div key={sid} className="session-item session-item-editing">
-                    <input
-                      type="text"
-                      className="session-rename-input"
-                      value={editingName}
-                      autoFocus
-                      onChange={(e) => setEditingName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') commitRename(sid);
-                        if (e.key === 'Escape') setEditingId(null);
-                      }}
-                      onBlur={() => commitRename(sid)}
-                    />
+                  <div
+                    key={sid}
+                    className={`session-item ${isActive ? 'active' : ''}`}
+                    style={nested ? { paddingLeft: 18 } : undefined}
+                    onClick={() => {
+                      onSelectSession(sid);
+                      onSelectTab('chat');
+                      setConfirmDeleteId(null);
+                    }}
+                  >
+                    <span className="session-name" title={displayName}>
+                      {isPinned ? '★ ' : ''}
+                      {displayName}
+                    </span>
+                    <div
+                      className={`session-actions ${confirmDeleteId === sid ? 'visible' : ''}`}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {confirmDeleteId === sid ? (
+                        <>
+                          <button
+                            type="button"
+                            className="action-btn action-btn-danger"
+                            title="Confirm delete"
+                            aria-label="Confirm delete"
+                            onClick={() => {
+                              setConfirmDeleteId(null);
+                              onDeleteSession(sid);
+                            }}
+                          >
+                            <Check size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="action-btn"
+                            title="Cancel"
+                            aria-label="Cancel delete"
+                            onClick={() => setConfirmDeleteId(null)}
+                          >
+                            <X size={13} />
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="action-btn"
+                            title={isPinned ? 'Unpin' : 'Pin'}
+                            aria-label={isPinned ? 'Unpin conversation' : 'Pin conversation'}
+                            onClick={() => togglePin(sid)}
+                          >
+                            <Pin size={12} style={isPinned ? { color: 'var(--warning)' } : undefined} />
+                          </button>
+                          <button
+                            type="button"
+                            className="action-btn"
+                            title="Rename"
+                            aria-label="Rename conversation"
+                            onClick={() => {
+                              setEditingId(sid);
+                              setEditingName(displayName);
+                            }}
+                          >
+                            <Edit2 size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="action-btn"
+                            title="Fork"
+                            aria-label="Fork conversation"
+                            onClick={() => onForkSession(sid)}
+                          >
+                            <GitFork size={12} />
+                          </button>
+                          <button
+                            type="button"
+                            className="action-btn"
+                            title="Delete"
+                            aria-label="Delete conversation"
+                            onClick={() => setConfirmDeleteId(sid)}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   </div>
                 );
-              }
+              };
 
+              if (entry.kind === 'single') {
+                return renderSessionRow(entry.item);
+              }
+              const isOpenStack = Boolean(expandedStacks[entry.key]);
               return (
-                <div
-                  key={sid}
-                  className={`session-item ${isActive ? 'active' : ''}`}
-                  onClick={() => {
-                    onSelectSession(sid);
-                    onSelectTab('chat');
-                    setConfirmDeleteId(null);
-                  }}
-                >
-                  <span className="session-name" title={displayName}>
-                    {displayName}
-                  </span>
-                  <div
-                    className={`session-actions ${confirmDeleteId === sid ? 'visible' : ''}`}
-                    onClick={(e) => e.stopPropagation()}
+                <div key={`stack-${entry.key}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                  <button
+                    type="button"
+                    className="session-stack-row"
+                    onClick={() =>
+                      setExpandedStacks((prev) => ({ ...prev, [entry.key]: !prev[entry.key] }))
+                    }
+                    title={`${entry.label} (${entry.items.length} grouped runs)`}
                   >
-                    {confirmDeleteId === sid ? (
-                      <>
-                        <button
-                          type="button"
-                          className="action-btn action-btn-danger"
-                          title="Confirm delete"
-                          aria-label="Confirm delete"
-                          onClick={() => {
-                            setConfirmDeleteId(null);
-                            onDeleteSession(sid);
-                          }}
-                        >
-                          <Check size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="action-btn"
-                          title="Cancel"
-                          aria-label="Cancel delete"
-                          onClick={() => setConfirmDeleteId(null)}
-                        >
-                          <X size={13} />
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <button
-                          type="button"
-                          className="action-btn"
-                          title="Rename"
-                          aria-label="Rename conversation"
-                          onClick={() => {
-                            setEditingId(sid);
-                            setEditingName(displayName);
-                          }}
-                        >
-                          <Edit2 size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="action-btn"
-                          title="Fork"
-                          aria-label="Fork conversation"
-                          onClick={() => onForkSession(sid)}
-                        >
-                          <GitFork size={12} />
-                        </button>
-                        <button
-                          type="button"
-                          className="action-btn"
-                          title="Delete"
-                          aria-label="Delete conversation"
-                          onClick={() => setConfirmDeleteId(sid)}
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </>
-                    )}
-                  </div>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                      {isOpenStack ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                      <span
+                        style={{
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {entry.label}
+                      </span>
+                    </span>
+                    <span className="session-stack-count">{entry.items.length}</span>
+                  </button>
+                  {isOpenStack && entry.items.map((sub) => renderSessionRow(sub, true))}
                 </div>
               );
             })}
 
-            {filteredSessions.length > visibleLimit && (
+            {groupedEntries.length > visibleLimit && (
               <button
                 type="button"
                 className="sidebar-show-more"
                 onClick={() => setVisibleLimit((v) => v + 50)}
               >
-                Show more ({filteredSessions.length - visibleLimit})
+                Show more ({groupedEntries.length - visibleLimit})
               </button>
             )}
           </div>

@@ -16,6 +16,8 @@ import {
   Brain,
   CornerDownRight,
   ListPlus,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { TokenHarborUsage } from './TokenHarborUsage';
 
@@ -70,6 +72,16 @@ const BUILTIN_SLASH_COMMANDS: SlashItem[] = [
   { cmd: '/new', desc: 'Start a new conversation', category: 'command' },
   { cmd: '/name', desc: 'Rename this conversation', category: 'command', hasArg: true },
   { cmd: '/delete', desc: 'Delete this conversation', category: 'command' },
+  { cmd: '/theme', desc: 'Open Theme & Wave Studio (~/.luna/appearance.yaml)', category: 'command' },
+  { cmd: '/appearance', desc: 'Edit external colors & wave animations live', category: 'command' },
+  { cmd: '/mcp', desc: 'Inspect MCP servers & tools', category: 'command' },
+  { cmd: '/hooks', desc: 'Inspect registered hooks', category: 'command' },
+  { cmd: '/pair', desc: 'Pair Luna mobile app & manage devices', category: 'command' },
+  { cmd: '/kg', desc: 'Open Memory Knowledge Graph tools & journal', category: 'command' },
+  { cmd: '/shortcuts', desc: 'Show keyboard shortcuts', category: 'command' },
+  { cmd: '/help', desc: 'Show keyboard shortcuts & command palette', category: 'command' },
+  { cmd: '/wide', desc: 'Cycle screen width (focused / balanced / wide / full)', category: 'command' },
+  { cmd: '/zen', desc: 'Toggle Zen Mode (hide sidebar & maximize chat)', category: 'command' },
 ];
 
 const EFFORTS: Array<{ value: string; label: string }> = [
@@ -170,6 +182,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(
     const [images, setImages] = useState<string[]>([]);
     const [slashIndex, setSlashIndex] = useState(0);
     const [slashDismissed, setSlashDismissed] = useState(false);
+    const [expandedEditor, setExpandedEditor] = useState(false);
     const [thinkingOpen, setThinkingOpen] = useState(false);
     const [dictating, setDictating] = useState(false);
     const thinkingRef = useRef<HTMLDivElement>(null);
@@ -541,7 +554,11 @@ export const Composer: React.FC<ComposerProps> = React.memo(
             </div>
           )}
 
-          <div className={`composer-shell ${mode === 'plan' ? 'composer-shell-plan' : ''}`}>
+          <div
+            className={`composer-shell ${mode === 'plan' ? 'composer-shell-plan' : ''} ${
+              turnRunning ? 'composer-streaming luna-wave-active' : ''
+            } ${expandedEditor ? 'composer-expanded-overlay' : ''}`}
+          >
             {images.length > 0 && (
               <div className="composer-attachments">
                 {images.map((src, idx) => (
@@ -710,6 +727,26 @@ export const Composer: React.FC<ComposerProps> = React.memo(
                 >
                   <span className="composer-model-name">{shortModelLabel(model, provider)}</span>
                   <ChevronDown size={13} className="composer-model-chevron" />
+                </button>
+
+                {input.trim().length > 0 && (
+                  <span
+                    style={{ fontSize: 11, color: 'var(--text-muted)', padding: '0 4px' }}
+                    title="Rough token estimate for current draft"
+                  >
+                    ~{Math.max(1, Math.round(input.length / 4))} tok
+                  </span>
+                )}
+
+                <button
+                  type="button"
+                  className="composer-tool-btn"
+                  disabled={!sessionId}
+                  onClick={() => setExpandedEditor((v) => !v)}
+                  title={expandedEditor ? 'Collapse editor (Ctrl+Shift+E)' : 'Expand editor (Ctrl+Shift+E)'}
+                  aria-label="Toggle expanded editor"
+                >
+                  {expandedEditor ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
                 </button>
 
                 <button
