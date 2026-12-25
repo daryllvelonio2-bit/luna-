@@ -286,7 +286,7 @@ pub(crate) fn render_drawer(
             let left = if running {
                 format!(
                     "{} {label}",
-                    SPINNER_FRAMES[spinner_tick % SPINNER_FRAMES.len()]
+                    crate::commands::chat::tui::appearance::spinner_frame(spinner_tick)
                 )
             } else {
                 label.clone()

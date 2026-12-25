@@ -9,6 +9,7 @@
 //! - [`actions`]: turn lifecycle, slash commands, session switching, pickers
 
 pub(in crate::commands::chat) mod actions;
+pub(crate) mod appearance;
 mod input;
 mod markdown;
 mod render;
@@ -54,7 +55,7 @@ use super::status::{
     refresh_antigravity_quota_owned, refresh_antigravity_status_if_needed, QUOTA_REFRESH_INTERVAL,
 };
 use super::todo;
-use super::ui::{ANIMATION_INTERVAL, QUOTA_CLOCK_INTERVAL};
+use super::ui::QUOTA_CLOCK_INTERVAL;
 use crate::commands::context_window::context_window;
 use actions::{handle_background_turn_end, handle_turn_end, maybe_wake_work, run_slash_command};
 use render::{draw, BypassIndicator, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
@@ -252,7 +253,8 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     let tui_notifier = env.ui.tui_notifier();
     let mut events = EventStream::new();
 
-    let mut animation = tokio::time::interval(ANIMATION_INTERVAL);
+    let mut animation_period = appearance::animation_interval();
+    let mut animation = tokio::time::interval(animation_period);
     animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     // No fixed idle interval: the loop sleeps until the next real deadline
@@ -329,6 +331,13 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             st.auto_hide_thinking = env.config.display.auto_hide_thinking;
             st.block_limit = env.config.display.block_limit;
             st.voice_auto_send = env.config.voice.auto_send;
+            appearance::maybe_reload();
+            let desired_period = appearance::animation_interval();
+            if desired_period != animation_period {
+                animation_period = desired_period;
+                animation = tokio::time::interval(animation_period);
+                animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            }
             theme::set_active_theme(env.config.display.theme, env.config.display.theme_variant);
             let w = terminal.size().map(|s| s.width as usize).unwrap_or(100);
             // Skip the snapshot clone when nothing the snapshot contains has

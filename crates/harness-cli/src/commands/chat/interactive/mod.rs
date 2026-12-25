@@ -19,7 +19,7 @@ use harness_core::{HarnessError, SessionStore};
 use super::clear_on_exit;
 use super::setup::ChatRuntime;
 use super::status::QUOTA_REFRESH_INTERVAL;
-use super::ui::{ANIMATION_INTERVAL, LANDING_FRAME_INTERVAL};
+use super::tui::appearance;
 pub(in crate::commands::chat) use state::{Env, Flow};
 
 /// Run the attended loop until the user leaves, the key channel closes, or a command asks to exit.
@@ -41,13 +41,13 @@ pub(super) async fn run(runtime: &mut ChatRuntime) -> Result<(), HarnessError> {
 
     // Drives the live region: streamed reasoning and the running-tool spinner advance on this
     // tick rather than on every delta, so a fast token stream cannot outrun the redraw.
-    let mut animation = tokio::time::interval(ANIMATION_INTERVAL);
+    let mut animation = tokio::time::interval(appearance::animation_interval());
     animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     // The landing shower moves faster than the spinner, so it gets its own tick. It costs a
     // timer that does nothing once the mark has settled, and in exchange the first screen is
     // alive while the user is reading it instead of ending before the prompt appears.
-    let mut landing_animation = tokio::time::interval(LANDING_FRAME_INTERVAL);
+    let mut landing_animation = tokio::time::interval(appearance::landing_interval());
     landing_animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     loop {
