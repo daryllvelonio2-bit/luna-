@@ -6,7 +6,7 @@ use harness_desktop::adapter::observation::ObservationOps;
 use harness_desktop::adapter::system::{DesktopStatus, SystemOps};
 use harness_desktop::adapter::types::{AppInfo, ObservedTree, WindowInfo};
 use harness_desktop::deadline::Deadline;
-use harness_desktop::error::{DeliveryDisposition, DesktopError, ErrorCode};
+use harness_desktop::error::{DesktopError, ErrorCode};
 use harness_desktop::tree::identity::ElementIdentity;
 use harness_desktop::tree::node::AccessibilityNode;
 use harness_desktop::tree::options::TreeOptions;
