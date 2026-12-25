@@ -55,6 +55,7 @@ import {
   Timer,
   OctagonX,
   CircleCheck,
+  X,
 } from 'lucide-react';
 import { copyToClipboard } from './MarkdownContent';
 import { StructuredAssistantContent } from './StructuredAssistantContent';
@@ -2329,7 +2330,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     const match = visibleTurns.find((t) =>
                       t.kind === 'user'
                         ? t.content.toLowerCase().includes(q)
-                        : t.finalContents.join('\n').toLowerCase().includes(q)
+                        : t.kind === 'assistant'
+                          ? t.finalContents.join('\n').toLowerCase().includes(q)
+                          : t.events.some((e) => `${e.id} ${e.goal} ${e.result}`.toLowerCase().includes(q))
                     );
                     if (match) {
                       document
@@ -2346,7 +2349,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       const q = findQuery.trim().toLowerCase();
                       return t.kind === 'user'
                         ? t.content.toLowerCase().includes(q)
-                        : t.finalContents.join('\n').toLowerCase().includes(q);
+                        : t.kind === 'assistant'
+                          ? t.finalContents.join('\n').toLowerCase().includes(q)
+                          : t.events.some((e) => `${e.id} ${e.goal} ${e.result}`.toLowerCase().includes(q));
                     }).length
                   }{' '}
                   matches
