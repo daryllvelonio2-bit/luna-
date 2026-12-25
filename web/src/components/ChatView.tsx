@@ -7,6 +7,7 @@ import type {
   GoalStatus,
   PluginSummary,
   SkillSummary,
+  SubagentProgressInfo,
   SudoRequestPayload,
   ToolCallItem,
   TranscriptMessageDto,
@@ -43,6 +44,17 @@ import {
   Bookmark,
   Quote,
   ArrowDown,
+  Bot,
+  ListChecks,
+  Square,
+  LoaderCircle,
+  Pause,
+  Play,
+  MessageSquare,
+  ChevronLeft,
+  Timer,
+  OctagonX,
+  CircleCheck,
 } from 'lucide-react';
 import { copyToClipboard } from './MarkdownContent';
 import { StructuredAssistantContent } from './StructuredAssistantContent';
@@ -128,6 +140,8 @@ interface ChatViewProps {
   ) => Promise<string>;
   pinnedSkills?: string[];
   onOpenSkillPin?: () => void;
+  /** Live subagent activity by subagent id (`subagent_progress` events). */
+  subagentProgress?: Record<string, SubagentProgressInfo>;
 }
 
 interface PairedToolStep {
@@ -137,6 +151,19 @@ interface PairedToolStep {
   output?: string;
   hasOutput: boolean;
   isError?: boolean;
+  /** Superseded `todo_list` snapshot: only the latest per turn renders expanded. */
+  supersededTodo?: boolean;
+}
+
+export interface BackgroundEvent {
+  /** `subagent` or `job` — which harness completion this was. */
+  source: 'subagent' | 'job';
+  id: string;
+  status: string;
+  goal: string;
+  result: string;
+  elapsed?: string;
+  raw: string;
 }
 
 type ActivityEntry =
@@ -147,6 +174,11 @@ type ActivityEntry =
 
 type RenderTurn =
   | { kind: 'user'; content: string; key: string }
+  | {
+      kind: 'background_event';
+      events: BackgroundEvent[];
+      key: string;
+    }
   | {
       kind: 'assistant';
       activities: ActivityEntry[];
@@ -339,46 +371,125 @@ function parseTodoLines(output: string): TodoLine[] {
   return rows;
 }
 
-function todoGlyph(status: string): string {
-  if (status === 'done') return '\u2714';
-  if (status === 'in_progress') return '\u25B8';
-  return '\u25CB';
+function todoGlyph(status: string): React.ReactNode {
+  if (status === 'done') return <Check size={12} strokeWidth={3} />;
+  if (status === 'in_progress') return <LoaderCircle size={12} className="todo-spin" />;
+  return <Square size={11} />;
 }
 
-const TodoResultPreview: React.FC<{ output: string }> = ({ output }) => {
-  const rows = parseTodoLines(output);
+const StatusPill: React.FC<{ status: string }> = ({ status }) => {
+  const st = status.trim().toLowerCase();
+  const cls = st.startsWith('completed') || st === 'done' || st.startsWith('finished')
+    ? 'is-completed'
+    : st.startsWith('failed') || st.startsWith('error')
+      ? 'is-failed'
+      : st.startsWith('paused')
+        ? 'is-paused'
+        : st.startsWith('running') || st.startsWith('in_progress')
+          ? 'is-running'
+          : 'is-other';
+  const label = st.startsWith('completed') ? 'Completed'
+    : st.startsWith('failed') ? 'Failed'
+    : st.startsWith('paused') ? 'Paused'
+    : st.startsWith('running') ? 'Running'
+    : st.startsWith('in_progress') ? 'In progress'
+    : st.startsWith('pending') ? 'Pending'
+    : st.startsWith('done') ? 'Done'
+    : status;
+  return <span className={`status-pill ${cls}`}>{label}</span>;
+};
+
+type TodoFilter = 'all' | 'pending' | 'active' | 'done';
+
+/**
+ * Proper todo card: header (title, X/Y, progress bar), filter chips with counts,
+ * rows with real checkbox visuals (Lucide icons, never raw glyph text).
+ * Collapsed summary mode when >10 items: progress + current + next only.
+ */
+const TodoListCard: React.FC<{ rows: TodoLine[]; compact?: boolean }> = ({ rows, compact = false }) => {
+  const [expanded, setExpanded] = useState(false);
+  const [filter, setFilter] = useState<TodoFilter>('all');
   if (rows.length === 0) {
     return <div className="tool-result-empty">No tasks tracked in this session yet.</div>;
   }
   const done = rows.filter((r) => r.status === 'done').length;
+  const pct = Math.round((done / rows.length) * 100);
+  const current = rows.find((r) => r.status === 'in_progress');
+  const nextPending = rows.find((r) => r.status === 'pending');
+  const collapsed = !expanded && (compact || rows.length > 10);
+  const counts: Record<TodoFilter, number> = {
+    all: rows.length,
+    pending: rows.filter((r) => r.status === 'pending').length,
+    active: rows.filter((r) => r.status === 'in_progress').length,
+    done: rows.filter((r) => r.status === 'done').length,
+  };
+  const visible = collapsed
+    ? [current, nextPending].filter((r): r is TodoLine => Boolean(r))
+    : filter === 'all'
+      ? rows
+      : rows.filter((r) => filter === 'done' ? r.status === 'done' : filter === 'active' ? r.status === 'in_progress' : r.status === 'pending');
   return (
     <div className="todo-list-card">
-      <div className="todo-list-summary">Todos: {done}/{rows.length} done</div>
-      {rows.map((r) => (
-        <div key={r.id} className={`todo-list-row is-${r.status}`}>
-          <span className="todo-list-glyph" aria-hidden="true">{todoGlyph(r.status)}</span>
-          <span className="todo-list-id">#{r.id}</span>
-          <span className="todo-list-text">{r.text}</span>
+      <div className="todo-list-head">
+        <span className="todo-list-title"><ListChecks size={13} /> Todos</span>
+        <span className="todo-list-count tabular-nums">{done}/{rows.length} done</span>
+        <span className="todo-list-pct tabular-nums">{pct}%</span>
+      </div>
+      <div className="todo-progress" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={`${done} of ${rows.length} done`}>
+        <div className="todo-progress-fill" style={{ width: `${pct}%` }} />
+      </div>
+      {!collapsed && rows.length > 1 && (
+        <div className="todo-filters" role="group" aria-label="Filter todos">
+          {(['all', 'pending', 'active', 'done'] as TodoFilter[]).map((f) => (
+            <button key={f} type="button" className={`todo-chip ${filter === f ? 'active' : ''}`} onClick={() => setFilter(f)} aria-pressed={filter === f}>
+              {f === 'all' ? 'All' : f}: <span className="tabular-nums">{counts[f]}</span>
+            </button>
+          ))}
         </div>
-      ))}
+      )}
+      <div className="todo-list-rows">
+        {visible.map((r) => (
+          <div key={r.id} className={`todo-list-row is-${r.status}`} title={r.text}>
+            <span className={`todo-box is-${r.status}`} aria-hidden="true">{todoGlyph(r.status)}</span>
+            <span className="todo-list-id">#{r.id}</span>
+            <span className="todo-list-text" title={r.text}>{r.text}</span>
+            <span className="todo-status-pill"><StatusPill status={r.status} /></span>
+          </div>
+        ))}
+        {visible.length === 0 && <div className="tool-result-empty">No {filter} items.</div>}
+      </div>
+      {(compact || rows.length > 10) && (
+        <button type="button" className="todo-expand-btn" onClick={() => setExpanded((v) => !v)} aria-expanded={expanded}>
+          {expanded ? 'Show less' : `Show all ${rows.length} tasks`}
+        </button>
+      )}
     </div>
   );
+};
+
+const TodoResultPreview: React.FC<{ output: string; compact?: boolean }> = ({ output, compact = false }) => {
+  const rows = parseTodoLines(output);
+  if (rows.length === 0) {
+    return <div className="tool-result-empty">No tasks tracked in this session yet.</div>;
+  }
+  return <TodoListCard rows={rows} compact={compact} />;
 };
 
 /**
  * Result preview with a bounded "show all" (first 200 lines) and a copy action.
  * The full text is one click away via Copy — it is not dumped into the transcript.
  */
-const ToolResultPreview: React.FC<{ output: string; isError?: boolean; toolName?: string }> = ({
+const ToolResultPreview: React.FC<{ output: string; isError?: boolean; toolName?: string; compactTodo?: boolean }> = ({
   output,
   isError,
   toolName,
+  compactTodo = false,
 }) => {
-  if (toolName === 'todo_list' && !isError) {
-    return <TodoResultPreview output={output} />;
-  }
   const [showAll, setShowAll] = useState(false);
   const [copied, setCopied] = useState(false);
+  if (toolName === 'todo_list' && !isError) {
+    return <TodoResultPreview output={output} compact={compactTodo} />;
+  }
   if (!output.trim()) {
     return <div className="tool-result-empty">No output</div>;
   }
@@ -431,7 +542,7 @@ const ToolResultPreview: React.FC<{ output: string; isError?: boolean; toolName?
 function subagentCardHeader(
   name: string,
   args: unknown
-): { label: string; agent: string } | null {
+): { label: string; agent: string; goal: string; count: number } | null {
   if (name !== 'subagent' && name !== 'delegate_task') return null;
   if (!args || typeof args !== 'object') return null;
   const obj = args as Record<string, unknown>;
@@ -447,21 +558,56 @@ function subagentCardHeader(
   const rawDesc =
     (first ? (str(first.title) ?? str(first.description) ?? str(first.goal)) : null) ??
     str(obj.description) ?? str(obj.title) ?? str(obj.goal);
-  const desc = rawDesc ? truncateEnd(rawDesc, 76) : null;
+  const desc = rawDesc ? rawDesc : null;
   const count = tasks ? tasks.length : 1;
   const extra = count > 1 ? ` (+${count - 1} more)` : '';
-  if (desc) return { label: `Subagent [${agent}]: ${desc}${extra}`, agent };
-  if (action === 'spawn' || name === 'subagent') return { label: `Subagent [${agent}]`, agent };
+  if (desc) return { label: `Subagent [${agent}]: ${truncateEnd(desc, 76)}${extra}`, agent, goal: rawDesc ?? desc, count };
+  if (action === 'spawn' || name === 'subagent') return { label: `Subagent [${agent}]`, agent, goal: '', count };
+  return null;
+}
+
+function subagentStatusFromStep(tc: PairedToolStep, progress?: SubagentProgressInfo): { status: string; activity?: string; tools?: string } {
+  const live = progress?.activity?.trim();
+  if (tc.isError) return { status: 'failed', activity: firstOutputLine(tc.output) || live };
+  if (!tc.hasOutput) return { status: 'running', activity: live };
+  const out = (tc.output ?? '').toLowerCase();
+  if (out.includes('paused')) return { status: 'paused', activity: live };
+  if (out.includes('failed') || out.includes('error')) return { status: 'failed', activity: live };
+  return { status: 'completed', activity: live };
+}
+
+function argsString(args: unknown, ...keys: string[]): string | null {
+  if (!args || typeof args !== 'object') return null;
+  const obj = args as Record<string, unknown>;
+  for (const k of keys) {
+    const v = obj[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return null;
+}
+
+function tasksArray(args: unknown): Array<Record<string, unknown>> | null {
+  if (!args || typeof args !== 'object') return null;
+  const t = (args as Record<string, unknown>).tasks;
+  return Array.isArray(t) ? (t as Array<Record<string, unknown>>) : null;
+}
+
+function firstString(rec: Record<string, unknown> | null | undefined, ...keys: string[]): string | null {
+  if (!rec) return null;
+  for (const k of keys) {
+    const v = rec[k];
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
   return null;
 }
 
 function getToolIcon(name: string) {
   if (name === 'todo_list') {
-    return <span className="tool-step-subagent-mark" aria-hidden="true">\u2611</span>;
+    return <ListChecks size={13} />;
   }
   const lower = name.toLowerCase();
   if (lower === 'subagent' || lower === 'delegate_task') {
-    return <span className="tool-step-subagent-mark" aria-hidden="true">\u25C8</span>;
+    return <Bot size={13} />;
   }
   if (lower.includes('terminal') || lower.includes('shell') || lower.includes('exec')) {
     return <Terminal size={13} />;
@@ -473,6 +619,71 @@ function getToolIcon(name: string) {
     return <Search size={13} />;
   }
   return <Wrench size={13} />;
+}
+
+/**
+ * Defensive parser for stored background-completion system messages.
+ * Subagent: `[background subagent finished]\nSubagent {id} {status}: {goal}\n\nResult:\n{body}`
+ * Job: `[background job finished]\nBackground job(s) finished:\n{notice lines}...`
+ * Returns null for anything else. Lowest-conflict choice: inline here in
+ * ChatView (StructuredAssistantContent only handles inline job blocks inside
+ * assistant prose; these are standalone system messages that never reach it).
+ */
+function parseBackgroundEvent(raw: string): BackgroundEvent | null {
+  const text = raw.trim();
+  const sub = /^\[background subagent finished\]\s*\n?([\s\S]*)$/i.exec(text);
+  if (sub) {
+    const rest = sub[1];
+    const head = /Subagent\s+(\S+)\s+([^:\n]+):\s*([\s\S]*?)(?:\n\s*\nResult:\s*\n?|\nResult:\s*\n?|$)/i.exec(rest);
+    let id = 'subagent';
+    let status = 'completed';
+    let goal = '';
+    let result = '';
+    if (head) {
+      id = head[1];
+      status = head[2].trim();
+      goal = head[3].trim();
+      const after = rest.slice(head.index + head[0].length);
+      result = after.trim();
+      if (!result && /(?:^|\n)Result:\s*\n?([\s\S]*)$/i.test(rest)) {
+        result = (/(?:^|\n)Result:\s*\n?([\s\S]*)$/i.exec(rest)?.[1] ?? '').trim();
+      }
+    } else {
+      result = rest.trim();
+    }
+    return { source: 'subagent', id, status, goal, result, raw: text };
+  }
+  const job = /^\[background job finished\]\s*\n?([\s\S]*)$/i.exec(text);
+  if (job) {
+    const rest = job[1];
+    const lines = rest.split('\n').map((l) => l.trim()).filter(Boolean);
+    const firstLine = lines[0] ?? '';
+    const idMatch = /Background job\s+(\S+)\s+stopped:\s*(.+)$/i.exec(firstLine)
+      ?? /Background job\s+(\S+)/i.exec(firstLine);
+    const ids = firstLine.match(/finished:\s*(.+)$/i)?.[1]?.trim();
+    const id = idMatch ? idMatch[1] : (ids ?? 'job');
+    const status = /exit\s+(-?\d+)/i.test(rest) ? 'completed' : (/failed/i.test(rest) ? 'failed' : 'completed');
+    const dur = /duration:\s*(.+)$/im.exec(rest)?.[1]?.trim();
+    const tail = /Output tail:\s*\n([\s\S]*)$/i.exec(rest)?.[1]?.trim()
+      ?? lines.slice(1).join('\n');
+    return { source: 'job', id, status, goal: firstLine || 'Background job', result: tail, elapsed: dur, raw: text };
+  }
+  return null;
+}
+
+function isBackgroundEventText(raw: string): boolean {
+  const t = raw.trimStart();
+  return t.startsWith('[background subagent finished]') || t.startsWith('[background job finished]');
+}
+
+function toolLabel(name: string): string {
+  const n = name.toLowerCase();
+  if (n === 'terminal' || n.includes('shell') || n.includes('exec')) return 'Terminal';
+  if (n.includes('read') || n.includes('write') || n.includes('patch') || n.includes('file')) return 'Files';
+  if (n.includes('search') || n.includes('find') || n.includes('list')) return 'Search';
+  if (n === 'subagent' || n === 'delegate_task') return 'Subagents';
+  if (n === 'todo_list') return 'Todos';
+  return name;
 }
 
 function buildRenderTurns(messages: TranscriptMessageDto[]): RenderTurn[] {
@@ -487,6 +698,29 @@ function buildRenderTurns(messages: TranscriptMessageDto[]): RenderTurn[] {
   };
 
   messages.forEach((m, idx) => {
+    const contentText = typeof m.content === 'string' ? m.content : '';
+    const isBgEvent = isBackgroundEventText(contentText)
+      && (m.role === 'system' || m.role === 'user');
+    if (isBgEvent) {
+      flushAssistant();
+      const parsed = parseBackgroundEvent(contentText);
+      const ev: BackgroundEvent = parsed ?? {
+        source: contentText.trimStart().startsWith('[background subagent') ? 'subagent' : 'job',
+        id: 'background',
+        status: 'completed',
+        goal: '',
+        result: contentText.trim(),
+        raw: contentText,
+      };
+      const last = turns[turns.length - 1];
+      if (last?.kind === 'background_event') {
+        last.events.push(ev);
+      } else {
+        turns.push({ kind: 'background_event', events: [ev], key: `bg-${idx}` });
+      }
+      return;
+    }
+
     if (m.role === 'user') {
       flushAssistant();
       turns.push({
@@ -585,6 +819,24 @@ function buildRenderTurns(messages: TranscriptMessageDto[]): RenderTurn[] {
   });
 
   flushAssistant();
+
+  // Todo dedupe: within a turn keep only the latest todo_list snapshot expanded;
+  // older snapshots render as a collapsed summary (supersededTodo).
+  for (const turn of turns) {
+    if (turn.kind !== 'assistant') continue;
+    let lastTodoIdx = -1;
+    turn.activities.forEach((act, i) => {
+      if (act.kind === 'tool' && act.step.name === 'todo_list') lastTodoIdx = i;
+    });
+    if (lastTodoIdx >= 0) {
+      turn.activities.forEach((act, i) => {
+        if (i !== lastTodoIdx && act.kind === 'tool' && act.step.name === 'todo_list') {
+          act.step.supersededTodo = true;
+        }
+      });
+    }
+  }
+
   return turns;
 }
 
@@ -647,10 +899,11 @@ const ThinkingIndicator: React.FC = React.memo(() => {
 interface AssistantTurnRowProps {
   turn: Extract<RenderTurn, { kind: 'assistant' }>;
   workspaceRoot?: string;
-  /** Artifacts keyed by the tool call that produced them, for drawer thumbnails. */
   artifactsByToolCallId?: Record<string, ArtifactInfo[]>;
-  /** Builds the content-route URL for one artifact id (empty when no session). */
   artifactContentUrl?: (artifactId: string) => string;
+  sessionId?: string | null;
+  subagentProgress?: Record<string, SubagentProgressInfo>;
+  onOpenDrawer?: (tab: ActiveDrawerTab) => void;
   isLive: boolean;
   isActivityOpen: boolean;
   expandedReasoning: Record<string, boolean>;
@@ -673,6 +926,9 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
     workspaceRoot,
     artifactsByToolCallId,
     artifactContentUrl,
+    sessionId,
+    subagentProgress,
+    onOpenDrawer,
     isLive,
     isActivityOpen,
     expandedReasoning,
@@ -705,6 +961,47 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
       }
       return Array.from(counts.entries()).slice(0, 4);
     }, [turn.activities]);
+
+    // Group consecutive same-tool activities (and mixed runs) into one collapsed
+    // row; expanding shows each underlying call via the existing expandedTools key.
+    const groupedActivities = useMemo(() => {
+      type Group =
+        | { kind: 'single'; entry: ActivityEntry; idx: number }
+        | { kind: 'group'; entries: ActivityEntry[]; idxs: number[]; label: string; key: string; hasErr: boolean };
+      const groups: Group[] = [];
+      let run: ActivityEntry[] = [];
+      let runIdxs: number[] = [];
+      const flushRun = () => {
+        if (run.length === 0) return;
+        if (run.length === 1) {
+          groups.push({ kind: 'single', entry: run[0], idx: runIdxs[0] });
+        } else {
+          const names = run.map((e) => (e.kind === 'tool' ? e.step.name : e.kind === 'orphan' ? 'output' : 'tool'));
+          const uniq = Array.from(new Set(names));
+          const label = uniq.length === 1 ? toolLabel(uniq[0]) : 'Mixed tools';
+          const hasErr = run.some((e) => (e.kind === 'tool' && e.step.isError) || (e.kind === 'orphan' && e.isError));
+          groups.push({ kind: 'group', entries: [...run], idxs: [...runIdxs], label, key: `grp-${turn.key}-${runIdxs[0]}`, hasErr });
+        }
+        run = [];
+        runIdxs = [];
+      };
+      turn.activities.forEach((entry, i) => {
+        if (entry.kind === 'tool') {
+          if (run.length > 0) {
+            const lastEntry = run[run.length - 1];
+            const lastName = lastEntry.kind === 'tool' ? lastEntry.step.name : null;
+            if (lastName !== entry.step.name) flushRun();
+          }
+          run.push(entry);
+          runIdxs.push(i);
+        } else {
+          flushRun();
+          groups.push({ kind: 'single', entry, idx: i });
+        }
+      });
+      flushRun();
+      return groups;
+    }, [turn.activities, turn.key]);
 
     const handleSpeak = async () => {
       const fullText = turn.finalContents.join('\n\n').trim();
@@ -768,8 +1065,68 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
             </button>
 
             {isActivityOpen && (
-              <div className="activity-trace">
-                {turn.activities.map((entry, entryIdx) => {
+              <div className="activity-trace trace-capped">
+                {groupedActivities.map((group) => {
+                  if (group.kind === 'group') {
+                    const gOpen = Boolean(expandedTools[group.key]);
+                    const firstStep = group.entries.find((e) => e.kind === 'tool') as Extract<ActivityEntry, { kind: 'tool' }> | undefined;
+                    const gIcon = firstStep ? getToolIcon(firstStep.step.name) : <Terminal size={13} />;
+                    // Subagent runs get the 'N subagents · M running' summary.
+                    const subSteps = group.entries.filter(
+                      (e): e is Extract<ActivityEntry, { kind: 'tool' }> =>
+                        e.kind === 'tool' && (e.step.name === 'subagent' || e.step.name === 'delegate_task')
+                    );
+                    let subSummary: string | null = null;
+                    let subRunning = 0;
+                    if (subSteps.length > 0) {
+                      subRunning = subSteps.filter((e) => !e.step.hasOutput && !e.step.isError).length;
+                      subSummary = `${subSteps.length} subagents · ${subRunning} running`;
+                    }
+                    return (
+                      <div key={group.key} className="tool-step trace-group">
+                        <button
+                          type="button"
+                          className="tool-step-row"
+                          aria-expanded={gOpen}
+                          onClick={() => onToggleTool(group.key)}
+                        >
+                          <span className="tool-step-left">
+                            <span className="tool-step-icon">{gIcon}</span>
+                            <span className="tool-step-name">{group.label}</span>
+                            <span className="tool-step-summary" title={subSummary ?? `${group.entries.length} calls`}>
+                              {subSummary ?? `${group.entries.length} calls`}
+                            </span>
+                          </span>
+                          <span className="tool-step-right">
+                            {group.hasErr && <span className="tool-status tool-status-error">Error</span>}
+                            <ChevronDown size={13} className={`tool-chevron ${gOpen ? 'open' : ''}`} />
+                          </span>
+                        </button>
+                        {gOpen && (
+                          <div className="trace-group-body">
+                            {group.entries.map((entry, gi) => {
+                              if (entry.kind !== 'tool') return null;
+                              const tc = entry.step;
+                              const prim = primaryTarget(tc.name, tc.arguments, workspaceRoot);
+                              return (
+                                <div key={tc.id} className="trace-group-item">
+                                  <span className="trace-group-idx tabular-nums">{gi + 1}.</span>
+                                  <span className="trace-group-name">{tc.name}</span>
+                                  <span className="trace-group-summary" title={typeof prim?.raw === 'string' ? prim.raw : prim?.value}>
+                                    {prim?.value ?? (tc.isError ? firstOutputLine(tc.output) : '')}
+                                  </span>
+                                  {tc.hasOutput && <span className="tool-status tool-status-done"><Check size={11} /></span>}
+                                  {tc.isError && <span className="tool-status tool-status-error">Error</span>}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+                  const entry = group.entry;
+                  const entryIdx = group.idx;
                   if (entry.kind === 'reasoning') {
                     const rKey = `${turn.key}-${entry.key}`;
                     const isLastEntry = entryIdx === turn.activities.length - 1;
@@ -849,14 +1206,125 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                   const params = extraParams(primary, tc.arguments, workspaceRoot);
                   const isActiveRunning = !tc.hasOutput && isLive;
                   const errorLine = tc.isError ? firstOutputLine(tc.output) : '';
-                  // Subagent steps use the canonical TUI card header
-                  // (`\u25C8 Subagent [agent]: goal`) instead of the raw tool name.
                   const subHeader = subagentCardHeader(tc.name, tc.arguments);
+                  const isSubagent = Boolean(subHeader);
                   const todoRows = tc.name === 'todo_list' && tc.hasOutput ? parseTodoLines(tc.output ?? '') : [];
                   const todoDone = todoRows.filter((r) => r.status === 'done').length;
                   const todoLabel = tc.name === 'todo_list'
                     ? (todoRows.length > 0 ? `Todos: ${todoDone}/${todoRows.length} done` : 'Todos')
                     : null;
+                  // Live subagent status: prefer the streamed progress map
+                  // (keyed by subagent id when the step carries one; otherwise
+                  // the running step in this turn). Flips in place on finish
+                  // because hasOutput/isError settle with the tool result.
+                  const subTaskId = argsString(tc.arguments, 'id', 'task_id', 'subagent_id')
+                    ?? firstString(tasksArray(tc.arguments)?.[0], 'id', 'task_id');
+                  const subProgress = subTaskId && subagentProgress ? subagentProgress[subTaskId] : undefined;
+                  const subStatus = isSubagent ? subagentStatusFromStep(tc, subProgress) : null;
+                  const subAgentName = subHeader?.agent ?? 'general';
+                  const subGoal = subHeader?.goal ?? '';
+                  const subCount = subHeader?.count ?? 1;
+                  const subToolsLabel = (() => {
+                    const out = tc.output ?? '';
+                    const m = /tools?\s+(\d+)\s*\/?\s*(\d+)?/i.exec(out);
+                    if (m) return m[2] ? `tools ${m[1]}/${m[2]}` : `tools ${m[1]}`;
+                    if (!tc.hasOutput) return undefined;
+                    return undefined;
+                  })();
+
+                  if (isSubagent && subHeader) {
+                    return (
+                      <div
+                        key={tc.id}
+                        className={`subagent-card ${isActiveRunning ? 'luna-wave-active' : ''} is-${subStatus?.status ?? 'running'}`}
+                        data-subagent-id={subTaskId ?? undefined}
+                      >
+                        <button
+                          type="button"
+                          className="subagent-card-head"
+                          aria-expanded={open}
+                          onClick={() => onToggleTool(tc.id)}
+                        >
+                          <span className="subagent-card-icon"><Bot size={15} /></span>
+                          <span className="subagent-card-main">
+                            <span className="subagent-card-title" title={`${subAgentName}: ${subGoal}`}>
+                              {subAgentName}: {truncateEnd(subGoal || subHeader.label, 90)}
+                              {subCount > 1 ? ` (+${subCount - 1} more)` : ''}
+                            </span>
+                            {(subStatus?.activity || subToolsLabel) && (
+                              <span className="subagent-card-activity" title={subStatus?.activity}>
+                                {subStatus?.activity ?? subToolsLabel}
+                                {subToolsLabel && subStatus?.activity ? ` · ${subToolsLabel}` : ''}
+                              </span>
+                            )}
+                          </span>
+                          <StatusPill status={subStatus?.status ?? 'running'} />
+                          <ChevronDown size={13} className={`tool-chevron ${open ? 'open' : ''}`} />
+                        </button>
+                        {open && (
+                          <div className="subagent-card-body">
+                            {subGoal && <div className="subagent-card-goal" title={subGoal}>{subGoal}</div>}
+                            <div className="subagent-detail-grid tabular-nums">
+                              <span>agent <b>{subAgentName}</b></span>
+                              {subTaskId && <span>id <b>{subTaskId}</b></span>}
+                              <span>status <b>{subStatus?.status ?? 'running'}</b></span>
+                              {subToolsLabel && <span>{subToolsLabel}</span>}
+                              {subCount > 1 && <span>tasks <b>{subCount}</b></span>}
+                            </div>
+                            {tc.hasOutput ? (
+                              <ToolResultPreview output={tc.output ?? ''} isError={tc.isError} toolName={tc.name} />
+                            ) : (
+                              !isActiveRunning && <div className="tool-result-empty">No output recorded</div>
+                            )}
+                            {params.length > 0 && (
+                              <div className="tool-params">
+                                {params.map((param) => (
+                                  <div key={param.key} className="tool-param">
+                                    <span className="tool-param-label">{param.key}</span>
+                                    <span className="tool-param-value" title={param.raw}>{param.value}</span>
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+                            <div className="subagent-card-actions">
+                              {sessionId && !tc.hasOutput && (
+                                <button
+                                  type="button"
+                                  className="turn-action-btn"
+                                  title="Stop this subagent"
+                                  onClick={(e) => { e.stopPropagation(); void api.killTask(sessionId, subTaskId ?? tc.id, 'subagent').catch(() => {}); }}
+                                >
+                                  <OctagonX size={12} /><span>Stop</span>
+                                </button>
+                              )}
+                              {sessionId && subTaskId && subStatus?.status === 'running' && (
+                                <>
+                                  <button type="button" className="turn-action-btn" title="Pause subagent"
+                                    onClick={(e) => { e.stopPropagation(); void api.controlTask(sessionId, subTaskId, 'pause').catch(() => {}); }}>
+                                    <Pause size={12} /><span>Pause</span>
+                                  </button>
+                                  <button type="button" className="turn-action-btn" title="Message subagent (open Tasks)"
+                                    onClick={(e) => { e.stopPropagation(); onOpenDrawer?.('tasks'); }}>
+                                    <MessageSquare size={12} /><span>Message</span>
+                                  </button>
+                                </>
+                              )}
+                              {sessionId && subTaskId && subStatus?.status === 'paused' && (
+                                <button type="button" className="turn-action-btn" title="Resume subagent"
+                                  onClick={(e) => { e.stopPropagation(); void api.controlTask(sessionId, subTaskId, 'resume').catch(() => {}); }}>
+                                  <Play size={12} /><span>Resume</span>
+                                </button>
+                              )}
+                              <button type="button" className="turn-action-btn" title="Open in Tasks drawer"
+                                onClick={(e) => { e.stopPropagation(); onOpenDrawer?.('tasks'); }}>
+                                <Layers size={12} /><span>Tasks</span>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
 
                   return (
                     <div
@@ -873,11 +1341,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                           <span className="tool-step-icon">{getToolIcon(tc.name)}</span>
                           {todoLabel ? (
                             <span className="tool-step-subagent-label" title={todoLabel}>
-                              {todoLabel}
-                            </span>
-                          ) : subHeader ? (
-                            <span className="tool-step-subagent-label" title={subHeader.label}>
-                              {subHeader.label}
+                              {tc.name === 'todo_list' && tc.supersededTodo ? `${todoLabel} · earlier snapshot` : todoLabel}
                             </span>
                           ) : (
                             <>
@@ -904,9 +1368,9 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                             <span className="tool-status tool-status-error" title={errorLine}>
                               Error
                             </span>
-                          ) : (subHeader || todoLabel) && tc.hasOutput ? (
+                          ) : todoLabel && tc.hasOutput ? (
                             <span className="tool-status tool-status-done" aria-label="Completed">
-                              \u2713
+                              <Check size={12} />
                             </span>
                           ) : null}
                           <ChevronDown
@@ -919,7 +1383,11 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                       {open && (
                         <div className="tool-step-drawer">
                           {tc.hasOutput ? (
-                            <ToolResultPreview output={tc.output ?? ''} isError={tc.isError} toolName={tc.name} />
+                            tc.name === 'todo_list' && tc.supersededTodo ? (
+                              <TodoListCard rows={todoRows} compact />
+                            ) : (
+                              <ToolResultPreview output={tc.output ?? ''} isError={tc.isError} toolName={tc.name} compactTodo={tc.name === 'todo_list' && !tc.supersededTodo} />
+                            )
                           ) : (
                             !isActiveRunning && (
                               <div className="tool-result-empty">No output recorded</div>
@@ -1113,6 +1581,71 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
 
 const INITIAL_VISIBLE_TURNS = 35;
 
+/** Slim centered divider for a stored background completion (job or subagent).
+ *  Replaces the giant user bubble the raw system text used to render as. */
+const BackgroundEventRow: React.FC<{
+  turn: Extract<RenderTurn, { kind: 'background_event' }>;
+  onOpenDrawer?: (tab: ActiveDrawerTab) => void;
+}> = ({ turn, onOpenDrawer }) => {
+  const [open, setOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [dismissed, setDismissed] = useState(false);
+  const events = turn.events;
+  if (dismissed) return null;
+  const isSingle = events.length === 1;
+  const first = events[0];
+  const completed = events.filter((e) => /completed|finished/i.test(e.status)).length;
+  const failed = events.filter((e) => /failed|error/i.test(e.status)).length;
+  const title = isSingle
+    ? `${first.source === 'subagent' ? 'Subagent' : 'Job'} finished · ${truncateEnd(first.goal || first.id, 80)}`
+    : `${events.length} finished · ${completed} completed${failed ? `, ${failed} failed` : ''}`;
+  const icon = isSingle
+    ? first.source === 'subagent' ? <Bot size={12} /> : <Terminal size={12} />
+    : <Layers size={12} />;
+  const handleCopy = () => {
+    const text = events.map((e) => e.result || e.raw).join('\n\n---\n\n');
+    copyToClipboard(text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1400); }).catch(() => {});
+  };
+  return (
+    <div className="turn-background-event" data-turn-key={turn.key}>
+      <button type="button" className="bg-event-row" onClick={() => setOpen((v) => !v)} aria-expanded={open} title={isSingle ? first.goal : title}>
+        <span className="bg-event-icon">{icon}</span>
+        <span className="bg-event-title">{title}</span>
+        {isSingle && first.elapsed && <span className="bg-event-elapsed tabular-nums"><Timer size={11} /> {first.elapsed}</span>}
+        <StatusPill status={isSingle ? first.status : (failed > 0 ? 'failed' : 'completed')} />
+        {isSingle ? (open ? <ChevronDown size={12} /> : <ChevronRight size={12} />) : (open ? <ChevronDown size={12} /> : <ChevronRight size={12} />)}
+      </button>
+      {open && (
+        <div className="bg-event-panel">
+          {events.map((ev, i) => (
+            <div key={`${ev.id}-${i}`} className="bg-event-item">
+              <div className="bg-event-item-head">
+                <Bot size={12} aria-hidden="true" />
+                <span className="bg-event-id tabular-nums">{ev.id}</span>
+                <StatusPill status={ev.status} />
+                {ev.elapsed && <span className="bg-event-elapsed tabular-nums">{ev.elapsed}</span>}
+              </div>
+              {ev.goal && <div className="bg-event-goal" title={ev.goal}>{ev.goal}</div>}
+              {ev.result && <pre className="bg-event-result">{ev.result}</pre>}
+            </div>
+          ))}
+          <div className="bg-event-actions">
+            <button type="button" className="turn-action-btn" onClick={handleCopy}>
+              {copied ? <Check size={12} /> : <Copy size={12} />}<span>{copied ? 'Copied' : 'Copy result'}</span>
+            </button>
+            <button type="button" className="turn-action-btn" onClick={() => onOpenDrawer?.('tasks')}>
+              <Layers size={12} /><span>Open Tasks</span>
+            </button>
+            <button type="button" className="turn-action-btn" onClick={() => setDismissed(true)}>
+              <X size={12} /><span>Dismiss</span>
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 function stripInternalUserPrefixes(raw: string): string {
   let text = raw.trim();
   const oobMatch = text.match(
@@ -1214,6 +1747,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onAskApprovalQuestion,
   pinnedSkills,
   onOpenSkillPin,
+  subagentProgress,
 }) => {
   const [expandedActivity, setExpandedActivity] = useState<Record<string, boolean>>({});
   const [collapsedLive, setCollapsedLive] = useState<Record<string, boolean>>({});
@@ -1654,6 +2188,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 title="Subagents, jobs & goal loop (/subagents, /goal)"
               >
                 <Layers size={14} />
+                {subagentProgress && Object.keys(subagentProgress).length > 0 && (
+                  <span className="header-badge-num tabular-nums" title={`${Object.keys(subagentProgress).length} subagent(s) reporting progress`}>
+                    {Object.keys(subagentProgress).length}
+                  </span>
+                )}
               </button>
 
               <div className="header-more-wrap">
@@ -2073,6 +2612,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           ) : (
             visibleTurns.map((turn, turnIdx) => {
+              if (turn.kind === 'background_event') {
+                return (
+                  <BackgroundEventRow
+                    key={turn.key}
+                    turn={turn}
+                    onOpenDrawer={onOpenDrawer}
+                  />
+                );
+              }
+
               if (turn.kind === 'user') {
                 const parsed = parseUserMessageParts(turn.content);
                 return (
@@ -2104,6 +2653,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   workspaceRoot={workspaceRoot}
                   artifactsByToolCallId={artifactsByToolCallId}
                   artifactContentUrl={artifactContentUrl}
+                  sessionId={sessionId}
+                  subagentProgress={subagentProgress}
+                  onOpenDrawer={onOpenDrawer}
                   isLive={isLive}
                   isActivityOpen={isActivityOpen}
                   expandedReasoning={expandedReasoning}

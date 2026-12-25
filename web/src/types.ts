@@ -503,6 +503,12 @@ export interface JobSummary {
   log_path: string;
 }
 
+/** Live subagent activity pushed over the event stream (`subagent_progress`). */
+export interface SubagentProgressInfo {
+  activity: string;
+  ts: number;
+}
+
 export interface UsageTotals {
   turns: number;
   ok_turns: number;

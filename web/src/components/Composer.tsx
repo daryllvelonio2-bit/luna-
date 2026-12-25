@@ -259,8 +259,18 @@ export const Composer: React.FC<ComposerProps> = React.memo(
     useEffect(() => {
       const el = textareaRef.current;
       if (!el) return;
-      el.style.height = 'auto';
-      el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+      const applyCap = () => {
+        // Cap by visible viewport too: on phones the keyboard shrinks
+        // visualViewport, so 200px of textarea can cover most of the screen.
+        const vvH = window.visualViewport?.height;
+        const cap = vvH ? Math.min(200, Math.max(72, Math.round(vvH * 0.4))) : 200;
+        el.style.height = 'auto';
+        el.style.height = `${Math.min(el.scrollHeight, cap)}px`;
+      };
+      applyCap();
+      const vv = window.visualViewport;
+      vv?.addEventListener('resize', applyCap);
+      return () => vv?.removeEventListener('resize', applyCap);
     }, [input]);
 
     const allSlashItems = useMemo(() => {
@@ -675,23 +685,23 @@ export const Composer: React.FC<ComposerProps> = React.memo(
                 {!landingMode && (
                   <button
                     type="button"
-                    className={`composer-ghost-pill mode-pill-${mode}`}
+                    className={`composer-ghost-pill composer-mode-pill mode-pill-${mode}`}
                     onClick={cycleMode}
                     title="Click or press Shift+Tab to switch working mode (Default / Work / Plan)"
                   >
                     <span className={`mode-dot mode-dot-${mode}`} />
-                    <span>{mode === 'default' ? 'Default' : mode === 'work' ? 'Work' : 'Plan'}</span>
+                    <span className="composer-mode-label">{mode === 'default' ? 'Default' : mode === 'work' ? 'Work' : 'Plan'}</span>
                   </button>
                 )}
 
                 {!landingMode && onSetApprovals && (
                   <button
                     type="button"
-                    className="composer-ghost-pill"
+                    className="composer-ghost-pill composer-approvals-pill"
                     onClick={() => onSetApprovals(!(approvalsEnabled ?? true))}
                     title="Toggle approval prompts for this session (independent of working mode)"
                   >
-                    <span>{approvalsEnabled === false ? 'Approvals off' : 'Approvals on'}</span>
+                    <span className="composer-approvals-label">{approvalsEnabled === false ? 'Approvals off' : 'Approvals on'}</span>
                   </button>
                 )}
 
@@ -712,7 +722,11 @@ export const Composer: React.FC<ComposerProps> = React.memo(
                 )}
 
                 {queuedCount > 0 && (
-                  <span className="composer-queued-badge tabular-nums">
+                  <span
+                    className="composer-queued-badge tabular-nums"
+                    data-count={queuedCount}
+                    title={`${queuedCount} queued`}
+                  >
                     {queuedCount} queued
                   </span>
                 )}
@@ -731,7 +745,7 @@ export const Composer: React.FC<ComposerProps> = React.memo(
 
                 {input.trim().length > 0 && (
                   <span
-                    style={{ fontSize: 11, color: 'var(--text-muted)', padding: '0 4px' }}
+                    className="composer-token-estimate tabular-nums"
                     title="Rough token estimate for current draft"
                   >
                     ~{Math.max(1, Math.round(input.length / 4))} tok
@@ -766,21 +780,21 @@ export const Composer: React.FC<ComposerProps> = React.memo(
                       <>
                         <button
                           type="button"
-                          className="composer-run-btn"
+                          className="composer-run-btn composer-queue-btn"
                           onClick={() => submit('queue')}
                           title="Queue for next turn (Ctrl+Enter)"
                         >
                           <ListPlus size={13} />
-                          <span>Queue</span>
+                          <span className="composer-run-label">Queue</span>
                         </button>
                         <button
                           type="button"
-                          className="composer-run-btn composer-run-btn-accent"
+                          className="composer-run-btn composer-run-btn-accent composer-steer-btn"
                           onClick={() => submit('steer')}
                           title="Steer active turn (Enter)"
                         >
                           <CornerDownRight size={13} />
-                          <span>Steer</span>
+                          <span className="composer-run-label">Steer</span>
                         </button>
                       </>
                     )}

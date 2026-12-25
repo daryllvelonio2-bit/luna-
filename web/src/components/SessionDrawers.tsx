@@ -21,18 +21,73 @@ import {
   RotateCcw,
   ChevronDown,
   ChevronRight,
+  ChevronLeft,
   Square,
   Play,
+  Pause,
   Activity,
   Cpu,
   Plus,
   Download,
   ExternalLink,
   Copy,
+  Check,
   Image as ImageIcon,
+  Bot,
+  ListChecks,
+  LoaderCircle,
 } from 'lucide-react';
+import { useModalA11y } from '../hooks/useModalA11y';
 
 export type ActiveDrawerTab = 'checkpoints' | 'tasks' | 'usage' | 'artifacts' | null;
+
+/** Shared status pill (same tokens as ChatView's `StatusPill`). */
+const DrawerStatusPill: React.FC<{ status: string }> = ({ status }) => {
+  const st = status.trim().toLowerCase();
+  const cls = st.startsWith('completed') || st === 'done' || st.startsWith('finished')
+    ? 'is-completed'
+    : st.startsWith('failed') || st.startsWith('error')
+      ? 'is-failed'
+      : st.startsWith('paused')
+        ? 'is-paused'
+        : st.startsWith('running') || st.startsWith('in_progress')
+          ? 'is-running'
+          : 'is-other';
+  const label = st.startsWith('completed') ? 'Completed'
+    : st.startsWith('failed') ? 'Failed'
+    : st.startsWith('paused') ? 'Paused'
+    : st.startsWith('running') ? 'Running'
+    : st.startsWith('queued') ? 'Queued'
+    : status;
+  return <span className={`status-pill ${cls}`}>{label}</span>;
+};
+
+function statusDetail(status: SubagentTaskRecord['status']): { label: string; reply?: string; error?: string; finishedAt?: string; since?: string } {
+  if (typeof status === 'string') return { label: status.toLowerCase() };
+  if (status && typeof status === 'object') {
+    const raw = status as Record<string, unknown>;
+    if (typeof raw.status === 'string') return { label: (raw.status as string).toLowerCase() };
+    const keys = Object.keys(raw);
+    if (keys.length === 1) {
+      const k = keys[0];
+      const v = raw[k] as Record<string, unknown> | undefined;
+      return {
+        label: k.toLowerCase(),
+        reply: typeof v?.reply === 'string' ? v.reply : undefined,
+        error: typeof v?.error === 'string' ? v.error : undefined,
+        finishedAt: typeof v?.finished_at === 'string' ? v.finished_at : undefined,
+        since: typeof v?.since === 'string' ? v.since : undefined,
+      };
+    }
+  }
+  return { label: 'unknown' };
+}
+
+function fmtShortTime(iso?: string | null): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString();
+}
 
 interface SessionDrawersProps {
   activeTab: ActiveDrawerTab;
@@ -84,6 +139,10 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   const [copiedArtifactId, setCopiedArtifactId] = useState<string | null>(null);
   const [subagentMessages, setSubagentMessages] = useState<Record<string, string>>({});
   const [busySubagents, setBusySubagents] = useState<Record<string, boolean>>({});
+  const [expandedSubagents, setExpandedSubagents] = useState<Record<string, boolean>>({});
+  const [expandedJobs, setExpandedJobs] = useState<Record<string, boolean>>({});
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const lightboxRef = useModalA11y<HTMLDivElement>(lightboxIndex !== null, () => setLightboxIndex(null));
   const [subagentSnapshots, setSubagentSnapshots] = useState<
     Record<string, SubagentProgressSnapshot>
   >({});
@@ -295,7 +354,7 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
 
   const controlSubagent = async (
     taskId: string,
-    action: 'steer' | 'queue' | 'interrupt' | 'talk' | 'resume' | 'resume_full',
+    action: 'steer' | 'queue' | 'interrupt' | 'talk' | 'resume' | 'resume_full' | 'pause',
     text?: string,
   ) => {
     if (!sessionId) return;
@@ -557,141 +616,127 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
               {subagents.length === 0 ? (
                 <div className="empty-inline-flat">No subagents spawned in this session.</div>
               ) : (
-                <div className="hairline-list">
+                <div className="subagent-card-list">
                   {subagents.map((s) => {
-                    const st = formatSubagentStatus(s.status);
-                    const isKilled = st.startsWith('failed: killed');
-                    const isFinished =
-                      !isKilled && (st.startsWith('completed') || st.startsWith('failed'));
+                    const detail = statusDetail(s.status);
+                    const st = detail.label;
+                    const isKilled = st.startsWith('failed') && /killed/i.test(`${detail.error ?? ''} ${st}`);
+                    const isFinished = !isKilled && (st.startsWith('completed') || st.startsWith('failed'));
                     const isActive = st === 'running' || st.startsWith('paused');
+                    const isPaused = st.startsWith('paused');
                     const message = subagentMessages[s.id] || '';
                     const busy = !!busySubagents[s.id];
+                    const snap = subagentSnapshots[s.id];
+                    const expanded = Boolean(expandedSubagents[s.id]);
+                    const resultText = detail.reply || detail.error || '';
                     return (
-                      <div key={s.id} className="hairline-row">
-                        <div className="hairline-row-main">
-                          <div className="subagent-row-head">
-                            {(() => {
-                              const g = subagentStatusGlyph(st);
-                              return (
-                                <span className={`subagent-status-glyph ${g.cls}`} aria-hidden="true">
-                                  {g.glyph}
-                                </span>
-                              );
-                            })()}
-                            <span className="hairline-row-title" title={s.goal}>
-                              {s.goal}
-                            </span>
-                            <span
-                              className={`subagent-status-word ${subagentStatusGlyph(st).cls}`}
-                            >
-                              {drawerStatusWord(st)}
-                            </span>
-                          </div>
-                          <div className="hairline-row-meta">
-                            {s.id} · {st}
-                            {(() => {
-                              const snap = subagentSnapshots[s.id];
-                              if (!snap) return null;
-                              const parts: string[] = [];
-                              if (snap.activity_label?.trim()) parts.push(snap.activity_label);
-                              if (snap.tools_started > 0 || snap.tools_finished > 0) {
-                                parts.push(`tools ${snap.tools_finished}/${snap.tools_started}`);
-                              }
-                              if (snap.pending_messages > 0) {
-                                parts.push(`+${snap.pending_messages} queued`);
-                              }
-                              if (snap.paused) parts.push('paused');
-                              return parts.length ? ` · ${parts.join(' · ')}` : null;
-                            })()}
-                          </div>
-                          {(isActive || isFinished) && sessionId && (
-                            <div className="inline-row" style={{ marginTop: 6, gap: 6 }}>
-                              <input
-                                type="text"
-                                className="form-input flex-1"
-                                placeholder={
-                                  isFinished
-                                    ? 'Message to wake this agent…'
-                                    : 'Message this agent…'
-                                }
-                                value={message}
-                                disabled={busy}
-                                onChange={(e) =>
-                                  setSubagentMessages((prev) => ({
-                                    ...prev,
-                                    [s.id]: e.target.value,
-                                  }))
-                                }
-                                onKeyDown={(e) => {
-                                  if (e.key === 'Enter' && message.trim()) {
-                                    e.preventDefault();
-                                    void controlSubagent(
-                                      s.id,
-                                      isFinished ? 'talk' : 'steer',
-                                      message.trim(),
-                                    );
-                                  }
-                                }}
-                              />
-                              {isActive && (
+                      <div key={s.id} className={`subagent-drawer-card is-${st.split(/[\s(:]/)[0]}`}>
+                        <button
+                          type="button"
+                          className="subagent-drawer-head"
+                          onClick={() => setExpandedSubagents((p) => ({ ...p, [s.id]: !p[s.id] }))}
+                          aria-expanded={expanded}
+                        >
+                          <span className="subagent-drawer-icon"><Bot size={14} /></span>
+                          <span className="subagent-drawer-title" title={s.goal}>{s.goal}</span>
+                          <DrawerStatusPill status={st} />
+                          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                        </button>
+                        <div className="subagent-drawer-meta tabular-nums">
+                          <span className="mono-text">{s.id}</span>
+                          {s.started_at && <span> · started {fmtShortTime(s.started_at)}</span>}
+                          {detail.finishedAt && <span> · finished {fmtShortTime(detail.finishedAt)}</span>}
+                          {detail.since && <span> · paused since {fmtShortTime(detail.since)}</span>}
+                          {snap && (
+                            <>
+                              {snap.tools_started > 0 || snap.tools_finished > 0 ? (
+                                <span> · tools {snap.tools_finished}/{snap.tools_started}</span>
+                              ) : null}
+                              {snap.pending_messages > 0 ? <span> · +{snap.pending_messages} queued</span> : null}
+                              {snap.paused ? <span> · paused</span> : null}
+                              {snap.last_activity_at ? <span> · last {fmtShortTime(snap.last_activity_at)}</span> : null}
+                            </>
+                          )}
+                        </div>
+                        {snap?.activity_label?.trim() && (
+                          <div className="subagent-drawer-activity" title={snap.activity_label}>{snap.activity_label}</div>
+                        )}
+                        {expanded && (
+                          <div className="subagent-drawer-body">
+                            <div className="subagent-detail-grid tabular-nums">
+                              <span>id <b className="mono-text">{s.id}</b></span>
+                              <span>status <b>{st}</b></span>
+                              {snap && <span>tools <b>{snap.tools_finished}/{snap.tools_started}</b></span>}
+                              {snap && <span>queued <b>{snap.pending_messages}</b></span>}
+                              {s.started_at && <span>started <b>{fmtShortTime(s.started_at)}</b></span>}
+                              {detail.finishedAt && <span>finished <b>{fmtShortTime(detail.finishedAt)}</b></span>}
+                              {s.parent_session && <span>parent <b className="mono-text">{s.parent_session}</b></span>}
+                            </div>
+                            {s.goal && <div className="subagent-drawer-goal" title={s.goal}>{s.goal}</div>}
+                            {resultText && (
+                              <pre className="subagent-drawer-result">{resultText}</pre>
+                            )}
+                            {(isActive || isFinished) && sessionId && (
+                              <div className="inline-row" style={{ marginTop: 6, gap: 6 }}>
+                                <input
+                                  type="text"
+                                  className="form-input flex-1"
+                                  placeholder={isFinished ? 'Message to wake this agent…' : 'Message this agent…'}
+                                  value={message}
+                                  disabled={busy}
+                                  onChange={(e) => setSubagentMessages((prev) => ({ ...prev, [s.id]: e.target.value }))}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter' && message.trim()) {
+                                      e.preventDefault();
+                                      void controlSubagent(s.id, isFinished ? 'talk' : 'steer', message.trim());
+                                    }
+                                  }}
+                                />
+                                {isActive && !isPaused && (
+                                  <>
+                                    <button type="button" className="btn btn-secondary btn-xs" disabled={busy || !message.trim()}
+                                      onClick={() => void controlSubagent(s.id, 'queue', message.trim())}>Queue</button>
+                                    <button type="button" className="btn btn-secondary btn-xs" disabled={busy || !message.trim()}
+                                      onClick={() => void controlSubagent(s.id, 'interrupt', message.trim())}>Interrupt</button>
+                                  </>
+                                )}
+                                {isFinished && (
+                                  <button type="button" className="btn btn-primary btn-xs" disabled={busy || !message.trim()}
+                                    onClick={() => void controlSubagent(s.id, 'talk', message.trim())}>Talk</button>
+                                )}
+                                {(isFinished || isPaused) && (
+                                  <button type="button" className="btn btn-secondary btn-xs" disabled={busy}
+                                    onClick={() => void controlSubagent(s.id, 'resume_full')}>Resume</button>
+                                )}
+                              </div>
+                            )}
+                            <div className="subagent-drawer-actions">
+                              {st === 'running' && sessionId && (
                                 <>
-                                  <button
-                                    type="button"
-                                    className="btn btn-secondary btn-xs"
-                                    disabled={busy || !message.trim()}
-                                    onClick={() =>
-                                      void controlSubagent(s.id, 'queue', message.trim())
-                                    }
-                                  >
-                                    Queue
+                                  <button type="button" className="btn btn-secondary btn-xs" disabled={busy}
+                                    onClick={() => void controlSubagent(s.id, 'pause')}>
+                                    <Pause size={11} /><span>Pause</span>
                                   </button>
-                                  <button
-                                    type="button"
-                                    className="btn btn-secondary btn-xs"
-                                    disabled={busy || !message.trim()}
-                                    onClick={() =>
-                                      void controlSubagent(s.id, 'interrupt', message.trim())
-                                    }
-                                  >
-                                    Interrupt
+                                  <button type="button" className="btn btn-danger btn-xs"
+                                    onClick={() => { void api.killTask(sessionId, s.id, 'subagent').then(refreshTasks).catch((e) => onError(String(e))); }}>
+                                    Stop
                                   </button>
                                 </>
                               )}
-                              {isFinished && (
-                                <button
-                                  type="button"
-                                  className="btn btn-primary btn-xs"
-                                  disabled={busy || !message.trim()}
-                                  onClick={() =>
-                                    void controlSubagent(s.id, 'talk', message.trim())
-                                  }
-                                >
-                                  Talk
+                              {isPaused && sessionId && (
+                                <button type="button" className="btn btn-secondary btn-xs" disabled={busy}
+                                  onClick={() => void controlSubagent(s.id, 'resume')}>
+                                  <Play size={11} /><span>Resume</span>
                                 </button>
                               )}
-                              {(isFinished || st.startsWith('paused')) && (
-                                <button
-                                  type="button"
-                                  className="btn btn-secondary btn-xs"
-                                  disabled={busy}
-                                  onClick={() => void controlSubagent(s.id, 'resume_full')}
-                                >
-                                  Resume
+                              {(isActive || isFinished) && (
+                                <button type="button" className="btn btn-secondary btn-xs" disabled={busy || !message.trim()}
+                                  onClick={() => void controlSubagent(s.id, isFinished ? 'talk' : 'steer', message.trim())}>
+                                  Message
                                 </button>
                               )}
                             </div>
-                          )}
-                        </div>
-                        {st === 'running' && sessionId && (
-                          <button
-                            type="button"
-                            className="btn btn-danger btn-xs"
-                            onClick={() =>
-                              api.killTask(sessionId, s.id, 'subagent').then(refreshTasks)
-                            }
-                          >
-                            Stop
-                          </button>
+                          </div>
                         )}
                       </div>
                     );
@@ -705,37 +750,47 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
               {jobs.length === 0 ? (
                 <div className="empty-inline-flat">No background shell jobs.</div>
               ) : (
-                <div className="hairline-list">
-                  {jobs.map((j) => (
-                    <div key={j.id} className="hairline-row">
-                      <div className="hairline-row-main">
-                        <div className="subagent-row-head">
-                            <span className="hairline-row-title mono-text" title={j.command}>
-                              {j.command}
-                            </span>
-                            <span
-                              className={`subagent-status-word ${subagentStatusGlyph(j.status.trim().toLowerCase()).cls}`}
-                            >
-                              {drawerStatusWord(j.status)}
-                            </span>
-                          </div>
-                          <div className="hairline-row-meta tabular-nums">
-                            {j.elapsed_secs}s
-                          </div>
-                      </div>
-                      {j.status === 'running' && sessionId && (
+                <div className="subagent-card-list">
+                  {jobs.map((j) => {
+                    const expanded = Boolean(expandedJobs[j.id]);
+                    return (
+                      <div key={j.id} className={`subagent-drawer-card is-${j.status.trim().toLowerCase().split(/[\s(:]/)[0]}`}>
                         <button
                           type="button"
-                          className="btn btn-danger btn-xs"
-                          onClick={() =>
-                            api.killTask(sessionId, j.id, 'job').then(refreshTasks)
-                          }
+                          className="subagent-drawer-head"
+                          onClick={() => setExpandedJobs((p) => ({ ...p, [j.id]: !p[j.id] }))}
+                          aria-expanded={expanded}
                         >
-                          Kill
+                          <span className="subagent-drawer-icon"><Activity size={14} /></span>
+                          <span className="subagent-drawer-title mono-text" title={j.command}>{j.command}</span>
+                          <DrawerStatusPill status={j.status} />
+                          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
                         </button>
-                      )}
-                    </div>
-                  ))}
+                        <div className="subagent-drawer-meta tabular-nums">
+                          <span className="mono-text">{j.id}</span>
+                         {j.elapsed_secs ? <span> · {j.elapsed_secs}s</span> : null}
+                          {j.status === 'running' && sessionId && (
+                            <button type="button" className="btn btn-danger btn-xs"
+                              onClick={(e) => { e.stopPropagation(); void api.killTask(sessionId, j.id, 'job').then(refreshTasks).catch((err) => onError(String(err))); }}>
+                              Kill
+                            </button>
+                          )}
+                        </div>
+                        {expanded && (
+                          <div className="subagent-drawer-body">
+                            <div className="subagent-detail-grid tabular-nums">
+                              <span>id <b className="mono-text">{j.id}</b></span>
+                              <span>status <b>{j.status}</b></span>
+                              <span>elapsed <b>{j.elapsed_secs}s</b></span>
+                              {j.workdir && <span>workdir <b className="mono-text">{j.workdir}</b></span>}
+                              {j.log_path && <span>log <b className="mono-text" title={j.log_path}>{j.log_path}</b></span>}
+                            </div>
+                            <div className="subagent-drawer-goal mono-text" title={j.command}>{j.command}</div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -879,17 +934,17 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
 
           {activeTab === 'artifacts' && (
             <div className="drawer-section">
-              <div className="drawer-subhead">
-                <ImageIcon size={13} />
-                <span>
-                  Screenshots &amp; Images{' '}
-                  <span className="tabular-nums">({artifacts.length})</span>
+              <div className="artifacts-head-row">
+                <span className="drawer-subhead artifacts-head-title">
+                  <ImageIcon size={13} />
+                  <span>
+                    Screenshots &amp; Images{' '}
+                    <span className="tabular-nums">({artifacts.length})</span>
+                  </span>
                 </span>
-              </div>
-              <div className="empty-inline-hint">
-                Everything this session captured or received. Shown here and inside the
-                tool call that made it — never attached to a prompt automatically; the
-                model fetches one on demand with <code>view_artifact</code>.
+                <span className="artifacts-head-hint">
+                  Never auto-sent; fetch with <code>view_artifact</code>
+                </span>
               </div>
               {loadingArtifacts && artifacts.length === 0 ? (
                 <div className="empty-inline-flat">Loading artifacts…</div>
@@ -898,8 +953,8 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                   No screenshots or images recorded in this session yet.
                 </div>
               ) : (
-                <div className="artifact-grid">
-                  {artifacts.map((artifact) => {
+                <div className="artifact-grid artifact-grid-compact">
+                  {artifacts.map((artifact, idx) => {
                     const contentUrl = sessionId
                       ? api.artifactContentUrl(sessionId, artifact.id)
                       : '';
@@ -908,90 +963,117 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                         ? `${artifact.width}×${artifact.height}`
                         : null;
                     return (
-                      <div key={artifact.id} className="artifact-card">
-                        <a
-                          className="artifact-thumb-link"
-                          href={contentUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          title="Open full size"
-                        >
+                      <div key={artifact.id} className="artifact-card artifact-card-compact">
+                        <div className="artifact-thumb-zone">
                           <img
-                            className="artifact-thumb"
+                            className="artifact-thumb artifact-thumb-compact"
                             src={contentUrl}
                             alt={artifact.label}
                             loading="lazy"
+                            onClick={() => setLightboxIndex(idx)}
+                            title={artifact.label}
                           />
-                        </a>
-                        <div className="artifact-meta">
-                          <div className="artifact-label" title={artifact.label}>
-                            {artifact.label}
-                          </div>
-                          <div className="artifact-detail tabular-nums">
-                            <span className="artifact-kind">
-                              {artifact.kind === 'screenshot' ? 'Screenshot' : 'Image'}
-                            </span>
-                            {dims && <span> · {dims}</span>}
-                            <span> · {formatArtifactSize(artifact.size_bytes)}</span>
-                          </div>
-                          <div className="artifact-detail">
-                            {artifact.source}
-                            {artifact.created_at && (
-                              <span> · {formatArtifactDate(artifact.created_at)}</span>
-                            )}
-                          </div>
-                          {artifact.path && (
-                            <div className="artifact-path mono-text" title={artifact.path}>
-                              {artifact.path}
-                            </div>
-                          )}
-                          <div className="artifact-actions">
-                            <a
-                              className="btn btn-secondary btn-xs"
-                              href={contentUrl}
-                              target="_blank"
-                              rel="noreferrer"
-                            >
-                              <ExternalLink size={12} />
-                              <span>Open</span>
-                            </a>
-                            <a
-                              className="btn btn-secondary btn-xs"
-                              href={contentUrl}
-                              download={artifact.label}
-                            >
-                              <Download size={12} />
-                              <span>Download</span>
-                            </a>
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs"
-                              onClick={() => handleCopyArtifactPath(artifact)}
-                              title={
-                                artifact.path
-                                  ? 'Copy file path'
-                                  : 'Copy artifact id (inline image, no file)'
-                              }
-                            >
-                              <Copy size={12} />
-                              <span>
-                                {copiedArtifactId === artifact.id ? 'Copied' : 'Copy path'}
-                              </span>
+                          <span className="artifact-name-chip" title={artifact.label}>{artifact.label}</span>
+                          <div className="artifact-thumb-actions">
+                            <button type="button" className="artifact-icon-btn" title="View"
+                              aria-label={`View ${artifact.label}`} onClick={() => setLightboxIndex(idx)}>
+                              <ImageIcon size={13} />
                             </button>
-                            <button
-                              type="button"
-                              className="btn btn-danger btn-xs"
+                            <a className="artifact-icon-btn" href={contentUrl} target="_blank" rel="noreferrer"
+                              title="Open in new tab" aria-label={`Open ${artifact.label} in new tab`}>
+                              <ExternalLink size={13} />
+                            </a>
+                            <a className="artifact-icon-btn" href={contentUrl} download={artifact.label}
+                              title="Download" aria-label={`Download ${artifact.label}`}>
+                              <Download size={13} />
+                            </a>
+                            <button type="button" className="artifact-icon-btn"
+                              onClick={() => handleCopyArtifactPath(artifact)}
+                              title={artifact.path ? 'Copy file path' : 'Copy artifact id (inline image, no file)'}
+                              aria-label={`Copy path for ${artifact.label}`}>
+                              {copiedArtifactId === artifact.id ? <Check size={13} /> : <Copy size={13} />}
+                            </button>
+                            <button type="button" className="artifact-icon-btn is-danger"
                               onClick={() => handleDeleteArtifact(artifact)}
                               title="Remove this record (the file itself stays on disk)"
-                            >
-                              <Trash2 size={12} />
-                              <span>Remove</span>
+                              aria-label={`Remove ${artifact.label}`}>
+                              <Trash2 size={13} />
                             </button>
                           </div>
+                        </div>
+                        <div className="artifact-meta artifact-meta-compact" title={artifact.path ?? artifact.label}>
+                          <span className="artifact-meta-label" title={artifact.label}>{artifact.label}</span>
+                          <span className="artifact-meta-detail tabular-nums">
+                            {artifact.kind === 'screenshot' ? 'Screenshot' : 'Image'}
+                            {dims && <> · {dims}</>}
+                            <> · {formatArtifactSize(artifact.size_bytes)}</>
+                            {artifact.created_at && <> · {formatArtifactDate(artifact.created_at)}</>}
+                          </span>
                         </div>
                       </div>
                     );
                   })}
+                </div>
+              )}
+              {lightboxIndex !== null && artifacts[lightboxIndex] && (
+                <div className="artifact-lightbox-backdrop" onClick={() => setLightboxIndex(null)}>
+                  <div
+                    ref={lightboxRef}
+                    className="artifact-lightbox"
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label={artifacts[lightboxIndex].label}
+                    tabIndex={-1}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="artifact-lightbox-toolbar">
+                      <button type="button" className="artifact-icon-btn" aria-label="Previous image"
+                        onClick={() => setLightboxIndex((i) => (i === null ? null : (i - 1 + artifacts.length) % artifacts.length))}>
+                        <ChevronLeft size={16} />
+                      </button>
+                      <span className="artifact-lightbox-count tabular-nums">
+                        {(lightboxIndex ?? 0) + 1} / {artifacts.length}
+                      </span>
+                      <button type="button" className="artifact-icon-btn" aria-label="Next image"
+                        onClick={() => setLightboxIndex((i) => (i === null ? null : (i + 1) % artifacts.length))}>
+                        <ChevronRight size={16} />
+                      </button>
+                      <span className="artifact-lightbox-spacer" />
+                      <a
+                        className="artifact-icon-btn"
+                        href={sessionId ? api.artifactContentUrl(sessionId, artifacts[lightboxIndex].id) : ''}
+                        target="_blank"
+                        rel="noreferrer"
+                        title="Open in new tab"
+                        aria-label="Open in new tab"
+                      >
+                        <ExternalLink size={15} />
+                      </a>
+                      <button type="button" className="artifact-icon-btn" aria-label="Close"
+                        onClick={() => setLightboxIndex(null)}>
+                        <X size={16} />
+                      </button>
+                    </div>
+                    <img
+                      className="artifact-lightbox-img"
+                      src={sessionId ? api.artifactContentUrl(sessionId, artifacts[lightboxIndex].id) : ''}
+                      alt={artifacts[lightboxIndex].label}
+                    />
+                    <div className="artifact-lightbox-footer tabular-nums">
+                      <span className="artifact-lightbox-label" title={artifacts[lightboxIndex].label}>
+                        {artifacts[lightboxIndex].label}
+                      </span>
+                      {artifacts[lightboxIndex].width && artifacts[lightboxIndex].height ? (
+                        <span> · {artifacts[lightboxIndex].width}×{artifacts[lightboxIndex].height}</span>
+                      ) : null}
+                      <span> · {formatArtifactSize(artifacts[lightboxIndex].size_bytes)}</span>
+                      {artifacts[lightboxIndex].path ? (
+                        <span className="artifact-lightbox-path mono-text" title={artifacts[lightboxIndex].path}>
+                          {' '}· {artifacts[lightboxIndex].path}
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>

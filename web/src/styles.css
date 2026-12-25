@@ -33,7 +33,12 @@
   --font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   --sidebar-width: 260px;
+  /* Effective width = min(440px, 86vw, --sidebar-width); the 86vw ceiling
+     stops a wide persisted sidebar from swallowing a phone-sized viewport. */
+  --sidebar-effective-width: min(440px, 86vw, var(--sidebar-width));
   --reading-width: min(94%, 1440px);
+  /* Set by useVisualViewportHeight() (Composer/App); dvh fallback otherwise. */
+  --visual-viewport-height: 100dvh;
   /* TUI-canonical tokens (theme.rs DARK_PALETTE) — subagent/modal surfaces. */
   --tui-bg-canvas: #050507;
   --tui-bg-surface: #0f1014;
@@ -206,7 +211,7 @@ select {
 /* -------------------------------------------------------------------------- */
 
 .sidebar {
-  width: var(--sidebar-width);
+  width: var(--sidebar-effective-width);
   flex-shrink: 0;
   background-color: var(--bg-sidebar);
   border-right: 1px solid var(--border-subtle);
@@ -606,7 +611,8 @@ select {
   display: flex;
   align-items: center;
   gap: 12px;
-  max-width: 420px;
+  width: min(420px, calc(100vw - 24px));
+  max-width: min(420px, calc(100vw - 24px));
   padding: 10px 14px;
   border-radius: 10px;
   background-color: var(--bg-elevated);
@@ -635,13 +641,13 @@ select {
 }
 
 .chat-header {
-  height: 48px;
+  min-height: 48px;
   flex-shrink: 0;
-  padding: 0 20px;
+  padding: 0 clamp(8px, 2vw, 20px);
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: clamp(6px, 1.5vw, 16px);
   border-bottom: 1px solid var(--border-subtle);
   background-color: var(--bg-primary, #0f1117);
 }
@@ -667,13 +673,16 @@ select {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  max-width: 40vw;
+  min-width: 0;
 }
 
 .chat-header-right {
   display: flex;
   align-items: center;
   gap: 10px;
-  flex-shrink: 0;
+  min-width: 0;
+  flex-shrink: 1;
 }
 
 .model-pill {
@@ -688,7 +697,9 @@ select {
   color: var(--text-secondary);
   font-size: 12px;
   cursor: pointer;
-  max-width: 300px;
+  max-width: clamp(110px, 30vw, 300px);
+  min-width: 0;
+  flex-shrink: 1;
   transition: background-color 130ms ease, border-color 130ms ease, color 130ms ease;
 }
 
@@ -713,6 +724,7 @@ select {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .status-chip {
@@ -1045,7 +1057,7 @@ select {
   line-height: 1.55;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
-  max-height: 300px;
+  max-height: min(300px, 40dvh);
   overflow-y: auto;
 }
 
@@ -1736,15 +1748,19 @@ select {
 }
 
 .composer-shell {
+  /* Container queries below key off the shell itself (item 40): when the
+     reading column is narrow but the viewport is wide (docked sidebar),
+     the toolbar still collapses. */
+  container-type: inline-size;
   max-width: var(--reading-width);
   margin: 0 auto;
   background-color: var(--composer-surface);
   border: 1px solid var(--border-strong);
   border-radius: 22px;
-  padding: 14px 16px 11px;
+  padding: clamp(8px, 1.6vw, 14px) clamp(10px, 2vw, 16px) clamp(8px, 1.4vw, 11px);
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: clamp(6px, 1.2vw, 10px);
   box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
@@ -1817,7 +1833,11 @@ select {
   font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  max-width: 220px;
+  /* Screenshot bug: 'Approvals on' overlapped the model pill because the
+     pill could not shrink. It now truncates inside a clamped width. */
+  max-width: clamp(120px, 28vw, 240px);
+  min-width: 0;
+  flex: 0 1 auto;
   transition: background-color 120ms ease, border-color 120ms ease;
 }
 
@@ -1840,12 +1860,12 @@ select {
   border: none;
   background: transparent;
   color: var(--text-primary);
-  font-size: 14.5px;
+  font-size: clamp(14px, 1.6vw, 16px);
   line-height: 1.5;
   resize: none;
   outline: none;
   min-height: 26px;
-  max-height: 200px;
+  max-height: min(200px, 40dvh);
 }
 
 .composer-textarea::placeholder {
@@ -1856,14 +1876,19 @@ select {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: clamp(6px, 1.4vw, 12px);
+  flex-wrap: wrap;
+  overflow: hidden;
+  max-width: 100%;
 }
 
 .composer-meta {
   display: flex;
   align-items: center;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: clamp(4px, 1vw, 10px);
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .composer-model-btn {
@@ -2234,7 +2259,7 @@ select {
 }
 
 .modal-card-wide {
-  width: 680px;
+  width: min(680px, 94vw);
 }
 
 .modal-header {
@@ -2695,10 +2720,11 @@ select {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .modal-card-wide {
-  width: 680px;
+  width: min(680px, 94vw);
 }
 
 .mono-input,
@@ -2709,10 +2735,10 @@ select {
 
 /* 2-Pane Searchable Model & Provider Picker */
 .picker-modal {
-  width: 740px;
+  width: min(740px, 94vw);
   max-width: 94vw;
-  height: 520px;
-  max-height: 84vh;
+  height: min(520px, 84dvh);
+  max-height: 84dvh;
   background-color: var(--bg-elevated);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
@@ -3490,12 +3516,20 @@ select {
   border-radius: 12px;
   box-shadow: var(--shadow-elevated);
   padding: 6px;
-  max-height: 290px;
+  max-width: min(320px, 92vw);
+  max-height: min(290px, 55dvh);
   overflow-y: auto;
   z-index: 400;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+/* Narrow-composer edge flip: pin slash/thinking menus to the right edge. */
+.composer-anchor .slash-popover-right,
+.composer-shell .slash-popover-right {
+  left: auto;
+  right: 0;
 }
 
 .slash-row {
@@ -3552,8 +3586,8 @@ select {
 
 .attachment-thumb {
   position: relative;
-  width: 74px;
-  height: 74px;
+  width: clamp(52px, 18vw, 74px);
+  height: clamp(52px, 18vw, 74px);
   border-radius: 12px;
   overflow: hidden;
   border: 1px solid var(--border-strong);
@@ -3595,6 +3629,8 @@ select {
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 1;
+  min-width: 0;
   transition: background-color 120ms ease, color 120ms ease;
 }
 
@@ -3604,6 +3640,17 @@ select {
 }
 
 .tokenharbor-usage-pill {
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+/* Draft token estimate (Composer.tsx): was an inline style; now a class so
+   the <=768px hide rule below can target it. */
+.composer-token-estimate {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 0 4px;
+  white-space: nowrap;
   flex-shrink: 0;
 }
 
@@ -3627,8 +3674,15 @@ select {
 }
 
 .composer-model-pill {
-  max-width: 240px;
+  max-width: clamp(120px, 28vw, 240px);
   min-width: 0;
+  flex: 0 1 auto;
+}
+
+.composer-model-pill .composer-model-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .composer-account-badge {
@@ -3680,6 +3734,7 @@ select {
   bottom: calc(100% + 8px);
   z-index: 1000;
   min-width: 136px;
+  max-width: min(320px, 92vw);
   padding: 5px;
   transform: translateX(-50%);
   background: var(--bg-elevated);
@@ -3687,6 +3742,24 @@ select {
   border: 1px solid var(--border-strong);
   border-radius: 9px;
   box-shadow: var(--shadow-elevated);
+}
+
+/* Edge variant for narrow composers: right-align instead of center-shift.
+   The JSX class is `thinking-menu-edge`; keep both spellings harmless. */
+.composer-thinking-wrap .thinking-menu-edge {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+/* Narrow composers: the centered thinking menu would clip at the left
+   edge, so pin it to the trigger's right edge by default at <=480px. */
+@media (max-width: 480px) {
+  .composer-thinking-wrap .thinking-menu {
+    left: auto;
+    right: 0;
+    transform: none;
+  }
 }
 
 .thinking-option {
@@ -3741,7 +3814,10 @@ select {
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
+  min-width: 0;
+  flex-shrink: 1;
+  flex-wrap: wrap;
+  justify-content: flex-end;
 }
 
 .composer-run-btn {
@@ -3940,9 +4016,9 @@ select {
 
 /* Session Drawers */
 .drawer-panel {
-  width: 620px;
-  max-width: 94vw;
-  max-height: 84vh;
+  width: min(620px, 94vw);
+  max-width: min(620px, 94vw);
+  max-height: min(84dvh, calc(100dvh - 24px));
   background-color: var(--bg-sidebar);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
@@ -4270,10 +4346,10 @@ select {
 
 /* Left-Rail Settings Shell */
 .settings-shell {
-  width: 780px;
+  width: min(780px, 94vw);
   max-width: 94vw;
-  height: 540px;
-  max-height: 86vh;
+  height: min(540px, 86dvh);
+  max-height: 86dvh;
   background-color: var(--bg-sidebar);
   border: 1px solid var(--border-strong);
   border-radius: 14px;
@@ -7456,6 +7532,316 @@ select {
   margin-top: 4px;
   font-size: 11.5px;
   color: var(--text-muted);
+}
+
+/* ========================================================================== */
+/* Responsiveness pass (items 1-100): composer, header, sidebar, chat,        */
+/* modals. CSS-first; JS hooks in hooks/useMediaQuery.ts. Hide priority for   */
+/* the composer toolbar (first to hide → last): draft token estimate, ctx     */
+/* pill, TokenHarbor text, effort label, approvals text, mode text, then      */
+/* model-name truncation (the pill itself always stays reachable).            */
+/* ========================================================================== */
+
+/* --- Container contexts (items 40, 99) ------------------------------------ */
+/* .composer-shell is the container (see rule above); .main-content scopes    */
+/* split-pane stacking to the available main-pane width, not the viewport.   */
+.main-content {
+  container-type: inline-size;
+  container-name: main-pane;
+}
+
+@container main-pane (max-width: 1024px) {
+  .chat-split-layout.split-open {
+    flex-direction: column;
+  }
+  .chat-plugin-pane {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    height: 45dvh;
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+  }
+}
+
+/* Composer collapses by its own width too (dock sidebar narrows it even    */
+/* when the viewport is wide). Mirrors the <=640px viewport rules below.     */
+@container (max-width: 640px) {
+  .composer-footer { gap: 4px; }
+  .composer-meta { gap: 4px; }
+  .composer-token-estimate,
+  .composer-ctx-pill { display: none; }
+  .composer-effort-label,
+  .composer-approvals-label,
+  .composer-mode-label { display: none; }
+  .composer-run-label { display: none; }
+  .tokenharbor-usage-pill span { display: none; }
+  .composer-queued-badge { font-size: 0; padding: 2px 5px; }
+  .composer-queued-badge::before { content: attr(data-count); font-size: 11px; }
+  .composer-hint { display: none; }
+}
+
+/* --- A. Composer toolbar (1-25) ------------------------------------------- */
+/* + and / launcher buttons keep a 30px floor; send/stop never shrink.       */
+.composer-tool-btn { min-width: 30px; flex-shrink: 0; }
+.send-circle { flex-shrink: 0; }
+.composer-run-btn { flex-shrink: 0; }
+
+@media (max-width: 1024px) {
+  /* Crowded meta row: hint is the first casualty (proxy for container width). */
+  .composer-hint { display: none; }
+  .chat-header .header-kbd { display: none; }
+  /* Header quick tools become icon-only (labels live in title attrs).    */
+  /* .chat-header prefix outranks enhancements.css (.header-chip-btn)     */
+  /* because main.tsx imports styles.css before enhancements.css.        */
+  .chat-header .header-chip-btn > span { display: none; }
+  .chat-header .header-chip-btn { padding: 0 7px; }
+}
+
+@media (max-width: 768px) {
+  .composer-region { padding-left: 10px; padding-right: 10px; }
+  .composer-token-estimate { display: none; }
+  .composer-textarea { font-size: 16px; } /* >=16px stops iOS zoom on focus */
+  .chat-header-title-btn { max-width: 40vw; }
+  .status-chip { gap: 0; }
+  .status-chip > span:not(.pulse-dot):not(.text-accent) { display: none; }
+  .status-chip svg { margin: 0; }
+  .chat-minimap-rail.chat-minimap-rail { display: none; }
+  .neuron-canvas-card { max-height: 40dvh; }
+  .picker-providers { max-height: 30dvh; }
+}
+
+@media (max-width: 640px) {
+  .composer-footer { gap: 4px; }
+  .composer-meta { gap: 4px; }
+  .composer-ctx-pill { display: none; }
+  /* Dot/icon-only pills: mode keeps its dot, approvals/effort keep icons. */
+  .composer-effort-label,
+  .composer-approvals-label,
+  .composer-mode-label { display: none; }
+  .tokenharbor-usage-pill span { display: none; }
+  .composer-run-label { display: none; } /* Queue/Steer icon-only */
+  .composer-queued-badge { font-size: 0; padding: 4px 6px; }
+  .composer-queued-badge::before { content: attr(data-count); font-size: 11px; }
+  .header-pill { max-width: 44vw; }
+  /* Search pill (command palette chip) icon-only. */
+  .chat-header .header-chip-btn { padding: 0 7px; }
+  .search-pill-label { display: none; }
+  .landing-floating-bar { position: static; }
+  .user-bubble { max-width: 88%; }
+  .chat-landing-hero { max-width: 100%; }
+  .chat-empty-title { font-size: clamp(20px, 6vw, 27px); }
+  .chat-empty-subtitle { font-size: clamp(12px, 3.8vw, 13.5px); }
+  /* Model picker bottom-sheet posture (CSS only; JS reposition unchanged). */
+  .model-popover {
+    left: 8px !important;
+    right: 8px !important;
+    width: auto !important;
+    max-width: calc(100vw - 16px);
+  }
+  .picker-modal { width: 100vw; max-width: 100vw; height: 92dvh; border-radius: 14px 14px 0 0; }
+  .picker-panes { grid-template-columns: 1fr; }
+  .settings-shell { width: 100vw; max-width: 100vw; height: 94dvh; border-radius: 14px 14px 0 0; }
+  .modal-card, .modal-card-wide { width: min(680px, 94vw); }
+  .drawer-panel { width: 100vw; max-width: 100vw; max-height: 94dvh; border-radius: 14px 14px 0 0; }
+  .auto-grid { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+}
+
+@media (max-width: 560px) {
+  .palette-modal.palette-modal {
+    width: 100vw;
+    max-width: 100vw;
+    max-height: 92dvh;
+    border-radius: 16px 16px 0 0;
+  }
+  .parity-modal.parity-modal {
+    width: 100vw;
+    max-width: 100vw;
+    height: 94dvh;
+    border-radius: 16px 16px 0 0;
+  }
+  .modal-backdrop { padding: 8px; align-items: flex-end; }
+  .palette-modal.palette-modal { align-self: flex-end; }
+}
+
+@media (max-width: 480px) {
+  /* Dot-only mode (mode dot + chevron affordance remain; text gone). */
+  .composer-mode-pill .composer-mode-label,
+  .composer-approvals-label { display: none; }
+  .composer-model-pill-btn { max-width: clamp(96px, 38vw, 180px); padding: 0 9px; }
+  .messages-area { padding-left: 12px; padding-right: 12px; }
+  .starter-row-text {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+  .turn-actions { flex-wrap: wrap; gap: 6px; }
+  .turn-action-btn { min-height: 36px; }
+  .activity-trace { padding-left: 6px; margin-left: 2px; }
+  .thinking-body { padding-left: 8px; margin-left: 2px; }
+  .chat-header { flex-wrap: wrap; height: auto; row-gap: 4px; padding-top: 6px; padding-bottom: 6px; }
+  .chat-header-title-btn { max-width: 52vw; }
+  .icon-btn, .header-action-btn, .composer-tool-btn { min-width: 36px; min-height: 36px; }
+  .chat-header .header-chip-btn { min-height: 36px; }
+}
+
+@media (max-width: 400px) {
+  .composer-ctx-pill { display: none; }
+  .user-bubble { max-width: 100%; }
+}
+
+/* --- B. Composer shell/menus visualViewport (26-40) ------------------------ */
+/* Higher specificity than enhancements.css (.composer-expanded-overlay      */
+/* .composer-textarea) so the dvh cap wins despite styles.css loading first. */
+.composer-shell.composer-expanded-overlay .composer-textarea {
+  max-height: min(58dvh, calc(100dvh - 120px)) !important;
+}
+.composer-expanded-overlay {
+  max-height: calc(100dvh - 120px);
+  overflow-y: auto;
+}
+.slash-popover { max-width: min(320px, 92vw); }
+.thinking-menu { max-width: min(320px, 92vw); }
+
+/* --- C. Header (41-55) ------------------------------------------------------ */
+.chat-main-pane .chat-find-bar.chat-find-bar { max-width: 92vw; box-sizing: border-box; }
+.chat-main-pane .chat-find-input.chat-find-input { min-width: 0; }
+.header-rename-input { max-width: 60vw; width: min(260px, 60vw); }
+.header-dropdown { max-width: calc(100vw - 16px); }
+
+/* --- D. Sidebar overlay/scrim (56-70) --------------------------------------- */
+/* <=768px the docked sidebar becomes an overlay drawer over a scrim.       */
+/* The scrim + Esc/tap-outside close are wired in App.tsx/Sidebar.tsx.      */
+@media (max-width: 768px) {
+  .sidebar {
+    width: min(var(--sidebar-width), 86vw);
+    max-width: 86vw;
+  }
+  .sidebar-scrim {
+    position: fixed;
+    inset: 0;
+    z-index: 790;
+    background: rgba(0, 0, 0, 0.45);
+    border: none;
+    padding: 0;
+    cursor: pointer;
+  }
+}
+@media (min-width: 769px) {
+  .sidebar-scrim { display: none; }
+}
+/* Zen exit at narrow widths restores the overlay posture (App.tsx also
+   re-opens the sidebar when leaving zen below the breakpoint). */
+.app-container.zen-mode .sidebar-scrim { display: none; }
+
+/* html.app-container specificity: enhancements.css zen rule uses the same
+   .app-container.zen-mode .sidebar selector (equal specificity, loads later
+   than styles.css), so prefix with html to win. */
+html .app-container.zen-mode .sidebar-scrim { display: none; }
+
+/* Rail band: 641-768 the rail is hidden by the <=640 rule's counterpart;
+   769-1024 rail-only unless the full sidebar is explicitly open. The
+   full-vs-rail choice is JS-state (sidebarOpen) in Sidebar.tsx; CSS only
+   keeps the rail from overflowing its 58px column in this band. */
+@media (min-width: 769px) and (max-width: 1024px) {
+  .sidebar-rail { width: 58px; }
+  .sidebar-rail-btn { width: 38px; height: 38px; }
+}
+
+/* Split-pane: docked sidebar + plugin pane stacks at <=1024px (see also
+   the @container main-pane rule above, which fires at the same width
+   when the sidebar is docked). */
+@media (max-width: 1024px) {
+  .chat-split-layout.split-open { flex-direction: column; }
+  .chat-plugin-pane {
+    width: 100%;
+    max-width: none;
+    min-width: 0;
+    height: 45dvh;
+    border-left: none;
+    border-top: 1px solid var(--border-subtle);
+  }
+}
+
+/* --- E. Chat stream (71-85) ------------------------------------------------- */
+@media (max-width: 640px) {
+  /* html[data-content-width=...] specificity (0,1,1) beats enhancements.css
+     ([data-content-width=...] at 0,1,0 loading later). */
+  :root { --reading-width: min(100% - 24px, 1440px); }
+  html[data-content-width='focused'],
+  html[data-content-width='balanced'],
+  html[data-content-width='wide'],
+  html[data-content-width='full'] {
+    --reading-width: min(100% - 24px, 1440px);
+  }
+}
+/* Code/diff/table overflow audit: long lines scroll inside their box and   */
+/* never stretch the reading column. Images keep their aspect ratio.         */
+.md-code-pre,
+.tool-result-pre,
+.diff-view,
+.diff-patch-line { overflow-x: auto; }
+.md-table-wrap { overflow-x: auto; max-width: 100%; }
+.md-table { min-width: 0; }
+.assistant-prose p,
+.md-p { overflow-wrap: anywhere; }
+.turn-assistant img,
+.assistant-prose img,
+.user-bubble-images img { max-width: 100%; height: auto; }
+.user-bubble-images img { max-height: 46dvh; }
+
+/* --- F. Modals/drawers/coarse/height (86-100) ------------------------------- */
+.palette-modal.palette-modal { max-height: min(76dvh, calc(100dvh - 24px)); }
+.parity-modal.parity-modal { height: min(760px, 88dvh); max-height: 92dvh; }
+.modal-card { max-width: min(560px, 94vw); }
+.update-modal-card { width: min(520px, 94vw); max-width: 94vw; }
+.cred-provider-list { max-height: 30dvh; overflow-y: auto; }
+.plugin-workspace-tabs {
+  -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent);
+  mask-image: linear-gradient(90deg, #000 88%, transparent);
+}
+/* Settings rail is already a horizontal chip row <=768px (existing rule);
+   tighten it on phones instead of adding a second layout. */
+@media (max-width: 640px) {
+  .settings-rail-nav { flex-wrap: nowrap; }
+  .settings-rail-item { flex-shrink: 0; }
+  .settings-shell { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+  .form-input, .form-textarea, .mono-input, select, input[type='text'], input[type='search'] {
+    font-size: 16px; /* no iOS focus zoom */
+  }
+}
+/* Coarse pointers: every icon affordance gets a real touch target. */
+@media (pointer: coarse) {
+  .icon-btn, .header-action-btn, .composer-tool-btn,
+  .turn-action-btn, .attachment-remove, .notice-close, .toast-close {
+    min-width: 36px;
+    min-height: 36px;
+  }
+  .attachment-remove { width: 22px; height: 22px; min-width: 22px; min-height: 22px; }
+  .header-actions-group, .chat-header-right, .composer-actions, .turn-actions { gap: 8px; }
+  .form-input, .form-textarea, .btn, .chat-header .header-chip-btn { min-height: 40px; }
+  .btn-xs { min-height: 36px; }
+  .send-circle { width: 38px; height: 38px; }
+}
+/* Short viewports (landscape phones): compress chrome before it eats chat. */
+@media (max-height: 500px) {
+  .messages-column { gap: 14px; }
+  .chat-header { min-height: 40px; }
+  .composer-attachments { padding: 2px 2px 4px; }
+  .attachment-thumb { width: clamp(44px, 14vw, 60px); height: clamp(44px, 14vw, 60px); }
+  .thinking-body { max-height: min(200px, 40dvh); }
+  .slash-popover { max-height: 46dvh; }
+  .palette-modal.palette-modal { max-height: 92dvh; }
+}
+@media (max-height: 430px) {
+  .chat-landing-hero { gap: 8px; }
+  .chat-empty-subtitle { display: none; }
+  .landing-mode-toggle { margin-top: 6px; }
+  .starter-stack { margin-top: 10px; }
+  .composer-shell { padding-top: 8px; padding-bottom: 8px; }
 }
 
 
