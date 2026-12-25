@@ -407,7 +407,7 @@ async fn build_providers_snapshot(
     let configured_set = state.cred_manager.configured_providers_snapshot().await;
     let cached_models = state.discovery.cached_models_snapshot();
     let catalog = get_provider_catalog();
-    let mut cfg_guard = state.config.read().await;
+    let cfg_guard = state.config.read().await;
     let cfg_providers = &cfg_guard.providers;
 
     let mut providers = Vec::with_capacity(catalog.len() + cfg_providers.len());
