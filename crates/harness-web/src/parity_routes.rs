@@ -62,6 +62,69 @@ pub fn parity_router() -> Router<Arc<WebState>> {
         )
         .route("/api/notes/projects/{slug}/link", post(link_note_project))
         .route("/api/sessions/{session_id}/diff", get(get_session_diff))
+        .route("/api/appearance", get(get_appearance).post(save_appearance))
+}
+
+// ---------------------------------------------------------------------------
+// External Appearance (`~/.luna/appearance.yaml`)
+// ---------------------------------------------------------------------------
+
+const MAX_APPEARANCE_BYTES: usize = 256 * 1024;
+const APPEARANCE_ENV_VAR: &str = "LUNA_APPEARANCE";
+const APPEARANCE_FILE_RELATIVE: &str = ".luna/appearance.yaml";
+
+fn resolve_appearance_path() -> std::path::PathBuf {
+    if let Ok(raw) = std::env::var(APPEARANCE_ENV_VAR) {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            return std::path::PathBuf::from(trimmed);
+        }
+    }
+    harness_core::config::home_dir().join(APPEARANCE_FILE_RELATIVE)
+}
+
+#[derive(Debug, Deserialize)]
+struct SaveAppearanceRequest {
+    yaml: String,
+}
+
+async fn get_appearance() -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let path = resolve_appearance_path();
+    let exists = path.exists();
+    let yaml = if exists {
+        std::fs::read_to_string(&path)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+    } else {
+        String::new()
+    };
+    Ok(Json(serde_json::json!({
+        "path": path.display().to_string(),
+        "exists": exists,
+        "yaml": yaml,
+    })))
+}
+
+async fn save_appearance(
+    Json(req): Json<SaveAppearanceRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if req.yaml.len() > MAX_APPEARANCE_BYTES {
+        return Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("appearance YAML exceeds {MAX_APPEARANCE_BYTES} bytes"),
+        ));
+    }
+    let path = resolve_appearance_path();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    }
+    std::fs::write(&path, req.yaml.as_bytes())
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "path": path.display().to_string(),
+        "bytes": req.yaml.len(),
+    })))
 }
 
 // ---------------------------------------------------------------------------
