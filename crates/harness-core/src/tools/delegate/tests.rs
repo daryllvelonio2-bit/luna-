@@ -927,10 +927,9 @@ fn a_tool_started_event_carries_a_one_line_command_summary() {
     assert_eq!(summary, "skills_list");
 }
 
-/// The finding: a request for more tasks than the concurrency limit ran the first four and said
-/// nothing about the rest, so the parent believed all of the work had started.
+/// Spawning more than four tasks runs all of them with no concurrency cap.
 #[tokio::test]
-async fn tasks_past_the_concurrency_limit_are_reported_not_dropped() {
+async fn spawning_more_than_four_tasks_starts_all_without_cap() {
     let tmp = tempfile::tempdir().expect("temporary directory");
     let mut config = Config::default();
     config.paths.workspace_root = tmp.path().to_path_buf();
@@ -950,20 +949,44 @@ async fn tasks_past_the_concurrency_limit_are_reported_not_dropped() {
         .collect();
     let cancel = CancellationToken::new();
     let result = delegate
-        .execute("call_overflow", &json!({ "tasks": tasks }), &cancel)
+        .execute("call_uncapped", &json!({ "tasks": tasks }), &cancel)
         .await
         .expect("background spawn succeeds");
 
     assert!(!result.is_error, "{}", result.content);
     assert!(
-        result.content.contains("2 task(s) were not started"),
-        "the surplus is named: {}",
+        result
+            .content
+            .contains("Dispatched in Background (6 tasks)"),
+        "all 6 tasks are dispatched: {}",
         result.content
     );
     assert!(
-        result.content.contains("At most 4 subagents"),
-        "the limit is named: {}",
+        !result.content.contains("were not started"),
+        "no tasks are dropped: {}",
         result.content
+    );
+
+    let second = delegate
+        .execute(
+            "call_uncapped_second",
+            &json!({ "tasks": [{ "goal": "Inspect part 6" }, { "goal": "Inspect part 7" }] }),
+            &cancel,
+        )
+        .await
+        .expect("second background spawn succeeds");
+    assert!(!second.is_error, "{}", second.content);
+    assert!(
+        second
+            .content
+            .contains("Dispatched in Background (2 tasks)"),
+        "second batch is not capped by running tasks: {}",
+        second.content
+    );
+    assert!(
+        !second.content.contains("were not started"),
+        "no tasks are dropped on follow-up spawn: {}",
+        second.content
     );
 }
 
