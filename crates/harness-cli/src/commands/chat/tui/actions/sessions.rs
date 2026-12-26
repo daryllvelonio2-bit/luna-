@@ -422,6 +422,19 @@ pub(crate) async fn park_or_discard_current_session(env: &Env<'_>, st: &mut TuiS
     }
 }
 
+/// Replace per-session shared handles (`ui`, `in_flight_tools`, `compacting`) so a cold or new
+/// session never shares live buffers or flags with the outgoing parked session.
+fn reset_session_env_slots(env: &mut Env<'_>) {
+    let tui_notify = env.ui.tui_notifier();
+    let fresh_ui = Arc::new(crate::commands::chat::ui::ChatUi::new_with_tui_notify(
+        true, tui_notify,
+    ));
+    fresh_ui.set_tui_mode(env.ui.is_tui_mode());
+    env.ui = fresh_ui;
+    env.in_flight_tools = Arc::new(std::sync::Mutex::new(Vec::new()));
+    env.compacting = Arc::new(std::sync::atomic::AtomicBool::new(false));
+}
+
 pub(crate) async fn restore_background_session(
     env: &mut Env<'_>,
     st: &mut TuiState,
@@ -1039,8 +1052,14 @@ pub async fn apply_session_load(
                         };
                     let initial_len = turns.len();
                     park_or_discard_current_session(env, st).await;
+                    reset_session_env_slots(env);
                     *env.session_id = target_id.clone();
                     st.session_lock = Some(new_lock);
+                    st.remote_turn_active = false;
+                    st.active_turn = None;
+                    st.settle_replay = None;
+                    st.current_cancel = CancellationToken::new();
+                    st.current_query.clear();
                     if let Some(ref bridge) = env.web_bridge {
                         bridge.set_session(&target_id);
                     }
@@ -1120,6 +1139,15 @@ pub async fn apply_session_load(
                         );
                         tokio::spawn(async move {
                             if let Some(snap) = bridge.fetch_active_turn(&sid).await {
+                                if !snap.active {
+                                    ui.set_turn_active(false);
+                                    ui.clear_live_state();
+                                    in_flight.lock().unwrap_or_else(|e| e.into_inner()).clear();
+                                    if let Some(tasks) = bridge.fetch_session_tasks(&sid).await {
+                                        ui.sync_remote_delegate_tasks(&tasks);
+                                    }
+                                    return;
+                                }
                                 ui.clear_memory_notices();
                                 ui.clear_live_state();
                                 in_flight.lock().unwrap_or_else(|e| e.into_inner()).clear();
@@ -1241,11 +1269,16 @@ pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<
     )?;
 
     park_or_discard_current_session(env, st).await;
+    reset_session_env_slots(env);
     env.feature_toggles.restore(new_toggles);
 
     *env.session_id = new_id.clone();
     st.session_lock = Some(new_lock);
     st.remote_turn_active = false;
+    st.active_turn = None;
+    st.settle_replay = None;
+    st.current_cancel = CancellationToken::new();
+    st.current_query.clear();
     if let Some(ref bridge) = env.web_bridge {
         bridge.set_session(&new_id);
     }
