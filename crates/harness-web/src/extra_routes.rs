@@ -2256,7 +2256,7 @@ async fn get_usage(
     Query(query): Query<UsageQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
     let cfg = state.config.read().await;
-    let ledger = UsageLedger::open(Some(cfg.paths.usage_db.clone()))
+    let ledger = UsageLedger::open_shared(&cfg.paths.usage_db)
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     let global_totals = ledger
@@ -2299,8 +2299,7 @@ async fn get_bypass_state(
     // Global persistent reset total (all sessions/restarts), read from the
     // ledger like /api/usage; an unreadable ledger reports 0 rather than
     // failing the state poll the TUI footer depends on.
-    let reset_count = match harness_core::usage::UsageLedger::open(Some(cfg.paths.usage_db.clone()))
-    {
+    let reset_count = match harness_core::usage::UsageLedger::open_shared(&cfg.paths.usage_db) {
         Ok(ledger) => ledger.bypass_reset_count().await.unwrap_or(0),
         Err(_) => 0,
     };

@@ -32,6 +32,14 @@ const WORKER_SYNC_INTERVAL_MS: u64 = 250;
 const SUBAGENT_REFRESH_INTERVAL_MS: u64 = 500;
 /// Minimum gap between elapsed-timer snapshot bumps on animation ticks.
 const ELAPSED_REFRESH_INTERVAL_MS: u64 = 250;
+/// Idle wake cadence for minute-granularity quota countdowns (avoids waking every 1s when idle).
+const IDLE_QUOTA_CLOCK_INTERVAL: Duration = Duration::from_secs(15);
+/// Minimum gap between daemon bypass-state polls when `opencode-free` is active.
+const BYPASS_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
+/// Background-job poll cadence while at least one non-daemon shell job is running.
+const BG_JOBS_REFRESH_ACTIVE_INTERVAL: Duration = Duration::from_secs(2);
+/// Background-job poll cadence while no background shell job is active (safety net alongside WS).
+const BG_JOBS_REFRESH_IDLE_INTERVAL: Duration = Duration::from_secs(15);
 
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -57,7 +65,6 @@ use super::status::{
     refresh_antigravity_quota_owned, refresh_antigravity_status_if_needed, QUOTA_REFRESH_INTERVAL,
 };
 use super::todo;
-use super::ui::QUOTA_CLOCK_INTERVAL;
 use crate::commands::context_window::context_window;
 use actions::{handle_background_turn_end, handle_turn_end, maybe_wake_work, run_slash_command};
 use render::{draw, BypassIndicator, FeatureLandingItem, FooterInfo, LandingFeaturesStatus};
@@ -297,6 +304,9 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     // Footer `↓ N shell ·` hint: refreshed on the same cadence as the bypass
     // indicator so detached jobs appear/disappear without opening the drawer.
     let mut last_bg_jobs_refresh: Option<std::time::Instant> = None;
+    // Skip redundant full redraws when terminal mouse tracking reports sub-cell jitter on the
+    // exact same `(column, row)` cell.
+    let mut last_mouse_cell: Option<(u16, u16)> = None;
     // `sync_worker_turns` clones every subagent record; at the 80ms animation tick that
     // is pure waste while a delegate runs (its elapsed text changes once a second).
     let mut last_worker_sync: Option<std::time::Instant> = None;
@@ -429,7 +439,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             // Bypass indicator state — only for `opencode-free`; every other
             // provider gets None and the footer renders exactly as before.
             let bypass_armed = if env.current_provider.eq_ignore_ascii_case("opencode-free") {
-                if last_bypass_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                if last_bypass_refresh.is_none_or(|t| t.elapsed() >= BYPASS_REFRESH_INTERVAL) {
                     last_bypass_refresh = Some(std::time::Instant::now());
                     if let Some(bridge) = &env.web_bridge {
                         if let Ok(state) = bridge.get_opencode_free_bypass().await {
@@ -547,7 +557,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     .is_some_and(|u| !u.accounts.is_empty())
             {
                 consider(
-                    (std::time::Instant::now() + QUOTA_CLOCK_INTERVAL)
+                    (std::time::Instant::now() + IDLE_QUOTA_CLOCK_INTERVAL)
                         .min(st.quota_refreshed_at + QUOTA_REFRESH_INTERVAL),
                 );
             }
@@ -616,12 +626,13 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     Some(Ok(ev)) => {
                         let should_redraw = match &ev {
                             crossterm::event::Event::Mouse(m) => {
-                                // Moved redraws now that hover washes track
-                                // the pointer; a move that lands on the same
-                                // cell as the last frame is still cheap and
-                                // keeps image-preview close buttons live.
-                                let _ = m;
-                                true
+                                let cell = (m.column, m.row);
+                                let unchanged_move = matches!(
+                                    m.kind,
+                                    crossterm::event::MouseEventKind::Moved
+                                ) && last_mouse_cell == Some(cell);
+                                last_mouse_cell = Some(cell);
+                                !unchanged_move
                             }
                             crossterm::event::Event::Key(k) => {
                                 k.kind != crossterm::event::KeyEventKind::Release
@@ -961,7 +972,12 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                         Some(env.session_id.clone()),
                     ));
                 }
-                if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+                let bg_jobs_interval = if snap.background_job_count > 0 {
+                    BG_JOBS_REFRESH_ACTIVE_INTERVAL
+                } else {
+                    BG_JOBS_REFRESH_IDLE_INTERVAL
+                };
+                if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= bg_jobs_interval) {
                     last_bg_jobs_refresh = Some(now);
                     actions::refresh_background_job_count(&env).await;
                 }

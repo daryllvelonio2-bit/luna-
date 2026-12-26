@@ -66,6 +66,12 @@ impl ScheduleStore {
         if let Err(error) = conn.pragma_update(None, "busy_timeout", 5000) {
             tracing::warn!("scheduler store: busy_timeout unavailable: {error}");
         }
+        if let Err(error) = conn.pragma_update(None, "cache_size", -256) {
+            tracing::warn!("scheduler store: cache_size unavailable: {error}");
+        }
+        if let Err(error) = conn.pragma_update(None, "mmap_size", 0) {
+            tracing::warn!("scheduler store: mmap_size unavailable: {error}");
+        }
         conn.execute(
             "CREATE TABLE IF NOT EXISTS schedules (
                 id TEXT PRIMARY KEY,

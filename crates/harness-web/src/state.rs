@@ -844,6 +844,7 @@ impl WebState {
                 system_prompt_prefix: agent_entry.as_ref().map(|a| a.system_prompt.clone()),
                 extra_tools,
                 approval_mode_override,
+                shared_store: Some(self.store.clone()),
                 shared_subagent_registry: Some(shared_subagent_registry),
                 command_bans: Some(self.session_command_bans(session_id)),
             };
@@ -861,15 +862,17 @@ impl WebState {
                     ..
                 } = app_evt
                 {
-                    let pm = plugin_mgr_for_obs.clone();
-                    let payload = serde_json::json!({
-                        "sessionId": esid,
-                        "name": name,
-                        "output": output,
-                    });
-                    tokio::spawn(async move {
-                        pm.dispatch_event("tool_executed", payload).await;
-                    });
+                    if plugin_mgr_for_obs.has_runtime_plugins() {
+                        let pm = plugin_mgr_for_obs.clone();
+                        let payload = serde_json::json!({
+                            "sessionId": esid,
+                            "name": name,
+                            "output": output,
+                        });
+                        tokio::spawn(async move {
+                            pm.dispatch_event("tool_executed", payload).await;
+                        });
+                    }
                 }
                 if let Some(ws) = state_weak.upgrade() {
                     ws.emit_event(app_evt);

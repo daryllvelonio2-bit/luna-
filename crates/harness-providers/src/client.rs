@@ -254,9 +254,40 @@ const HTTP_CONNECT_TIMEOUT_SECS: u64 = 30;
 /// open for an entire session.
 const HTTP_KEEPALIVE_SECS: u64 = 15;
 const HTTP_POOL_IDLE_SECS: u64 = 15;
+/// Bound idle pooled connections per host so long-lived multi-session daemons do not accumulate
+/// unbounded sockets and TLS state across idle providers.
+const HTTP_MAX_IDLE_PER_HOST: usize = 4;
 
 pub fn build_http_client(timeout_secs: u64) -> Result<reqwest::Client, HarnessError> {
     build_http_client_pool(timeout_secs, HTTP_POOL_IDLE_SECS)
+}
+
+/// Return a process-wide shared `reqwest::Client` keyed by `(effective_timeout_secs, pool_idle_secs)`.
+///
+/// Reuses the TLS root-certificate store, rustls config, and bounded connection pool across all
+/// sessions, subagents, compaction clients, and probes. Passing `pool_idle_secs = 0` (the Zen free
+/// route) still disables connection reuse completely because `pool_max_idle_per_host(0)` and
+/// `pool_idle_timeout(0)` apply to every request issued on that client.
+pub fn shared_http_client(
+    timeout_secs: u64,
+    pool_idle_secs: u64,
+) -> Result<reqwest::Client, HarnessError> {
+    static CLIENTS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(u64, u64), reqwest::Client>>,
+    > = std::sync::OnceLock::new();
+    let effective_timeout = if timeout_secs == 0 {
+        crate::catalog::DEFAULT_TIMEOUT_SECS
+    } else {
+        timeout_secs
+    };
+    let cache = CLIENTS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(client) = map.get(&(effective_timeout, pool_idle_secs)) {
+        return Ok(client.clone());
+    }
+    let client = build_http_client_pool(effective_timeout, pool_idle_secs)?;
+    map.insert((effective_timeout, pool_idle_secs), client.clone());
+    Ok(client)
 }
 
 /// HTTP client with a configurable idle-pool timeout. The Zen free route uses
@@ -283,7 +314,11 @@ pub fn build_http_client_pool(
         .connect_timeout(std::time::Duration::from_secs(HTTP_CONNECT_TIMEOUT_SECS))
         .tcp_keepalive(Some(std::time::Duration::from_secs(HTTP_KEEPALIVE_SECS)))
         .pool_idle_timeout(Some(std::time::Duration::from_secs(pool_idle_secs)))
-        .pool_max_idle_per_host(if pool_idle_secs == 0 { 0 } else { usize::MAX })
+        .pool_max_idle_per_host(if pool_idle_secs == 0 {
+            0
+        } else {
+            HTTP_MAX_IDLE_PER_HOST
+        })
         .build()
         .map_err(|error| {
             HarnessError::ConfigurationError(format!("failed to build the HTTP client: {}", error))
@@ -550,7 +585,10 @@ impl GenericProviderClient {
                 auth_format: AuthHeaderFormat::Bearer,
                 cred_manager,
                 discovery,
-                http_client: build_http_client(crate::catalog::DEFAULT_TIMEOUT_SECS)?,
+                http_client: shared_http_client(
+                    crate::catalog::DEFAULT_TIMEOUT_SECS,
+                    HTTP_POOL_IDLE_SECS,
+                )?,
                 default_model: default_model.into(),
                 session_id: None,
                 ip_store: None,
@@ -567,9 +605,9 @@ impl GenericProviderClient {
         // mobile data; pooled connections ride the dead pre-toggle NAT mapping
         // and hang the resend. No reuse on this route (see build_http_client_pool).
         let http_client = if is_zen_free_route(&p_id) {
-            build_http_client_pool(descriptor.timeout_secs, 0)?
+            shared_http_client(descriptor.timeout_secs, 0)?
         } else {
-            build_http_client(descriptor.timeout_secs)?
+            shared_http_client(descriptor.timeout_secs, HTTP_POOL_IDLE_SECS)?
         };
 
         Ok(Self {

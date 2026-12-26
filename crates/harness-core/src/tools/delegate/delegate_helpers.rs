@@ -134,28 +134,13 @@ pub(super) async fn record_subagent_usage(
     if provider_id.is_empty() || model.is_empty() {
         return;
     }
-    // One shared ledger per usage-db path for the process: opening per child paid a
-    // connection + schema batch + migration probes on every subagent finish, against the
-    // same WAL file the parent session already has open.
-    static LEDGERS: std::sync::OnceLock<
-        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, Arc<UsageLedger>>>,
-    > = std::sync::OnceLock::new();
-    let cache = LEDGERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-    let ledger = {
-        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
-        match map.get(&config.paths.usage_db) {
-            Some(ledger) => ledger.clone(),
-            None => match UsageLedger::open(Some(config.paths.usage_db.clone())) {
-                Ok(opened) => {
-                    let ledger = Arc::new(opened);
-                    map.insert(config.paths.usage_db.clone(), ledger.clone());
-                    ledger
-                }
-                Err(_) => {
-                    warn!("could not open the usage ledger for a subagent run");
-                    return;
-                }
-            },
+    // Reuse the process-wide shared ledger for this usage-db path so subagents share one
+    // connection and page cache with parent sessions and web routes.
+    let ledger = match UsageLedger::open_shared(&config.paths.usage_db) {
+        Ok(ledger) => ledger,
+        Err(_) => {
+            warn!("could not open the usage ledger for a subagent run");
+            return;
         }
     };
     if let Err(error) = ledger

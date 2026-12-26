@@ -29,7 +29,9 @@ pub use catalog::{
     resolve_context_window, resolve_descriptor, AuthHeaderFormat, ProviderDescriptor,
     DEFAULT_CONTEXT_WINDOW, DEFAULT_TIMEOUT_SECS,
 };
-pub use client::{build_http_client, build_http_client_pool, GenericProviderClient};
+pub use client::{
+    build_http_client, build_http_client_pool, shared_http_client, GenericProviderClient,
+};
 pub use codex::{
     detect_codex_credentials, detect_codex_credentials_in, execute_codex_completion,
     fetch_codex_models, stream_codex_completion, CodexCredentials,
