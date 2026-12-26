@@ -1047,8 +1047,8 @@ pub const DEFAULT_APPEARANCE_YAML: &str = r##"# Luna external appearance & anima
 # Colors accept "#RRGGBB", "#RGB", "rgb(r, g, b)", or "reset".
 
 animations:
-  # Live animation tick interval in milliseconds (16..=500; default 50 = 20 FPS).
-  tick_ms: 50
+  # Live animation tick interval in milliseconds (16..=500; default 120 = ~8 FPS).
+  tick_ms: 120
   # Landing shower tick interval in milliseconds (16..=500; default 33 = ~30 FPS).
   landing_tick_ms: 33
 
