@@ -333,8 +333,8 @@ async fn record_compaction_writes_a_summary_and_keeps_the_folded_rows() {
             .iter()
             .filter(|stored| !stored.is_summary)
             .count(),
-        2,
-        "model context stays summary + live only"
+        1,
+        "model context stays summaries + the one still-live row"
     );
 }
 
