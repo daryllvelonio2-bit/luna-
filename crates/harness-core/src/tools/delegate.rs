@@ -848,7 +848,6 @@ pub struct DelegateTaskTool {
     notes: Arc<dyn NotesEngine>,
     store: Option<Arc<SqliteSessionStore>>,
     config: Arc<RwLock<Config>>,
-    max_concurrent: usize,
     tasks_state: Arc<RwLock<HashMap<String, SubagentTaskRecord>>>,
     notifier: Arc<RwLock<Option<SubagentCompletionNotifier>>>,
     event_notifier: Arc<RwLock<Option<SubagentTaskEventNotifier>>>,
@@ -887,7 +886,6 @@ impl DelegateTaskTool {
             notes,
             store,
             config: Arc::new(RwLock::new(config)),
-            max_concurrent: 4,
             tasks_state: Arc::new(RwLock::new(HashMap::new())),
             notifier: Arc::new(RwLock::new(None)),
             event_notifier: Arc::new(RwLock::new(None)),
@@ -2460,32 +2458,18 @@ impl DelegateTaskTool {
             .unwrap_or(true);
         let event_notifier = current_event_notifier(&self.event_notifier);
 
-        // The cap is a concurrency limit, not a queue: the surplus used to be dropped without a
-        // word, so a caller asking for six tasks got four and was told all six were running. Say
-        // it in the result instead.
-        let requested = tasks.len();
-        let tasks_to_run: Vec<SubagentTaskSpec> =
-            tasks.into_iter().take(self.max_concurrent).collect();
-        let not_started = requested.saturating_sub(tasks_to_run.len());
-        let total = tasks_to_run.len();
+        let total = tasks.len();
         info!(
-            "Spawning {} subagent task(s) via delegate_task (background={}, not_started={})",
-            total, background, not_started
+            "Spawning {} subagent task(s) via delegate_task (background={})",
+            total, background
         );
 
         if !background {
             return self
-                .spawn_blocking(
-                    call_id,
-                    tasks_to_run,
-                    event_notifier,
-                    cancel_token,
-                    not_started,
-                )
+                .spawn_blocking(call_id, tasks, event_notifier, cancel_token)
                 .await;
         }
-        self.spawn_background(call_id, tasks_to_run, event_notifier, not_started)
-            .await
+        self.spawn_background(call_id, tasks, event_notifier).await
     }
 
     /// Synchronous blocking mode: run each child on a join set and wait for all of them.
@@ -2495,7 +2479,6 @@ impl DelegateTaskTool {
         tasks_to_run: Vec<SubagentTaskSpec>,
         event_notifier: Option<SubagentTaskEventNotifier>,
         cancel_token: &CancellationToken,
-        not_started: usize,
     ) -> Result<ToolResult, HarnessError> {
         let mut join_set = JoinSet::new();
         let current_cfg = self.config.read().await.clone();
@@ -2641,20 +2624,8 @@ impl DelegateTaskTool {
             }
         }
 
-        let mut report = Self::render_sync_results(results);
-        if not_started > 0 {
-            report.push_str(&self.not_started_warning(not_started));
-        }
+        let report = Self::render_sync_results(results);
         Ok(ToolResult::success(call_id, report.trim()))
-    }
-
-    /// The one sentence a truncated spawn owes its caller.
-    fn not_started_warning(&self, not_started: usize) -> String {
-        format!(
-            "\n**Warning:** {not_started} task(s) were not started. At most {} subagents run at \
-             once; re-issue these as a second call.\n",
-            self.max_concurrent
-        )
     }
 
     /// The blocking path's report, in the order the model asked for the tasks.
@@ -2685,21 +2656,7 @@ impl DelegateTaskTool {
         call_id: &str,
         tasks_to_run: Vec<SubagentTaskSpec>,
         event_notifier: Option<SubagentTaskEventNotifier>,
-        not_started: usize,
     ) -> Result<ToolResult, HarnessError> {
-        // The concurrency cap is global, not per call: repeated spawn calls must not pile
-        // up unbounded children (each a full agent) behind separate per-call allowances.
-        let running = self
-            .tasks_state
-            .read()
-            .await
-            .values()
-            .filter(|record| matches!(record.status, SubagentStatus::Running))
-            .count();
-        let allowed = self.max_concurrent.saturating_sub(running);
-        let not_started = not_started + tasks_to_run.len().saturating_sub(allowed);
-        let tasks_to_run: Vec<SubagentTaskSpec> = tasks_to_run.into_iter().take(allowed).collect();
-
         let mut dispatched = Vec::new();
         let now = Utc::now();
         let current_cfg = self.config.read().await.clone();
@@ -2722,9 +2679,6 @@ impl DelegateTaskTool {
             ));
         }
         out.push_str("\nSubagents are running concurrently in the background. Luna can now reply to the user or proceed with other tasks without waiting.\nWhen subagents complete, their results will be notified automatically into the conversation, or you can query them at any time with `delegate_task(action: \"list\")` or `delegate_task(action: \"poll\", task_id: \"...\")`.");
-        if not_started > 0 {
-            out.push_str(&self.not_started_warning(not_started));
-        }
 
         Ok(ToolResult::success(call_id, out.trim()))
     }
@@ -2901,7 +2855,7 @@ impl Tool for DelegateTaskTool {
                 },
                 "tasks": {
                     "type": "array",
-                    "description": "List of subagent tasks to execute concurrently (max 4). Required for 'spawn'.",
+                    "description": "List of subagent tasks to execute concurrently. Required for 'spawn'.",
                     "items": {
                         "type": "object",
                         "properties": {
