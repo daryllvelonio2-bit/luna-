@@ -32,7 +32,7 @@ pub(super) struct HeartbeatQuery {
 async fn git_status_cached(ws: &Path) -> Option<(String, usize)> {
     let cache = GIT_STATUS_CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(guard) = cache.lock() {
-        if let Some((cached_ws, at, ref val)) = *guard {
+        if let Some((ref cached_ws, at, ref val)) = *guard {
             if cached_ws == ws && at.elapsed() < GIT_STATUS_CACHE_TTL {
                 return val.clone();
             }
