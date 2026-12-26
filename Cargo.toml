@@ -18,7 +18,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.4.17"
+version = "0.4.18"
 edition = "2021"
 authors = ["Luna Harness Team"]
 license = "MIT OR Apache-2.0"
@@ -93,14 +93,14 @@ debug = 0
 
 # Release size/perf trim (shipped binary only; dev/test profiles above are
 # untouched so local checks stay fast):
-# - opt-level = "s": optimize for size without hurting runtime responsiveness
-#   (avoids aggressive loop unrolling/inlining bloat across 43 MiB of .text).
+# - opt-level = "z": smallest codegen (disables loop vectorization and tightens
+#   inlining across all crates); keeps runtime snappy for I/O-bound agent work.
 # - strip = true: drops symtab/strtab (~27% measured on the shipped binary).
 # - lto = "fat" + codegen-units = 1: full cross-crate dead-code elimination and
 #   generic deduplication; keeps panic=unwind because delegate.rs relies on
 #   catch_unwind.
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 strip = true
 lto = "fat"
 codegen-units = 1
