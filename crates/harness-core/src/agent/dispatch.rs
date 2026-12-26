@@ -28,6 +28,11 @@ use crate::hooks::{HookContext, HookEvent, HookVerdict};
 use crate::session::estimate_tokens;
 use crate::traits::*;
 use crate::types::*;
+
+/// Marker heading the synthetic user message that carries pixels read by `view_image` or
+/// `view_artifact`. Transcript renderers use this to keep the attachment folded inside the
+/// preceding tool turn instead of showing a fake user prompt box.
+pub const TOOL_READ_IMAGE_MARKER: &str = "[image read by view_image]";
 use tokio_util::sync::CancellationToken;
 
 /// The turn-loop state a dispatched call has to touch, bundled so the serial and the batched path
@@ -359,7 +364,7 @@ where
             count = images.len(),
             "Attaching tool-read images to the conversation"
         );
-        let mut content = String::from("[image read by view_image]\n");
+        let mut content = format!("{TOOL_READ_IMAGE_MARKER}\n");
         for image in images {
             content.push_str(&image);
             content.push('\n');
