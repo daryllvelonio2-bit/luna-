@@ -374,7 +374,7 @@ fn test_background_memory_saver_chrome_and_notices() {
 
     let chrome = build_chrome_lines(&st, &snap, &[], 80);
     let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
-    assert!(chrome_text.contains("Distilling memory · claude-3-5-sonnet… (1.4s)"));
+    assert!(!chrome_text.contains("Distilling memory"));
     assert!(chrome_text.contains("🧠 memory user.preference.theme saved: dark mode enabled"));
     assert!(chrome_text.contains("📝 note Architecture Decision updated"));
 }
