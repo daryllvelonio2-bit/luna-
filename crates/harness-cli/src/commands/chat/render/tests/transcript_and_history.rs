@@ -181,12 +181,14 @@ fn replayed_history_turns_render_no_stats_footer() {
             seq: 1,
             message: Message::user("first question"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
             seq: 2,
             message: Message::assistant("first answer"),
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -210,6 +212,80 @@ fn replayed_history_turns_render_no_stats_footer() {
             "no invented footer fragment {fake:?}: {rendered}"
         );
     }
+}
+
+/// A display replay keeps folded turns visible and stands the compaction
+/// checkpoint between the folded block and the live turns: the marker becomes
+/// its own turn carrying one `__compaction__` item, so every renderer (classic
+/// lines, TUI cards, viewer) shows the same divider without a tool count.
+#[test]
+fn replayed_compaction_checkpoint_renders_as_marker_turn() {
+    use harness_core::Message;
+
+    let history = vec![
+        StoredMessage {
+            id: 1,
+            seq: 1,
+            message: Message::user("folded question"),
+            is_summary: false,
+            is_compacted: true,
+        },
+        StoredMessage {
+            id: 2,
+            seq: 2,
+            message: Message::assistant("folded answer"),
+            is_summary: false,
+            is_compacted: true,
+        },
+        StoredMessage {
+            id: 3,
+            seq: 5,
+            message: Message::system("the earlier turns, folded"),
+            is_summary: true,
+            is_compacted: false,
+        },
+        StoredMessage {
+            id: 4,
+            seq: 6,
+            message: Message::user("live question"),
+            is_summary: false,
+            is_compacted: false,
+        },
+        StoredMessage {
+            id: 5,
+            seq: 7,
+            message: Message::assistant("live answer"),
+            is_summary: false,
+            is_compacted: false,
+        },
+    ];
+
+    let turns = parse_turns_from_history(&history);
+    assert_eq!(turns.len(), 3, "folded turn, marker, live turn: {turns:?}");
+    assert_eq!(turns[0].user_query, "folded question");
+    assert!(
+        turns[0].tool_items.iter().all(|it| !it.is_compaction()),
+        "folded turns stay ordinary"
+    );
+    assert!(turns[1].user_query.is_empty() && turns[1].reply.is_empty());
+    assert_eq!(turns[1].tool_items.len(), 1);
+    assert!(turns[1].tool_items[0].is_compaction());
+    assert_eq!(turns[1].tool_items[0].output, "the earlier turns, folded");
+    assert_eq!(turns[2].user_query, "live question");
+
+    let rendered = render_turn_lines(&turns, false, 100)
+        .into_iter()
+        .map(|l| plain(&l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        rendered.contains("⊘ Context compacted"),
+        "collapsed classic render shows the marker: {rendered}"
+    );
+    assert!(
+        rendered.contains("folded question") && rendered.contains("live answer"),
+        "both sides of the fold stay visible: {rendered}"
+    );
 }
 
 /// A harness-owned resume turn (background subagent finished) is hidden from
@@ -245,12 +321,14 @@ fn resumed_subagent_turn_hides_the_harness_prompt_and_result_envelope() {
             seq: 1,
             message: Message::user("audit the viewer"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
             seq: 2,
             message: Message::assistant("spawning a subagent"),
             is_summary: false,
+            is_compacted: false,
         },
         // The stored system envelope carrying the child's result: replay
         // skips `Role::System` entirely, so it must never reach the transcript.
@@ -266,18 +344,21 @@ fn resumed_subagent_turn_hides_the_harness_prompt_and_result_envelope() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 4,
             seq: 4,
             message: Message::user(background_subagent_resume_prompt()),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 5,
             seq: 5,
             message: Message::assistant("the subagent reported back"),
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -312,18 +393,21 @@ fn parse_turns_from_history_handles_multistep_and_empty_queries() {
             seq: 1,
             message: Message::user("first question"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
             seq: 2,
             message: Message::assistant("first reply"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 3,
             seq: 3,
             message: Message::user("second question"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 4,
@@ -342,6 +426,7 @@ fn parse_turns_from_history_handles_multistep_and_empty_queries() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 5,
@@ -355,6 +440,7 @@ fn parse_turns_from_history_handles_multistep_and_empty_queries() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -387,12 +473,14 @@ fn parse_5k_message_history_within_budget() {
             seq: user_id,
             message: Message::user(format!("question {n}")),
             is_summary: false,
+            is_compacted: false,
         });
         history.push(StoredMessage {
             id: user_id + 1,
             seq: user_id + 1,
             message: Message::assistant(format!("answer {n}")),
             is_summary: false,
+            is_compacted: false,
         });
     }
 
@@ -418,6 +506,7 @@ fn parse_turns_from_history_keeps_a_turn_that_has_no_user_line() {
         seq: 1,
         message: Message::assistant("the answer"),
         is_summary: false,
+        is_compacted: false,
     }];
 
     let turns = parse_turns_from_history(&history);
@@ -439,6 +528,7 @@ fn parse_turns_from_history_preserves_steered_messages_without_turn_fragmentatio
             seq: 1,
             message: Message::user("solve the bug"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
@@ -457,24 +547,28 @@ fn parse_turns_from_history_preserves_steered_messages_without_turn_fragmentatio
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 3,
             seq: 3,
             message: Message::tool(harness_core::ToolResult::success("c1", "fn main() {}")),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 4,
             seq: 4,
             message: Message::user(steer_envelope),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 5,
             seq: 5,
             message: Message::assistant("switched plan and resolved"),
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -515,18 +609,21 @@ fn steer_process_items_are_not_counted_as_tools_in_header() {
             seq: 1,
             message: Message::user("solve it"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
             seq: 2,
             message: Message::user(steer_envelope),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 3,
             seq: 3,
             message: Message::assistant("done"),
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -594,6 +691,7 @@ fn the_transcript_rows_are_the_cli_ui_and_hold_one_line_each() {
             seq: 0,
             message: Message::user("audit the delegate viewer"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 1,
@@ -612,18 +710,21 @@ fn the_transcript_rows_are_the_cli_ui_and_hold_one_line_each() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
             seq: 2,
             message: Message::tool(ToolResult::success("c1", "fn viewer() {}")),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 3,
             seq: 3,
             message: Message::assistant("The viewer now uses the CLI transcript."),
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -789,6 +890,7 @@ fn patch_diff_included_in_history_parsing() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
@@ -811,6 +913,7 @@ fn patch_diff_included_in_history_parsing() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -837,6 +940,7 @@ fn write_file_shows_diff_lines_in_transcript_and_tui() {
             seq: 0,
             message: Message::user("write terrain"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 1,
@@ -858,6 +962,7 @@ fn write_file_shows_diff_lines_in_transcript_and_tui() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -932,7 +1037,7 @@ async fn resumed_compacted_session_replays_all_prompts_and_replies() {
         .unwrap();
 
     // Loading via replay_transcript (used by the CLI UI) preserves both turns with agent replies
-    let replayed = store.replay_transcript("s_test", 200).await.unwrap();
+    let replayed = store.replay_display("s_test", 200, None).await.unwrap();
     let turns = parse_turns_from_history(&replayed.history);
 
     assert_eq!(turns.len(), 2, "both turns are shown on resume");
@@ -1137,6 +1242,7 @@ fn parse_turns_from_history_cleans_historical_image_data_urls() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
@@ -1150,6 +1256,7 @@ fn parse_turns_from_history_cleans_historical_image_data_urls() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -1229,6 +1336,7 @@ fn parse_turns_from_history_preserves_interleaved_thinking_after_tools() {
             seq: 1,
             message: Message::user("what is this repo about"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
@@ -1247,12 +1355,14 @@ fn parse_turns_from_history_preserves_interleaved_thinking_after_tools() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 3,
             seq: 3,
             message: Message::tool(ToolResult::success("c1", "Cargo.toml")),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 4,
@@ -1271,12 +1381,14 @@ fn parse_turns_from_history_preserves_interleaved_thinking_after_tools() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 5,
             seq: 5,
             message: Message::tool(ToolResult::success("c2", "[workspace]")),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 6,
@@ -1290,6 +1402,7 @@ fn parse_turns_from_history_preserves_interleaved_thinking_after_tools() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
     ];
 

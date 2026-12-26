@@ -1171,6 +1171,7 @@ mod tests {
             seq,
             message,
             is_summary: false,
+            is_compacted: false,
         }
     }
 

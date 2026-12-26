@@ -23,6 +23,8 @@ export interface ToolCallItem {
 }
 
 export interface TranscriptMessageDto {
+  /** Stored sequence number (stable key + pagination cursor); absent on optimistic rows. */
+  seq?: number;
   role: string;
   content?: string | null;
   reasoning?: string | null;
@@ -30,6 +32,8 @@ export interface TranscriptMessageDto {
   tool_call_id?: string | null;
   is_error?: boolean;
   is_summary?: boolean;
+  /** Folded into a compaction summary for the model; still part of the visible record. */
+  is_compacted?: boolean;
   usage?: {
     prompt_tokens: number;
     completion_tokens: number;

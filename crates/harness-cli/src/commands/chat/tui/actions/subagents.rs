@@ -117,7 +117,7 @@ impl SubagentRefreshContext {
             if is_sub {
                 if let Ok(outcome) = self
                     .store
-                    .replay_transcript(&task.id, self.resume_max_messages)
+                    .replay_display(&task.id, self.resume_max_messages, None)
                     .await
                 {
                     let parsed = parse_turns_from_history(&outcome.history);
@@ -177,7 +177,7 @@ impl SubagentRefreshContext {
             let (agent, title) = parse_delegate_goal(&rec.goal);
             let turns = if rec.id.starts_with("sub_") {
                 self.store
-                    .replay_transcript(&rec.id, self.resume_max_messages)
+                    .replay_display(&rec.id, self.resume_max_messages, None)
                     .await
                     .map(|outcome| parse_turns_from_history(&outcome.history))
                     .unwrap_or_default()

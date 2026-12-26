@@ -91,9 +91,10 @@ pub(super) async fn seed(env: &mut Env<'_>) -> Result<Startup, HarnessError> {
 async fn replay_session(env: &mut Env<'_>) -> Result<(Vec<TurnRecord>, usize), HarnessError> {
     let replayed = env
         .store
-        .replay_transcript(
+        .replay_display(
             env.session_id.as_str(),
             env.config.session.resume_max_messages,
+            None,
         )
         .await?;
     let turns: Vec<TurnRecord> = parse_turns_from_history(&replayed.history);

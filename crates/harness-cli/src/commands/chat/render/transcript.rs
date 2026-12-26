@@ -25,6 +25,12 @@ pub const SUBAGENT_FINISHED_TOOL_NAME: &str = "__subagent_finished__";
 /// transcript (same plain arrow design as subagent finishes).
 pub const JOB_FINISHED_TOOL_NAME: &str = "__job_finished__";
 
+/// Synthetic `tool_name` for a compaction checkpoint shown in the transcript:
+/// the summary row the store kept when older turns were folded for the model.
+/// It stands where the fold happened; the folded turns themselves remain
+/// visible above it.
+pub const COMPACTION_TOOL_NAME: &str = "__compaction__";
+
 /// Formatted tool execution lines for a single tool call (or chronological process event) within a turn's process.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TurnProcessItem {
@@ -212,6 +218,29 @@ impl TurnProcessItem {
     /// Whether this item is a finished-background-job notice.
     pub fn is_job_finished(&self) -> bool {
         self.tool_name == JOB_FINISHED_TOOL_NAME
+    }
+
+    /// Construct a compaction checkpoint marker: `⊘ Context compacted` header
+    /// over the summary text the model kept. Renderers show it collapsed to
+    /// the header (expanded reveals the summary body).
+    pub fn compaction(summary: impl Into<String>) -> Self {
+        Self {
+            tool_name: COMPACTION_TOOL_NAME.to_string(),
+            call_formatted: "⊘ Context compacted".to_string(),
+            result_formatted: String::new(),
+            diff_lines: Vec::new(),
+            output: summary.into(),
+            output_dropped: 0,
+            arguments: None,
+            duration_secs: None,
+            is_error: false,
+            diff_counts: None,
+        }
+    }
+
+    /// Whether this item is a compaction checkpoint.
+    pub fn is_compaction(&self) -> bool {
+        self.tool_name == COMPACTION_TOOL_NAME
     }
 }
 
@@ -904,7 +933,38 @@ pub fn parse_turns_from_history(history: &[StoredMessage]) -> Vec<TurnRecord> {
                 &mut current_reply,
             ),
             Role::Tool => apply_tool_message(&stored.message, &mut current_tools),
-            Role::System => {}
+            Role::System => {
+                // A compaction checkpoint (`is_summary` rows only ever arrive
+                // via `replay_display`, in seq order where the fold happened):
+                // close the open turn, then stand the marker as its own turn.
+                if stored.is_summary {
+                    let summary = stored
+                        .message
+                        .content
+                        .as_deref()
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string();
+                    if current_query.is_some()
+                        || current_reasoning.is_some()
+                        || !current_tools.is_empty()
+                        || current_reply.is_some()
+                    {
+                        turns.push(build_turn(
+                            current_query.take().unwrap_or_default(),
+                            current_reasoning.take(),
+                            std::mem::take(&mut current_tools),
+                            current_reply.take().unwrap_or_default(),
+                        ));
+                    }
+                    turns.push(build_turn(
+                        String::new(),
+                        None,
+                        vec![TurnProcessItem::compaction(summary)],
+                        String::new(),
+                    ));
+                }
+            }
         }
     }
 
@@ -1123,6 +1183,26 @@ fn push_user_turn(lines: &mut Vec<String>, turn: &TurnRecord, width: usize) {
 
 /// The collapsed process header, plus the reasoning and tool log when expanded.
 fn push_process_turn(lines: &mut Vec<String>, turn: &TurnRecord, expanded: bool, width: usize) {
+    // A lone compaction checkpoint renders as its own one-line divider (body
+    // only when expanded), never as a "process" header with a tool count.
+    if turn.tool_items.len() == 1 {
+        if let Some(marker) = turn.tool_items.first().filter(|it| it.is_compaction()) {
+            if !lines.is_empty() {
+                lines.push(String::new());
+            }
+            lines.push(format!(
+                "  {} {}",
+                "⊘".dimmed(),
+                marker.call_formatted.dimmed()
+            ));
+            if expanded && !marker.output.trim().is_empty() {
+                for row in marker.output.lines() {
+                    lines.push(format!("    {}", row.dimmed()));
+                }
+            }
+            return;
+        }
+    }
     let has_reasoning = turn
         .reasoning
         .as_ref()

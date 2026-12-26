@@ -1057,9 +1057,10 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 async fn init_tui_state(env: &mut Env<'_>) -> Result<TuiState, HarnessError> {
     let replayed = env
         .store
-        .replay_transcript(
+        .replay_display(
             env.session_id.as_str(),
             env.config.session.resume_max_messages,
+            None,
         )
         .await?;
     crate::startup_trace::mark("tui_replay_done");

@@ -123,6 +123,7 @@ struct RawRow {
     tool_result_json: Option<String>,
     usage_json: Option<String>,
     is_summary: bool,
+    is_compacted: bool,
 }
 
 pub struct SqliteSessionStore {
@@ -407,6 +408,7 @@ fn raw_to_stored(raw: RawRow) -> Result<StoredMessage, HarnessError> {
         id: raw.id,
         seq: raw.seq,
         is_summary: raw.is_summary,
+        is_compacted: raw.is_compacted,
         message: Message {
             role: text_to_role(&raw.role)?,
             content,
@@ -428,7 +430,7 @@ fn query_rows(
     min_seq: Option<i64>,
 ) -> Result<Vec<StoredMessage>, HarnessError> {
     let mut sql = format!(
-        "SELECT id, seq, role, content, reasoning, tool_calls_json, tool_result_json, usage_json, is_summary
+        "SELECT id, seq, role, content, reasoning, tool_calls_json, tool_result_json, usage_json, is_summary, compacted_at IS NOT NULL
          FROM messages
          WHERE session_id = ?1 AND {filter}"
     );
@@ -452,6 +454,7 @@ fn query_rows(
                 tool_result_json: row.get(6)?,
                 usage_json: row.get(7)?,
                 is_summary: row.get::<_, i64>(8)? != 0,
+                is_compacted: row.get::<_, i64>(9)? != 0,
             })
         })
         .map_err(|error| session_error("failed to read session messages", error))?
@@ -631,6 +634,91 @@ fn count_ordinary(conn: &Connection, session_id: &str) -> Result<usize, HarnessE
         )
         .map_err(|error| session_error("failed to count session messages", error))?;
     Ok(count as usize)
+}
+
+/// Where a display window (all ordinary rows, any `is_summary`) starts for the page ending at
+/// `before_seq` (`None` = newest page): the seq of the oldest row the `limit` bound allows,
+/// pulled back to the user message anchoring that turn — the same rule `ordinary_window_start`
+/// applies to the live transcript, so a page never opens mid-turn. A `limit` of 0 or
+/// `usize::MAX` means "everything before the cursor". `None` = nothing in scope.
+fn display_window_start(
+    conn: &Connection,
+    session_id: &str,
+    limit: usize,
+    before_seq: Option<i64>,
+) -> Result<Option<i64>, HarnessError> {
+    let upper = before_seq.filter(|s| *s > 0);
+    let below = upper
+        .map(|s| format!(" AND seq < {}", s))
+        .unwrap_or_default();
+    if limit == 0 || limit >= i64::MAX as usize {
+        let sql = format!(
+            "SELECT MIN(seq) FROM messages WHERE session_id = ?1 AND is_summary = 0{below}"
+        );
+        return conn
+            .query_row(&sql, params![session_id], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .map_err(|error| session_error("failed to read the display window", error));
+    }
+    let boundary_sql = format!(
+        "SELECT seq FROM messages WHERE session_id = ?1 AND is_summary = 0{below} \
+         ORDER BY seq DESC LIMIT 1 OFFSET ?2"
+    );
+    let boundary: Option<i64> = conn
+        .query_row(
+            &boundary_sql,
+            params![session_id, (limit - 1) as i64],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| session_error("failed to read the display window", error))?;
+    let Some(boundary) = boundary else {
+        // Fewer ordinary rows than the bound allows: the page is everything in scope.
+        let sql = format!(
+            "SELECT MIN(seq) FROM messages WHERE session_id = ?1 AND is_summary = 0{below}"
+        );
+        return conn
+            .query_row(&sql, params![session_id], |row| {
+                row.get::<_, Option<i64>>(0)
+            })
+            .map_err(|error| session_error("failed to read the display window", error));
+    };
+    let is_user: bool = conn
+        .query_row(
+            "SELECT role = 'user' FROM messages WHERE session_id = ?1 AND is_summary = 0 AND seq = ?2",
+            params![session_id, boundary],
+            |row| row.get(0),
+        )
+        .unwrap_or(false);
+    if is_user {
+        return Ok(Some(boundary));
+    }
+    // Mid-turn boundary: pull back to the anchoring user row, still inside the page scope.
+    let anchor_sql = format!(
+        "SELECT MAX(seq) FROM messages WHERE session_id = ?1 AND is_summary = 0 AND role = 'user' \
+         AND seq < ?2{below}"
+    );
+    let anchor: Option<i64> = conn
+        .query_row(&anchor_sql, params![session_id, boundary], |row| {
+            row.get::<_, Option<i64>>(0)
+        })
+        .map_err(|error| session_error("failed to read the display window anchor", error))?;
+    if let Some(anchor) = anchor {
+        return Ok(Some(anchor));
+    }
+    // No preceding user row in scope: open at the first user row forward, else the boundary.
+    let forward: Option<i64> = conn
+        .query_row(
+            "SELECT MIN(seq) FROM messages WHERE session_id = ?1 AND is_summary = 0 \
+             AND role = 'user' AND seq > ?2",
+            params![session_id, boundary],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| session_error("failed to read the forward anchor", error))?
+        .flatten();
+    Ok(Some(forward.unwrap_or(boundary)))
 }
 
 fn read_session(conn: &Connection, id: &str) -> Result<SessionRecord, HarnessError> {
@@ -1279,6 +1367,69 @@ impl SessionStore for SqliteSessionStore {
         self.with_conn(move |conn| {
             let total = count_ordinary(conn, &session_id)?;
             let history = query_ordinary_rows(conn, &session_id, Some(limit), true)?;
+            let replayed = history.len();
+            Ok(ReplayOutcome {
+                history,
+                total,
+                replayed,
+            })
+        })
+        .await
+    }
+
+    async fn replay_display(
+        &self,
+        session_id: &str,
+        limit: usize,
+        before_seq: Option<i64>,
+    ) -> Result<ReplayOutcome, HarnessError> {
+        let session_id = session_id.to_string();
+        self.with_conn(move |conn| {
+            let total = count_ordinary(conn, &session_id)?;
+            let Some(start) = display_window_start(conn, &session_id, limit, before_seq)? else {
+                return Ok(ReplayOutcome {
+                    history: Vec::new(),
+                    total,
+                    replayed: 0,
+                });
+            };
+            // One merged pass in seq order (ordinary rows of any age + the summary rows
+            // interleaved at their fold points) — the display transcript with its markers,
+            // instead of two queries merged in memory. Summaries take no page slot: the
+            // `limit` counts ordinary rows, exactly like `replay_transcript`.
+            let mut sql = format!(
+                "SELECT id, seq, role, content, reasoning, tool_calls_json, tool_result_json, usage_json, is_summary, compacted_at IS NOT NULL \
+                 FROM messages WHERE session_id = ?1 AND seq >= {start}"
+            );
+            if let Some(before) = before_seq.filter(|s| *s > 0) {
+                sql.push_str(&format!(" AND seq < {before}"));
+            }
+            sql.push_str(" ORDER BY seq ASC");
+            let mut stmt = conn
+                .prepare(&sql)
+                .map_err(|error| session_error("failed to read the display transcript", error))?;
+            let rows = stmt
+                .query_map(params![session_id], |row| {
+                    Ok(RawRow {
+                        id: row.get(0)?,
+                        seq: row.get(1)?,
+                        role: row.get(2)?,
+                        content: row.get(3)?,
+                        reasoning: row.get(4)?,
+                        tool_calls_json: row.get(5)?,
+                        tool_result_json: row.get(6)?,
+                        usage_json: row.get(7)?,
+                        is_summary: row.get::<_, i64>(8)? != 0,
+                        is_compacted: row.get::<_, i64>(9)? != 0,
+                    })
+                })
+                .map_err(|error| session_error("failed to read the display transcript", error))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| session_error("failed to read the display transcript", error))?;
+            let history = rows
+                .into_iter()
+                .map(raw_to_stored)
+                .collect::<Result<Vec<_>, _>>()?;
             let replayed = history.len();
             Ok(ReplayOutcome {
                 history,

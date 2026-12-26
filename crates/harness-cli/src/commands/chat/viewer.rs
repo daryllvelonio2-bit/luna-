@@ -454,7 +454,10 @@ async fn transcript_body(
         Some(dt) => dt.progress_snapshot(&task.id).await,
         None => None,
     };
-    match store.replay_transcript(&task.id, VIEWER_REPLAY_LIMIT).await {
+    match store
+        .replay_display(&task.id, VIEWER_REPLAY_LIMIT, None)
+        .await
+    {
         Ok(outcome) => {
             let messages = outcome.total;
             // A worker is a fork: its session holds the parent conversation as context before the

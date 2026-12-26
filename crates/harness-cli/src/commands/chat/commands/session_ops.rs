@@ -574,7 +574,7 @@ pub(crate) async fn handle_sessions_switch(
     todo::refresh_panel(ui, todo_scope);
 
     let replayed = store
-        .replay_transcript(&target_id, config.session.resume_max_messages)
+        .replay_display(&target_id, config.session.resume_max_messages, None)
         .await?;
     *turns = parse_turns_from_history(&replayed.history);
 

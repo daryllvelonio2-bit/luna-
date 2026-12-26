@@ -515,6 +515,7 @@ mod tests {
             seq,
             message,
             is_summary: false,
+            is_compacted: false,
         }
     }
 
@@ -928,6 +929,7 @@ mod tests {
             seq: 1,
             message: Message::system("summary of the oldest turns"),
             is_summary: true,
+            is_compacted: false,
         }];
         for index in 0..10 {
             let id = format!("call-{index}");

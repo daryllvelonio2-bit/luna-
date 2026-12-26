@@ -16,6 +16,7 @@ async fn compact_does_not_fold_when_only_summaries_would_be_folded() {
             seq: 1,
             message: Message::system("prior summary of old turns"),
             is_summary: true,
+            is_compacted: false,
         },
         // One active user turn with a large content that exceeds keep budget
         StoredMessage {
@@ -23,6 +24,7 @@ async fn compact_does_not_fold_when_only_summaries_would_be_folded() {
             seq: 2,
             message: Message::user("current active user prompt"),
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -364,6 +366,7 @@ fn numbered(
         id,
         seq: id,
         is_summary: false,
+        is_compacted: false,
         message: Message {
             role,
             content,
@@ -431,6 +434,7 @@ async fn a_fold_never_leaves_the_kept_tail_opening_on_a_tool_result() {
             id: 3,
             seq: 3,
             is_summary: false,
+            is_compacted: false,
             message: Message {
                 role: Role::Tool,
                 content: Some("y".repeat(400_000)),
