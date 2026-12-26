@@ -614,6 +614,12 @@ impl PluginManager {
         ))
     }
 
+    /// Returns `true` when at least one loaded plugin has a live JS runtime that can receive events.
+    pub fn has_runtime_plugins(&self) -> bool {
+        let guard = self.plugins.read().unwrap_or_else(|e| e.into_inner());
+        guard.values().any(|p| p.runtime.is_some())
+    }
+
     pub async fn dispatch_event(&self, event: &str, payload: serde_json::Value) {
         let runtimes: Vec<Arc<PluginRuntimeHandle>> = {
             let guard = self.plugins.read().unwrap_or_else(|e| e.into_inner());

@@ -49,6 +49,7 @@ impl SqliteMemoryEngine {
     }
 
     fn init_schema(conn: &Connection) -> Result<(), HarnessError> {
+        let _ = conn.execute_batch("PRAGMA cache_size = -512; PRAGMA mmap_size = 0;");
         let schema_sql = include_str!("../schema.sql");
         conn.execute_batch(schema_sql).map_err(|e| {
             HarnessError::MemoryError(format!("Schema initialization failed: {}", e))

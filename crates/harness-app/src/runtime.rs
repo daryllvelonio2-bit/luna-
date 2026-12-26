@@ -58,6 +58,9 @@ pub struct AppSessionOptions {
     pub extra_tools: Option<ExtraToolRegistrar>,
     /// Optional per-session approval mode override (e.g. autonomous automations).
     pub approval_mode_override: Option<harness_core::ApprovalMode>,
+    /// Optional shared session store so multi-session hosts reuse one SQLite connection and page
+    /// cache instead of opening a fresh `sessions.db` handle per session.
+    pub shared_store: Option<Arc<SqliteSessionStore>>,
     /// Optional shared subagent registry so reopened sessions keep task visibility.
     pub shared_subagent_registry: Option<harness_core::tools::SharedSubagentRegistry>,
     /// Optional shared session command ban list, so bans survive runtime rebuilds.
@@ -145,7 +148,7 @@ pub fn build_zen_free_recovery(
         Arc::new(harness_providers::ip_segment::AdbDataToggle {
             adb_path: config.usage.ip_reset.adb_path.clone(),
             device_serial: config.usage.ip_reset.device_serial.clone(),
-            http: harness_providers::build_http_client_pool(5, 0).unwrap_or_default(),
+            http: harness_providers::shared_http_client(5, 0).unwrap_or_default(),
         });
     let recovery = harness_core::quota_recovery::QuotaRecovery::new(
         toggle,
@@ -333,7 +336,10 @@ impl AppRuntime {
         options: AppSessionOptions,
         observer: Option<AgentObserver>,
     ) -> Result<Self, HarnessError> {
-        let store = Arc::new(open_store(&config)?);
+        let store = match options.shared_store {
+            Some(store) => store,
+            None => Arc::new(open_store(&config)?),
+        };
         let usage = Arc::new(UsageRecorder::from_config(&config));
         let session_id = resolve_session(store.as_ref(), selection).await?;
         let todo_scope = TodoScope::new(config.paths.todos_dir.clone(), &session_id);

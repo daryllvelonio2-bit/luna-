@@ -390,6 +390,8 @@ const SCHEMA: &str = r#"
 PRAGMA journal_mode = WAL;
 PRAGMA busy_timeout = 5000;
 PRAGMA synchronous = NORMAL;
+PRAGMA cache_size = -512;
+PRAGMA mmap_size = 0;
 
 CREATE TABLE IF NOT EXISTS usage (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -521,6 +523,30 @@ impl UsageLedger {
     /// The default location, so callers that only have a config do not repeat the path rule.
     pub fn open_at(path: &Path) -> Result<Self, HarnessError> {
         Self::open(Some(path.to_path_buf()))
+    }
+
+    /// Return a process-wide shared handle for `path` so sessions, subagents, and HTTP routes
+    /// reuse one SQLite connection and page cache instead of reopening the WAL file and running
+    /// schema/migration batches repeatedly.
+    pub fn open_shared(path: &Path) -> Result<Arc<Self>, HarnessError> {
+        static LEDGERS: std::sync::OnceLock<
+            std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<UsageLedger>>>,
+        > = std::sync::OnceLock::new();
+        let cache = LEDGERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ledger) = map.get(path) {
+            return Ok(ledger.clone());
+        }
+        let ledger = Arc::new(Self::open(Some(path.to_path_buf()))?);
+        map.insert(path.to_path_buf(), ledger.clone());
+        Ok(ledger)
+    }
+
+    /// Release unused SQLite page-cache memory held by this connection.
+    pub fn shrink_memory(&self) {
+        if let Ok(conn) = self.conn.try_lock() {
+            let _ = conn.execute_batch("PRAGMA shrink_memory;");
+        }
     }
 
     pub async fn record(&self, record: &UsageRecord) -> Result<(), HarnessError> {

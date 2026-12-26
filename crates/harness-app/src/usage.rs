@@ -13,8 +13,8 @@ pub struct UsageRecorder {
 impl UsageRecorder {
     pub fn from_config(config: &harness_core::Config) -> Self {
         let ledger = if config.usage.enabled {
-            match UsageLedger::open(Some(config.paths.usage_db.clone())) {
-                Ok(ledger) => Some(Arc::new(ledger)),
+            match UsageLedger::open_shared(&config.paths.usage_db) {
+                Ok(ledger) => Some(ledger),
                 Err(error) => {
                     tracing::warn!("usage recording is off ({error})");
                     None
