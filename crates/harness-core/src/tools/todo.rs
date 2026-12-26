@@ -318,7 +318,7 @@ impl Tool for TodoListTool {
     }
 
     fn description(&self) -> &str {
-        "Maintain this conversation's todo task list for major, complex multi-phase tasks that span extensive turns. Do NOT use for simple, standard, or direct tasks. Actions: 'list' (no args), 'add' (text), 'update' (id + optional text/status), 'remove' (id), 'clear_done'."
+        "Maintain this conversation's todo task list for major, complex multi-phase tasks that span extensive turns. Do NOT use for simple, standard, or direct tasks. Actions: 'list' (no args), 'add' (text or tasks), 'update' (id + optional text/status), 'remove' (id or ids array for bulk delete), 'clear_done', 'clear' (delete all tasks; aliases: 'clear_all', 'reset')."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -327,10 +327,15 @@ impl Tool for TodoListTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "add", "update", "remove", "clear_done"],
-                    "description": "Operation to perform (default: list)"
+                    "enum": ["list", "add", "update", "remove", "clear_done", "clear"],
+                    "description": "Operation to perform (default: list). Use 'clear' (or 'clear_all' / 'reset') to delete all tasks at once."
                 },
-                "id": { "type": "integer", "description": "Task id for 'update' and 'remove'" },
+                "id": { "type": "integer", "description": "Task id for 'update' or single 'remove'" },
+                "ids": {
+                    "type": "array",
+                    "items": { "type": "integer" },
+                    "description": "Optional list of task ids for bulk 'remove'"
+                },
                 "text": { "type": "string", "description": "Task text for 'add' or the replacement text for 'update'" },
                 "tasks": {
                     "type": "array",
@@ -374,10 +379,17 @@ impl Tool for TodoListTool {
                 "update #{}",
                 args.get("id").and_then(|i| i.as_u64()).unwrap_or(0)
             )),
-            "remove" => Some(format!(
-                "remove #{}",
-                args.get("id").and_then(|i| i.as_u64()).unwrap_or(0)
-            )),
+            "remove" => {
+                if let Some(ids) = args.get("ids").and_then(|v| v.as_array()) {
+                    Some(format!("remove {} tasks", ids.len()))
+                } else {
+                    Some(format!(
+                        "remove #{}",
+                        args.get("id").and_then(|i| i.as_u64()).unwrap_or(0)
+                    ))
+                }
+            }
+            "clear" | "clear_all" | "reset" => Some("clear all tasks".to_string()),
             _ => None,
         };
         Some(ToolPreview { target, diff: None })
@@ -414,19 +426,51 @@ impl Tool for TodoListTool {
                 ActionOutcome::ToolError(result) => return Ok(result),
             },
             "remove" => {
-                let Some(id) = args.get("id").and_then(|i| i.as_u64()) else {
-                    return Ok(bad("'remove' requires 'id'".to_string()));
-                };
+                let ids = collect_removed_ids(args);
+                if ids.is_empty() {
+                    return Ok(bad("'remove' requires 'id' or non-empty 'ids'".to_string()));
+                }
                 let before = file.items.len();
-                file.items.retain(|item| item.id != id);
-                if file.items.len() == before {
-                    return Ok(bad(format!("no task with id {}", id)));
+                let mut missing = Vec::new();
+                for id in &ids {
+                    if !file.items.iter().any(|item| item.id == *id) {
+                        missing.push(*id);
+                    }
+                }
+                file.items.retain(|item| !ids.contains(&item.id));
+                let removed = before - file.items.len();
+                if removed == 0 {
+                    let msg = if ids.len() == 1 {
+                        format!("no task with id {}", ids[0])
+                    } else {
+                        format!("no tasks found for ids {:?}", ids)
+                    };
+                    return Ok(bad(msg));
                 }
                 self.store(&file)?;
                 // Delta only: hosts mirror the persistent Tasks panel from
                 // arguments/outputs; re-rendering the whole list into every
                 // result bloats model context (one snapshot per call).
-                format!("removed [{}] ({} tasks remaining)", id, file.items.len())
+                if ids.len() == 1 {
+                    format!(
+                        "removed [{}] ({} tasks remaining)",
+                        ids[0],
+                        file.items.len()
+                    )
+                } else if missing.is_empty() {
+                    format!(
+                        "removed {} task(s) ({} tasks remaining)",
+                        removed,
+                        file.items.len()
+                    )
+                } else {
+                    format!(
+                        "removed {} task(s) ({} tasks remaining; not found: {:?})",
+                        removed,
+                        file.items.len(),
+                        missing
+                    )
+                }
             }
             "clear_done" => {
                 let removed = file.items.len();
@@ -581,6 +625,23 @@ impl TodoListTool {
 enum ActionOutcome {
     Reply(String),
     ToolError(ToolResult),
+}
+
+/// The unique task ids a `remove` call names: `ids` array when present, else single `id`.
+fn collect_removed_ids(args: &serde_json::Value) -> Vec<u64> {
+    let mut ids = Vec::new();
+    if let Some(arr) = args.get("ids").and_then(|v| v.as_array()) {
+        for v in arr {
+            if let Some(id) = v.as_u64() {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+    } else if let Some(id) = args.get("id").and_then(|i| i.as_u64()) {
+        ids.push(id);
+    }
+    ids
 }
 
 /// The texts an `add` call names: the `tasks`/`items` array when present, else `text` (split on
@@ -763,6 +824,52 @@ mod tests {
         assert!(r_all.content.contains("cleared all 1"));
         let r_empty = run(&t, json!({"action": "list"})).await;
         assert!(r_empty.content.contains("[todo list is empty]"));
+    }
+
+    #[tokio::test]
+    async fn bulk_remove_deletes_multiple_ids_in_one_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = tool(&dir, "s1");
+
+        run(
+            &t,
+            json!({"action": "add", "tasks": ["one", "two", "three", "four"]}),
+        )
+        .await;
+
+        let r = run(&t, json!({"action": "remove", "ids": [0, 2, 99]})).await;
+        assert!(!r.is_error, "{}", r.content);
+        assert!(r.content.contains("removed 2 task(s)"), "{}", r.content);
+        assert!(r.content.contains("2 tasks remaining"), "{}", r.content);
+        assert!(r.content.contains("not found: [99]"), "{}", r.content);
+
+        let list = run(&t, json!({"action": "list"})).await;
+        assert!(!list.content.contains("one"));
+        assert!(list.content.contains("two"));
+        assert!(!list.content.contains("three"));
+        assert!(list.content.contains("four"));
+
+        let missing = run(&t, json!({"action": "remove", "ids": [99, 100]})).await;
+        assert!(missing.is_error);
+
+        let r_reset = run(&t, json!({"action": "clear_all"})).await;
+        assert!(!r_reset.is_error);
+        assert!(
+            r_reset.content.contains("cleared all 2"),
+            "{}",
+            r_reset.content
+        );
+    }
+
+    #[test]
+    fn schema_advertises_clear_and_bulk_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = tool(&dir, "s1");
+        let params = t.parameters();
+        let actions = params["properties"]["action"]["enum"].as_array().unwrap();
+        assert!(actions.iter().any(|v| v == "clear"));
+        assert!(params["properties"].get("ids").is_some());
+        assert!(t.description().contains("clear"));
     }
 
     #[tokio::test]

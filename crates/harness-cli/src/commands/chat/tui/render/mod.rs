@@ -26,7 +26,7 @@ use crate::commands::chat::tui::state::{
     TurnMeta, FNV_SEED,
 };
 use crate::commands::chat::tui::theme::{
-    accent_auto, accent_coral, accent_plan, bg_approval, bg_approval_selected, bg_canvas, bg_code,
+    accent_auto, accent_coral, bg_approval, bg_approval_selected, bg_canvas, bg_code,
     bg_elevated, bg_selected, bg_selection, bg_surface, border_subtle, cyan_link, diff_add_bg,
     diff_del_bg, friendly_model_name, friendly_provider_name, green_ok, humanize_tokens,
     job_accent, logo_gray, mode_accent, note_accent, picker_selected_bg, picker_selected_fg,
