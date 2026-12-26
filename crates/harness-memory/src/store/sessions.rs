@@ -346,7 +346,7 @@ mod tests {
         let conn = rusqlite::Connection::open(path).unwrap();
         conn.execute_batch(
             "CREATE TABLE sessions (id TEXT, created_at TEXT, updated_at TEXT, title TEXT, name TEXT, model TEXT);
-             CREATE TABLE messages (seq INTEGER, session_id TEXT, role TEXT, content TEXT, is_summary INTEGER, created_at TEXT);",
+             CREATE TABLE messages (seq INTEGER, session_id TEXT, role TEXT, content TEXT, tool_result_json TEXT, is_summary INTEGER, created_at TEXT);",
         )
         .unwrap();
         let ts = "2026-12-13T00:00:00+00:00";
@@ -369,7 +369,7 @@ mod tests {
         ];
         for (session, role, content, seq) in rows {
             conn.execute(
-                "INSERT INTO messages VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+                "INSERT INTO messages VALUES (?1, ?2, ?3, ?4, NULL, 0, ?5)",
                 rusqlite::params![seq, session, role, content, ts],
             )
             .unwrap();
