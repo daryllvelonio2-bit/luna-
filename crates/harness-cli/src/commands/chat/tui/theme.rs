@@ -83,8 +83,8 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
     bg_surface: Color::Rgb(15, 16, 20),
     bg_elevated: Color::Rgb(21, 23, 29),
     bg_code: Color::Rgb(10, 11, 14),
-    bg_selected: Color::Rgb(30, 34, 46),
-    bg_selection: Color::Rgb(52, 68, 108),
+    bg_selected: Color::Rgb(26, 29, 38),
+    bg_selection: Color::Rgb(38, 48, 72),
     bg_approval: Color::Rgb(26, 20, 12),
     bg_approval_selected: Color::Rgb(56, 42, 18),
     border_subtle: Color::Rgb(46, 50, 62),
@@ -273,8 +273,8 @@ pub const TRANSPARENT_PALETTE: ThemePalette = ThemePalette {
     bg_surface: Color::Reset,
     bg_elevated: Color::Reset,
     bg_code: Color::Reset,
-    bg_selected: Color::Rgb(44, 48, 62),
-    bg_selection: Color::Rgb(64, 82, 124),
+    bg_selected: Color::Rgb(28, 31, 40),
+    bg_selection: Color::Rgb(42, 54, 82),
     bg_approval: Color::Reset,
     bg_approval_selected: Color::Rgb(56, 42, 18),
     border_subtle: Color::Rgb(96, 102, 120),
@@ -379,8 +379,7 @@ const fn colourful_semantics(mut p: ThemePalette) -> ThemePalette {
     p.heading_h2 = Color::Rgb(126, 231, 135);
     p.heading_h3 = Color::Rgb(82, 196, 246);
     p.quote_accent = Color::Rgb(180, 140, 255);
-    p.picker_selected_bg = Color::Rgb(52, 68, 108);
-    p.bg_selected = p.picker_selected_bg;
+    p.picker_selected_bg = Color::Rgb(38, 48, 72);
     p.picker_selected_fg = Color::Rgb(255, 255, 255);
     p.picker_sweep = [
         Color::Rgb(255, 116, 72),
@@ -419,7 +418,6 @@ pub const LIGHT_COLOURFUL_PALETTE: ThemePalette = {
     p.heading_h3 = Color::Rgb(12, 104, 168);
     p.quote_accent = Color::Rgb(109, 40, 217);
     p.picker_selected_bg = Color::Rgb(59, 91, 219);
-    p.bg_selected = p.picker_selected_bg;
     p.picker_selected_fg = Color::Rgb(255, 255, 255);
     p.picker_sweep = [
         Color::Rgb(198, 62, 24),
