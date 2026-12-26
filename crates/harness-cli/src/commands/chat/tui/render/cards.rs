@@ -1203,6 +1203,36 @@ pub(crate) fn render_completed_turn_process(
     );
 }
 
+/// Render one stored mid-turn assistant prose block. These commentary blocks
+/// belong to the visible conversation even when the tool/thinking process
+/// around them is collapsed: they used to vanish at settle time when
+/// `auto_collapse` folded the whole process card away.
+fn push_settled_assistant_text_prose(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    text: &str,
+    card_inner_w: usize,
+) {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let (rendered, code_blocks) = render_markdown_with_code(trimmed, card_inner_w);
+    let md_base = out.len();
+    for mline in rendered {
+        let mut spans = vec![Span::styled("  ", Style::default().bg(bg_canvas()))];
+        spans.extend(mline.spans);
+        out.push(Line::from(spans));
+    }
+    for block in code_blocks {
+        hit_targets.push((
+            md_base + block.first_line,
+            TranscriptClickTarget::CopyCodeBlock(block.code),
+        ));
+    }
+    out.push(Line::default());
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_completed_turn_process_with_jobs(
     out: &mut Vec<Line<'static>>,
@@ -1238,8 +1268,12 @@ pub(crate) fn render_completed_turn_process_with_jobs(
         })
         .collect();
     let has_tools = !turn.tools.is_empty() || !tool_items.is_empty();
+    let has_assistant_text = turn
+        .tool_items
+        .iter()
+        .any(|it| it.is_assistant_text() && !it.output.trim().is_empty());
 
-    if !has_reasoning && !has_tools {
+    if !has_reasoning && !has_tools && !has_assistant_text {
         return;
     }
 
@@ -1306,33 +1340,40 @@ pub(crate) fn render_completed_turn_process_with_jobs(
         }
     };
 
-    let header_idx = out.len();
-    out.push(Line::from(vec![
-        Span::styled("  ", Style::default().bg(bg_canvas())),
-        Span::styled(
-            glyph,
-            Style::default()
-                .fg(cyan_link())
-                .add_modifier(Modifier::BOLD)
-                .bg(bg_canvas()),
-        ),
-        Span::styled(
-            " Process",
-            Style::default()
-                .fg(text_primary())
-                .add_modifier(Modifier::BOLD)
-                .bg(bg_canvas()),
-        ),
-        Span::styled(meta, Style::default().fg(text_muted()).bg(bg_canvas())),
-        Span::styled(hint, Style::default().fg(text_dim()).bg(bg_canvas())),
-    ]));
-    hit_targets.push((
-        header_idx,
-        TranscriptClickTarget::ToggleTurnProcess(turn_idx),
-    ));
-    out.push(Line::default());
+    if has_reasoning || has_tools {
+        let header_idx = out.len();
+        out.push(Line::from(vec![
+            Span::styled("  ", Style::default().bg(bg_canvas())),
+            Span::styled(
+                glyph,
+                Style::default()
+                    .fg(cyan_link())
+                    .add_modifier(Modifier::BOLD)
+                    .bg(bg_canvas()),
+            ),
+            Span::styled(
+                " Process",
+                Style::default()
+                    .fg(text_primary())
+                    .add_modifier(Modifier::BOLD)
+                    .bg(bg_canvas()),
+            ),
+            Span::styled(meta, Style::default().fg(text_muted()).bg(bg_canvas())),
+            Span::styled(hint, Style::default().fg(text_dim()).bg(bg_canvas())),
+        ]));
+        hit_targets.push((
+            header_idx,
+            TranscriptClickTarget::ToggleTurnProcess(turn_idx),
+        ));
+        out.push(Line::default());
+    }
 
     if !is_turn_expanded {
+        // Assistant prose stays on screen even when the process card is
+        // collapsed; only thinking and tool cards fold behind `Process`.
+        for item in turn.tool_items.iter().filter(|it| it.is_assistant_text()) {
+            push_settled_assistant_text_prose(out, hit_targets, &item.output, card_inner_w);
+        }
         return;
     }
 
@@ -1389,23 +1430,7 @@ pub(crate) fn render_completed_turn_process_with_jobs(
                 thinking_idx += 1;
             }
         } else if item.is_assistant_text() {
-            let trimmed = item.output.trim();
-            if !trimmed.is_empty() {
-                let (rendered, code_blocks) = render_markdown_with_code(trimmed, card_inner_w);
-                let md_base = out.len();
-                for mline in rendered {
-                    let mut spans = vec![Span::styled("  ", Style::default().bg(bg_canvas()))];
-                    spans.extend(mline.spans);
-                    out.push(Line::from(spans));
-                }
-                for block in code_blocks {
-                    hit_targets.push((
-                        md_base + block.first_line,
-                        TranscriptClickTarget::CopyCodeBlock(block.code),
-                    ));
-                }
-                out.push(Line::default());
-            }
+            push_settled_assistant_text_prose(out, hit_targets, &item.output, card_inner_w);
         } else if item.is_user_message() {
             let trimmed = item.output.trim();
             if !trimmed.is_empty() {

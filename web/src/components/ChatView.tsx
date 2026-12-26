@@ -1568,6 +1568,15 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
           </div>
         )}
 
+        {!isActivityOpen &&
+          turn.activities.map((entry) =>
+            entry.kind === 'note' ? (
+              <div key={`${turn.key}-note-${entry.key}`} className="assistant-prose">
+                <StructuredAssistantContent content={entry.text} />
+              </div>
+            ) : null
+          )}
+
         {turn.finalContents.map((prose, pIdx) => (
           <div key={`${turn.key}-p-${pIdx}`} className="assistant-prose">
             <StructuredAssistantContent content={prose} />
