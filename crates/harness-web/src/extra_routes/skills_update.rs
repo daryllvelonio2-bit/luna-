@@ -302,14 +302,11 @@ pub async fn get_update_status(
     // Clone the repo and drop the config guard before any network call: holding the
     // read lock across the request stalled config writes for its whole duration.
     let repo = state.config.read().await.update.repo.clone();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(4))
-        .build()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
     let release_url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let mut req = client
+    let mut req = state
+        .http_client
         .get(&release_url)
+        .timeout(std::time::Duration::from_secs(4))
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "luna-web/1.0");
     if let Ok(tok) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
@@ -376,14 +373,11 @@ pub async fn apply_update(
     State(state): State<Arc<WebState>>,
 ) -> Result<Json<UpdateApplyResponse>, (StatusCode, String)> {
     let repo = state.config.read().await.update.repo.clone();
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .build()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-
     let release_url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let mut req = client
+    let mut req = state
+        .http_client
         .get(&release_url)
+        .timeout(std::time::Duration::from_secs(120))
         .header("Accept", "application/vnd.github+json")
         .header("User-Agent", "luna-web/1.0");
     if let Ok(tok) = std::env::var("GITHUB_TOKEN").or_else(|_| std::env::var("GH_TOKEN")) {
@@ -443,8 +437,10 @@ pub async fn apply_update(
         )
     })?;
 
-    let download_resp = client
+    let download_resp = state
+        .http_client
         .get(&download_url)
+        .timeout(std::time::Duration::from_secs(120))
         .header("User-Agent", "luna-web/1.0")
         .send()
         .await

@@ -1,5 +1,7 @@
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
@@ -11,75 +13,108 @@ use harness_plugins::SkillLoader;
 
 use crate::state::WebState;
 
+const GIT_STATUS_TIMEOUT: Duration = Duration::from_secs(2);
+const GIT_STATUS_CACHE_TTL: Duration = Duration::from_secs(5);
+const SKILLS_COUNT_CACHE_TTL: Duration = Duration::from_secs(30);
+
+type GitCacheEntry = (PathBuf, Instant, Option<(String, usize)>);
+type SkillsCacheEntry = (PathBuf, PathBuf, Instant, usize);
+
+static GIT_STATUS_CACHE: OnceLock<Mutex<Option<GitCacheEntry>>> = OnceLock::new();
+static SKILLS_COUNT_CACHE: OnceLock<Mutex<Option<SkillsCacheEntry>>> = OnceLock::new();
+
 #[derive(Deserialize)]
 pub(super) struct HeartbeatQuery {
     session_id: Option<String>,
 }
 
-/// `git status --porcelain -b` stdout, killed after 2s. Runs on a blocking thread.
-fn git_status_text(ws: &std::path::Path) -> Option<String> {
-    use std::io::Read;
-    let mut child = std::process::Command::new("git")
-        .args(["status", "--porcelain", "-b"])
+/// Async `git status --porcelain -b` bounded by [`GIT_STATUS_TIMEOUT`] with zero polling.
+async fn git_status_cached(ws: &Path) -> Option<(String, usize)> {
+    let cache = GIT_STATUS_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_ws, at, ref val)) = *guard {
+            if cached_ws == ws && at.elapsed() < GIT_STATUS_CACHE_TTL {
+                return val.clone();
+            }
+        }
+    }
+
+    let mut cmd = tokio::process::Command::new("git");
+    cmd.args(["status", "--porcelain", "-b"])
         .current_dir(ws)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                if !status.success() {
-                    return None;
-                }
-                break;
+        .kill_on_drop(true);
+    let parsed = match tokio::time::timeout(GIT_STATUS_TIMEOUT, cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            let text = String::from_utf8_lossy(&out.stdout);
+            let mut lines = text.lines();
+            let branch = lines
+                .next()
+                .unwrap_or("## unknown")
+                .strip_prefix("## ")
+                .and_then(|s| s.split("...").next())
+                .unwrap_or("unknown")
+                .to_string();
+            let dirty = lines.count();
+            Some((branch, dirty))
+        }
+        _ => None,
+    };
+
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((ws.to_path_buf(), Instant::now(), parsed.clone()));
+    }
+    parsed
+}
+
+/// Count loaded skills with a short TTL so heartbeats do not re-walk every `SKILL.md` on disk.
+fn skills_count_cached(skills_dir: &Path, ws_skills: &Path) -> usize {
+    let cache = SKILLS_COUNT_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((ref d1, ref d2, at, count)) = *guard {
+            if d1 == skills_dir && d2 == ws_skills && at.elapsed() < SKILLS_COUNT_CACHE_TTL {
+                return count;
             }
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return None;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            Err(_) => return None,
         }
     }
-    let mut text = String::new();
-    child.stdout.take()?.read_to_string(&mut text).ok()?;
-    Some(text)
+    let mut count = 0usize;
+    if let Ok(skills) = SkillLoader::load_skills_from_dir(skills_dir) {
+        count += skills.len();
+    }
+    if ws_skills.exists() {
+        if let Ok(skills) = SkillLoader::load_skills_from_dir(ws_skills) {
+            count += skills.len();
+        }
+    }
+    if let Ok(mut guard) = cache.lock() {
+        *guard = Some((
+            skills_dir.to_path_buf(),
+            ws_skills.to_path_buf(),
+            Instant::now(),
+            count,
+        ));
+    }
+    count
 }
 
 pub(super) async fn get_heartbeat(
     State(state): State<Arc<WebState>>,
     Query(query): Query<HeartbeatQuery>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cfg = state.config.read().await.clone();
-    let ws = cfg.paths.workspace_root.clone();
-
-    // Off the async worker and time-bounded: a slow/hung `git status` on a large tree
-    // must not stall a runtime thread per heartbeat.
-    let git_text = {
-        let ws = ws.clone();
-        tokio::task::spawn_blocking(move || git_status_text(&ws))
-            .await
-            .ok()
-            .flatten()
+    let (ws, skills_dir, mcp_servers_count) = {
+        let cfg = state.config.read().await;
+        (
+            cfg.paths.workspace_root.clone(),
+            cfg.paths.skills_dir.clone(),
+            cfg.mcp.servers.len(),
+        )
     };
-    let git_status = git_text.map(|text| {
-        let mut lines = text.lines();
-        let branch = lines
-            .next()
-            .unwrap_or("## unknown")
-            .strip_prefix("## ")
-            .and_then(|s| s.split("...").next())
-            .unwrap_or("unknown")
-            .to_string();
-        let dirty = lines.count();
-        serde_json::json!({ "branch": branch, "dirty": dirty })
-    });
+
+    let git_status = git_status_cached(&ws)
+        .await
+        .map(|(branch, dirty)| serde_json::json!({ "branch": branch, "dirty": dirty }));
 
     #[cfg(target_os = "linux")]
     let rss_mb = std::fs::read_to_string("/proc/self/statm")
@@ -106,16 +141,11 @@ pub(super) async fn get_heartbeat(
             }
         }
     }
-    let mut skills_count = 0usize;
-    if let Ok(skills) = SkillLoader::load_skills_from_dir(&cfg.paths.skills_dir) {
-        skills_count += skills.len();
-    }
     let ws_skills = ws.join(".harness/skills");
-    if ws_skills.exists() {
-        if let Ok(skills) = SkillLoader::load_skills_from_dir(&ws_skills) {
-            skills_count += skills.len();
-        }
-    }
+    let skills_count =
+        tokio::task::spawn_blocking(move || skills_count_cached(&skills_dir, &ws_skills))
+            .await
+            .unwrap_or(0);
 
     let mut tools_list = Vec::new();
     let mut context_tokens = 0u32;
@@ -147,7 +177,7 @@ pub(super) async fn get_heartbeat(
         "tools_count": tools_list.len(),
         "tools": tools_list,
         "skills_count": skills_count,
-        "mcp_servers_count": cfg.mcp.servers.len(),
+        "mcp_servers_count": mcp_servers_count,
         "context_tokens": context_tokens,
     })))
 }

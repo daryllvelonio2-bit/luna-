@@ -229,9 +229,16 @@ impl ChatUi {
     pub fn tui_notifier(&self) -> Arc<tokio::sync::Notify> {
         self.tui_notify.clone()
     }
-    pub fn notify_tui(&self) {
+    /// Mark the TUI snapshot dirty without waking the event-loop notifier.
+    ///
+    /// Used inside `animation.tick()` so elapsed timers refresh on the next draw without causing a
+    /// self-wake back into the `tui_notifier.notified()` arm.
+    pub fn bump_snapshot_version(&self) {
         self.snapshot_version
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+    pub fn notify_tui(&self) {
+        self.bump_snapshot_version();
         if self.is_tui_mode() {
             self.tui_notify.notify_one();
         }

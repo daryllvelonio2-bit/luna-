@@ -44,7 +44,8 @@ PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 PRAGMA synchronous = NORMAL;
-PRAGMA cache_size = -4096;
+PRAGMA cache_size = -1024;
+PRAGMA mmap_size = 0;
 
 CREATE TABLE IF NOT EXISTS sessions (
     id                    TEXT PRIMARY KEY,
@@ -58,7 +59,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     pinned_skills         TEXT NOT NULL DEFAULT '[]',
     approval_policy       TEXT NOT NULL DEFAULT 'inherited',
     reasoning_effort      TEXT NOT NULL DEFAULT '',
-    working_mode          TEXT NOT NULL DEFAULT 'default'
+    working_mode          TEXT NOT NULL DEFAULT 'default',
+    live_message_count    INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS messages (
@@ -190,7 +192,7 @@ impl SqliteSessionStore {
     /// before per-session model persistence existed lack `model`. `CREATE TABLE IF NOT EXISTS`
     /// cannot widen an existing table, so widen it here when a column is absent.
     fn migrate(conn: &Connection) -> Result<(), HarnessError> {
-        const CURRENT_SCHEMA_VERSION: u32 = 4;
+        const CURRENT_SCHEMA_VERSION: u32 = 5;
         let current_version: u32 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .unwrap_or(0);
@@ -296,6 +298,55 @@ impl SqliteSessionStore {
             })?;
         }
 
+        let has_live_message_count = columns.iter().any(|column| column == "live_message_count");
+        if !has_live_message_count {
+            conn.execute(
+                "ALTER TABLE sessions ADD COLUMN live_message_count INTEGER NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|error| {
+                session_error("failed to add the session live_message_count column", error)
+            })?;
+        }
+
+        // Keep `sessions.live_message_count` exact across every insert, delete, compaction, and
+        // rewind so `list()` reads one integer per session instead of scanning all messages.
+        conn.execute_batch(
+            "CREATE TRIGGER IF NOT EXISTS messages_live_count_ai
+             AFTER INSERT ON messages
+             WHEN NEW.compacted_at IS NULL
+             BEGIN
+                 UPDATE sessions SET live_message_count = live_message_count + 1
+                 WHERE id = NEW.session_id;
+             END;
+             CREATE TRIGGER IF NOT EXISTS messages_live_count_ad
+             AFTER DELETE ON messages
+             WHEN OLD.compacted_at IS NULL
+             BEGIN
+                 UPDATE sessions SET live_message_count = MAX(0, live_message_count - 1)
+                 WHERE id = OLD.session_id;
+             END;
+             CREATE TRIGGER IF NOT EXISTS messages_live_count_au_compact
+             AFTER UPDATE OF compacted_at ON messages
+             WHEN OLD.compacted_at IS NULL AND NEW.compacted_at IS NOT NULL
+             BEGIN
+                 UPDATE sessions SET live_message_count = MAX(0, live_message_count - 1)
+                 WHERE id = NEW.session_id;
+             END;
+             CREATE TRIGGER IF NOT EXISTS messages_live_count_au_uncompact
+             AFTER UPDATE OF compacted_at ON messages
+             WHEN OLD.compacted_at IS NOT NULL AND NEW.compacted_at IS NULL
+             BEGIN
+                 UPDATE sessions SET live_message_count = live_message_count + 1
+                 WHERE id = NEW.session_id;
+             END;
+             UPDATE sessions SET live_message_count = (
+                 SELECT COUNT(*) FROM messages m
+                 WHERE m.session_id = sessions.id AND m.compacted_at IS NULL
+             );",
+        )
+        .map_err(|error| session_error("failed to initialize session live_message_count", error))?;
+
         // Reasoning is part of the conversation: replaying a session without it hands the model
         // a transcript missing half of what it said. Widen `messages` the same way.
         let message_columns: Vec<String> = conn
@@ -399,8 +450,17 @@ fn raw_to_stored(raw: RawRow) -> Result<StoredMessage, HarnessError> {
     // Rows written before the provider layer learned to drop DeepSeek's DSML scaffolding still
     // carry it, so the filter runs on the way out too: a resumed session cannot replay noise the
     // live turn never showed, and the model does not get it back as history either.
+    // Deduplicated tool rows store `content = NULL` and reconstruct it from `tool_result_json`.
+    let role = text_to_role(&raw.role)?;
     let content = raw
         .content
+        .or_else(|| {
+            if role == Role::Tool {
+                tool_result.as_ref().map(|r| r.content.clone())
+            } else {
+                None
+            }
+        })
         .map(|text| crate::text::strip_dsml_artifacts(&text))
         .filter(|text| !text.trim().is_empty());
 
@@ -410,7 +470,7 @@ fn raw_to_stored(raw: RawRow) -> Result<StoredMessage, HarnessError> {
         is_summary: raw.is_summary,
         is_compacted: raw.is_compacted,
         message: Message {
-            role: text_to_role(&raw.role)?,
+            role,
             content,
             reasoning: raw.reasoning.filter(|r| !r.is_empty()),
             tool_calls,
@@ -615,14 +675,15 @@ fn first_seq(
 }
 
 fn count_live(conn: &Connection, session_id: &str) -> Result<usize, HarnessError> {
-    let count: i64 = conn
+    let count: Option<i64> = conn
         .query_row(
-            "SELECT COUNT(*) FROM messages WHERE session_id = ?1 AND compacted_at IS NULL",
+            "SELECT live_message_count FROM sessions WHERE id = ?1",
             params![session_id],
             |row| row.get(0),
         )
+        .optional()
         .map_err(|error| session_error("failed to count session messages", error))?;
-    Ok(count as usize)
+    Ok(count.unwrap_or(0).max(0) as usize)
 }
 
 fn count_ordinary(conn: &Connection, session_id: &str) -> Result<usize, HarnessError> {
@@ -1290,6 +1351,14 @@ impl SessionStore for SqliteSessionStore {
                 None => None,
             };
 
+            // Tool rows already serialize their text inside `tool_result_json`; store NULL in
+            // `content` to avoid persisting every tool output twice.
+            let content_to_store = if message.role == Role::Tool && tool_result_json.is_some() {
+                None
+            } else {
+                message.content.as_deref()
+            };
+
             tx.execute(
                 "INSERT INTO messages
                     (session_id, seq, role, content, reasoning, tool_calls_json, tool_result_json,
@@ -1299,7 +1368,7 @@ impl SessionStore for SqliteSessionStore {
                     session_id,
                     seq,
                     role_to_text(message.role),
-                    message.content,
+                    content_to_store,
                     reasoning,
                     tool_calls_json,
                     tool_result_json,
@@ -1349,6 +1418,9 @@ impl SessionStore for SqliteSessionStore {
             history.extend(query_ordinary_rows(conn, &session_id, Some(limit), false)?);
 
             let replayed = history.len();
+            if replayed >= 100 {
+                let _ = conn.execute_batch("PRAGMA shrink_memory;");
+            }
             Ok(ReplayOutcome {
                 history,
                 total,
@@ -1368,6 +1440,9 @@ impl SessionStore for SqliteSessionStore {
             let total = count_ordinary(conn, &session_id)?;
             let history = query_ordinary_rows(conn, &session_id, Some(limit), true)?;
             let replayed = history.len();
+            if replayed >= 100 {
+                let _ = conn.execute_batch("PRAGMA shrink_memory;");
+            }
             Ok(ReplayOutcome {
                 history,
                 total,
@@ -1431,6 +1506,9 @@ impl SessionStore for SqliteSessionStore {
                 .map(raw_to_stored)
                 .collect::<Result<Vec<_>, _>>()?;
             let replayed = history.len();
+            if replayed >= 100 {
+                let _ = conn.execute_batch("PRAGMA shrink_memory;");
+            }
             Ok(ReplayOutcome {
                 history,
                 total,
@@ -1533,17 +1611,13 @@ impl SessionStore for SqliteSessionStore {
 
     async fn list(&self) -> Result<Vec<SessionRecord>, HarnessError> {
         self.with_conn(|conn| {
-            // One aggregated pass instead of a `read_session` (plus a separate count query)
-            // per row: on a store with hundreds of sessions and hundreds of thousands of
-            // messages the per-row form cost seconds at TUI startup (`refresh_tabs`).
-            // The joined count matches `count_live` exactly (`compacted_at IS NULL`).
+            // Maintain `sessions.live_message_count` via triggers so `list()` reads one integer
+            // per session instead of scanning every message row in the store.
             let mut stmt = conn
                 .prepare(
                     "SELECT s.id, s.created_at, s.updated_at, s.title, s.name, s.model, \
-                     s.compact_model, s.credential_priorities, s.pinned_skills, s.reasoning_effort, s.approval_policy, s.working_mode, COUNT(m.id) \
+                     s.compact_model, s.credential_priorities, s.pinned_skills, s.reasoning_effort, s.approval_policy, s.working_mode, s.live_message_count \
                      FROM sessions s \
-                     LEFT JOIN messages m ON m.session_id = s.id AND m.compacted_at IS NULL \
-                     GROUP BY s.id \
                      ORDER BY s.updated_at DESC",
                 )
                 .map_err(|error| session_error("failed to list sessions", error))?;

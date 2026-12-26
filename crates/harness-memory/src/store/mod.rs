@@ -886,7 +886,7 @@ impl MemoryStore {
             let key = path.to_string_lossy().into_owned();
             seen_keys.insert(key.clone());
             if let (Some((mtime_ns, file_size)), Some(entry)) =
-                (file_stamp(&path), cached_map.get(&key))
+                (file_stamp(&path), cached_map.remove(&key))
             {
                 if entry.mtime_ns == mtime_ns && entry.file_size == file_size {
                     if let (Ok(record), Some(vector)) = (
@@ -897,7 +897,7 @@ impl MemoryStore {
                             path,
                             record,
                             vector,
-                            clean_search_text: entry.search_text.clone(),
+                            clean_search_text: entry.search_text,
                             lazy_body: entry.lazy_body,
                         });
                         continue;
@@ -976,6 +976,13 @@ impl MemoryStore {
                 path.display(),
                 error
             );
+        }
+        drop(cached_map);
+        drop(seen_keys);
+        drop(to_upsert);
+        drop(conn);
+        if docs.len() >= 100 {
+            trim_process_heap();
         }
         docs.sort_by_key(|a| std::cmp::Reverse(a.record.updated_at));
         Ok(docs)

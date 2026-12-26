@@ -116,6 +116,9 @@ pub struct WebState {
     pub memory_store: Mutex<Option<(Arc<harness_memory::MemoryStore>, std::time::Instant)>>,
     pub event_tx: broadcast::Sender<AppEvent>,
     pub shutdown_token: CancellationToken,
+    /// Shared HTTP client reused across route handlers so TLS state and keep-alive pools are not
+    /// rebuilt per request.
+    pub http_client: reqwest::Client,
     /// `(mtime, len)` of the config file this state last loaded. `/connect` keys and the
     /// approval model are written to that file by the TUI too, so a stale daemon would keep
     /// reporting `auto` as unconfigured after the user had already configured it.
@@ -258,6 +261,10 @@ impl WebState {
 
         let (event_tx, _) = broadcast::channel(512);
         let launch_workspace_root = config.paths.workspace_root.clone();
+        let http_client = reqwest::Client::builder()
+            .pool_max_idle_per_host(4)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
 
         let state = Arc::new(Self {
             config: RwLock::new(config),
@@ -278,6 +285,7 @@ impl WebState {
             memory_store: Mutex::new(None),
             event_tx,
             shutdown_token: CancellationToken::new(),
+            http_client,
             config_stamp: std::sync::Mutex::new(config_stamp()),
         });
         state.install_opencode_ui_bridge();
@@ -567,9 +575,17 @@ impl WebState {
     /// Remove cached session runtimes that are idle (no running turn and no running
     /// background subagents or foreground jobs) so they pick up updated configuration
     /// on next turn without stranding background wakeups.
-    pub async fn invalidate_idle_sessions(&self) {
+    async fn evict_idle_sessions(&self) -> (usize, std::collections::HashSet<String>) {
         let mut map = self.sessions.lock().await;
+        let before = map.len();
         map.retain(|_, handle| handle.is_busy());
+        let evicted = before.saturating_sub(map.len());
+        let live_ids = map.keys().cloned().collect();
+        (evicted, live_ids)
+    }
+
+    pub async fn invalidate_idle_sessions(&self) {
+        let _ = self.evict_idle_sessions().await;
     }
 
     /// Return a shared `MemoryStore` instance for web routes, opening it once on demand
@@ -588,10 +604,37 @@ impl WebState {
         Ok(store)
     }
 
-    /// Evict idle session runtimes, unload an idle shared `MemoryStore`, shrink SQLite's
-    /// page cache, and return freed glibc heap pages to the OS.
+    /// Evict idle session runtimes and side-tables, unload an idle shared `MemoryStore`, and
+    /// shrink SQLite/glibc pages only when resources were actually released.
     pub async fn sweep_idle_resources(&self) {
-        self.invalidate_idle_sessions().await;
+        let (evicted_sessions, mut live_ids) = self.evict_idle_sessions().await;
+        {
+            let active_turns = self.active_turns.lock().unwrap_or_else(|e| e.into_inner());
+            for (sid, snap) in active_turns.iter() {
+                if snap.active {
+                    live_ids.insert(sid.clone());
+                }
+            }
+        }
+        let mut pruned_side = 0usize;
+        {
+            let mut subs = self
+                .session_subagents
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let before = subs.len();
+            subs.retain(|sid, _| live_ids.contains(sid));
+            pruned_side += before.saturating_sub(subs.len());
+        }
+        {
+            let mut bans = self
+                .session_command_bans
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let before = bans.len();
+            bans.retain(|sid, _| live_ids.contains(sid));
+            pruned_side += before.saturating_sub(bans.len());
+        }
 
         let evicted_store = {
             let mut guard = self.memory_store.lock().await;
@@ -604,12 +647,14 @@ impl WebState {
                 _ => None,
             }
         };
-        if let Some(store) = evicted_store {
+        if let Some(store) = evicted_store.as_ref() {
             store.unload_cache();
         }
 
-        self.store.shrink_memory();
-        harness_memory::trim_process_heap();
+        if evicted_sessions > 0 || pruned_side > 0 || evicted_store.is_some() {
+            self.store.shrink_memory();
+            harness_memory::trim_process_heap();
+        }
     }
 
     /// Re-sync plugin-declared schedules and drop idle cached sessions so newly created,

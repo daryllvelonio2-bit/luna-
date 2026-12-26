@@ -25,8 +25,9 @@ pub const APPEARANCE_FILE_RELATIVE: &str = ".luna/appearance.yaml";
 /// Minimum gap between `stat()` checks for hot-reloading the external file.
 const RELOAD_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Default live animation tick interval in milliseconds (20 FPS for silky wave motion).
-pub const DEFAULT_ANIMATION_TICK_MS: u64 = 50;
+/// Default live animation tick interval in milliseconds (~8.3 FPS — smooth for terminal spinners
+/// without burning a core on redundant redraws).
+pub const DEFAULT_ANIMATION_TICK_MS: u64 = 120;
 /// Default landing shower tick interval in milliseconds (~30 FPS).
 pub const DEFAULT_LANDING_TICK_MS: u64 = 33;
 /// Lower bound for configurable tick intervals so users cannot starve the event loop.

@@ -2685,10 +2685,7 @@ async fn voice_tts_handler(
         .map(str::to_string)
         .unwrap_or(cfg_model);
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let client = &state.http_client;
 
     if provider == "openai" {
         let key = resolve_voice_api_key(&state, "openai", &["OPENAI_API_KEY"])
@@ -2713,6 +2710,7 @@ async fn voice_tts_handler(
         };
         let resp = client
             .post("https://api.openai.com/v1/audio/speech")
+            .timeout(std::time::Duration::from_secs(30))
             .bearer_auth(key)
             .json(&serde_json::json!({
                 "model": model,
@@ -2779,6 +2777,7 @@ async fn voice_tts_handler(
     });
     let resp = client
         .post(&url)
+        .timeout(std::time::Duration::from_secs(30))
         .json(&body)
         .send()
         .await
@@ -2865,10 +2864,7 @@ async fn voice_stt_handler(
         .unwrap_or(cfg_model);
     let mime = payload.mime.unwrap_or_else(|| "audio/wav".to_string());
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let client = &state.http_client;
 
     if provider == "groq" || provider == "openai" {
         let (key, url, default_model) = if provider == "groq" {
@@ -2906,6 +2902,7 @@ async fn voice_stt_handler(
             .text("model", model);
         let resp = client
             .post(url)
+            .timeout(std::time::Duration::from_secs(30))
             .bearer_auth(key)
             .multipart(form)
             .send()
@@ -2968,6 +2965,7 @@ async fn voice_stt_handler(
     });
     let resp = client
         .post(&url)
+        .timeout(std::time::Duration::from_secs(30))
         .json(&body)
         .send()
         .await
