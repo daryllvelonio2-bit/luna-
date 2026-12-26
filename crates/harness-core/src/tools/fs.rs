@@ -570,6 +570,17 @@ pub struct WriteFileTool {
     read_cache: ReadCache,
 }
 
+/// Build the refusal returned when a write or patch argument embeds a replay placeholder.
+fn replay_marker_refusal(arg: &str, marker: &str) -> String {
+    format!(
+        "Refused: '{arg}' contains a conversation-history placeholder ({}), not file text. \
+         Earlier tool calls and results are abbreviated when the conversation is replayed; \
+         the edits those calls made were applied in full. Re-read the file with read_file \
+         and send the complete text.",
+        marker.trim()
+    )
+}
+
 impl WriteFileTool {
     pub fn new(workspace_root: PathBuf, read_cache: ReadCache) -> Self {
         Self {
@@ -652,6 +663,12 @@ impl Tool for WriteFileTool {
                 ))
             }
         };
+        if let Some(marker) = crate::session::find_replay_marker(content) {
+            return Ok(ToolResult::error(
+                call_id,
+                replay_marker_refusal("content", marker),
+            ));
+        }
 
         let resolved = match self.sandbox().resolve(path_str) {
             Ok(p) => p,
@@ -841,6 +858,18 @@ impl Tool for PatchTool {
                 ))
             }
         };
+        if let Some(marker) = crate::session::find_replay_marker(new_str) {
+            return Ok(ToolResult::error(
+                call_id,
+                replay_marker_refusal("new_string", marker),
+            ));
+        }
+        if let Some(marker) = crate::session::find_replay_marker(old_str) {
+            return Ok(ToolResult::error(
+                call_id,
+                replay_marker_refusal("old_string", marker),
+            ));
+        }
         let replace_all = args
             .get("replace_all")
             .and_then(|r| r.as_bool())
@@ -1926,6 +1955,99 @@ mod tests {
             };
             assert_eq!(plain(&resolved), plain(&expected));
         }
+    }
+
+    #[tokio::test]
+    async fn patch_refuses_a_new_string_carrying_a_replay_placeholder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let original = "fn alpha() {}\nfn beta() {}\n";
+        let file = root.join("sample.rs");
+        std::fs::write(&file, original).unwrap();
+        let cache = ReadCache::new();
+        let patcher = PatchTool::new(root, cache);
+        let placeholder = "\n\n[omitted on replay: 100 chars, 2 lines not re-sent; the call already ran with the full text. Re-read the file for its current contents]\n\n";
+
+        let res = patcher
+            .execute(
+                "call_1",
+                &json!({
+                    "path": "sample.rs",
+                    "old_string": "fn alpha() {}",
+                    "new_string": format!("fn alpha() {{{placeholder}}}")
+                }),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        assert!(res.is_error);
+        assert!(res.content.contains("read_file"), "{}", res.content);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn write_file_refuses_content_carrying_a_replay_placeholder() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let file = root.join("new_file.rs");
+        let writer = WriteFileTool::new(root, ReadCache::new());
+        let legacy = "\n\n[tool argument clipped when replayed: middle omitted]\n\n";
+
+        let res = writer
+            .execute(
+                "call_1",
+                &json!({
+                    "path": "new_file.rs",
+                    "content": format!("fn a() {{{legacy}}}")
+                }),
+                &CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+
+        assert!(res.is_error);
+        assert!(res.content.contains("read_file"), "{}", res.content);
+        assert!(!file.exists());
+    }
+
+    #[tokio::test]
+    async fn patch_accepts_source_text_spelling_the_marker_escaped() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let original = "const MARKER: &str = \"old\";\n";
+        let file = root.join("sample.rs");
+        std::fs::write(&file, original).unwrap();
+        let cache = ReadCache::new();
+        let reader = ReadFileTool::new(root.clone(), 10_000, cache.clone());
+        let patcher = PatchTool::new(root, cache);
+        let cancel = CancellationToken::new();
+
+        let read_res = reader
+            .execute("call_read", &json!({ "path": "sample.rs" }), &cancel)
+            .await
+            .unwrap();
+        assert!(!read_res.is_error);
+
+        let replacement = r#"const MARKER: &str = "\n\n[tool argument clipped when replayed: middle omitted]\n\n";"#;
+        let patch_res = patcher
+            .execute(
+                "call_patch",
+                &json!({
+                    "path": "sample.rs",
+                    "old_string": "const MARKER: &str = \"old\";",
+                    "new_string": replacement
+                }),
+                &cancel,
+            )
+            .await
+            .unwrap();
+
+        assert!(!patch_res.is_error, "{}", patch_res.content);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            format!("{replacement}\n")
+        );
     }
 }
 

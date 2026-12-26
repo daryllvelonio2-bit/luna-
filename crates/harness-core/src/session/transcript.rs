@@ -371,8 +371,46 @@ const REPLAYED_TOOL_CALL_ARGUMENTS: usize = 4;
 /// [`REPLAYED_TOOL_CALL_ARGUMENTS`].
 const STALE_ARGUMENT_STRING_CHARS: usize = 512;
 
-/// What replaces the middle of a long string inside an old tool call's arguments.
-const TOOL_ARGUMENT_CLIPPED: &str = "\n\n[tool argument clipped when replayed: middle omitted]\n\n";
+/// Prefix of the whole-argument placeholder emitted for stale tool call arguments.
+///
+/// Starts with real newlines so the escaped `\n\n[omitted on replay:` spelling inside Rust source
+/// files never matches [`find_replay_marker`].
+pub(crate) const REPLAY_OMISSION_OPEN: &str = "\n\n[omitted on replay:";
+
+/// Legacy middle-clipping marker from earlier releases.
+///
+/// No longer produced by replay, because showing a head + marker + tail taught the model to copy
+/// the clipped shape into new `patch` / `write_file` payloads. Kept so [`find_replay_marker`]
+/// still catches imitations carried in stored sessions.
+const LEGACY_TOOL_ARGUMENT_CLIPPED: &str =
+    "\n\n[tool argument clipped when replayed: middle omitted]\n\n";
+
+/// Replay placeholders that must never be written back into workspace files.
+///
+/// Excludes `INLINE_IMAGE_ELIDED`, which has no newline framing and would match source code
+/// mentioning it.
+const REPLAY_MARKERS: &[&str] = &[
+    REPLAY_OMISSION_OPEN,
+    LEGACY_TOOL_ARGUMENT_CLIPPED,
+    TOOL_RESULT_CLIPPED,
+    REASONING_CLIPPED,
+];
+
+/// Return the first replay placeholder embedded in `text`, if any.
+pub(crate) fn find_replay_marker(text: &str) -> Option<&'static str> {
+    REPLAY_MARKERS
+        .iter()
+        .copied()
+        .find(|marker| text.contains(marker))
+}
+
+fn omitted_argument_placeholder(text: &str) -> String {
+    let chars = text.chars().count();
+    let lines = text.lines().count();
+    format!(
+        "{REPLAY_OMISSION_OPEN} {chars} chars, {lines} lines not re-sent; the call already ran with the full text. Re-read the file for its current contents]\n\n"
+    )
+}
 
 /// Keep the head and tail of tool results older than the newest few, dropping the middle.
 ///
@@ -437,13 +475,15 @@ fn elide_stale_reasoning(messages: &mut [Message]) {
     }
 }
 
-/// Clip long string values inside the arguments of calls older than
-/// [`REPLAYED_TOOL_CALL_ARGUMENTS`], keeping the JSON shape intact.
+/// Replace long string values inside the arguments of calls older than
+/// [`REPLAYED_TOOL_CALL_ARGUMENTS`] with a whole-value placeholder, keeping the JSON shape intact.
 ///
 /// A `write_file` body or a `patch` hunk can be tens of kilobytes. Once the round is behind the
 /// conversation the model needs to remember that it wrote a file, not the file itself; the result
-/// message already carries what happened. Recursing instead of replacing the whole value means a
-/// short `path` beside a long `content` stays readable.
+/// message already carries what happened. Replacing the whole value (rather than keeping head +
+/// marker + tail) leaves no fragment for the model to imitate in later edits. Recursing instead
+/// of replacing the entire arguments object means a short `path` beside a long `content` stays
+/// readable.
 ///
 /// `terminal` is exempt: its `command` is executable code, not a body payload. Splicing a
 /// placeholder into an old heredoc produced a syntax error when the clipped call was replayed.
@@ -466,9 +506,8 @@ fn elide_stale_tool_arguments(messages: &mut [Message]) {
 fn clip_argument_strings(value: &mut serde_json::Value, cap: usize) {
     match value {
         serde_json::Value::String(text) => {
-            let clipped = crate::tools::clip_middle(text, cap, TOOL_ARGUMENT_CLIPPED);
-            if clipped.len() != text.len() {
-                *text = clipped;
+            if text.len() > cap {
+                *text = omitted_argument_placeholder(text);
             }
         }
         serde_json::Value::Array(items) => {
@@ -818,11 +857,12 @@ mod tests {
         assert!(reasoning.contains(REASONING_CLIPPED));
     }
 
-    /// Old call arguments keep their JSON shape but lose the middle of long strings; the newest
-    /// rounds stay whole because the model may still be acting on exactly what it asked for.
+    /// Old call arguments keep their JSON shape but replace long strings with a whole-value
+    /// placeholder so no head/tail fragment remains for the model to imitate; the newest rounds
+    /// stay whole because the model may still be acting on exactly what it asked for.
     #[test]
-    fn old_tool_call_arguments_are_clipped_but_keep_their_shape() {
-        let body = format!("begin{}end", "x".repeat(20_000));
+    fn old_tool_call_arguments_are_replaced_whole_but_keep_their_shape() {
+        let body = format!("BEGIN-MARK{}END-MARK", "x".repeat(20_000));
         let mut history = vec![stored(1, Message::user("go"))];
         for index in 0..8 {
             let id = format!("call-{index}");
@@ -849,12 +889,14 @@ mod tests {
             .collect();
         assert_eq!(calls.len(), 8);
 
+        let expected_chars = format!("{} chars", body.chars().count());
         for tool_call in &calls[..4] {
             let content = tool_call.arguments["content"].as_str().unwrap();
-            assert!(content.len() < 2_000, "old argument body is clipped");
-            assert!(content.starts_with("begin"));
-            assert!(content.ends_with("end"));
-            assert!(content.contains(TOOL_ARGUMENT_CLIPPED));
+            assert!(content.starts_with(REPLAY_OMISSION_OPEN));
+            assert!(!content.contains("BEGIN-MARK"));
+            assert!(!content.contains("END-MARK"));
+            assert!(content.len() < 400, "old argument placeholder is concise");
+            assert!(content.contains(&expected_chars));
             assert_eq!(
                 tool_call.arguments["path"].as_str(),
                 Some("src/a.rs"),
@@ -907,16 +949,57 @@ mod tests {
             .collect();
         assert_eq!(calls.len(), 8);
         for tool_call in &calls {
+            let cmd = tool_call.arguments["command"].as_str().unwrap();
             assert_eq!(
-                tool_call.arguments["command"].as_str(),
-                Some(command.as_str()),
+                cmd,
+                command.as_str(),
                 "the entire terminal command survives replay"
             );
-            assert!(!tool_call.arguments["command"]
-                .as_str()
-                .unwrap()
-                .contains(TOOL_ARGUMENT_CLIPPED));
+            assert!(!cmd.contains(LEGACY_TOOL_ARGUMENT_CLIPPED));
+            assert!(!cmd.contains(REPLAY_OMISSION_OPEN));
         }
+    }
+
+    #[test]
+    fn find_replay_marker_flags_every_placeholder_but_not_source_spelling() {
+        let body = "x".repeat(2_000);
+        let mut history = vec![stored(1, Message::user("go"))];
+        for index in 0..5 {
+            let id = format!("call-{index}");
+            let mut tool_call = call(&id);
+            tool_call.arguments = serde_json::json!({ "content": body });
+            history.push(stored(
+                2 + index * 2,
+                Message::assistant_with_tools(vec![tool_call]),
+            ));
+            history.push(stored(
+                3 + index * 2,
+                Message::tool(crate::types::ToolResult::success(&id, "ok")),
+            ));
+        }
+        let messages = sendable_messages(&history);
+        let replayed_placeholder = messages[1].tool_calls[0].arguments["content"]
+            .as_str()
+            .unwrap();
+        assert_eq!(
+            find_replay_marker(replayed_placeholder),
+            Some(REPLAY_OMISSION_OPEN)
+        );
+        assert_eq!(
+            find_replay_marker(&format!("before{LEGACY_TOOL_ARGUMENT_CLIPPED}after")),
+            Some(LEGACY_TOOL_ARGUMENT_CLIPPED)
+        );
+        assert_eq!(
+            find_replay_marker(&format!("before{TOOL_RESULT_CLIPPED}after")),
+            Some(TOOL_RESULT_CLIPPED)
+        );
+        assert_eq!(
+            find_replay_marker(
+                r#"const X: &str = "\n\n[tool argument clipped when replayed: middle omitted]\n\n";"#
+            ),
+            None
+        );
+        assert_eq!(find_replay_marker("omitted on replay"), None);
     }
 
     /// The row bound is not a context bound: when the replayed messages exceed the token budget,
