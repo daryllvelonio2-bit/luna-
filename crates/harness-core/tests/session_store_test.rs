@@ -283,7 +283,8 @@ async fn record_compaction_writes_a_summary_and_keeps_the_folded_rows() {
     assert_eq!(contents, vec!["one", "two", "three", "four"]);
 
     // The display read keeps the full record AND the checkpoint, interleaved in
-    // seq order: folded turns, then the summary, then the live turns.
+    // seq order. The summary row is appended (seq 5), so it stands after the
+    // rows that existed at fold time; folded rows stay flagged compacted.
     let display = store.replay_display("s1", 200, None).await.unwrap();
     assert_eq!(display.total, 4, "display counts every ordinary row");
     assert_eq!(display.history.len(), 5, "four turns plus the checkpoint");
@@ -292,13 +293,13 @@ async fn record_compaction_writes_a_summary_and_keeps_the_folded_rows() {
         "rows interleave in seq order"
     );
     assert_eq!(
-        display.history[2].message.content.as_deref(),
+        display.history[4].message.content.as_deref(),
         Some("the user asked one"),
-        "the checkpoint stands where the fold happened"
+        "the checkpoint is the appended summary row"
     );
-    assert!(display.history[2].is_summary);
+    assert!(display.history[4].is_summary);
     assert!(display.history[0].is_compacted && display.history[1].is_compacted);
-    assert!(!display.history[3].is_compacted && !display.history[4].is_compacted);
+    assert!(!display.history[2].is_compacted && !display.history[3].is_compacted);
 
     // Pagination: the cursor pages backwards without losing the checkpoint.
     let older = store.replay_display("s1", 4, Some(5)).await.unwrap();
@@ -314,7 +315,7 @@ async fn record_compaction_writes_a_summary_and_keeps_the_folded_rows() {
         .record_compaction("s1", &[3], "second checkpoint")
         .await
         .unwrap();
-    assert!(second_id > display.history[2].seq);
+    assert!(second_id > display.history[4].seq);
     let display = store.replay_display("s1", 200, None).await.unwrap();
     assert!(display
         .history
