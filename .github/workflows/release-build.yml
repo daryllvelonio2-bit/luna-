@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     env:
-      RUSTFLAGS: "-C link-arg=-fuse-ld=mold"
+      RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,-z,pack-relative-relocs"
     steps:
       # `gh workflow run --ref <branch>` selects the ref this workflow file comes from; build that
       # same branch unless the caller named one explicitly. Defaulting to 'main' silently built
