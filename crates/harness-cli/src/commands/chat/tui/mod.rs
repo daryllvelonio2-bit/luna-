@@ -30,6 +30,8 @@ const WORKER_SYNC_INTERVAL_MS: u64 = 250;
 /// Minimum gap between subagent-panel refreshes: the inspector is informational, so a half-second
 /// cadence stays smooth without hammering the store.
 const SUBAGENT_REFRESH_INTERVAL_MS: u64 = 500;
+/// Minimum gap between elapsed-timer snapshot bumps on animation ticks.
+const ELAPSED_REFRESH_INTERVAL_MS: u64 = 250;
 
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -280,6 +282,10 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
     // and re-matched names on every single frame.
     let mut cached_pinned_skills: Vec<String> = Vec::new();
     let mut cached_pinned_source: Vec<String> = Vec::new();
+    let mut cached_pinned_session: Vec<String> = Vec::new();
+    // Throttle elapsed-timer snapshot bumps so `animation.tick()` does not force a full snapshot
+    // clone on every spinner frame.
+    let mut last_elapsed_bump: Option<std::time::Instant> = None;
     // The subagent inspector refresh replays a full transcript and re-reads the wing log;
     // at the 80ms animation tick that starved key input. 500ms is plenty for a live tail.
     let mut last_subagent_refresh: Option<std::time::Instant> = None;
@@ -354,26 +360,27 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     .in_flight_tools
                     .lock()
                     .unwrap_or_else(|e| e.into_inner());
-                let fp: Vec<(usize, usize, usize, u64, bool, usize)> = guard
-                    .iter()
-                    .map(|it| {
-                        (
-                            it.call_formatted.len(),
-                            it.result_formatted.len(),
-                            it.output.len(),
-                            it.duration_secs
-                                .map(|s| s.to_bits() as u64)
-                                .unwrap_or(u64::MAX),
-                            it.is_error,
-                            it.diff_lines.len(),
-                        )
-                    })
-                    .collect();
-                let fresh = fp.len() == cached_tools_fp.len()
-                    && fp.iter().zip(cached_tools_fp.iter()).all(|(a, b)| a == b);
+                let tool_fp = |it: &crate::commands::chat::render::TurnProcessItem| {
+                    (
+                        it.call_formatted.len(),
+                        it.result_formatted.len(),
+                        it.output.len(),
+                        it.duration_secs
+                            .map(|s| s.to_bits() as u64)
+                            .unwrap_or(u64::MAX),
+                        it.is_error,
+                        it.diff_lines.len(),
+                    )
+                };
+                let fresh = guard.len() == cached_tools_fp.len()
+                    && guard
+                        .iter()
+                        .zip(cached_tools_fp.iter())
+                        .all(|(it, fp)| tool_fp(it) == *fp);
                 if !fresh {
                     cached_tools = guard.clone();
-                    cached_tools_fp = fp;
+                    cached_tools_fp.clear();
+                    cached_tools_fp.extend(guard.iter().map(tool_fp));
                 }
                 &cached_tools
             };
@@ -384,13 +391,8 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     .map(|u| (u - now_secs).div_ceil(86_400))
             };
             let pinned_skills = if cached_pinned_source == env.config.agent.pinned_skills
-                && cached_pinned_skills.len() >= cached_pinned_source.len()
-                && !st.session_pinned_skills.is_empty()
-                && st.session_pinned_skills.iter().all(|s| {
-                    cached_pinned_skills
-                        .iter()
-                        .any(|p| harness_plugins::names_match(p, s))
-                }) {
+                && cached_pinned_session == st.session_pinned_skills
+            {
                 cached_pinned_skills.clone()
             } else {
                 let mut v = env.config.agent.pinned_skills.clone();
@@ -400,6 +402,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
                     }
                 }
                 cached_pinned_source = env.config.agent.pinned_skills.clone();
+                cached_pinned_session = st.session_pinned_skills.clone();
                 cached_pinned_skills = v.clone();
                 v
             };
@@ -873,11 +876,15 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
 
             _ = animation.tick(), if main_activity => {
                 needs_redraw = true;
-                // Elapsed readouts are derived in `tui_snapshot`, which the loop
-                // only re-reads when the snapshot version moves. A waiting tool
-                // produces no notify, so bump it every animation tick or the
-                // timers freeze at first paint while the spinner keeps turning.
-                env.ui.notify_tui();
+                // Bump snapshot_version directly (never `notify_tui()`, which would immediately
+                // self-wake the `tui_notifier.notified()` branch and double-redraw) and throttle
+                // elapsed-timer snapshots so spinner frames do not clone live text every tick.
+                if last_elapsed_bump
+                    .is_none_or(|t| t.elapsed() >= Duration::from_millis(ELAPSED_REFRESH_INTERVAL_MS))
+                {
+                    last_elapsed_bump = Some(std::time::Instant::now());
+                    env.ui.bump_snapshot_version();
+                }
                 // Reduced motion: freeze spinner glyphs (elapsed readouts
                 // still advance—they read wall-clock, not the tick).
                 if !reduced_motion() {

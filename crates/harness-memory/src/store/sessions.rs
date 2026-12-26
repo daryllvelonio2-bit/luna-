@@ -125,7 +125,7 @@ fn load_messages(
 ) -> Result<Vec<MessageRow>, HarnessError> {
     let mut msg_stmt = conn
         .prepare(
-            "SELECT seq, role, content, is_summary, created_at FROM messages WHERE session_id = ? ORDER BY seq ASC",
+            "SELECT seq, role, COALESCE(content, json_extract(tool_result_json, '$.content')), is_summary, created_at FROM messages WHERE session_id = ? ORDER BY seq ASC",
         )
         .map_err(|e| HarnessError::MemoryError(format!("Failed to prepare messages query: {e}")))?;
 

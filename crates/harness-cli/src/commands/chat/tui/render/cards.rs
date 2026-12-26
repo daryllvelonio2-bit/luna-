@@ -2311,7 +2311,7 @@ pub(crate) fn render_active_turn_process(
     width: usize,
     card_inner_w: usize,
     pty_pane_open: bool,
-    scrolled_up: bool,
+    _scrolled_up: bool,
 ) {
     // A tool call is "active" while the live activity card is on screen or a recorded step has
     // not produced a result yet. That is exactly the moment the preceding thinking block should
@@ -2774,15 +2774,13 @@ pub(crate) fn render_active_turn_process(
                     } else {
                         tail_text(trimmed, bounded_render_budget(block_limit.unwrap_or(50)))
                     };
-                // Mirror the live-content debounce: append-only growth inside a 50ms
-                // window reuses the last render while the user is scrolled up
-                // reading history; following the tail always re-parses for freshness.
+                // Debounce append-only growth even while following the tail so long streaming
+                // thoughts do not re-parse O(n^2) markdown on every spinner frame.
+                const LIVE_MARKDOWN_DEBOUNCE_MS: u64 = 80;
                 let append_only = render_src.starts_with(live_reasoning_cache.reasoning.as_str());
-                let debounced = scrolled_up
-                    && live_reasoning_cache
-                        .rendered_at
-                        .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50))
-                    && append_only;
+                let debounced = live_reasoning_cache.rendered_at.is_some_and(|t| {
+                    t.elapsed() < std::time::Duration::from_millis(LIVE_MARKDOWN_DEBOUNCE_MS)
+                }) && append_only;
                 if (live_reasoning_cache.reasoning != render_src
                     || live_reasoning_cache.card_inner_w != reasoning_inner_w)
                     && !debounced
@@ -2892,14 +2890,16 @@ pub(crate) fn render_active_turn_process(
     // the newest lines arrive. Settle replay from the store remains the
     // correctness backstop either way. Width changes always re-parse.
     if !snap.content.trim().is_empty() {
+        // Debounce append-only growth even while following the tail so long streaming replies do
+        // not re-parse O(reply^2) markdown on every spinner frame. Width changes always re-parse,
+        // and settle replay from the store still renders the final reply immediately.
+        const LIVE_MARKDOWN_DEBOUNCE_MS: u64 = 80;
         let append_only = snap
             .content
             .starts_with(live_content_cache.content.as_str());
-        let debounced = scrolled_up
-            && live_content_cache
-                .rendered_at
-                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(50))
-            && append_only;
+        let debounced = live_content_cache.rendered_at.is_some_and(|t| {
+            t.elapsed() < std::time::Duration::from_millis(LIVE_MARKDOWN_DEBOUNCE_MS)
+        }) && append_only;
         if (live_content_cache.content != snap.content
             || live_content_cache.card_inner_w != card_inner_w)
             && !debounced

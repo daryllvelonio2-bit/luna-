@@ -615,34 +615,72 @@ fn session_selection(
     }
 }
 
+/// Cap glibc malloc arenas and lower mmap/trim thresholds on Linux so large transient buffers
+/// (replays, tool outputs, HTTP bodies) return straight to the OS via `munmap` instead of
+/// accumulating inside per-thread 64 MB arenas and Transparent Huge Pages.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn tune_linux_allocator() {
+    const M_TRIM_THRESHOLD: libc::c_int = -1;
+    const M_MMAP_THRESHOLD: libc::c_int = -3;
+    const M_ARENA_MAX: libc::c_int = -8;
+    const MAX_ARENAS: libc::c_int = 2;
+    const MMAP_THRESHOLD_BYTES: libc::c_int = 128 * 1024;
+    const TRIM_THRESHOLD_BYTES: libc::c_int = 128 * 1024;
+
+    unsafe {
+        unsafe extern "C" {
+            fn mallopt(param: libc::c_int, value: libc::c_int) -> libc::c_int;
+        }
+        mallopt(M_ARENA_MAX, MAX_ARENAS);
+        mallopt(M_MMAP_THRESHOLD, MMAP_THRESHOLD_BYTES);
+        mallopt(M_TRIM_THRESHOLD, TRIM_THRESHOLD_BYTES);
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+fn tune_linux_allocator() {}
+
 /// Windows gives the main thread 1 MiB of stack where Linux gives 8 MiB, and the turn loop, the
 /// markdown/JSON parsers and the plugin runtime together need more than that — the binary
-/// overflowed and died on launch under Windows. Running the runtime on a thread with the Linux
-/// headroom makes both platforms behave the same.
-fn main() -> Result<(), HarnessError> {
-    startup_trace::init();
-    std::thread::Builder::new()
-        .stack_size(16 * 1024 * 1024)
-        .spawn(|| {
-            let workers = std::thread::available_parallelism()
-                .map(|n| n.get().min(4))
-                .unwrap_or(2);
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(workers)
-                .max_blocking_threads(8)
-                .enable_all()
-                .build()?
-                .block_on(async {
-                    let out = main_async().await;
-                    harness_providers::opencode::shutdown_active_opencode_sessions().await;
-                    out
-                })
+/// overflowed and died on launch under Windows. Run the runtime on a 16 MiB thread on Windows;
+/// on Unix the main thread already has headroom, saving an extra OS thread and stack.
+fn run_runtime() -> Result<(), HarnessError> {
+    let is_web = std::env::args().nth(1).as_deref() == Some("web");
+    let max_workers = if is_web { 4 } else { 2 };
+    let max_blocking = if is_web { 8 } else { 4 };
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get().min(max_workers))
+        .unwrap_or(2);
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .max_blocking_threads(max_blocking)
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let out = main_async().await;
+            harness_providers::opencode::shutdown_active_opencode_sessions().await;
+            out
         })
-        .map_err(|error| {
-            HarnessError::Io(format!("could not start the Luna runtime thread: {error}"))
-        })?
-        .join()
-        .map_err(|_| HarnessError::Io("the Luna runtime thread panicked".to_string()))?
+}
+
+fn main() -> Result<(), HarnessError> {
+    tune_linux_allocator();
+    startup_trace::init();
+    #[cfg(windows)]
+    {
+        return std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(run_runtime)
+            .map_err(|error| {
+                HarnessError::Io(format!("could not start the Luna runtime thread: {error}"))
+            })?
+            .join()
+            .map_err(|_| HarnessError::Io("the Luna runtime thread panicked".to_string()))?;
+    }
+    #[cfg(not(windows))]
+    {
+        run_runtime()
+    }
 }
 
 async fn main_async() -> Result<(), HarnessError> {

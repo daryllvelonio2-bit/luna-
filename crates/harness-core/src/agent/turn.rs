@@ -1419,9 +1419,11 @@ where
         // next to the fresh one from round five and the model could not tell
         // which was current. Ephemeral per-call injection keeps exactly one —
         // the newest — in front of the model, every round, including retries.
-        let mut request_messages: Vec<Message> = state.messages.clone();
+        // Append ephemeral per-call notes temporarily and truncate right after the call so we
+        // do not deep-clone the entire conversation history on every model round.
+        let base_messages_len = state.messages.len();
         if let Some(note) = self.todo_block() {
-            request_messages.push(Message::system(note));
+            state.messages.push(Message::system(note));
         }
         // Persistent Work runs get their contract the same ephemeral way:
         // the instructions are re-rendered from the armed objective before
@@ -1433,7 +1435,7 @@ where
         if let Some(controls) = &self.persistent {
             if controls.is_armed() {
                 if let Ok(instructions) = controls.instructions() {
-                    request_messages.push(Message::system(instructions));
+                    state.messages.push(Message::system(instructions));
                 }
             }
         }
@@ -1443,7 +1445,7 @@ where
         for attempt in 0..=max_retries {
             match self
                 .stream_completion(
-                    &request_messages,
+                    &state.messages,
                     tools,
                     options,
                     &mut state.executed_tools,
@@ -1499,10 +1501,14 @@ where
                     }
                     tokio::select! {
                         _ = tokio::time::sleep(delay) => {},
-                        _ = cancel_token.cancelled() => return Err(HarnessError::Cancelled),
+                        _ = cancel_token.cancelled() => {
+                            state.messages.truncate(base_messages_len);
+                            return Err(HarnessError::Cancelled);
+                        }
                     }
                 }
                 Err(e) => {
+                    state.messages.truncate(base_messages_len);
                     // A call the provider had already executed is still real work: write its
                     // calls and results before the error unwinds the turn, so a stop/continue
                     // does not lose the steps that did run.
@@ -1528,6 +1534,7 @@ where
                 }
             }
         }
+        state.messages.truncate(base_messages_len);
 
         let response = response.ok_or_else(|| HarnessError::ProviderError {
             provider: self.provider.provider_id().to_string(),
