@@ -1018,6 +1018,12 @@ fn apply_user_message(
     current_reply: &mut Option<String>,
 ) {
     if let Some(content) = msg.content.as_deref() {
+        if is_tool_read_image_message(content) {
+            // Pixels attached by `view_image` / `view_artifact` belong to the
+            // preceding tool call — keep them folded inside the same turn instead
+            // of splitting the process block or showing a fake user prompt box.
+            return;
+        }
         if let Some(item) = steer_item(content) {
             current_tools.push(item);
             return;
@@ -1032,6 +1038,16 @@ fn apply_user_message(
         ));
     }
     *current_query = msg.content.as_deref().map(clean_user_query_for_transcript);
+}
+
+/// True for synthetic user messages appended by `view_image` / `view_artifact` to hand image
+/// pixels back to the model. They are part of the preceding tool step, not a user turn.
+fn is_tool_read_image_message(content: &str) -> bool {
+    let trimmed = content.trim();
+    trimmed == harness_core::TOOL_READ_IMAGE_MARKER
+        || trimmed
+            .strip_prefix(harness_core::TOOL_READ_IMAGE_MARKER)
+            .is_some_and(|rest| rest.starts_with('\n'))
 }
 
 /// An out-of-band steer is part of the running turn, not a new one.

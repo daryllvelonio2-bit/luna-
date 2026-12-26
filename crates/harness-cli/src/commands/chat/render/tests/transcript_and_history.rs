@@ -1446,3 +1446,104 @@ fn parse_turns_from_history_preserves_interleaved_thinking_after_tools() {
     let p3 = expanded.find("round 3 thought").unwrap();
     assert!(p1 < t1 && t1 < p2 && p2 < t2 && t2 < p3, "{expanded}");
 }
+
+#[test]
+fn parse_turns_from_history_keeps_view_image_attachment_inside_same_turn() {
+    use harness_core::{Message, Role, ToolCall, ToolResult};
+
+    let history = vec![
+        StoredMessage {
+            id: 1,
+            seq: 1,
+            message: Message::user("check this screen"),
+            is_summary: false,
+            is_compacted: false,
+        },
+        StoredMessage {
+            id: 2,
+            seq: 2,
+            message: Message {
+                role: Role::Assistant,
+                content: None,
+                reasoning: None,
+                tool_calls: vec![ToolCall {
+                    id: "c1".into(),
+                    name: "view_image".into(),
+                    arguments: serde_json::json!({"path": "screen.png"}),
+                }],
+                tool_result: None,
+                usage: None,
+            },
+            is_summary: false,
+            is_compacted: false,
+        },
+        StoredMessage {
+            id: 3,
+            seq: 3,
+            message: Message::tool(ToolResult::success("c1", "loaded screen.png")),
+            is_summary: false,
+            is_compacted: false,
+        },
+        StoredMessage {
+            id: 4,
+            seq: 4,
+            message: Message::user(format!(
+                "{}\ndata:image/png;base64,iVBORw0KGgo=\n",
+                harness_core::TOOL_READ_IMAGE_MARKER
+            )),
+            is_summary: false,
+            is_compacted: false,
+        },
+        StoredMessage {
+            id: 5,
+            seq: 5,
+            message: Message {
+                role: Role::Assistant,
+                content: None,
+                reasoning: None,
+                tool_calls: vec![ToolCall {
+                    id: "c2".into(),
+                    name: "terminal".into(),
+                    arguments: serde_json::json!({"command": "echo ok"}),
+                }],
+                tool_result: None,
+                usage: None,
+            },
+            is_summary: false,
+            is_compacted: false,
+        },
+        StoredMessage {
+            id: 6,
+            seq: 6,
+            message: Message::tool(ToolResult::success("c2", "ok")),
+            is_summary: false,
+            is_compacted: false,
+        },
+        StoredMessage {
+            id: 7,
+            seq: 7,
+            message: Message {
+                role: Role::Assistant,
+                content: Some("Looks good.".into()),
+                reasoning: None,
+                tool_calls: Vec::new(),
+                tool_result: None,
+                usage: None,
+            },
+            is_summary: false,
+            is_compacted: false,
+        },
+    ];
+
+    let turns = parse_turns_from_history(&history);
+    assert_eq!(
+        turns.len(),
+        1,
+        "synthetic view_image attachment must not split the turn"
+    );
+    assert_eq!(turns[0].user_query, "check this screen");
+    assert_eq!(turns[0].tool_items.len(), 2);
+    assert_eq!(turns[0].tool_items[0].tool_name, "view_image");
+    assert_eq!(turns[0].tool_items[1].tool_name, "terminal");
+    assert_eq!(turns[0].reply, "Looks good.");
+}

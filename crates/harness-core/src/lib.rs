@@ -30,7 +30,7 @@ pub mod work;
 pub use agent::{
     Agent, AgentConfig, AgentEvent, AgentObserver, CompactionNotice, CompactionSetup,
     InterruptHandle, InterruptOutcome, ReplayNotice, SessionBinding, TurnHandoff, TurnOutcome,
-    TurnToolCall,
+    TurnToolCall, TOOL_READ_IMAGE_MARKER,
 };
 pub use approval::{
     approval_policy_of, build_decision_prompt, is_destructive_call, is_destructive_command,

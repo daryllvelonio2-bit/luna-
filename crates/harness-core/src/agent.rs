@@ -10,6 +10,7 @@ mod prompt;
 mod session_ops;
 mod turn;
 
+pub use dispatch::TOOL_READ_IMAGE_MARKER;
 pub use interrupt::{InterruptHandle, InterruptOutcome};
 
 use serde::{Deserialize, Serialize};

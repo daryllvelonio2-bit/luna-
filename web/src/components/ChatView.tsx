@@ -826,6 +826,13 @@ function buildRenderTurns(messages: TranscriptMessageDto[], pendingMessages: Cha
     }
 
     if (m.role === 'user') {
+      const trimmedUser = (m.content || '').trim();
+      if (
+        trimmedUser === '[image read by view_image]' ||
+        trimmedUser.startsWith('[image read by view_image]\n')
+      ) {
+        return;
+      }
       flushAssistant();
       turns.push({
         kind: 'user',
