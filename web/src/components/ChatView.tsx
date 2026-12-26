@@ -56,6 +56,7 @@ import {
   OctagonX,
   CircleCheck,
   X,
+  Archive,
 } from 'lucide-react';
 import { copyToClipboard } from './MarkdownContent';
 import { StructuredAssistantContent } from './StructuredAssistantContent';
@@ -104,6 +105,10 @@ interface ChatViewProps {
   onDismissNotice: (id: string) => void;
   messages: TranscriptMessageDto[];
   transcriptLoading?: boolean;
+  /** More stored history exists before the loaded page (server pagination). */
+  hasEarlierTranscript?: boolean;
+  loadingEarlier?: boolean;
+  onLoadEarlier?: () => void;
   turnRunning: boolean;
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
@@ -184,6 +189,12 @@ type RenderTurn =
   | {
       kind: 'background_event';
       events: BackgroundEvent[];
+      key: string;
+    }
+  | {
+      /** A compaction checkpoint: the summary the model kept, shown where the fold happened. */
+      kind: 'compaction_summary';
+      text: string;
       key: string;
     }
   | {
@@ -781,6 +792,17 @@ function buildRenderTurns(messages: TranscriptMessageDto[], pendingMessages: Cha
 
   messages.forEach((m, idx) => {
     const contentText = typeof m.content === 'string' ? m.content : '';
+    // Compaction checkpoint: never a turn. Flush the open assistant turn and
+    // stand the summary where the fold happened; it carries no actions/footer.
+    if (m.is_summary) {
+      flushAssistant();
+      turns.push({
+        kind: 'compaction_summary',
+        text: contentText.trim(),
+        key: `s-${m.seq ?? idx}`,
+      });
+      return;
+    }
     const isBgEvent = isBackgroundEventText(contentText)
       && (m.role === 'system' || m.role === 'user');
     if (isBgEvent) {
@@ -1668,6 +1690,37 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
 
 const INITIAL_VISIBLE_TURNS = 35;
 
+/** The compaction checkpoint, standing where the fold happened. Collapsed by
+ *  default (one line + chevron); the full summary opens on demand, so a wall
+ *  of history never drowns it — and the folded turns themselves stay visible
+ *  above it as ordinary turns. */
+const CompactionSummaryRow: React.FC<{
+  turn: Extract<RenderTurn, { kind: 'compaction_summary' }>;
+}> = ({ turn }) => {
+  const [open, setOpen] = useState(false);
+  const firstLine = turn.text.split('\n').find((l) => l.trim())?.trim() ?? '';
+  const preview = firstLine.length > 110 ? `${firstLine.slice(0, 109)}…` : firstLine;
+  return (
+    <div className="turn-compaction-summary" data-turn-key={turn.key}>
+      <button
+        type="button"
+        className="compaction-summary-row"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        title="Conversation was compacted here for the model; the full history above is preserved"
+      >
+        <span className="compaction-summary-icon" aria-hidden="true">
+          <Archive size={12} />
+        </span>
+        <span className="compaction-summary-title">Context compacted</span>
+        {!open && preview && <span className="compaction-summary-preview">{preview}</span>}
+        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+      </button>
+      {open && turn.text && <pre className="compaction-summary-body">{turn.text}</pre>}
+    </div>
+  );
+};
+
 /** Slim centered divider for a stored background completion (job or subagent).
  *  Replaces the giant user bubble the raw system text used to render as. */
 const BackgroundEventRow: React.FC<{
@@ -1800,6 +1853,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onDismissNotice,
   messages,
   transcriptLoading = false,
+  hasEarlierTranscript = false,
+  loadingEarlier = false,
+  onLoadEarlier,
   turnRunning,
   sidebarOpen,
   onToggleSidebar,
@@ -2438,7 +2494,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         ? t.content.toLowerCase().includes(q)
                         : t.kind === 'assistant'
                           ? t.finalContents.join('\n').toLowerCase().includes(q)
-                          : t.events.some((e) => `${e.id} ${e.goal} ${e.result}`.toLowerCase().includes(q))
+                          : t.kind === 'compaction_summary'
+                            ? t.text.toLowerCase().includes(q)
+                            : t.events.some((e) => `${e.id} ${e.goal} ${e.result}`.toLowerCase().includes(q))
                     );
                     if (match) {
                       document
@@ -2457,7 +2515,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         ? t.content.toLowerCase().includes(q)
                         : t.kind === 'assistant'
                           ? t.finalContents.join('\n').toLowerCase().includes(q)
-                          : t.events.some((e) => `${e.id} ${e.goal} ${e.result}`.toLowerCase().includes(q));
+                          : t.kind === 'compaction_summary'
+                            ? t.text.toLowerCase().includes(q)
+                            : t.events.some((e) => `${e.id} ${e.goal} ${e.result}`.toLowerCase().includes(q));
                     }).length
                   }{' '}
                   matches
@@ -2486,15 +2546,22 @@ export const ChatView: React.FC<ChatViewProps> = ({
             }}
           >
             <div className="messages-column">
-          {hiddenTurnCount > 0 && (
+          {(hiddenTurnCount > 0 || hasEarlierTranscript) && (
             <div className="load-earlier-wrap">
               <button
                 type="button"
                 className="load-earlier-btn"
+                disabled={loadingEarlier}
                 onClick={() => {
                   const el = messagesAreaRef.current;
                   const prevHeight = el ? el.scrollHeight : 0;
-                  setVisibleTurnLimit((v) => v + 40);
+                  // Reveal locally first; only fetch the next server page once
+                  // everything loaded is on screen (one request per gesture).
+                  if (hiddenTurnCount > 0) {
+                    setVisibleTurnLimit((v) => v + 40);
+                  } else {
+                    onLoadEarlier?.();
+                  }
                   // Anchor compensation: prepended turns grow scrollHeight;
                   // shift scrollTop by the delta so the first visible turn
                   // stays put instead of jumping down.
@@ -2506,7 +2573,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   }
                 }}
               >
-                Show earlier messages ({hiddenTurnCount} hidden)
+                {loadingEarlier
+                  ? 'Loading earlier messages…'
+                  : hiddenTurnCount > 0
+                    ? `Show earlier messages (${hiddenTurnCount} hidden)`
+                    : 'Show earlier messages'}
               </button>
             </div>
           )}
@@ -2723,6 +2794,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           ) : (
             visibleTurns.map((turn, turnIdx) => {
+              if (turn.kind === 'compaction_summary') {
+                return <CompactionSummaryRow key={turn.key} turn={turn} />;
+              }
+
               if (turn.kind === 'background_event') {
                 return (
                   <BackgroundEventRow

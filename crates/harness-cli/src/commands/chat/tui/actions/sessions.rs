@@ -749,7 +749,7 @@ fn spawn_cached_resync(env: &Env<'_>, st: &TuiState) {
                 _ => (current_provider.clone(), current_model.clone()),
             };
             let replayed = store
-                .replay_transcript(&target, config.session.resume_max_messages)
+                .replay_display(&target, config.session.resume_max_messages, None)
                 .await?;
             let history = replayed.history;
             let turns = tokio::task::spawn_blocking(move || parse_turns_from_history(&history))
@@ -880,7 +880,7 @@ fn spawn_session_load(env: &Env<'_>, st: &TuiState, target_id: &str) {
                 _ => (current_provider.clone(), current_model.clone()),
             };
             let replayed = store
-                .replay_transcript(&target, config.session.resume_max_messages)
+                .replay_display(&target, config.session.resume_max_messages, None)
                 .await?;
             let history = replayed.history;
             // Parse is CPU-bound over the whole history; keep it off the

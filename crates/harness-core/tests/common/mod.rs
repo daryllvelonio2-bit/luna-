@@ -415,6 +415,7 @@ pub fn history(turns: usize) -> Vec<StoredMessage> {
                 id: out.len() as i64 + 1,
                 seq: out.len() as i64 + 1,
                 is_summary: false,
+                is_compacted: false,
                 message: Message {
                     role,
                     content: Some(body),
@@ -445,6 +446,7 @@ pub fn stored_with(
         id: 1,
         seq: 1,
         is_summary: false,
+        is_compacted: false,
         message: Message {
             role,
             content: Some(content),

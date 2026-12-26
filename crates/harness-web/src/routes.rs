@@ -95,6 +95,9 @@ pub struct GuiBootstrapPayload {
 
 #[derive(Serialize)]
 pub struct TranscriptMessageDto {
+    /// Stored sequence number: stable identity for React keys and the cursor
+    /// for "load earlier" pagination (`before_seq`).
+    pub seq: i64,
     pub role: String,
     pub content: Option<String>,
     pub reasoning: Option<String>,
@@ -109,6 +112,13 @@ pub struct TranscriptMessageDto {
     /// inventing numbers for messages the provider never measured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<harness_core::TokenUsage>,
+    /// A synthetic compaction-summary row: render as a marker card, not a turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_summary: bool,
+    /// Folded into a summary for the model context; still part of the full
+    /// conversation record shown to the user.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_compacted: bool,
 }
 
 pub fn create_router(state: Arc<WebState>) -> Router {
@@ -732,6 +742,8 @@ async fn create_session(
 #[derive(Deserialize)]
 struct TranscriptQuery {
     limit: Option<usize>,
+    /// Page backwards: only rows with `seq < before_seq` (omit for the newest page).
+    before_seq: Option<i64>,
 }
 
 async fn get_session_active_turn(
@@ -797,9 +809,11 @@ async fn get_session_transcript(
     Query(query): Query<TranscriptQuery>,
 ) -> Result<Json<Vec<TranscriptMessageDto>>, (StatusCode, String)> {
     let limit = query.limit.unwrap_or(150).clamp(1, 1000);
+    // Display read, not the model replay: the full conversation record, folded
+    // turns included, with each compaction summary interleaved at its fold point.
     let outcome = state
         .store
-        .replay(&session_id, limit)
+        .replay_display(&session_id, limit, query.before_seq)
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
@@ -808,7 +822,7 @@ async fn get_session_transcript(
         .into_iter()
         .filter_map(|sm| {
             let mut msg = sm.message;
-            if msg.role == Role::User {
+            if msg.role == Role::User && !sm.is_summary {
                 if let Some(raw) = msg.content.as_deref() {
                     let cleaned = clean_user_display_text(raw);
                     if cleaned.is_empty() {
@@ -817,7 +831,7 @@ async fn get_session_transcript(
                     msg.content = Some(cleaned);
                 }
             }
-            Some(message_to_dto(msg))
+            Some(message_to_dto(sm.seq, sm.is_summary, sm.is_compacted, msg))
         })
         .collect();
     Ok(Json(messages))
@@ -927,7 +941,12 @@ async fn delete_artifact(
     }
 }
 
-fn message_to_dto(m: Message) -> TranscriptMessageDto {
+fn message_to_dto(
+    seq: i64,
+    is_summary: bool,
+    is_compacted: bool,
+    m: Message,
+) -> TranscriptMessageDto {
     let role = format!("{:?}", m.role).to_lowercase();
     let tool_calls = m
         .tool_calls
@@ -941,6 +960,7 @@ fn message_to_dto(m: Message) -> TranscriptMessageDto {
         })
         .collect();
     TranscriptMessageDto {
+        seq,
         role,
         content: m.content,
         reasoning: m.reasoning,
@@ -948,6 +968,8 @@ fn message_to_dto(m: Message) -> TranscriptMessageDto {
         tool_call_id: m.tool_result.as_ref().map(|tr| tr.call_id.clone()),
         is_error: m.tool_result.as_ref().map(|tr| tr.is_error),
         usage: m.usage,
+        is_summary,
+        is_compacted,
     }
 }
 
@@ -3008,5 +3030,26 @@ mod tests {
     fn session_turn_input_query_for_continue_is_the_slash_word() {
         assert_eq!(SessionTurnInput::Continue.query(), "/continue");
         assert_eq!(SessionTurnInput::Prompt("hello".into()).query(), "hello");
+    }
+
+    #[test]
+    fn message_to_dto_carries_seq_summary_and_compacted_flags() {
+        use harness_core::{Message, Role};
+        let mut folded = Message::user("one");
+        folded.role = Role::User;
+        let dto = message_to_dto(7, false, true, folded);
+        assert_eq!(dto.seq, 7);
+        assert!(!dto.is_summary);
+        assert!(dto.is_compacted, "folded turns are marked, not hidden");
+        let json = serde_json::to_value(&dto).unwrap();
+        assert_eq!(json["seq"], 7);
+        assert_eq!(json["is_compacted"], true);
+
+        let summary = message_to_dto(9, true, false, Message::system("checkpoint"));
+        assert!(summary.is_summary);
+        assert!(!summary.is_compacted, "the checkpoint itself is not folded");
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json["is_summary"], true);
+        assert!(json.get("is_compacted").is_none(), "live rows stay lean");
     }
 }

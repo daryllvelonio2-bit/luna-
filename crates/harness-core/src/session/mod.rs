@@ -129,6 +129,11 @@ pub struct StoredMessage {
     pub message: Message,
     /// A synthetic `system`-role summary written by compaction.
     pub is_summary: bool,
+    /// Folded into a compaction summary (`compacted_at` set) — display-only flag: the row stays
+    /// in the table and in the display transcript, just out of the model context.
+    /// `#[serde(default)]` keeps rows serialized before this field loading as live.
+    #[serde(default)]
+    pub is_compacted: bool,
 }
 
 /// What [`SessionStore::replay`] hands back.
@@ -247,6 +252,19 @@ pub trait SessionStore: Send + Sync {
         &self,
         session_id: &str,
         limit: usize,
+    ) -> Result<ReplayOutcome, HarnessError>;
+
+    /// The full conversation for user display: ordinary rows (compacted or live) merged with
+    /// the summary rows they were folded into, in one `seq`-ordered pass. `before_seq` pages
+    /// backwards (`None`/0 = newest page). The `limit` bound counts ordinary rows and is
+    /// pulled back to a user-turn anchor, same as [`Self::replay_transcript`], so a page never
+    /// starts mid-turn; summary rows in the window ride along for free (a handful per session).
+    /// Display paths only — the model context still reads [`Self::replay`].
+    async fn replay_display(
+        &self,
+        session_id: &str,
+        limit: usize,
+        before_seq: Option<i64>,
     ) -> Result<ReplayOutcome, HarnessError>;
 
     /// Write `summary` as a new summary row and mark `folded` rows `compacted_at`, in one

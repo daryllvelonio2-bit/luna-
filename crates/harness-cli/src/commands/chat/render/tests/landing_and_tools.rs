@@ -657,6 +657,7 @@ fn expanded_transcript_keeps_a_finished_tools_output() {
             seq: 0,
             message: Message::user("build it"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 1,
@@ -675,12 +676,14 @@ fn expanded_transcript_keeps_a_finished_tools_output() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
             seq: 2,
             message: Message::tool(ToolResult::success("c1", &output)),
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -1027,6 +1030,7 @@ fn a_tool_call_is_stamped_with_its_verdict_once() {
             seq: 0,
             message: Message::user("list the todos"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 1,
@@ -1045,6 +1049,7 @@ fn a_tool_call_is_stamped_with_its_verdict_once() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
@@ -1058,6 +1063,7 @@ fn a_tool_call_is_stamped_with_its_verdict_once() {
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
     ];
 
@@ -1080,6 +1086,7 @@ fn multiple_tool_calls_in_one_turn_each_get_their_own_verdict_without_duplicatio
             seq: 0,
             message: Message::user("check things"),
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 1,
@@ -1112,6 +1119,7 @@ fn multiple_tool_calls_in_one_turn_each_get_their_own_verdict_without_duplicatio
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 2,
@@ -1125,6 +1133,7 @@ fn multiple_tool_calls_in_one_turn_each_get_their_own_verdict_without_duplicatio
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 3,
@@ -1138,6 +1147,7 @@ fn multiple_tool_calls_in_one_turn_each_get_their_own_verdict_without_duplicatio
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
         StoredMessage {
             id: 4,
@@ -1151,6 +1161,7 @@ fn multiple_tool_calls_in_one_turn_each_get_their_own_verdict_without_duplicatio
                 usage: None,
             },
             is_summary: false,
+            is_compacted: false,
         },
     ];
 

@@ -785,6 +785,25 @@ pub(crate) fn render_single_settled_turn_with_jobs(
     spinner_tick: Option<usize>,
 ) {
     let is_compaction = turn.user_query == "Compaction" || turn.user_query == "/compact";
+    // A replayed compaction checkpoint (lone `__compaction__` item, no query
+    // or reply) renders as one dim divider line; expanded reveals the summary.
+    if turn.tool_items.len() == 1 {
+        if let Some(marker) = turn.tool_items.first().filter(|it| it.is_compaction()) {
+            out.push(Line::from(Span::styled(
+                format!("  ⊘ {}", marker.call_formatted),
+                Style::default().fg(Color::DarkGray),
+            )));
+            if process_expanded && !marker.output.trim().is_empty() {
+                for line in marker.output.lines() {
+                    out.push(Line::from(Span::styled(
+                        format!("    {line}"),
+                        Style::default().fg(Color::DarkGray),
+                    )));
+                }
+            }
+            return;
+        }
+    }
     // 1. User message card (`#1e1e20` + coral `▎` left bar). Harness-owned
     // background-completion resume turns use the compact arrow-down notice
     // instead of a user box. A compaction turn has no user card: it renders
@@ -1235,7 +1254,12 @@ pub(crate) fn render_completed_turn_process_with_jobs(
     let tool_items: Vec<_> = turn
         .tool_items
         .iter()
-        .filter(|it| !it.is_thinking() && !it.is_assistant_text() && !it.is_user_message())
+        .filter(|it| {
+            !it.is_thinking()
+                && !it.is_assistant_text()
+                && !it.is_user_message()
+                && !it.is_compaction()
+        })
         .collect();
     let has_tools = !turn.tools.is_empty() || !tool_items.is_empty();
 

@@ -281,6 +281,60 @@ async fn record_compaction_writes_a_summary_and_keeps_the_folded_rows() {
         .map(|s| s.message.content.as_deref().unwrap())
         .collect();
     assert_eq!(contents, vec!["one", "two", "three", "four"]);
+
+    // The display read keeps the full record AND the checkpoint, interleaved in
+    // seq order: folded turns, then the summary, then the live turns.
+    let display = store.replay_display("s1", 200, None).await.unwrap();
+    assert_eq!(display.total, 4, "display counts every ordinary row");
+    assert_eq!(display.history.len(), 5, "four turns plus the checkpoint");
+    assert!(
+        display.history.windows(2).all(|w| w[0].seq < w[1].seq),
+        "rows interleave in seq order"
+    );
+    assert_eq!(
+        display.history[2].message.content.as_deref(),
+        Some("the user asked one"),
+        "the checkpoint stands where the fold happened"
+    );
+    assert!(display.history[2].is_summary);
+    assert!(display.history[0].is_compacted && display.history[1].is_compacted);
+    assert!(!display.history[3].is_compacted && !display.history[4].is_compacted);
+
+    // Pagination: the cursor pages backwards without losing the checkpoint.
+    let older = store.replay_display("s1", 4, Some(5)).await.unwrap();
+    assert_eq!(older.history.len(), 4);
+    assert!(
+        older.history.iter().all(|s| s.seq < 5),
+        "page stays before the cursor"
+    );
+    assert!(older.history.iter().all(|s| !s.is_summary));
+
+    // A second fold appends a second checkpoint; the first stays in place.
+    let second_id = store
+        .record_compaction("s1", &[3], "second checkpoint")
+        .await
+        .unwrap();
+    assert!(second_id > display.history[2].seq);
+    let display = store.replay_display("s1", 200, None).await.unwrap();
+    assert!(display
+        .history
+        .iter()
+        .any(|s| s.is_summary && s.message.content.as_deref() == Some("second checkpoint")));
+    let model = store.replay("s1", 200).await.unwrap();
+    assert_eq!(
+        model.history.iter().filter(|s| s.is_summary).count(),
+        2,
+        "both checkpoints still stand in for the model"
+    );
+    assert_eq!(
+        model
+            .history
+            .iter()
+            .filter(|stored| !stored.is_summary)
+            .count(),
+        2,
+        "model context stays summary + live only"
+    );
 }
 
 #[tokio::test]

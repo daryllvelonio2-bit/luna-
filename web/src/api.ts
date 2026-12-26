@@ -263,9 +263,15 @@ class ApiClient {
     return res.session_id;
   }
 
-  public async getTranscript(sessionId: string, limit = 150): Promise<TranscriptMessageDto[]> {
+  public async getTranscript(
+    sessionId: string,
+    limit = 150,
+    beforeSeq?: number
+  ): Promise<TranscriptMessageDto[]> {
+    const before =
+      beforeSeq !== undefined && beforeSeq > 0 ? `&before_seq=${beforeSeq}` : '';
     return this.request<TranscriptMessageDto[]>(
-      `/api/sessions/${encodeURIComponent(sessionId)}/transcript?limit=${limit}`
+      `/api/sessions/${encodeURIComponent(sessionId)}/transcript?limit=${limit}${before}`
     );
   }
 

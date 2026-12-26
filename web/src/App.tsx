@@ -334,6 +334,15 @@ export const App: React.FC = () => {
   const messagesRef = useRef<TranscriptMessageDto[]>([]);
   messagesRef.current = messages;
 
+  // Server pagination for the display transcript: the newest page loads first
+  // (fast first paint on huge sessions); earlier pages prepend on demand via
+  // the `seq` cursor ChatView reports. `hasEarlier` is true while a full page
+  // came back — the store's window may add a turn-anchor row, so a short page
+  // is the only certain end.
+  const [hasEarlierTranscript, setHasEarlierTranscript] = useState(false);
+  const loadingEarlierRef = useRef(false);
+  const [loadingEarlier, setLoadingEarlier] = useState(false);
+
   const turnRunningRef = useRef(false);
   turnRunningRef.current = turnRunning;
 
@@ -541,6 +550,7 @@ export const App: React.FC = () => {
         const hist = await api.getTranscript(sid, 150);
         if (activeSessionIdRef.current === sid) {
           setMessages(hist);
+          setHasEarlierTranscript(hist.length >= 150);
           // Transcript now holds the real rows: settle any pending bubbles
           // whose text already appears, so they never render twice.
           const histText = hist
@@ -561,6 +571,37 @@ export const App: React.FC = () => {
     },
     [refreshSessionState]
   );
+
+  /** Fetch the previous page (`seq <` oldest loaded) and prepend it. ChatView
+   *  keeps scroll position anchored after the prepend; the ref guard makes
+   *  double-clicks and scroll-triggered repeats harmless. */
+  const loadEarlierTranscript = useCallback(async () => {
+    const sid = activeSessionIdRef.current;
+    if (!sid || loadingEarlierRef.current) return;
+    const oldestSeq = messagesRef.current.find((m) => typeof m.seq === 'number')?.seq;
+    if (oldestSeq === undefined) return;
+    loadingEarlierRef.current = true;
+    setLoadingEarlier(true);
+    try {
+      const page = await api.getTranscript(sid, 150, oldestSeq);
+      if (activeSessionIdRef.current !== sid) return;
+      if (page.length === 0) {
+        setHasEarlierTranscript(false);
+        return;
+      }
+      setHasEarlierTranscript(page.length >= 150);
+      setMessages((prev) => {
+        const known = new Set(prev.map((m) => m.seq).filter((s): s is number => typeof s === 'number'));
+        const fresh = page.filter((m) => m.seq === undefined || !known.has(m.seq));
+        return fresh.length ? [...fresh, ...prev] : prev;
+      });
+    } catch (e) {
+      console.error('Failed to load earlier transcript', e);
+    } finally {
+      loadingEarlierRef.current = false;
+      setLoadingEarlier(false);
+    }
+  }, []);
 
   const loadArtifacts = useCallback(async (sid: string) => {
     try {
@@ -2324,6 +2365,9 @@ export const App: React.FC = () => {
             onDismissNotice={(id) => setNotices((prev) => prev.filter((n) => n.id !== id))}
             messages={messages}
             transcriptLoading={transcriptLoading}
+            hasEarlierTranscript={hasEarlierTranscript}
+            loadingEarlier={loadingEarlier}
+            onLoadEarlier={loadEarlierTranscript}
             turnRunning={turnRunning}
             sidebarOpen={sidebarOpen}
             onToggleSidebar={() => setSidebarOpen((v) => !v)}

@@ -15,7 +15,7 @@ pub(crate) async fn replay_and_parse(
     session_id: &str,
     limit: usize,
 ) -> Result<Vec<TurnRecord>, harness_core::HarnessError> {
-    let replayed = store.replay_transcript(session_id, limit).await?;
+    let replayed = store.replay_display(session_id, limit, None).await?;
     Ok(parse_turns_from_history(&replayed.history))
 }
 
