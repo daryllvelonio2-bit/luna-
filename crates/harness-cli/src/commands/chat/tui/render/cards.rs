@@ -2503,12 +2503,15 @@ pub(crate) fn render_active_turn_process(
             }
             // Preserve arrival tick across re-renders of the same finished tool
             // step; start the smooth unfold + rail settlement animation on live
-            // frames (tick > 0).
+            // frames (tick > 0). Skip `todo_list`: those calls complete in 0.0s
+            // and rapid batches unfolding 4 -> 5 -> 6 rows caused visible vertical
+            // stuttering and hid the delta line during unfold.
             let is_tool_arrival = !item.is_thinking()
                 && !item.is_assistant_text()
                 && !item.is_user_message()
                 && !item.is_subagent_finished()
                 && !item.is_job_finished()
+                && item.tool_name != "todo_list"
                 && !item.result_formatted.is_empty();
             let prev_arrival = active_item_cache
                 .get(step_idx)
@@ -2526,8 +2529,6 @@ pub(crate) fn render_active_turn_process(
             let arrival_accent = if is_tool_arrival && unfold_footer_rows > 0 {
                 if item.is_error {
                     Some(red_err())
-                } else if item.tool_name == "todo_list" {
-                    Some(accent_plan())
                 } else {
                     Some(green_ok())
                 }

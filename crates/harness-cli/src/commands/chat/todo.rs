@@ -37,7 +37,7 @@ fn action_icon(action: &str) -> &'static str {
         "add" => "○",
         "update" => "▸",
         "remove" => "✖",
-        "clear_done" => "⌫",
+        "clear_done" | "clear" | "clear_all" | "reset" => "⌫",
         _ => "☰",
     }
 }
@@ -120,19 +120,26 @@ pub fn format_call(arguments: &serde_json::Value, scope: &TodoScope) -> String {
             }
         }
         "remove" => {
-            let id = arguments.get("id").and_then(|i| i.as_u64());
-            match id {
-                Some(id) => {
-                    let text = read_session_snapshot(scope)
-                        .find(id)
-                        .map(|item| item.text.clone())
-                        .unwrap_or_else(|| "todo".to_string());
-                    format!("{} #{} {}", action_icon("remove"), id, text)
+            if let Some(ids) = arguments.get("ids").and_then(|v| v.as_array()) {
+                format!("{} {} tasks", action_icon("remove"), ids.len())
+            } else {
+                let id = arguments.get("id").and_then(|i| i.as_u64());
+                match id {
+                    Some(id) => {
+                        let text = read_session_snapshot(scope)
+                            .find(id)
+                            .map(|item| item.text.clone())
+                            .unwrap_or_else(|| "todo".to_string());
+                        format!("{} #{} {}", action_icon("remove"), id, text)
+                    }
+                    None => format!("{} todo", action_icon("remove")),
                 }
-                None => format!("{} todo", action_icon("remove")),
             }
         }
         "clear_done" => format!("{} cleared done tasks", action_icon("clear_done")),
+        "clear" | "clear_all" | "reset" => {
+            format!("{} clear all tasks", action_icon("clear"))
+        }
         _ => {
             let count = read_session_snapshot(scope).items.len();
             format!("{} {} tasks", action_icon("list"), count)
@@ -268,6 +275,12 @@ mod tests {
         let (_dir, scope) = scope_with(json!({}));
         let line = format_call(&json!({ "action": "remove", "id": 1 }), &scope);
         assert_eq!(line, "✖ #1 test it");
+
+        let bulk = format_call(&json!({ "action": "remove", "ids": [0, 1, 2] }), &scope);
+        assert_eq!(bulk, "✖ 3 tasks");
+
+        let clear = format_call(&json!({ "action": "clear" }), &scope);
+        assert_eq!(clear, "⌫ clear all tasks");
     }
 
     #[test]
