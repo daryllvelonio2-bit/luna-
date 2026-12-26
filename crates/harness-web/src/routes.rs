@@ -1232,6 +1232,20 @@ fn spawn_session_turn(
                         handle.queued_messages.lock().await.push_front(late);
                     }
                 }
+                // A wake deferred while this turn ran: take it up now that
+                // the slot is free, unless a queued prompt already claimed
+                // it above (that turn replays the same stored rows).
+                if next_msg.is_none() && handle.pending_continue.swap(false, Ordering::SeqCst) {
+                    if handle
+                        .turn_running
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        next_msg = Some(SessionTurnInput::Continue);
+                    } else {
+                        handle.pending_continue.store(true, Ordering::SeqCst);
+                    }
+                }
                 if next_msg.is_none() && plugin_changed {
                     state.sync_plugins_after_change().await;
                 }
@@ -1311,11 +1325,17 @@ async fn send_message(
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
         {
-            return Err((
-                StatusCode::CONFLICT,
-                "a turn is already running; stop it before continuing".into(),
-            ));
+            // A turn is already running: defer the wake instead of dropping
+            // it. The running turn replays stored rows, so it may already
+            // carry the notice that prompted this wake — but not always
+            // (it can have started before the notice landed). The flag is
+            // drained at turn end: if that turn already answered the notice,
+            // the follow-up wake is a harmless extra turn, which beats
+            // silently losing the completion.
+            handle.pending_continue.store(true, Ordering::SeqCst);
+            return Ok(StatusCode::OK);
         }
+        handle.pending_continue.store(false, Ordering::SeqCst);
         spawn_session_turn(state, session_id, handle, SessionTurnInput::Continue);
         return Ok(StatusCode::OK);
     }
