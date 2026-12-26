@@ -68,6 +68,12 @@ pub struct ActiveGoalHandle {
 pub struct ActiveSessionHandle {
     pub runtime: Arc<Mutex<AppRuntime>>,
     pub turn_running: Arc<AtomicBool>,
+    /// A `/continue` wake arrived while a turn was running. The running turn
+    /// replays the stored transcript, so the completion notice that prompted
+    /// the wake is already in its context; this flag only needs to fire when
+    /// that turn is about to end without picking the notice up (e.g. it
+    /// started before the notice was stored). Drained at every turn end.
+    pub pending_continue: Arc<AtomicBool>,
     /// A `/compact` fold is running in the background for this session. Set before the
     /// fold is spawned so a second compact request conflicts instead of queueing a
     /// duplicate fold behind the agent lock.
@@ -980,6 +986,7 @@ impl WebState {
             let handle = Arc::new(ActiveSessionHandle {
                 runtime: Arc::new(Mutex::new(runtime)),
                 turn_running: Arc::new(AtomicBool::new(false)),
+                pending_continue: Arc::new(AtomicBool::new(false)),
                 compacting: Arc::new(AtomicBool::new(false)),
                 active_cancel: std::sync::Mutex::new(None),
                 pending_approvals,
@@ -1825,6 +1832,24 @@ fn spawn_wakeup_turn(
                             let mut q = target_handle.queued_messages.lock().await;
                             q.push_front(late);
                         }
+                    }
+                }
+                // A `/continue` wake deferred during this turn (see
+                // `send_message`): honor it here too, since a wakeup turn
+                // can be the one that was running when it arrived.
+                if next_prompt.is_none()
+                    && target_handle.pending_continue.swap(false, Ordering::SeqCst)
+                {
+                    if target_handle
+                        .turn_running
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        next_prompt = Some("/continue".to_string());
+                    } else {
+                        // Another runner claimed the slot; leave the wake
+                        // pended for its own drain.
+                        target_handle.pending_continue.store(true, Ordering::SeqCst);
                     }
                 }
             }

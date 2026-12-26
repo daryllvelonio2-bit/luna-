@@ -1356,6 +1356,11 @@ pub async fn run_slash_command(
                 env.ui.set_transient_error(Some(
                     "Wait for compaction to finish before continuing.".into(),
                 ));
+            } else if st.is_turn_active() {
+                env.ui.set_transient_error(Some(
+                    "A turn is already running; /continue will wake the agent when it finishes."
+                        .into(),
+                ));
             } else {
                 st.jump_to_latest();
                 super::launch_continue_turn(Some(&display), env, st);
