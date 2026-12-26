@@ -510,9 +510,7 @@ pub(in crate::commands::chat) async fn run(runtime: &mut ChatRuntime) -> Result<
             || st.picker_loading.is_some()
             || env.compacting.load(Ordering::SeqCst)
             || env.ui.is_compacting()
-            || env.ui.is_memory_distilling()
             || snap.compacting.is_some()
-            || snap.memory_distilling.is_some()
             || snap.background_job_count > 0
             || actions::has_pending_worker_turns(&st)
             || matches!(

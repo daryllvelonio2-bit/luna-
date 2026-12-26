@@ -536,33 +536,9 @@ pub(crate) fn build_chrome_lines(
             ),
         ]));
     }
-    // No compaction row here: a fold is drawn as a card in the conversation itself
-    // (`push_compaction_running_card`), not as chrome above the composer.
-    if let Some((ref model, secs)) = snap.memory_distilling {
-        let spinner = crate::commands::chat::tui::appearance::spinner_frame(st.spinner_tick);
-        let model_label = if model.is_empty() {
-            String::new()
-        } else {
-            format!(" · {model}")
-        };
-        lines.push(Line::from(vec![
-            Span::styled(
-                format!("{spinner} "),
-                Style::default().fg(accent_coral()).bg(bg_canvas()),
-            ),
-            Span::styled(
-                "Distilling memory",
-                Style::default()
-                    .fg(text_primary())
-                    .add_modifier(Modifier::BOLD)
-                    .bg(bg_canvas()),
-            ),
-            Span::styled(
-                format!("{model_label}… ({secs:.1}s)"),
-                Style::default().fg(text_muted()).bg(bg_canvas()),
-            ),
-        ]));
-    }
+    // No compaction or memory-distillation row here: folds draw as cards in the
+    // conversation (`push_compaction_running_card`), and background memory saving
+    // runs silently (the subtle footer badge remains while active).
     for (storage, name, detail, status) in &snap.memory_notices {
         let status_color = match status.as_str() {
             "saved" => green_ok(),
