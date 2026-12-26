@@ -1041,16 +1041,15 @@ async fn resumed_compacted_session_replays_all_prompts_and_replies() {
     let replayed = store.replay_display("s_test", 200, None).await.unwrap();
     let turns = parse_turns_from_history(&replayed.history);
 
-    assert_eq!(
-        turns.len(),
-        3,
-        "folded turn, checkpoint, and live turn on resume"
-    );
+    assert_eq!(turns.len(), 3, "both turns plus the checkpoint on resume");
     assert_eq!(turns[0].user_query, "first question");
     assert_eq!(turns[0].reply, "first answer");
-    assert!(turns[1].tool_items.iter().any(|it| it.is_compaction()));
-    assert_eq!(turns[2].user_query, "second question");
-    assert_eq!(turns[2].reply, "second answer");
+    assert_eq!(turns[1].user_query, "second question");
+    assert_eq!(turns[1].reply, "second answer");
+    assert!(
+        turns[2].tool_items.iter().any(|it| it.is_compaction()),
+        "the checkpoint stands last here (the fold ran after both turns)"
+    );
 }
 
 #[test]
