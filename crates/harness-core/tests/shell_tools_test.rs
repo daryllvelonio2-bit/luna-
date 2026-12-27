@@ -297,11 +297,13 @@ fn test_rewrite_sudo_command() {
     assert_eq!(count, 2);
 }
 
+#[cfg(unix)]
 struct MockSudoPrompter {
     calls: std::sync::atomic::AtomicUsize,
     password: Option<String>,
 }
 
+#[cfg(unix)]
 #[async_trait::async_trait]
 impl harness_core::tools::SudoPrompter for MockSudoPrompter {
     async fn prompt_sudo_password(
