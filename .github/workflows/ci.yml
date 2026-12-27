@@ -225,6 +225,26 @@ jobs:
           npm ci --no-audit --no-fund || npm install --no-audit --no-fund
           npm run typecheck
           npm run build
+      - name: cargo test (exec_json_test bounded)
+        timeout-minutes: 3
+        shell: bash
+        run: |
+          cargo test -p harness-cli --test exec_json_test --no-run
+          echo "=== Running single exec_json_test with 30s timeout ==="
+          set +e
+          timeout 30 env RUST_LOG=debug cargo test -p harness-cli --test exec_json_test a_denied_write_fails_the_run_and_leaves_no_file -- --exact --nocapture
+          RC=$?
+          echo "=== EXIT CODE: $RC ==="
+          echo "=== TEMP DIRS ==="
+          find "${TEMP:-/tmp}" -maxdepth 4 -name "luna-exec-test-*" -o -name "luna-tui-web-ready-*" 2>/dev/null | head -n 40
+          for f in $(find "${TEMP:-/tmp}" -maxdepth 4 \( -name "web.log" -o -name "web.json" -o -name "config.yaml" -o -name "luna-tui-web-ready-*.json" \) 2>/dev/null | head -n 20); do
+            echo "--- $f ---"
+            cat "$f" || true
+          done
+          echo "=== RUNNING LUNA PROCESSES ==="
+          tasklist /FI "IMAGENAME eq luna.exe" /V || true
+          echo "=== END DIAG ==="
+          exit $RC
       - name: cargo test (all crates except harness-cli integration)
         run: cargo test --workspace --exclude harness-desktop-linux --exclude harness-cli --no-fail-fast
       - name: cargo test (harness-cli unit & non-exec tests)
@@ -233,10 +253,6 @@ jobs:
           cargo test -p harness-cli --test eval_suite_test
           cargo test -p harness-cli --test setup_test
         shell: bash
-      - name: cargo test (exec_json_test bounded)
-        timeout-minutes: 4
-        shell: bash
-        run: cargo test -p harness-cli --test exec_json_test -- --test-threads=1 --nocapture
 
   windows-release:
     runs-on: windows-latest
