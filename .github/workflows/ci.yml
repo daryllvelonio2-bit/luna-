@@ -225,42 +225,8 @@ jobs:
           npm ci --no-audit --no-fund || npm install --no-audit --no-fund
           npm run typecheck
           npm run build
-      - name: cargo test (exec_json_test bounded)
-        timeout-minutes: 8
-        shell: bash
-        run: |
-          cargo test -p harness-cli --test exec_json_test --no-run
-          BIN="$(find target/debug -name 'exec_json_test*.exe' 2>/dev/null | head -n 1 || true)"
-          echo "=== EXEC BIN: $BIN ==="
-          set +e
-          timeout 40 env RUST_LOG=debug "$BIN" a_denied_write_fails_the_run_and_leaves_no_file --exact --nocapture
-          RC=$?
-          echo "=== TEST EXIT CODE: $RC ==="
-          echo "=== TEMP FILES ==="
-          for d in "${TEMP:-/tmp}"/luna-exec-test-*; do
-            [ -d "$d" ] || continue
-            echo "--- DIR $d ---"
-            ls -la "$d/luna" || true
-            for f in "$d/luna/web.log" "$d/luna/web.json" "$d/luna/credentials.json"; do
-              if [ -f "$f" ]; then
-                echo "=== $f ==="
-                cat "$f" || true
-              fi
-            done
-          done
-          echo "=== RUNNING LUNA PROCESSES ==="
-          powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='luna.exe'\" | Format-List ProcessId,ParentProcessId,CommandLine" || true
-          MSYS_NO_PATHCONV=1 taskkill /IM luna.exe /F 2>/dev/null || true
-          echo "=== END DIAG ==="
-          exit $RC
-      - name: cargo test (all crates except harness-cli integration)
-        run: cargo test --workspace --exclude harness-desktop-linux --exclude harness-cli --no-fail-fast
-      - name: cargo test (harness-cli unit & non-exec tests)
-        run: |
-          cargo test -p harness-cli --bin luna
-          cargo test -p harness-cli --test eval_suite_test
-          cargo test -p harness-cli --test setup_test
-        shell: bash
+      - name: cargo test
+        run: cargo test --workspace --exclude harness-desktop-linux
 
   windows-release:
     runs-on: windows-latest

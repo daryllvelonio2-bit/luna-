@@ -160,29 +160,7 @@ pub(crate) fn spawn_detached_luna(args: &[String], log_path: &Path) -> std::io::
         .stdout(Stdio::from(log_out))
         .stderr(Stdio::from(log_err));
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                libc::signal(libc::SIGHUP, libc::SIG_IGN);
-                Ok(())
-            });
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
-
-    cmd.spawn()
+    crate::commands::web::spawn_detached_command(&mut cmd)
 }
 
 /// Spawn the built-in connector detached on `port`, log to `log_path`, and
