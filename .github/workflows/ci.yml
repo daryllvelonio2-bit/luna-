@@ -249,7 +249,7 @@ jobs:
             done
           done
           echo "=== RUNNING LUNA PROCESSES ==="
-          MSYS_NO_PATHCONV=1 tasklist /FI "IMAGENAME eq luna.exe" /V || true
+          powershell -NoProfile -Command "Get-CimInstance Win32_Process -Filter \"Name='luna.exe'\" | Format-List ProcessId,ParentProcessId,CommandLine" || true
           MSYS_NO_PATHCONV=1 taskkill /IM luna.exe /F 2>/dev/null || true
           echo "=== END DIAG ==="
           exit $RC
