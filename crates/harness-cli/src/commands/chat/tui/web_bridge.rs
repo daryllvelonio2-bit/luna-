@@ -370,7 +370,13 @@ impl WebBridge {
         };
 
         bridge.refresh_busy_sessions().await;
-        bridge.spawn_ws_listener(config.clone(), event_tx, notifier);
+        let (ws_ready_tx, ws_ready_rx) = tokio::sync::oneshot::channel();
+        bridge.spawn_ws_listener(config.clone(), event_tx, notifier, Some(ws_ready_tx));
+        // Wait briefly for the initial WebSocket upgrade so immediate callers
+        // (such as `luna exec` posting a prompt right after connecting) cannot
+        // miss early `TurnFinished`/`TurnFailed` events broadcast before the
+        // server subscribes this socket.
+        let _ = tokio::time::timeout(Duration::from_secs(3), ws_ready_rx).await;
         Some(bridge)
     }
 
@@ -459,6 +465,7 @@ impl WebBridge {
         config: Config,
         event_tx: mpsc::UnboundedSender<AppEvent>,
         notifier: Arc<Notify>,
+        mut ready_tx: Option<tokio::sync::oneshot::Sender<()>>,
     ) {
         let base_url = self.base_url.clone();
         let local_token = self.local_token.clone();
@@ -503,87 +510,96 @@ impl WebBridge {
                 });
 
                 if let Some(req) = req {
-                    if let Ok((mut stream, _)) = tokio_tungstenite::connect_async(req).await {
-                        if has_connected_once {
-                            needs_resync.store(true, Ordering::SeqCst);
-                            notifier.notify_one();
-                        }
-                        has_connected_once = true;
-                        // Bounded reads + client ping: a silent drop (Wi-Fi
-                        // loss, suspend) leaves TCP half-open with no error
-                        // and no FIN, so an unbounded `stream.next()` would
-                        // wait forever and completions would never arrive.
-                        // A read timeout means the link is dead: break out
-                        // and let the reconnect loop below re-dial + resync.
-                        let mut last_ping = std::time::Instant::now();
-                        loop {
-                            if last_ping.elapsed() >= WS_PING_INTERVAL {
-                                last_ping = std::time::Instant::now();
-                                if stream
-                                    .send(tokio_tungstenite::tungstenite::Message::Ping(
-                                        Vec::new().into(),
-                                    ))
-                                    .await
-                                    .is_err()
-                                {
-                                    break;
-                                }
+                    match tokio_tungstenite::connect_async(req).await {
+                        Ok((mut stream, _)) => {
+                            if let Some(tx) = ready_tx.take() {
+                                let _ = tx.send(());
                             }
-                            let msg =
-                                match tokio::time::timeout(WS_READ_TIMEOUT, stream.next()).await {
+                            if has_connected_once {
+                                needs_resync.store(true, Ordering::SeqCst);
+                                notifier.notify_one();
+                            }
+                            has_connected_once = true;
+                            // Bounded reads + client ping: a silent drop (Wi-Fi
+                            // loss, suspend) leaves TCP half-open with no error
+                            // and no FIN, so an unbounded `stream.next()` would
+                            // wait forever and completions would never arrive.
+                            // A read timeout means the link is dead: break out
+                            // and let the reconnect loop below re-dial + resync.
+                            let mut last_ping = std::time::Instant::now();
+                            loop {
+                                if last_ping.elapsed() >= WS_PING_INTERVAL {
+                                    last_ping = std::time::Instant::now();
+                                    if stream
+                                        .send(tokio_tungstenite::tungstenite::Message::Ping(
+                                            Vec::new().into(),
+                                        ))
+                                        .await
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                                let msg = match tokio::time::timeout(WS_READ_TIMEOUT, stream.next())
+                                    .await
+                                {
                                     Ok(Some(Ok(msg))) => msg,
                                     Ok(Some(Err(_))) | Ok(None) => break,
                                     Err(_elapsed) => break,
                                 };
-                            if matches!(
-                                msg,
-                                tokio_tungstenite::tungstenite::Message::Pong(_)
-                                    | tokio_tungstenite::tungstenite::Message::Ping(_)
-                            ) {
-                                continue;
-                            }
-                            if let tokio_tungstenite::tungstenite::Message::Text(txt) = msg {
-                                if let Ok(evt) = serde_json::from_str::<AppEvent>(&txt) {
-                                    let current_sid = active_session
-                                        .read()
-                                        .map(|g| g.clone())
-                                        .unwrap_or_default();
-                                    let status_changed = statuses
-                                        .write()
-                                        .map(|mut g| g.apply_event(&evt, &current_sid))
-                                        .unwrap_or(false);
-                                    if evt.session_id() == current_sid {
-                                        if event_tx.send(evt).is_err() {
-                                            return;
+                                if matches!(
+                                    msg,
+                                    tokio_tungstenite::tungstenite::Message::Pong(_)
+                                        | tokio_tungstenite::tungstenite::Message::Ping(_)
+                                ) {
+                                    continue;
+                                }
+                                if let tokio_tungstenite::tungstenite::Message::Text(txt) = msg {
+                                    if let Ok(evt) = serde_json::from_str::<AppEvent>(&txt) {
+                                        let current_sid = active_session
+                                            .read()
+                                            .map(|g| g.clone())
+                                            .unwrap_or_default();
+                                        let status_changed = statuses
+                                            .write()
+                                            .map(|mut g| g.apply_event(&evt, &current_sid))
+                                            .unwrap_or(false);
+                                        if evt.session_id() == current_sid {
+                                            if event_tx.send(evt).is_err() {
+                                                return;
+                                            }
+                                            notifier.notify_one();
+                                        } else if status_changed {
+                                            notifier.notify_one();
                                         }
+                                    } else if serde_json::from_str::<serde_json::Value>(&txt)
+                                        .ok()
+                                        .and_then(|v| {
+                                            v.get("kind")
+                                                .and_then(|k| k.as_str())
+                                                .map(|s| s == "resync")
+                                        })
+                                        .unwrap_or(false)
+                                    {
+                                        needs_resync.store(true, Ordering::SeqCst);
                                         notifier.notify_one();
-                                    } else if status_changed {
-                                        notifier.notify_one();
-                                    }
-                                } else if serde_json::from_str::<serde_json::Value>(&txt)
-                                    .ok()
-                                    .and_then(|v| {
-                                        v.get("kind")
-                                            .and_then(|k| k.as_str())
-                                            .map(|s| s == "resync")
-                                    })
-                                    .unwrap_or(false)
-                                {
-                                    needs_resync.store(true, Ordering::SeqCst);
-                                    notifier.notify_one();
-                                } else {
-                                    // A payload this build cannot parse is a daemon/TUI schema
-                                    // mismatch, and dropping it silently used to look like the
-                                    // feature itself was broken. Say it once, with the fix.
-                                    if !warned_unparseable.swap(true, Ordering::SeqCst) {
-                                        tracing::warn!(
-                                            "luna web sent an event this build cannot decode; \
-                                             restart the daemon (`luna web --stop`) so both sides \
-                                             run the same version"
-                                        );
+                                    } else {
+                                        // A payload this build cannot parse is a daemon/TUI schema
+                                        // mismatch, and dropping it silently used to look like the
+                                        // feature itself was broken. Say it once, with the fix.
+                                        if !warned_unparseable.swap(true, Ordering::SeqCst) {
+                                            tracing::warn!(
+                                                "luna web sent an event this build cannot decode; \
+                                                 restart the daemon (`luna web --stop`) so both sides \
+                                                 run the same version"
+                                            );
+                                        }
                                     }
                                 }
                             }
+                        }
+                        Err(err) => {
+                            tracing::debug!("WebBridge WS connect failed for {ws_url}: {err}");
                         }
                     }
                 }
