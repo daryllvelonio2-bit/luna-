@@ -106,6 +106,14 @@ fn run_process_bounded(
                 unsafe {
                     libc::kill(-(child_pid as i32), libc::SIGKILL);
                 }
+                #[cfg(windows)]
+                {
+                    let _ = Command::new("taskkill")
+                        .args(["/T", "/F", "/PID", &child_pid.to_string()])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                }
                 let _ = child.kill();
                 break child.wait().ok();
             }
