@@ -230,7 +230,7 @@ jobs:
         shell: bash
         run: |
           cargo test -p harness-cli --test exec_json_test --no-run
-          BIN="$(find target/debug/deps target/debug/build/harness-cli -name 'exec_json_test*.exe' 2>/dev/null | head -n 1)"
+          BIN="$(find target/debug -name 'exec_json_test*.exe' 2>/dev/null | head -n 1 || true)"
           echo "=== EXEC BIN: $BIN ==="
           set +e
           timeout 40 env RUST_LOG=debug "$BIN" a_denied_write_fails_the_run_and_leaves_no_file --exact --nocapture
