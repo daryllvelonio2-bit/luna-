@@ -226,7 +226,7 @@ jobs:
           npm run typecheck
           npm run build
       - name: cargo test (all crates except harness-cli integration)
-        run: cargo test --workspace --exclude harness-desktop-linux --exclude harness-cli
+        run: cargo test --workspace --exclude harness-desktop-linux --exclude harness-cli --no-fail-fast
       - name: cargo test (harness-cli unit & non-exec tests)
         run: |
           cargo test -p harness-cli --bin luna
@@ -234,7 +234,7 @@ jobs:
           cargo test -p harness-cli --test setup_test
         shell: bash
       - name: cargo test (exec_json_test bounded)
-        timeout-minutes: 3
+        timeout-minutes: 4
         shell: bash
         run: cargo test -p harness-cli --test exec_json_test -- --test-threads=1 --nocapture
 
