@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use harness_core::{Config, DefaultToolRegistry, HarnessError, ToolRegistry};
-use harness_mcp::{McpStdioClient, McpToolAdapter};
+use harness_mcp::{
+    connect_mcp_server, McpGetPromptTool, McpListPromptsTool, McpListResourcesTool,
+    McpReadResourceTool, McpToolAdapter,
+};
 
 use super::keys::AppKey;
 use super::render::{render_transcript, TurnRecord};
@@ -178,25 +181,21 @@ pub(crate) async fn register_mcp_servers(
         if !server_config.enabled {
             continue;
         }
-
-        // Spawn the MCP stdio server
-        let args: Vec<&str> = server_config.args.iter().map(|s| s.as_str()).collect();
-        // `~` is expanded here rather than in the config type: the config keeps
-        // what the user wrote, and only the spawn needs a real path.
-        let cwd = server_config
-            .cwd
-            .as_ref()
-            .map(|dir| PathBuf::from(harness_core::config::expand_tilde(&dir.to_string_lossy())));
-        let client = match McpStdioClient::spawn(
-            &server_config.command,
-            &args,
-            &server_config.env,
-            cwd.as_deref(),
-            config.mcp.startup_timeout_secs,
-            config.mcp.call_timeout_secs,
-        )
-        .await
+        if config.tools.network.denies_sockets()
+            && matches!(
+                server_config.transport,
+                harness_core::config::McpTransportKind::StreamableHttp
+                    | harness_core::config::McpTransportKind::Sse
+            )
         {
+            eprintln!(
+                "warning: skipping remote MCP server '{}': tools.network is set to deny",
+                server_config.name
+            );
+            continue;
+        }
+
+        let client = match connect_mcp_server(server_config, &config.mcp).await {
             Ok(c) => c,
             Err(e) => {
                 eprintln!(
@@ -242,6 +241,36 @@ pub(crate) async fn register_mcp_servers(
                     namespaced_name, e
                 );
             }
+        }
+
+        let caps = client.capabilities().await;
+        if server_config.resources && caps.supports_resources() {
+            let _ = registry
+                .register(Arc::new(McpListResourcesTool::new(
+                    server_config.name.clone(),
+                    client.clone(),
+                )))
+                .await;
+            let _ = registry
+                .register(Arc::new(McpReadResourceTool::new(
+                    server_config.name.clone(),
+                    client.clone(),
+                )))
+                .await;
+        }
+        if server_config.prompts && caps.supports_prompts() {
+            let _ = registry
+                .register(Arc::new(McpListPromptsTool::new(
+                    server_config.name.clone(),
+                    client.clone(),
+                )))
+                .await;
+            let _ = registry
+                .register(Arc::new(McpGetPromptTool::new(
+                    server_config.name.clone(),
+                    client.clone(),
+                )))
+                .await;
         }
 
         if !server_config.tools.is_empty() {

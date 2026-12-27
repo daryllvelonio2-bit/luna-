@@ -127,6 +127,8 @@ pub(crate) fn tool_glyph_and_verb(name: &str) -> (&'static str, &'static str) {
         "read_file" | "read" => ("📖", "read"),
         "write_file" | "write" => ("📝", "write"),
         "patch" | "edit" | "apply_patch" => ("✏️", "patch"),
+        "multi_patch" => ("✏️", "multi-patch"),
+        "lsp" => ("🧭", "lsp"),
         "search_files" | "grep" | "find" => ("🔍", "search"),
         "list_files" | "ls" => ("📂", "list"),
         "terminal" | "shell" | "bash" => ("💻", "run"),
@@ -195,7 +197,27 @@ fn format_known_tool_call(
         "read_file" | "read" => format_read_call(glyph, verb, arguments),
         "list_files" | "ls" => Some(format_list_call(glyph, verb, arguments)),
         "write_file" | "write" => format_write_call(glyph, verb, arguments),
-        "patch" | "edit" | "apply_patch" => format_patch_call(glyph, verb, arguments),
+        "patch" | "edit" | "apply_patch" | "multi_patch" => {
+            format_patch_call(glyph, verb, arguments)
+        }
+        "lsp" => {
+            let action = arg_text(arguments, "action").unwrap_or("symbols");
+            let target = arg_text(arguments, "path")
+                .map(shorten_path)
+                .or_else(|| arg_text(arguments, "query").map(str::to_string))
+                .unwrap_or_default();
+            if target.is_empty() {
+                Some(format!("{} {} {}", glyph, verb_column(verb), action.bold()))
+            } else {
+                Some(format!(
+                    "{} {} {} {}",
+                    glyph,
+                    verb_column(verb),
+                    action.bold(),
+                    target.cyan()
+                ))
+            }
+        }
         "search_files" => Some(format_search_call(glyph, verb, arguments)),
         "save_memory" | "update_memory" | "forget_memory" | "memory" => {
             Some(format_memory_call(name, glyph, arguments))

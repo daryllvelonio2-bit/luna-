@@ -563,15 +563,96 @@ impl Tool for ViewImageTool {
     }
 }
 
+/// Error returned when a single find-and-replace patch cannot be applied unambiguously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SinglePatchError {
+    NotFound,
+    Ambiguous(usize),
+}
+
+/// Apply one find-and-replace edit with CRLF/LF normalization and unique line-trimmed fallback.
+/// Returns `(patched_content, replacement_count)`.
+pub(super) fn apply_single_patch(
+    current: &str,
+    old_str: &str,
+    new_str: &str,
+    replace_all: bool,
+) -> Result<(String, usize), SinglePatchError> {
+    let mut target_old = old_str.to_string();
+    let mut target_new = new_str.to_string();
+    let mut count = current.matches(&target_old).count();
+
+    if count == 0 {
+        if current.contains("\r\n") && !target_old.contains("\r\n") {
+            let crlf_old = target_old.replace('\n', "\r\n");
+            let crlf_count = current.matches(&crlf_old).count();
+            if crlf_count > 0 {
+                target_old = crlf_old;
+                target_new = target_new.replace('\n', "\r\n");
+                count = crlf_count;
+            }
+        } else if !current.contains("\r\n") && target_old.contains("\r\n") {
+            let lf_old = target_old.replace("\r\n", "\n");
+            let lf_count = current.matches(&lf_old).count();
+            if lf_count > 0 {
+                target_old = lf_old;
+                target_new = target_new.replace("\r\n", "\n");
+                count = lf_count;
+            }
+        }
+    }
+
+    let line_match_range = if count == 0 {
+        find_unique_line_trimmed_match(current, &target_old)
+    } else {
+        None
+    };
+
+    if count == 0 && line_match_range.is_none() {
+        return Err(SinglePatchError::NotFound);
+    }
+    if !replace_all && count > 1 {
+        return Err(SinglePatchError::Ambiguous(count));
+    }
+
+    if let Some((start, end)) = line_match_range {
+        let mut s = String::with_capacity(current.len() + target_new.len());
+        s.push_str(&current[..start]);
+        s.push_str(&target_new);
+        s.push_str(&current[end..]);
+        Ok((s, 1))
+    } else if replace_all {
+        Ok((current.replace(&target_old, &target_new), count))
+    } else {
+        Ok((current.replacen(&target_old, &target_new, 1), 1))
+    }
+}
+
+/// Write bytes via a sibling temp file and atomic replace so partial writes never corrupt files.
+pub(super) async fn write_file_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let tmp_path = parent.join(format!(".{file_name}.{}.luna-tmp", uuid::Uuid::new_v4()));
+    tokio::fs::write(&tmp_path, bytes).await?;
+    match crate::fsutil::replace_file(&tmp_path, path) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            Err(err)
+        }
+    }
+}
+
 pub struct WriteFileTool {
     workspace_root: PathBuf,
     /// Additional roots the operator allowed (`paths.extra_roots`).
     extra_roots: Vec<PathBuf>,
     read_cache: ReadCache,
+    lsp: Option<Arc<super::lsp::LspManager>>,
 }
 
 /// Build the refusal returned when a write or patch argument embeds a replay placeholder.
-fn replay_marker_refusal(arg: &str, marker: &str) -> String {
+pub(super) fn replay_marker_refusal(arg: &str, marker: &str) -> String {
     format!(
         "Refused: '{arg}' contains a conversation-history placeholder ({}), not file text. \
          Earlier tool calls and results are abbreviated when the conversation is replayed; \
@@ -587,7 +668,13 @@ impl WriteFileTool {
             workspace_root,
             extra_roots: Vec::new(),
             read_cache,
+            lsp: None,
         }
+    }
+
+    pub fn with_lsp(mut self, lsp: Arc<super::lsp::LspManager>) -> Self {
+        self.lsp = Some(lsp);
+        self
     }
 }
 
@@ -643,7 +730,7 @@ impl Tool for WriteFileTool {
         &self,
         call_id: &str,
         args: &serde_json::Value,
-        _cancel_token: &CancellationToken,
+        cancel_token: &CancellationToken,
     ) -> Result<ToolResult, HarnessError> {
         let path_str = match args.get("path").and_then(|p| p.as_str()) {
             Some(p) => p,
@@ -706,17 +793,21 @@ impl Tool for WriteFileTool {
             }
         }
 
-        if let Err(e) = tokio::fs::write(&resolved, content).await {
+        if let Err(e) = write_file_atomic(&resolved, content.as_bytes()).await {
             return Ok(ToolResult::error(
                 call_id,
                 format!("Failed to write file '{}': {}", path_str, e),
             ));
         }
 
-        Ok(ToolResult::success(
-            call_id,
-            format!("Successfully wrote {} bytes to {}", content.len(), path_str),
-        ))
+        let mut message = format!("Successfully wrote {} bytes to {}", content.len(), path_str);
+        if let Some(lsp) = &self.lsp {
+            if let Some(diag_block) = lsp.diagnostics_after_edit(&resolved, cancel_token).await {
+                message.push_str(&diag_block);
+            }
+        }
+
+        Ok(ToolResult::success(call_id, message))
     }
 }
 
@@ -725,6 +816,7 @@ pub struct PatchTool {
     /// Additional roots the operator allowed (`paths.extra_roots`).
     extra_roots: Vec<PathBuf>,
     read_cache: ReadCache,
+    lsp: Option<Arc<super::lsp::LspManager>>,
 }
 
 impl PatchTool {
@@ -733,7 +825,13 @@ impl PatchTool {
             workspace_root,
             extra_roots: Vec::new(),
             read_cache,
+            lsp: None,
         }
+    }
+
+    pub fn with_lsp(mut self, lsp: Arc<super::lsp::LspManager>) -> Self {
+        self.lsp = Some(lsp);
+        self
     }
 }
 
@@ -776,47 +874,7 @@ impl Tool for PatchTool {
         let resolved = self.sandbox().resolve(path).ok()?;
         let current = std::fs::read_to_string(&resolved).ok()?;
 
-        let mut target_old = old_str.to_string();
-        let mut target_new = new_str.to_string();
-        let mut count = current.matches(&target_old).count();
-
-        if count == 0 {
-            if current.contains("\r\n") && !target_old.contains("\r\n") {
-                let crlf_old = target_old.replace('\n', "\r\n");
-                let crlf_count = current.matches(&crlf_old).count();
-                if crlf_count > 0 {
-                    target_old = crlf_old;
-                    target_new = target_new.replace('\n', "\r\n");
-                    count = crlf_count;
-                }
-            } else if !current.contains("\r\n") && target_old.contains("\r\n") {
-                let lf_old = target_old.replace("\r\n", "\n");
-                let lf_count = current.matches(&lf_old).count();
-                if lf_count > 0 {
-                    target_old = lf_old;
-                    target_new = target_new.replace("\r\n", "\n");
-                    count = lf_count;
-                }
-            }
-        }
-
-        let line_match_range = if count == 0 {
-            find_unique_line_trimmed_match(&current, &target_old)
-        } else {
-            None
-        };
-
-        let patched = if let Some((start, end)) = line_match_range {
-            let mut s = String::with_capacity(current.len() + target_new.len());
-            s.push_str(&current[..start]);
-            s.push_str(&target_new);
-            s.push_str(&current[end..]);
-            s
-        } else if replace_all {
-            current.replace(&target_old, &target_new)
-        } else {
-            current.replacen(&target_old, &target_new, 1)
-        };
+        let (patched, _) = apply_single_patch(&current, old_str, new_str, replace_all).ok()?;
 
         let diff = unified_diff(&current, &patched, path);
         Some(ToolPreview {
@@ -829,7 +887,7 @@ impl Tool for PatchTool {
         &self,
         call_id: &str,
         args: &serde_json::Value,
-        _cancel_token: &CancellationToken,
+        cancel_token: &CancellationToken,
     ) -> Result<ToolResult, HarnessError> {
         let path_str = match args.get("path").and_then(|p| p.as_str()) {
             Some(p) => p,
@@ -901,62 +959,23 @@ impl Tool for PatchTool {
             }
         };
 
-        let mut target_old = old_str.to_string();
-        let mut target_new = new_str.to_string();
-        let mut count = current.matches(&target_old).count();
-
-        if count == 0 {
-            if current.contains("\r\n") && !target_old.contains("\r\n") {
-                let crlf_old = target_old.replace('\n', "\r\n");
-                let crlf_count = current.matches(&crlf_old).count();
-                if crlf_count > 0 {
-                    target_old = crlf_old;
-                    target_new = target_new.replace('\n', "\r\n");
-                    count = crlf_count;
-                }
-            } else if !current.contains("\r\n") && target_old.contains("\r\n") {
-                let lf_old = target_old.replace("\r\n", "\n");
-                let lf_count = current.matches(&lf_old).count();
-                if lf_count > 0 {
-                    target_old = lf_old;
-                    target_new = target_new.replace("\r\n", "\n");
-                    count = lf_count;
-                }
+        let (patched, _) = match apply_single_patch(&current, old_str, new_str, replace_all) {
+            Ok(res) => res,
+            Err(SinglePatchError::NotFound) => {
+                return Ok(ToolResult::error(
+                    call_id,
+                    format!("old_string not found in '{}'", path_str),
+                ));
             }
-        }
-
-        let line_match_range = if count == 0 {
-            find_unique_line_trimmed_match(&current, &target_old)
-        } else {
-            None
-        };
-
-        if count == 0 && line_match_range.is_none() {
-            return Ok(ToolResult::error(
-                call_id,
-                format!("old_string not found in '{}'", path_str),
-            ));
-        }
-        if !replace_all && count > 1 {
-            return Ok(ToolResult::error(
-                call_id,
-                format!(
-                    "old_string matched {} times in '{}'; include more context or set replace_all: true",
-                    count, path_str
-                ),
-            ));
-        }
-
-        let patched = if let Some((start, end)) = line_match_range {
-            let mut s = String::with_capacity(current.len() + target_new.len());
-            s.push_str(&current[..start]);
-            s.push_str(&target_new);
-            s.push_str(&current[end..]);
-            s
-        } else if replace_all {
-            current.replace(&target_old, &target_new)
-        } else {
-            current.replacen(&target_old, &target_new, 1)
+            Err(SinglePatchError::Ambiguous(count)) => {
+                return Ok(ToolResult::error(
+                    call_id,
+                    format!(
+                        "old_string matched {} times in '{}'; include more context or set replace_all: true",
+                        count, path_str
+                    ),
+                ));
+            }
         };
 
         if let Err(refusal) = self
@@ -967,17 +986,21 @@ impl Tool for PatchTool {
             return Ok(ToolResult::error(call_id, refusal));
         }
 
-        if let Err(e) = tokio::fs::write(&resolved, &patched).await {
+        if let Err(e) = write_file_atomic(&resolved, patched.as_bytes()).await {
             return Ok(ToolResult::error(
                 call_id,
                 format!("Failed to write patched file '{}': {}", path_str, e),
             ));
         }
 
-        Ok(ToolResult::success(
-            call_id,
-            format!("Successfully patched '{}'", path_str),
-        ))
+        let mut message = format!("Successfully patched '{}'", path_str);
+        if let Some(lsp) = &self.lsp {
+            if let Some(diag_block) = lsp.diagnostics_after_edit(&resolved, cancel_token).await {
+                message.push_str(&diag_block);
+            }
+        }
+
+        Ok(ToolResult::success(call_id, message))
     }
 }
 

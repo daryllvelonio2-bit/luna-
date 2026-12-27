@@ -149,7 +149,8 @@ impl Default for McpSettings {
 
 impl McpSettings {
     /// Reject a config that cannot produce a usable tool surface: a server with no name, no
-    /// command, or a duplicate namespace would silently shadow another server's tools.
+    /// command (for stdio), invalid URL (for HTTP/SSE), or a duplicate namespace would silently
+    /// shadow another server's tools.
     pub fn validate(&self) -> Result<(), HarnessError> {
         if self.startup_timeout_secs == 0 {
             return Err(HarnessError::ConfigurationError(
@@ -169,10 +170,37 @@ impl McpSettings {
                     "mcp.servers[].name must not be empty".to_string(),
                 ));
             }
-            if server.command.trim().is_empty() {
-                return Err(HarnessError::ConfigurationError(format!(
-                    "mcp server '{name}' has an empty command"
-                )));
+            match server.transport {
+                McpTransportKind::Stdio => {
+                    if server.command.trim().is_empty() {
+                        return Err(HarnessError::ConfigurationError(format!(
+                            "mcp server '{name}' uses stdio transport and has an empty command"
+                        )));
+                    }
+                }
+                McpTransportKind::StreamableHttp | McpTransportKind::Sse => {
+                    let raw_url = server.url.as_deref().map(str::trim).unwrap_or("");
+                    if raw_url.is_empty() {
+                        return Err(HarnessError::ConfigurationError(format!(
+                            "mcp server '{name}' uses {} transport and requires a url",
+                            server.transport.as_str()
+                        )));
+                    }
+                    let parsed = url::Url::parse(raw_url).map_err(|e| {
+                        HarnessError::ConfigurationError(format!(
+                            "mcp server '{name}' has invalid url '{raw_url}': {e}"
+                        ))
+                    })?;
+                    if !matches!(parsed.scheme(), "http" | "https") {
+                        return Err(HarnessError::ConfigurationError(format!(
+                            "mcp server '{name}' url must use http or https scheme (got '{}')",
+                            parsed.scheme()
+                        )));
+                    }
+                }
+            }
+            if let Some(oauth) = &server.oauth {
+                oauth.validate(name)?;
             }
             if !seen.insert(name.to_string()) {
                 return Err(HarnessError::ConfigurationError(format!(
@@ -184,27 +212,142 @@ impl McpSettings {
     }
 }
 
-/// One stdio MCP server.
+/// Transport used to reach an MCP server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum McpTransportKind {
+    #[default]
+    Stdio,
+    #[serde(alias = "http", alias = "streamable-http")]
+    StreamableHttp,
+    Sse,
+}
+
+impl McpTransportKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Stdio => "stdio",
+            Self::StreamableHttp => "streamable_http",
+            Self::Sse => "sse",
+        }
+    }
+}
+
+/// OAuth 2.0 / 2.1 grant configuration for remote MCP servers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpOAuthConfig {
+    /// Grant type: `"client_credentials"`, `"refresh_token"`, or `"authorization_code"`.
+    /// When omitted and a `refresh_token` is present, refreshes automatically; otherwise
+    /// defaults to `"client_credentials"` if `client_id` + `client_secret` are set.
+    pub grant_type: Option<String>,
+    /// Token endpoint URL. When omitted, discovered via RFC 9728 / RFC 8414 metadata.
+    pub token_url: Option<String>,
+    /// Authorization endpoint URL (for PKCE authorization code flow).
+    pub authorization_url: Option<String>,
+    pub client_id: Option<String>,
+    pub client_secret: Option<String>,
+    pub scopes: Vec<String>,
+    pub refresh_token: Option<String>,
+    pub access_token: Option<String>,
+    /// Optional redirect URI used when generating PKCE authorization URLs.
+    pub redirect_uri: Option<String>,
+    /// Optional path to cache OAuth tokens on disk (written with mode 0600 on Unix).
+    pub token_cache_path: Option<PathBuf>,
+}
+
+impl Default for McpOAuthConfig {
+    fn default() -> Self {
+        Self {
+            grant_type: None,
+            token_url: None,
+            authorization_url: None,
+            client_id: None,
+            client_secret: None,
+            scopes: Vec::new(),
+            refresh_token: None,
+            access_token: None,
+            redirect_uri: None,
+            token_cache_path: None,
+        }
+    }
+}
+
+impl McpOAuthConfig {
+    pub fn validate(&self, server_name: &str) -> Result<(), HarnessError> {
+        for (field, val) in [
+            ("token_url", self.token_url.as_deref()),
+            ("authorization_url", self.authorization_url.as_deref()),
+        ] {
+            if let Some(raw) = val.map(str::trim).filter(|s| !s.is_empty()) {
+                let parsed = url::Url::parse(raw).map_err(|e| {
+                    HarnessError::ConfigurationError(format!(
+                        "mcp server '{server_name}' oauth.{field} is invalid: {e}"
+                    ))
+                })?;
+                if !matches!(parsed.scheme(), "http" | "https") {
+                    return Err(HarnessError::ConfigurationError(format!(
+                        "mcp server '{server_name}' oauth.{field} must use http or https scheme"
+                    )));
+                }
+            }
+        }
+        if let Some(grant) = self.grant_type.as_deref().map(str::trim) {
+            if !grant.is_empty()
+                && !matches!(
+                    grant,
+                    "client_credentials" | "refresh_token" | "authorization_code"
+                )
+            {
+                return Err(HarnessError::ConfigurationError(format!(
+                    "mcp server '{server_name}' oauth.grant_type '{grant}' is unsupported; expected client_credentials, refresh_token, or authorization_code"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One MCP server (stdio, Streamable HTTP, or legacy SSE).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct McpServerConfig {
-    /// Namespace for this server's tools. Must be non-empty and unique.
+    /// Namespace for this server's tools, resources, and prompts. Must be non-empty and unique.
     pub name: String,
-    /// Executable to spawn.
+    /// Transport protocol (`stdio` by default for backwards compatibility).
+    #[serde(default)]
+    pub transport: McpTransportKind,
+    /// Executable to spawn (stdio transport).
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
-    /// Extra environment variables for the child process.
+    /// Extra environment variables for the child process (stdio transport).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
-    /// Working directory; defaults to `paths.workspace_root`. `~` is expanded.
+    /// Working directory (stdio transport); defaults to `paths.workspace_root`. `~` is expanded.
     #[serde(default)]
     pub cwd: Option<PathBuf>,
+    /// Server endpoint URL (required for `streamable_http` and `sse` transports).
+    #[serde(default)]
+    pub url: Option<String>,
+    /// Extra HTTP headers sent on remote transport requests.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// Optional OAuth 2.0 / 2.1 configuration for remote transports.
+    #[serde(default)]
+    pub oauth: Option<McpOAuthConfig>,
     #[serde(default = "default_true")]
     pub enabled: bool,
     /// Tool-name allowlist. Empty means every tool the server advertises.
     #[serde(default)]
     pub tools: Vec<String>,
+    /// Expose MCP resource listing/reading tools when the server advertises resources.
+    #[serde(default = "default_true")]
+    pub resources: bool,
+    /// Expose MCP prompt listing/retrieval tools when the server advertises prompts.
+    #[serde(default = "default_true")]
+    pub prompts: bool,
 }
 
 fn default_true() -> bool {
@@ -597,6 +740,47 @@ pub struct ProviderOverride {
     pub context_window: Option<u32>,
 }
 
+/// Language-server command override for `tools.lsp.servers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LspServerConfig {
+    /// Executable to spawn (e.g. `rust-analyzer`, `pyright-langserver`, `typescript-language-server`).
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Optional language id override (defaults to extension-derived id).
+    #[serde(default)]
+    pub language_id: Option<String>,
+}
+
+/// LSP and semantic navigation settings (`tools.lsp`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LspSettings {
+    /// Master switch for LSP client startup and semantic navigation.
+    pub enabled: bool,
+    /// Automatically report diagnostics after `write_file`, `patch`, and `multi_patch`.
+    pub diagnostics_after_edit: bool,
+    /// Timeout in seconds when waiting for LSP diagnostics after an edit or explicit query.
+    pub diagnostic_timeout_secs: u64,
+    /// Timeout in seconds for LSP requests (`definition`, `references`, `symbols`, `hover`).
+    pub request_timeout_secs: u64,
+    /// Map from lowercase file extension (without dot, e.g. `"rs"`, `"py"`) to LSP server command.
+    pub servers: BTreeMap<String, LspServerConfig>,
+}
+
+impl Default for LspSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            diagnostics_after_edit: true,
+            diagnostic_timeout_secs: 3,
+            request_timeout_secs: 15,
+            servers: BTreeMap::new(),
+        }
+    }
+}
+
 /// Tool-run settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -617,6 +801,7 @@ pub struct ToolsSettings {
     pub enabled: Vec<String>,
     pub permissions: Vec<crate::permission::PermissionRule>,
     pub web: WebSettings,
+    pub lsp: LspSettings,
 }
 
 impl ToolsSettings {
@@ -664,13 +849,16 @@ impl Default for ToolsSettings {
             rtk_rewrite: true,
             permissions: Vec::new(),
             web: WebSettings::default(),
+            lsp: LspSettings::default(),
             enabled: vec![
                 "read_file".to_string(),
                 "view_image".to_string(),
                 "write_file".to_string(),
                 "patch".to_string(),
+                "multi_patch".to_string(),
                 "search_files".to_string(),
                 "list_files".to_string(),
+                "lsp".to_string(),
                 "todo_list".to_string(),
                 "terminal".to_string(),
                 "sleep".to_string(),

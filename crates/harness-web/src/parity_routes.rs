@@ -23,7 +23,7 @@ use futures_util::StreamExt as _;
 use serde::Deserialize;
 
 use harness_core::hooks::{HookRunner, PROJECT_HOOKS_RELATIVE, USER_HOOKS_RELATIVE};
-use harness_mcp::McpStdioClient;
+use harness_mcp::connect_mcp_server;
 use harness_plugins::{plugin_skill, SkillLoader, PLUGIN_SKILL_NAME};
 use harness_scheduler::{automation_skill, AUTOMATION_SKILL_NAME};
 
@@ -217,70 +217,37 @@ async fn list_mcp_tools(
     }
 
     let mcp = cfg.mcp.clone();
-    // Owned snapshots per server: the bounded stream below moves each future,
-    // so it cannot borrow from `mcp` across items.
-    struct McpServerSnapshot {
-        name: String,
-        command: String,
-        args: Vec<String>,
-        env: std::collections::BTreeMap<String, String>,
-        cwd: Option<std::path::PathBuf>,
-        allowed_tools: Vec<String>,
-    }
-    let enabled_servers: Vec<McpServerSnapshot> = mcp
+    let enabled_servers: Vec<harness_core::config::McpServerConfig> = mcp
         .servers
         .iter()
         .filter(|server| server.enabled)
-        .map(|server| McpServerSnapshot {
-            name: server.name.clone(),
-            command: server.command.clone(),
-            args: server.args.clone(),
-            env: server.env.clone(),
-            cwd: server.cwd.clone(),
-            allowed_tools: server.tools.clone(),
-        })
+        .cloned()
         .collect();
-    let startup_timeout_secs = mcp.startup_timeout_secs;
-    let call_timeout_secs = mcp.call_timeout_secs;
     let report: Vec<(String, Result<Vec<String>, String>)> =
         futures_util::stream::iter(enabled_servers)
-            .map(|snapshot| async move {
-                let McpServerSnapshot {
-                    name,
-                    command,
-                    args,
-                    env,
-                    cwd: cwd_raw,
-                    allowed_tools,
-                } = snapshot;
-                let args_ref: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-                let cwd = cwd_raw.as_ref().map(|dir| {
-                    std::path::PathBuf::from(harness_core::config::expand_tilde(
-                        &dir.to_string_lossy(),
-                    ))
-                });
-                let outcome = match McpStdioClient::spawn(
-                    &command,
-                    &args_ref,
-                    &env,
-                    cwd.as_deref(),
-                    startup_timeout_secs,
-                    call_timeout_secs,
-                )
-                .await
-                {
-                    Ok(client) => client.list_tools().await.map(|tools| {
-                        let allowed: std::collections::HashSet<&str> =
-                            allowed_tools.iter().map(|s| s.as_str()).collect();
-                        tools
-                            .into_iter()
-                            .filter(|t| allowed.is_empty() || allowed.contains(t.name.as_str()))
-                            .map(|t| format!("mcp__{}__{}", name, t.name))
-                            .collect::<Vec<_>>()
-                    }),
-                    Err(e) => Err(e),
-                };
-                (name, outcome.map_err(|e| e.to_string()))
+            .map(|server| {
+                let settings = mcp.clone();
+                async move {
+                    let outcome = match connect_mcp_server(&server, &settings).await {
+                        Ok(client) => {
+                            let res = client.list_tools().await.map(|tools| {
+                                let allowed: std::collections::HashSet<&str> =
+                                    server.tools.iter().map(|s| s.as_str()).collect();
+                                tools
+                                    .into_iter()
+                                    .filter(|t| {
+                                        allowed.is_empty() || allowed.contains(t.name.as_str())
+                                    })
+                                    .map(|t| format!("mcp__{}__{}", server.name, t.name))
+                                    .collect::<Vec<_>>()
+                            });
+                            client.close().await;
+                            res
+                        }
+                        Err(e) => Err(e),
+                    };
+                    (server.name, outcome.map_err(|e| e.to_string()))
+                }
             })
             .buffered(MAX_CONCURRENT_MCP_STARTS)
             .collect()

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 mod blocks;
 mod diff;
+mod human_output;
 mod landing;
 mod notices;
 mod paths;
@@ -35,6 +36,7 @@ pub use diff::{
     count_diff_lines, extract_patch_diff, extract_tool_diff, extract_write_diff, format_patch_diff,
     format_unified_diff, is_diff_or_write_tool, item_diff_counts, turn_diff_counts,
 };
+pub(crate) use human_output::format_human_output;
 #[allow(unused_imports)]
 pub use landing::{
     landing_rows, landing_star_positions, landing_star_rows, LANDING_FALL_FRAMES, LANDING_STAR,

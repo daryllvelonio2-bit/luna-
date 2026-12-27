@@ -11,7 +11,12 @@ use tokio::time::{timeout, Duration};
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
-use crate::types::{JsonRpcRequest, JsonRpcResponse, McpToolInfo};
+use crate::http::parse_list;
+use crate::types::{
+    format_prompt_arguments, format_tool_call_result, JsonRpcNotification, JsonRpcRequest,
+    JsonRpcResponse, McpPromptInfo, McpPromptResult, McpResourceContent, McpResourceInfo,
+    McpResourceTemplateInfo, McpServerCapabilities, McpToolInfo,
+};
 use harness_core::HarnessError;
 
 /// Largest single line read from a server. A server that never sends `\n` must not be able
@@ -30,6 +35,7 @@ pub struct McpStdioClient {
     next_id: AtomicU64,
     call_timeout: Duration,
     io_lock: Mutex<()>,
+    capabilities: Mutex<McpServerCapabilities>,
     /// Set when the child is killed (timeout, EOF, write failure, cancellation). The next
     /// call respawns and re-initializes instead of queueing behind a dead pipe for the
     /// full call timeout forever — the previous behaviour, where one wedged server made
@@ -133,6 +139,7 @@ impl McpStdioClient {
             next_id: AtomicU64::new(1),
             call_timeout: Duration::from_secs(call_timeout_secs),
             io_lock: Mutex::new(()),
+            capabilities: Mutex::new(McpServerCapabilities::default()),
             dead: AtomicBool::new(false),
         });
 
@@ -190,20 +197,46 @@ impl McpStdioClient {
         self.initialize_locked().await
     }
 
+    pub async fn capabilities(&self) -> McpServerCapabilities {
+        self.capabilities.lock().await.clone()
+    }
+
     async fn initialize_locked(&self) -> Result<(), HarnessError> {
         let init_params = json!({
             "protocolVersion": "2024-11-05",
             "capabilities": {
-                "tools": {}
+                "tools": {},
+                "resources": {},
+                "prompts": {}
             },
             "clientInfo": {
                 "name": "luna-agent-harness",
-                "version": "0.1.0"
+                "version": env!("CARGO_PKG_VERSION")
             }
         });
 
         debug!("Sending MCP initialize handshake");
-        self.transact("initialize", Some(init_params), None).await?;
+        let result = self.transact("initialize", Some(init_params), None).await?;
+        if let Some(caps_val) = result.get("capabilities") {
+            if let Ok(caps) = serde_json::from_value::<McpServerCapabilities>(caps_val.clone()) {
+                *self.capabilities.lock().await = caps;
+            }
+        }
+        // Best-effort lifecycle notification required by strict MCP servers.
+        let note = JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "notifications/initialized".to_string(),
+            params: None,
+        };
+        if let Ok(mut line) = serde_json::to_string(&note) {
+            line.push('\n');
+            let _ = timeout(self.call_timeout, async {
+                let mut stdin = self.stdin.lock().await;
+                let _ = stdin.write_all(line.as_bytes()).await;
+                let _ = stdin.flush().await;
+            })
+            .await;
+        }
         Ok(())
     }
 
@@ -386,17 +419,57 @@ impl McpStdioClient {
 
     pub async fn list_tools(&self) -> Result<Vec<McpToolInfo>, HarnessError> {
         let res = self.send_request("tools/list", None).await?;
-        let tools_val = res.get("tools").and_then(|t| t.as_array()).ok_or_else(|| {
-            HarnessError::SerializationError("Invalid tools/list result".to_string())
-        })?;
+        parse_list(&res, "tools", "Invalid tools/list result")
+    }
 
-        let mut tools = Vec::new();
-        for t in tools_val {
-            let tool: McpToolInfo = serde_json::from_value(t.clone())
-                .map_err(|e| HarnessError::SerializationError(e.to_string()))?;
-            tools.push(tool);
-        }
-        Ok(tools)
+    pub async fn list_resources(&self) -> Result<Vec<McpResourceInfo>, HarnessError> {
+        let res = self.send_request("resources/list", None).await?;
+        parse_list(&res, "resources", "Invalid resources/list result")
+    }
+
+    pub async fn list_resource_templates(
+        &self,
+    ) -> Result<Vec<McpResourceTemplateInfo>, HarnessError> {
+        let res = self.send_request("resources/templates/list", None).await?;
+        parse_list(
+            &res,
+            "resourceTemplates",
+            "Invalid resources/templates/list result",
+        )
+    }
+
+    pub async fn read_resource(
+        &self,
+        uri: &str,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Vec<McpResourceContent>, HarnessError> {
+        let res = self
+            .send_request_cancelled("resources/read", Some(json!({ "uri": uri })), cancel)
+            .await?;
+        parse_list(&res, "contents", "Invalid resources/read result")
+    }
+
+    pub async fn list_prompts(&self) -> Result<Vec<McpPromptInfo>, HarnessError> {
+        let res = self.send_request("prompts/list", None).await?;
+        parse_list(&res, "prompts", "Invalid prompts/list result")
+    }
+
+    pub async fn get_prompt(
+        &self,
+        name: &str,
+        arguments: &BTreeMap<String, String>,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<McpPromptResult, HarnessError> {
+        let params = json!({
+            "name": name,
+            "arguments": format_prompt_arguments(arguments),
+        });
+        let res = self
+            .send_request_cancelled("prompts/get", Some(params), cancel)
+            .await?;
+        serde_json::from_value(res).map_err(|e| {
+            HarnessError::SerializationError(format!("Invalid prompts/get result: {e}"))
+        })
     }
 
     pub async fn call_tool(
@@ -422,17 +495,6 @@ impl McpStdioClient {
             .send_request_cancelled("tools/call", Some(params), cancel)
             .await?;
 
-        // Extract content array or text
-        if let Some(content) = res.get("content").and_then(|c| c.as_array()) {
-            let mut parts = Vec::new();
-            for item in content {
-                if let Some(text) = item.get("text").and_then(|t| t.as_str()) {
-                    parts.push(text);
-                }
-            }
-            Ok(parts.join("\n"))
-        } else {
-            Ok(serde_json::to_string_pretty(&res).unwrap_or_default())
-        }
+        Ok(format_tool_call_result(&res))
     }
 }
