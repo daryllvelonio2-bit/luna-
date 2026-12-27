@@ -45,7 +45,6 @@ fn start_mock(script: Vec<serde_json::Value>) -> (String, Arc<AtomicUsize>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
-            eprintln!("[diag] mock accepted connection");
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
 
             // Request line + headers.
@@ -101,11 +100,6 @@ fn start_mock(script: Vec<serde_json::Value>) -> (String, Arc<AtomicUsize>) {
             };
 
             let body = serde_json::to_vec(&payload).expect("serialize payload");
-            eprintln!(
-                "[diag] mock reply is_post={is_post} body_len={} script_idx={}",
-                body.len(),
-                counter.load(Ordering::SeqCst)
-            );
             let _ = write!(
                 stream,
                 "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
@@ -180,47 +174,10 @@ fn run_exec(dir: &Path, config: &Path, args: &[&str]) -> Output {
         .env("HOME", dir.join("home"))
         .env("USERPROFILE", dir.join("home"))
         .env_remove("OPENAI_API_KEY")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
         .args(args);
-    let mut child = command.spawn().expect("luna exec runs");
-    eprintln!("[diag] spawned luna exec pid={}", child.id());
-    let mut out_pipe = child.stdout.take().unwrap();
-    let mut err_pipe = child.stderr.take().unwrap();
-    let out_t = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let mut r = BufReader::new(&mut out_pipe);
-        let mut line = String::new();
-        while r.read_line(&mut line).unwrap_or(0) > 0 {
-            eprintln!("[diag][stdout] {}", line.trim_end());
-            buf.extend_from_slice(line.as_bytes());
-            line.clear();
-        }
-        buf
-    });
-    let err_t = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let mut r = BufReader::new(&mut err_pipe);
-        let mut line = String::new();
-        while r.read_line(&mut line).unwrap_or(0) > 0 {
-            eprintln!("[diag][stderr] {}", line.trim_end());
-            buf.extend_from_slice(line.as_bytes());
-            line.clear();
-        }
-        buf
-    });
-    let status = child.wait().expect("wait luna exec");
-    eprintln!("[diag] child.wait returned status={status:?}");
-    let stdout = out_t.join().unwrap();
-    let stderr = err_t.join().unwrap();
-    eprintln!("[diag] pipes drained");
+    let out = command.output().expect("luna exec runs");
     stop_test_daemon(dir, config);
-    eprintln!("[diag] stop_test_daemon returned");
-    Output {
-        status,
-        stdout,
-        stderr,
-    }
+    out
 }
 
 /// Run any `luna` subcommand against `dir`'s config and a scratch `$HOME`.

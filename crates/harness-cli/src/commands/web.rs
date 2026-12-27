@@ -323,6 +323,78 @@ fn maybe_open_browser(url: &str, no_open: bool) {
     }
 }
 
+/// Spawn a detached background daemon command without leaking the parent's
+/// piped stdio handles on Windows (which otherwise keeps `Command::output()`,
+/// shells, and `luna exec --json | jq` hanging until the daemon exits).
+pub(crate) fn spawn_detached_command(cmd: &mut Command) -> std::io::Result<std::process::Child> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setsid() == -1 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::signal(libc::SIGHUP, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+        cmd.spawn()
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        const STD_INPUT_HANDLE: u32 = -10i32 as u32;
+        const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+        const STD_ERROR_HANDLE: u32 = -12i32 as u32;
+        const HANDLE_FLAG_INHERIT: u32 = 0x0000_0001;
+        const INVALID_HANDLE_VALUE: isize = -1;
+
+        extern "system" {
+            fn GetStdHandle(n_std_handle: u32) -> *mut std::ffi::c_void;
+            fn GetHandleInformation(h_object: *mut std::ffi::c_void, lpdw_flags: *mut u32) -> i32;
+            fn SetHandleInformation(
+                h_object: *mut std::ffi::c_void,
+                dw_mask: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+
+        static SPAWN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+        let _guard = SPAWN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut saved: Vec<(*mut std::ffi::c_void, u32)> = Vec::with_capacity(3);
+        for std_id in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            unsafe {
+                let handle = GetStdHandle(std_id);
+                if handle.is_null() || handle as isize == INVALID_HANDLE_VALUE {
+                    continue;
+                }
+                let mut flags: u32 = 0;
+                if GetHandleInformation(handle, &mut flags) != 0
+                    && (flags & HANDLE_FLAG_INHERIT) != 0
+                {
+                    saved.push((handle, flags));
+                    SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+                }
+            }
+        }
+        let result = cmd.spawn();
+        for (handle, flags) in saved {
+            unsafe {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, flags & HANDLE_FLAG_INHERIT);
+            }
+        }
+        result
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        cmd.spawn()
+    }
+}
+
 fn spawn_detached_web(cmd: &WebCommand, config: &Config) -> Result<(), HarnessError> {
     let state_path = state_file_path(config);
     let log_path = log_file_path(config);
@@ -417,30 +489,7 @@ fn spawn_detached_web(cmd: &WebCommand, config: &Config) -> Result<(), HarnessEr
         .stdout(Stdio::from(log_out))
         .stderr(Stdio::from(log_err));
 
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        unsafe {
-            child_cmd.pre_exec(|| {
-                if libc::setsid() == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                libc::signal(libc::SIGHUP, libc::SIG_IGN);
-                Ok(())
-            });
-        }
-    }
-
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        child_cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
-    }
-
-    let mut child = child_cmd
-        .spawn()
+    let mut child = spawn_detached_command(&mut child_cmd)
         .map_err(|e| HarnessError::Io(format!("failed to start background luna web: {}", e)))?;
 
     let deadline = Instant::now() + Duration::from_secs(READY_TIMEOUT_SECS);
