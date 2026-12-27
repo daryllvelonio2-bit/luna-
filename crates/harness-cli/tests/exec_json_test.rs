@@ -45,6 +45,7 @@ fn start_mock(script: Vec<serde_json::Value>) -> (String, Arc<AtomicUsize>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
+            eprintln!("[diag] mock accepted connection");
             let mut reader = BufReader::new(stream.try_clone().expect("clone stream"));
 
             // Request line + headers.
@@ -176,7 +177,14 @@ fn run_exec(dir: &Path, config: &Path, args: &[&str]) -> Output {
         .env_remove("OPENAI_API_KEY")
         .args(args);
     let out = command.output().expect("luna exec runs");
+    eprintln!(
+        "[diag] run_exec exited status={:?} stdout_len={} stderr={}",
+        out.status,
+        out.stdout.len(),
+        String::from_utf8_lossy(&out.stderr)
+    );
     stop_test_daemon(dir, config);
+    eprintln!("[diag] stop_test_daemon returned");
     out
 }
 
