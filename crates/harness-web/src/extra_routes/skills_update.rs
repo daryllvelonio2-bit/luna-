@@ -545,13 +545,20 @@ pub async fn apply_update(
         // The backup rename and cleanup are deliberately best-effort: `old` may not exist on
         // first install, and any hard failure resurfaces through the staging rename below.
         let _ = std::fs::remove_file(&old);
-        let _ = std::fs::rename(&exe, &old);
-        std::fs::rename(&staging, &exe).map_err(|e| {
+        std::fs::rename(&exe, &old).map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to replace binary: {e}"),
+                format!("Failed to move existing binary aside: {e}"),
             )
         })?;
+        if let Err(e) = std::fs::rename(&staging, &exe) {
+            // Roll back so a failed replacement (e.g. antivirus lock on Windows) never leaves no binary.
+            let _ = std::fs::rename(&old, &exe);
+            return Err((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Failed to replace binary: {e}"),
+            ));
+        }
         // Final cleanup: leaving the backup in place is harmless (next run removes it).
         let _ = std::fs::remove_file(&old);
         Ok(())

@@ -15,10 +15,22 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: luna-binary-linux
+            binary: target/release/luna
+            rustflags: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,-z,pack-relative-relocs"
+          - os: windows-latest
+            artifact: luna-binary-windows
+            binary: target/release/luna.exe
+            rustflags: ""
     env:
-      RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,-z,pack-relative-relocs"
+      RUSTFLAGS: ${{ matrix.rustflags }}
     steps:
       # `gh workflow run --ref <branch>` selects the ref this workflow file comes from; build that
       # same branch unless the caller named one explicitly. Defaulting to 'main' silently built
@@ -31,9 +43,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ubuntu-latest
+          key: ${{ matrix.os }}
 
       - name: Install system dependencies (ALSA, mold)
+        if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq libasound2-dev clang mold
 
       - name: Setup Node.js
@@ -55,13 +68,14 @@ jobs:
         run: cargo build --release --bin luna
 
       - name: Verify built binary
-        run: target/release/luna --version
+        shell: bash
+        run: ${{ matrix.binary }} --version
 
       - name: Upload luna binary artifact
         uses: actions/upload-artifact@v4
         with:
-          name: luna-binary-linux
-          path: target/release/luna
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.binary }}
           retention-days: 3
       # Best-effort housekeeping: keep only the newest 3 artifacts per name.
       - name: Prune old artifacts (keep latest 3 per name)
@@ -85,17 +99,23 @@ jobs:
         with:
           name: luna-binary-linux
           path: dist-linux
+      - name: Download Windows binary
+        uses: actions/download-artifact@v4
+        with:
+          name: luna-binary-windows
+          path: dist-windows
       - name: Package release assets
         run: |
           mkdir -p release-assets
           chmod +x dist-linux/luna
           cp dist-linux/luna release-assets/luna-linux-x86_64
           tar -czf release-assets/luna-linux-x86_64.tar.gz -C dist-linux luna
-          # Windows assets are no longer built (Linux focus, 2026-12-15); the
-          # updater on Windows will simply find no matching asset until the
-          # windows matrix entry is restored in the build job above.
+          # The updater looks for exactly these Windows names (see update.rs asset candidates).
+          cp dist-windows/luna.exe release-assets/luna-windows-x86_64.exe
+          (cd dist-windows && zip -q -9 ../release-assets/luna-windows-x86_64.zip luna.exe)
           # The updater verifies downloads against these sidecars (`<hex>  <name>`).
           (cd release-assets && sha256sum luna-linux-x86_64 > luna-linux-x86_64.sha256)
+          (cd release-assets && sha256sum luna-windows-x86_64.exe > luna-windows-x86_64.exe.sha256)
       - name: Create or Update GitHub Release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

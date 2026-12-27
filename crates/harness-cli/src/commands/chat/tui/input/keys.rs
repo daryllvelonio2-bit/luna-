@@ -470,17 +470,26 @@ fn word_right_cursor(text: &str, cursor: usize) -> usize {
 }
 
 fn handle_ctrl_v(env: &Env<'_>, st: &mut TuiState) {
+    clear_composer_selection(st);
     let screenshots_dir = crate::commands::clipboard_image::screenshot_dir(env.config);
-    if let Ok(Some(img)) = crate::commands::clipboard_image::read_clipboard_image(&screenshots_dir)
-    {
-        st.composer
-            .attach_image(img.width, img.height, img.data_url());
-        sync_slash_popup(env, st);
-        return;
-    }
+    let img_err = match crate::commands::clipboard_image::read_clipboard_image(&screenshots_dir) {
+        Ok(Some(img)) => {
+            st.composer
+                .attach_image(img.width, img.height, img.data_url());
+            sync_slash_popup(env, st);
+            return;
+        }
+        Ok(None) => None,
+        Err(e) => Some(e),
+    };
     if let Some(text) = crate::commands::clipboard_image::read_clipboard_text() {
         st.composer.paste_text(&text);
         sync_slash_popup(env, st);
+        return;
+    }
+    if let Some(e) = img_err {
+        env.ui
+            .set_transient_error(Some(format!("Clipboard paste failed: {e}")));
     }
 }
 

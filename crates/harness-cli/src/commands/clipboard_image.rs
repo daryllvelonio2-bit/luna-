@@ -38,6 +38,24 @@ const CHILD_POLL_MS: u64 = 10;
 /// momentarily unavailable right after a copy; a handful of 15 ms retries covers that race.
 const CLIPBOARD_RETRY_MS: u64 = 15;
 
+/// How long a Windows PowerShell clipboard fallback may take before it is killed.
+/// Cold-starting PowerShell and loading `System.Windows.Forms` takes longer than
+/// native Wayland/X11 helpers, so it gets a wider budget than [`COMMAND_TIMEOUT`].
+#[cfg(target_os = "windows")]
+const WINDOWS_PS_TIMEOUT: Duration = Duration::from_secs(5);
+/// Win32 creation flag that suppresses the console window when spawning helper processes.
+#[cfg(target_os = "windows")]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Build a Windows command with `CREATE_NO_WINDOW` so helpers never flash a console window.
+#[cfg(target_os = "windows")]
+fn windows_command(program: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
 /// Wait for `child`, killing it at `timeout`. Returns true only on a successful exit.
 fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
@@ -54,6 +72,29 @@ fn wait_with_timeout(child: &mut std::process::Child, timeout: Duration) -> bool
             }
             Err(_) => return false,
         }
+    }
+}
+
+/// Drain `child.stdout` on a background thread while enforcing `timeout`.
+///
+/// Waiting for exit *before* reading stdout deadlocks on any output larger than the OS pipe
+/// buffer (4–64 KB on Windows), which kills every real clipboard screenshot or long text paste.
+fn wait_and_read_stdout(child: &mut std::process::Child, timeout: Duration) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        stdout.read_to_end(&mut buf).ok().map(|_| buf)
+    });
+    if !wait_with_timeout(child, timeout) {
+        let _ = reader.join();
+        return None;
+    }
+    let out = reader.join().ok()??;
+    if out.is_empty() {
+        None
+    } else {
+        Some(out)
     }
 }
 
@@ -101,12 +142,14 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
 
     #[cfg(target_os = "windows")]
     {
-        // Windows fallback 1: OS clip.exe
-        if write_via_command("clip", &[], text) {
+        // Windows fallback 1: PowerShell Set-Clipboard with explicit UTF-8 input encoding
+        // so non-ASCII characters (CJK, emoji, accents) and multiline text round-trip intact.
+        if write_windows_powershell_clipboard(text) {
             return Ok(());
         }
-        // Windows fallback 2: PowerShell Set-Clipboard
-        if write_windows_powershell_clipboard(text) {
+        // Windows fallback 2: OS clip.exe fed UTF-16LE with BOM (clip.exe misreads UTF-8
+        // as the legacy OEM code page).
+        if write_windows_clip_exe(text) {
             return Ok(());
         }
     }
@@ -116,12 +159,14 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
 
 #[cfg(target_os = "windows")]
 fn write_windows_powershell_clipboard(text: &str) -> bool {
-    let mut child = match std::process::Command::new("powershell")
+    let mut child = match windows_command("powershell")
         .args([
+            "-STA",
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "$input | Set-Clipboard",
+            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; \
+             Set-Clipboard -Value ([Console]::In.ReadToEnd())",
         ])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -134,6 +179,29 @@ fn write_windows_powershell_clipboard(text: &str) -> bool {
     if let Some(mut stdin) = child.stdin.take() {
         use std::io::Write;
         let _ = stdin.write_all(text.as_bytes());
+    }
+    wait_with_timeout(&mut child, WINDOWS_PS_TIMEOUT)
+}
+
+#[cfg(target_os = "windows")]
+fn write_windows_clip_exe(text: &str) -> bool {
+    let mut child = match windows_command("clip")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        use std::io::Write;
+        let mut utf16 = Vec::with_capacity(2 + text.len() * 2);
+        utf16.extend_from_slice(&[0xFF, 0xFE]); // UTF-16LE BOM
+        for unit in text.encode_utf16() {
+            utf16.extend_from_slice(&unit.to_le_bytes());
+        }
+        let _ = stdin.write_all(&utf16);
     }
     wait_with_timeout(&mut child, COMMAND_TIMEOUT)
 }
@@ -212,42 +280,56 @@ pub fn read_clipboard_text() -> Option<String> {
 
 #[cfg(target_os = "windows")]
 fn read_windows_powershell_clipboard() -> Option<String> {
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", "Get-Clipboard"])
-        .output()
+    let mut child = windows_command("powershell")
+        .args([
+            "-STA",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-Clipboard -Raw",
+        ])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .ok()?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return None;
-    }
-    let text = String::from_utf8_lossy(&out.stdout).to_string();
-    let trimmed = text.trim_end_matches(&['\r', '\n'][..]);
-    if trimmed.is_empty() {
+    let bytes = wait_and_read_stdout(&mut child, WINDOWS_PS_TIMEOUT)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    // PowerShell appends one trailing newline when writing the returned string to stdout.
+    let stripped = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(&text);
+    if stripped.is_empty() {
         None
     } else {
-        Some(trimmed.to_string())
+        Some(stripped.to_string())
     }
 }
 
 /// Read text from the primary selection (Linux mouse selection / middle-click paste).
 pub fn read_primary_text() -> Option<String> {
-    if let Some(bytes) = command_bytes("wl-paste", &["--primary", "--no-newline"]) {
-        if let Ok(text) = String::from_utf8(bytes) {
-            if !text.is_empty() {
-                return Some(text);
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(bytes) = command_bytes("wl-paste", &["--primary", "--no-newline"]) {
+            if let Ok(text) = String::from_utf8(bytes) {
+                if !text.is_empty() {
+                    return Some(text);
+                }
             }
         }
-    }
-    if let Some(bytes) = command_bytes("xclip", &["-selection", "primary", "-o"]) {
-        if let Ok(text) = String::from_utf8(bytes) {
-            if !text.is_empty() {
-                return Some(text);
+        if let Some(bytes) = command_bytes("xclip", &["-selection", "primary", "-o"]) {
+            if let Ok(text) = String::from_utf8(bytes) {
+                if !text.is_empty() {
+                    return Some(text);
+                }
             }
         }
-    }
-    if let Some(bytes) = command_bytes("xsel", &["--primary", "--output"]) {
-        if let Ok(text) = String::from_utf8(bytes) {
-            if !text.is_empty() {
-                return Some(text);
+        if let Some(bytes) = command_bytes("xsel", &["--primary", "--output"]) {
+            if let Ok(text) = String::from_utf8(bytes) {
+                if !text.is_empty() {
+                    return Some(text);
+                }
             }
         }
     }
@@ -264,7 +346,10 @@ pub fn read_primary_text() -> Option<String> {
 /// arboard read, then falls back to pasting the PNG directly via
 /// `wl-paste` (Wayland) and `xclip` (X11).
 pub fn read_clipboard_image(screenshots_dir: &Path) -> Result<Option<ClipboardImage>, String> {
-    // If fallback command (e.g. wl-paste --type image/png) has an image right now, take it immediately.
+    // On Unix/Wayland, wl-paste talks directly to the compositor and avoids arboard races.
+    // On Windows, arboard uses the native Win32 clipboard in ~1ms while the PowerShell fallback
+    // pays a cold-start penalty, so try arboard first there.
+    #[cfg(not(target_os = "windows"))]
     if let Some(png) = fallback_image_bytes() {
         return clipboard_image_from_png(screenshots_dir, png).map(Some);
     }
@@ -276,8 +361,19 @@ pub fn read_clipboard_image(screenshots_dir: &Path) -> Result<Option<ClipboardIm
     for attempt in 0..ATTEMPTS {
         match try_arboard(screenshots_dir) {
             Ok(Some(img)) => return Ok(Some(img)),
-            // Clipboard reachable, just no image in it (holds text or empty).
-            Ok(None) => return Ok(None),
+            // Clipboard reachable, just no image arboard recognizes (may still hold a PNG stream
+            // or a copied image file on Windows; check below only when it holds no text).
+            Ok(None) => {
+                #[cfg(target_os = "windows")]
+                {
+                    if !arboard_has_non_empty_text() {
+                        if let Some(png) = fallback_image_bytes() {
+                            return clipboard_image_from_png(screenshots_dir, png).map(Some);
+                        }
+                    }
+                }
+                return Ok(None);
+            }
             Err(e) => hard_err = Some(e),
         }
         if attempt + 1 < ATTEMPTS {
@@ -293,6 +389,14 @@ pub fn read_clipboard_image(screenshots_dir: &Path) -> Result<Option<ClipboardIm
         Some(e) => Err(e),
         None => Ok(None),
     }
+}
+
+#[cfg(target_os = "windows")]
+fn arboard_has_non_empty_text() -> bool {
+    arboard::Clipboard::new()
+        .ok()
+        .and_then(|mut cb| cb.get_text().ok())
+        .is_some_and(|t| !t.is_empty())
 }
 
 fn try_arboard(screenshots_dir: &Path) -> Result<Option<ClipboardImage>, String> {
@@ -361,23 +465,70 @@ fn fallback_image_bytes() -> Option<Vec<u8>> {
 
 #[cfg(target_os = "windows")]
 fn windows_fallback_image_bytes() -> Option<Vec<u8>> {
+    // Checks in priority order:
+    // 1. Custom "PNG" clipboard format (preserves alpha from browsers/Discord/Snipping Tool).
+    // 2. Standard bitmap via Clipboard::GetImage() transcoded to PNG.
+    // 3. Single copied image file from Explorer (CF_HDROP / GetFileDropList()).
     let script = r#"
 Add-Type -AssemblyName System.Windows.Forms;
+Add-Type -AssemblyName System.Drawing;
+if ([System.Windows.Forms.Clipboard]::ContainsData('PNG')) {
+    $data = [System.Windows.Forms.Clipboard]::GetData('PNG');
+    if ($data -is [System.IO.MemoryStream]) {
+        [System.Convert]::ToBase64String($data.ToArray());
+        exit 0;
+    } elseif ($data -is [byte[]]) {
+        [System.Convert]::ToBase64String($data);
+        exit 0;
+    }
+}
 $img = [System.Windows.Forms.Clipboard]::GetImage();
-if ($img -ne $null) {
+if ($null -ne $img) {
     $ms = New-Object System.IO.MemoryStream;
-    $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png);
-    [System.Convert]::ToBase64String($ms.ToArray())
+    try {
+        $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png);
+        [System.Convert]::ToBase64String($ms.ToArray());
+        exit 0;
+    } finally {
+        $ms.Dispose();
+        $img.Dispose();
+    }
+}
+if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
+    $files = [System.Windows.Forms.Clipboard]::GetFileDropList();
+    if ($files.Count -eq 1) {
+        $p = [string]$files[0];
+        $ext = [System.IO.Path]::GetExtension($p).ToLowerInvariant();
+        if ($ext -eq '.png' -and [System.IO.File]::Exists($p)) {
+            [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($p));
+            exit 0;
+        } elseif ($ext -in @('.jpg', '.jpeg', '.webp', '.gif', '.bmp') -and [System.IO.File]::Exists($p)) {
+            $loaded = [System.Drawing.Image]::FromFile($p);
+            $ms = New-Object System.IO.MemoryStream;
+            try {
+                $loaded.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png);
+                [System.Convert]::ToBase64String($ms.ToArray());
+                exit 0;
+            } finally {
+                $ms.Dispose();
+                $loaded.Dispose();
+            }
+        }
+    }
 }
 "#;
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
+    let mut child = windows_command("powershell")
+        .args(["-STA", "-NoProfile", "-NonInteractive", "-Command", script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
         .ok()?;
-    if !out.status.success() || out.stdout.is_empty() {
-        return None;
-    }
-    let b64 = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let bytes = wait_and_read_stdout(&mut child, WINDOWS_PS_TIMEOUT)?;
+    let b64: String = String::from_utf8_lossy(&bytes)
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .collect();
     if b64.is_empty() {
         return None;
     }
@@ -419,7 +570,6 @@ fn png_sniff(bytes: &[u8]) -> bool {
 /// missing, it fails, or it produces nothing (all mean "this source has no
 /// image", not an error worth reporting).
 fn command_bytes(program: &str, args: &[&str]) -> Option<Vec<u8>> {
-    use std::io::Read;
     let mut child = std::process::Command::new(program)
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -427,15 +577,7 @@ fn command_bytes(program: &str, args: &[&str]) -> Option<Vec<u8>> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .ok()?;
-    if !wait_with_timeout(&mut child, COMMAND_TIMEOUT) {
-        return None;
-    }
-    let mut out = Vec::new();
-    child.stdout.take()?.read_to_end(&mut out).ok()?;
-    if out.is_empty() {
-        return None;
-    }
-    Some(out)
+    wait_and_read_stdout(&mut child, COMMAND_TIMEOUT)
 }
 
 fn save_image_file(screenshots_dir: &Path, png: &[u8]) -> Result<PathBuf, String> {
@@ -455,7 +597,12 @@ fn save_image_file(screenshots_dir: &Path, png: &[u8]) -> Result<PathBuf, String
 /// meant to send it and the prompt went off as text, with one debug line to say why. Screenshots
 /// compress heavily: the same shot is a few hundred kilobytes here.
 fn encode_png_rgba(rgba: &[u8], width: usize, height: usize) -> Result<Vec<u8>, String> {
-    let expected = width * height * 4;
+    let stride = width
+        .checked_mul(4)
+        .ok_or_else(|| "clipboard image dimensions overflow".to_string())?;
+    let expected = stride
+        .checked_mul(height)
+        .ok_or_else(|| "clipboard image dimensions overflow".to_string())?;
     if rgba.len() < expected {
         return Err(format!(
             "clipboard image payload too small: {} < {}",
@@ -465,7 +612,6 @@ fn encode_png_rgba(rgba: &[u8], width: usize, height: usize) -> Result<Vec<u8>, 
     }
 
     // Build raw scanlines: each row prefixed with filter byte 0 (None).
-    let stride = width * 4;
     let mut raw = Vec::with_capacity((stride + 1) * height);
     for y in 0..height {
         raw.push(0u8);

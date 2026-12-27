@@ -70,12 +70,17 @@ pub fn handle_paste(env: &Env<'_>, st: &mut TuiState, text: &str) {
             st.composer_selection = None;
             if cleaned.is_empty() {
                 let screenshots_dir = crate::commands::clipboard_image::screenshot_dir(env.config);
-                if let Ok(Some(img)) =
-                    crate::commands::clipboard_image::read_clipboard_image(&screenshots_dir)
-                {
-                    st.composer
-                        .attach_image(img.width, img.height, img.data_url());
-                    sync_slash_popup(env, st);
+                match crate::commands::clipboard_image::read_clipboard_image(&screenshots_dir) {
+                    Ok(Some(img)) => {
+                        st.composer
+                            .attach_image(img.width, img.height, img.data_url());
+                        sync_slash_popup(env, st);
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        env.ui
+                            .set_transient_error(Some(format!("Clipboard paste failed: {e}")));
+                    }
                 }
                 return;
             }

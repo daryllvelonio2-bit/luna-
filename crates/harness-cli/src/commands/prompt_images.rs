@@ -120,8 +120,9 @@ pub fn inline_image_paths(prompt: &str) -> String {
     }
 }
 
-/// Replace every whitespace-delimited token for which `visit` returns a replacement, keeping the
-/// separators that surrounded it.
+/// Replace every token (respecting matching surrounding quotes so paths with spaces like
+/// `"C:\Users\John Doe\shot 1.png"` stay intact) for which `visit` returns a replacement,
+/// keeping the separators that surrounded it.
 fn replace_tokens_with_data_urls(
     line: &str,
     visit: &mut dyn FnMut(&str) -> Option<String>,
@@ -129,8 +130,22 @@ fn replace_tokens_with_data_urls(
     let mut out = String::with_capacity(line.len());
     let mut rest = line;
     while !rest.is_empty() {
-        // Split off the next token and the separator that follows it.
-        let token_end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        // Quoted span: keep spaces inside matching quotes together so dragged/pasted Windows paths
+        // with spaces are tested as one file path. Unclosed quotes fall back to whitespace split.
+        let token_end = if let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'')
+        {
+            if let Some(close_rel) = rest[quote.len_utf8()..].find(quote) {
+                let after_quote = quote.len_utf8() + close_rel + quote.len_utf8();
+                let extra = rest[after_quote..]
+                    .find(char::is_whitespace)
+                    .unwrap_or(rest.len() - after_quote);
+                after_quote + extra
+            } else {
+                rest.find(char::is_whitespace).unwrap_or(rest.len())
+            }
+        } else {
+            rest.find(char::is_whitespace).unwrap_or(rest.len())
+        };
         let (token, after) = rest.split_at(token_end);
         let sep_len = after.len() - after.trim_start().len();
         let (sep, tail) = after.split_at(sep_len);
@@ -329,6 +344,26 @@ mod tests {
 
         let out = inline_image_paths(&format!("read \"{}\".", path.display()));
         assert!(out.contains("data:image/jpeg;base64,"));
+    }
+
+    #[test]
+    fn quoted_image_paths_with_spaces_are_inlined() {
+        let dir = tempfile::tempdir().unwrap();
+        let spaced_dir = dir.path().join("My Screenshots");
+        std::fs::create_dir_all(&spaced_dir).unwrap();
+        let path = spaced_dir.join("shot 2026.png");
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\n fake").unwrap();
+
+        let out_dq = inline_image_paths(&format!("check \"{}\" now", path.display()));
+        assert!(
+            out_dq.contains("data:image/png;base64,"),
+            "double-quoted path with spaces should inline: {out_dq}"
+        );
+        let out_sq = inline_image_paths(&format!("check '{}' now", path.display()));
+        assert!(
+            out_sq.contains("data:image/png;base64,"),
+            "single-quoted path with spaces should inline: {out_sq}"
+        );
     }
 
     #[test]

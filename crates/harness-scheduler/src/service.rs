@@ -350,8 +350,19 @@ impl SchedulerService {
 }
 
 async fn run_trigger_command(cmd: &str, workspace_root: Option<&std::path::Path>) -> bool {
-    let mut command = Command::new("sh");
-    command.arg("-c").arg(cmd);
+    #[cfg(windows)]
+    let mut command = {
+        let mut command = Command::new("cmd");
+        command.arg("/C");
+        command.raw_arg(cmd);
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = Command::new("sh");
+        command.arg("-c").arg(cmd);
+        command
+    };
     if let Some(ws) = workspace_root {
         command.current_dir(ws);
     }

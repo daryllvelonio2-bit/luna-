@@ -74,6 +74,20 @@ impl LspClient {
         workspace_root: &Path,
         request_timeout_secs: u64,
     ) -> Result<Arc<Self>, HarnessError> {
+        #[cfg(windows)]
+        let mut cmd = {
+            let is_script = Path::new(command).extension().is_some_and(|ext| {
+                ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
+            });
+            if is_script {
+                let mut cmd = Command::new("cmd");
+                cmd.arg("/C").arg(command);
+                cmd
+            } else {
+                Command::new(command)
+            }
+        };
+        #[cfg(not(windows))]
         let mut cmd = Command::new(command);
         cmd.kill_on_drop(true)
             .args(args)
@@ -506,6 +520,7 @@ pub fn path_to_uri(path: &Path) -> Result<String, HarnessError> {
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(path)
     };
+    let abs = crate::fsutil::strip_verbatim(abs);
     Url::from_file_path(&abs)
         .map(|u| u.to_string())
         .map_err(|_| {
