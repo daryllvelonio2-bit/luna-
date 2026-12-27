@@ -1,12 +1,16 @@
 //! MCP server registration shared across CLI and GUI.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
+use harness_core::config::McpTransportKind;
 use harness_core::{Config, DefaultToolRegistry, HarnessError, ToolRegistry};
-use harness_mcp::{McpStdioClient, McpToolAdapter};
+use harness_mcp::{
+    connect_mcp_server, McpGetPromptTool, McpListPromptsTool, McpListResourcesTool,
+    McpReadResourceTool, McpToolAdapter,
+};
 
-/// Register MCP servers from configuration and add their tools to the registry.
+/// Register MCP servers from configuration and add their tools, resources, and prompts to the
+/// registry.
 pub async fn register_mcp_servers(
     registry: &Arc<DefaultToolRegistry>,
     config: &Config,
@@ -19,22 +23,20 @@ pub async fn register_mcp_servers(
         if !server_config.enabled {
             continue;
         }
-
-        let args: Vec<&str> = server_config.args.iter().map(|s| s.as_str()).collect();
-        let cwd = server_config
-            .cwd
-            .as_ref()
-            .map(|dir| PathBuf::from(harness_core::config::expand_tilde(&dir.to_string_lossy())));
-        let client = match McpStdioClient::spawn(
-            &server_config.command,
-            &args,
-            &server_config.env,
-            cwd.as_deref(),
-            config.mcp.startup_timeout_secs,
-            config.mcp.call_timeout_secs,
-        )
-        .await
+        if config.tools.network.denies_sockets()
+            && matches!(
+                server_config.transport,
+                McpTransportKind::StreamableHttp | McpTransportKind::Sse
+            )
         {
+            tracing::warn!(
+                "skipping remote MCP server '{}': tools.network is set to deny",
+                server_config.name
+            );
+            continue;
+        }
+
+        let client = match connect_mcp_server(server_config, &config.mcp).await {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!("failed to start MCP server '{}': {}", server_config.name, e);
@@ -70,6 +72,36 @@ pub async fn register_mcp_servers(
             if let Err(e) = registry.register(Arc::new(adapter)).await {
                 tracing::warn!("failed to register MCP tool '{}': {}", namespaced_name, e);
             }
+        }
+
+        let caps = client.capabilities().await;
+        if server_config.resources && caps.supports_resources() {
+            let _ = registry
+                .register(Arc::new(McpListResourcesTool::new(
+                    server_config.name.clone(),
+                    client.clone(),
+                )))
+                .await;
+            let _ = registry
+                .register(Arc::new(McpReadResourceTool::new(
+                    server_config.name.clone(),
+                    client.clone(),
+                )))
+                .await;
+        }
+        if server_config.prompts && caps.supports_prompts() {
+            let _ = registry
+                .register(Arc::new(McpListPromptsTool::new(
+                    server_config.name.clone(),
+                    client.clone(),
+                )))
+                .await;
+            let _ = registry
+                .register(Arc::new(McpGetPromptTool::new(
+                    server_config.name.clone(),
+                    client.clone(),
+                )))
+                .await;
         }
     }
 

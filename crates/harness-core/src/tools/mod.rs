@@ -2,6 +2,8 @@ pub mod artifacts;
 pub mod delegate;
 pub mod fs;
 pub mod handoff;
+pub mod lsp;
+pub mod multi_patch;
 pub mod netguard;
 pub mod process;
 pub mod profiles;
@@ -19,6 +21,8 @@ pub use fs::{
     ViewImageTool, WriteFileTool,
 };
 pub use handoff::HandBackTool;
+pub use lsp::{LspManager, LspTool};
+pub use multi_patch::MultiPatchTool;
 pub use process::ProcessTool;
 pub use profiles::{
     register_profile_tools, ProfileCreateTool, ProfileDeleteTool, ProfileEditTool, ProfileListTool,
@@ -104,6 +108,7 @@ pub async fn register_core_tools_shared_queue(
     // The sandbox's reach, in one place: every filesystem and shell tool gets the same roots, so
     // `read_file` and `terminal` cannot disagree about what "outside the workspace" means.
     let extra_roots = config.paths.extra_roots.clone();
+    let lsp_manager = LspManager::new(ws.clone(), config.tools.lsp.clone());
 
     for tool_name in &config.tools.enabled {
         match tool_name.as_str() {
@@ -130,7 +135,8 @@ pub async fn register_core_tools_shared_queue(
                 registry
                     .register(Arc::new(
                         WriteFileTool::new(ws.clone(), read_cache.clone())
-                            .with_extra_roots(extra_roots.clone()),
+                            .with_extra_roots(extra_roots.clone())
+                            .with_lsp(lsp_manager.clone()),
                     ))
                     .await?;
             }
@@ -138,6 +144,24 @@ pub async fn register_core_tools_shared_queue(
                 registry
                     .register(Arc::new(
                         PatchTool::new(ws.clone(), read_cache.clone())
+                            .with_extra_roots(extra_roots.clone())
+                            .with_lsp(lsp_manager.clone()),
+                    ))
+                    .await?;
+            }
+            "multi_patch" => {
+                registry
+                    .register(Arc::new(
+                        MultiPatchTool::new(ws.clone(), read_cache.clone())
+                            .with_extra_roots(extra_roots.clone())
+                            .with_lsp(lsp_manager.clone()),
+                    ))
+                    .await?;
+            }
+            "lsp" => {
+                registry
+                    .register(Arc::new(
+                        LspTool::new(ws.clone(), lsp_manager.clone())
                             .with_extra_roots(extra_roots.clone()),
                     ))
                     .await?;

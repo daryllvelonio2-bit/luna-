@@ -1517,7 +1517,7 @@ dependencies = [
 
 [[package]]
 name = "harness-app"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1541,7 +1541,7 @@ dependencies = [
 
 [[package]]
 name = "harness-cli"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "arboard",
  "async-trait",
@@ -1596,7 +1596,7 @@ dependencies = [
 
 [[package]]
 name = "harness-core"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1623,7 +1623,7 @@ dependencies = [
 
 [[package]]
 name = "harness-desktop"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "rand 0.8.8",
  "serde",
@@ -1632,7 +1632,7 @@ dependencies = [
 
 [[package]]
 name = "harness-desktop-linux"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "harness-desktop",
  "serde",
@@ -1643,14 +1643,20 @@ dependencies = [
 
 [[package]]
 name = "harness-mcp"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "eventsource-stream",
  "futures-util",
  "harness-core",
+ "rand 0.8.8",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "thiserror 1.0.69",
  "tokio",
  "tokio-util",
@@ -1660,7 +1666,7 @@ dependencies = [
 
 [[package]]
 name = "harness-memory"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1682,7 +1688,7 @@ dependencies = [
 
 [[package]]
 name = "harness-note-graph"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "chrono",
  "harness-core",
@@ -1694,7 +1700,7 @@ dependencies = [
 
 [[package]]
 name = "harness-notes"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1714,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "harness-onboarding"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "crossterm",
  "harness-core",
@@ -1727,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "harness-plugins"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1756,7 +1762,7 @@ dependencies = [
 
 [[package]]
 name = "harness-providers"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -1783,7 +1789,7 @@ dependencies = [
 
 [[package]]
 name = "harness-scheduler"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1802,7 +1808,7 @@ dependencies = [
 
 [[package]]
 name = "harness-web"
-version = "0.4.2"
+version = "0.4.23"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -1832,7 +1838,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tokio-util",
- "tower-http",
  "tracing",
  "url",
  "uuid",
@@ -1965,12 +1970,6 @@ dependencies = [
  "http-body",
  "pin-project-lite",
 ]
-
-[[package]]
-name = "http-range-header"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9171a2ea8a68358193d15dd5d70c1c10a2afc3e7e4c5bc92bc9f025cebd7359c"
 
 [[package]]
 name = "httparse"
@@ -4825,23 +4824,13 @@ checksum = "4cfcf7e2740e6fc6d4d688b4ef00650406bb94adf4731e43c096c3a19fe40840"
 dependencies = [
  "bitflags 2.13.2",
  "bytes",
- "futures-core",
  "futures-util",
  "http",
  "http-body",
- "http-body-util",
- "http-range-header",
- "httpdate",
- "mime",
- "mime_guess",
- "percent-encoding",
  "pin-project-lite",
- "tokio",
- "tokio-util",
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
  "url",
 ]
 

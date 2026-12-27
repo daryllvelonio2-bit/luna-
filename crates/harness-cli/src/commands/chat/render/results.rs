@@ -307,7 +307,7 @@ pub fn format_tool_result(is_error: bool, output: &str) -> String {
 /// search matches found, shell command output, query responses) according to `block_limit`.
 /// If `block_limit` is `None`, all lines are displayed without capping.
 pub fn format_live_tool_output(
-    _tool: Option<&str>,
+    tool: Option<&str>,
     is_error: bool,
     output: &str,
     block_limit: Option<usize>,
@@ -345,7 +345,7 @@ pub fn format_live_tool_output(
         return out;
     }
 
-    if let Some(json_summary) = format_json_result(trimmed) {
+    if let Some(json_summary) = format_json_result(tool, trimmed) {
         return vec![json_summary];
     }
 
@@ -403,7 +403,7 @@ pub fn format_tool_result_for(tool: Option<&str>, is_error: bool, output: &str) 
         return format_pty_result(trimmed);
     }
 
-    if let Some(result) = format_json_result(trimmed) {
+    if let Some(result) = format_json_result(tool, trimmed) {
         return result;
     }
 
@@ -420,79 +420,10 @@ fn format_error_result(trimmed: &str) -> String {
     )
 }
 
-/// The saved-note and saved-memory payloads, which carry their own summary fields.
-fn format_json_result(trimmed: &str) -> Option<String> {
-    if !trimmed.starts_with('{') {
-        return None;
-    }
-    let val = serde_json::from_str::<serde_json::Value>(trimmed).ok()?;
-    if let Some(title) = val.get("title").and_then(|t| t.as_str()) {
-        let id_suffix = val
-            .get("id")
-            .and_then(|i| i.as_str())
-            .map(|id| format!(" ({})", id))
-            .unwrap_or_default();
-        return Some(format!(
-            "  {} Note \"{}\" saved{}",
-            "✓".green(),
-            title.bold(),
-            id_suffix.dimmed()
-        ));
-    }
-    if let Some(status_str) = val.get("status").and_then(|s| s.as_str()) {
-        if status_str == "updated" || status_str == "saved" {
-            let mem_id = val
-                .get("new_memory_id")
-                .or_else(|| val.get("memory_id"))
-                .and_then(|m| m.as_str())
-                .unwrap_or("");
-            let object = val.get("object").and_then(|o| o.as_str()).unwrap_or("");
-            let obj_str = if !object.is_empty() {
-                format!(": \"{}\"", truncate_visible(object, 40))
-            } else {
-                String::new()
-            };
-            return Some(format!(
-                "  {} Memory \"{}\" {}{}",
-                "✓".green(),
-                mem_id.bold(),
-                status_str,
-                obj_str.dimmed()
-            ));
-        }
-    }
-    if val.get("results").is_some() || val.get("notes").is_some() {
-        let memories_count = val
-            .get("results")
-            .and_then(|r| r.as_array())
-            .map(|a| a.len())
-            .unwrap_or(0);
-        let notes_count = val
-            .get("notes")
-            .and_then(|n| n.as_array())
-            .map(|a| a.len())
-            .unwrap_or(0);
-        let total = memories_count + notes_count;
-        if total == 0 {
-            return Some(format!("  {} {}", "✓".green(), "0 matches found".dimmed()));
-        }
-        let mem_label = if memories_count == 1 {
-            "memory"
-        } else {
-            "memories"
-        };
-        let note_label = if notes_count == 1 { "note" } else { "notes" };
-        let desc = match (memories_count > 0, notes_count > 0) {
-            (true, true) => {
-                format!("{memories_count} {mem_label}, {notes_count} {note_label} found")
-            }
-            (true, false) => format!("{memories_count} {mem_label} found"),
-            (false, true) => format!("{notes_count} {note_label} found"),
-            (false, false) => "0 matches found".to_string(),
-        };
-        return Some(format!("  {} {}", "✓".green(), desc.dimmed()));
-    }
-    None
+/// Summarize structured JSON payloads (jobs, notes, memory, LSP, CLI lists) without dumping braces.
+fn format_json_result(tool: Option<&str>, trimmed: &str) -> Option<String> {
+    let summary = super::human_output::format_human_summary(tool, trimmed)?;
+    Some(format!("  {} {}", "✓".green(), summary.dimmed()))
 }
 
 /// Everything else: one line, a handful of lines in full, or a first line plus a count.

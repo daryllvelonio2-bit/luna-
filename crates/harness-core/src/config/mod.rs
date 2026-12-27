@@ -44,10 +44,11 @@ pub use ops::{
 pub use types::{
     expand_tilde, home_dir, validate_orchestrator_name, validate_worker_name, CheckpointSettings,
     DisplaySettings, FeatureSettings, GatewaySettings, GoalSettings, HooksSettings,
-    IpResetSettings, McpServerConfig, McpSettings, MemoryMode, MemorySettings, MemoryStoreSettings,
-    ModelSettings, OrchestratorConfig, OrchestratorModelSpec, PathsSettings, ProviderOverride,
-    SessionSettings, Source, SubagentModelSpec, TelemetrySettings, ThemeMode, ThemeVariant,
-    ToolsSettings, UpdateSettings, UsageSettings, VoiceSettings, WorkSettings, WorkerProfile,
+    IpResetSettings, LspServerConfig, LspSettings, McpOAuthConfig, McpServerConfig, McpSettings,
+    McpTransportKind, MemoryMode, MemorySettings, MemoryStoreSettings, ModelSettings,
+    OrchestratorConfig, OrchestratorModelSpec, PathsSettings, ProviderOverride, SessionSettings,
+    Source, SubagentModelSpec, TelemetrySettings, ThemeMode, ThemeVariant, ToolsSettings,
+    UpdateSettings, UsageSettings, VoiceSettings, WorkSettings, WorkerProfile,
     SUBAGENT_MAX_SELECTIONS, WORKER_NAME_MAX_CHARS,
 };
 pub use web::{

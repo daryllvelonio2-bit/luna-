@@ -3730,7 +3730,10 @@ pub(crate) fn push_completed_tool_card(
         let mut raw_lines: Vec<String> = Vec::new();
         let mut total_lines = 0usize;
         let mut prev_empty = false;
-        for line in item.output.trim().lines() {
+        let formatted_output =
+            crate::commands::chat::render::format_human_output(Some(&item.tool_name), &item.output);
+        let display_source = formatted_output.as_deref().unwrap_or(&item.output);
+        for line in display_source.trim().lines() {
             let trimmed = line.trim_end();
             let is_empty = trimmed.trim().is_empty();
             if is_empty && prev_empty {
