@@ -892,6 +892,93 @@ fn block_limit_caps_thinking_and_tool_cards_at_the_setting() {
 }
 
 #[test]
+fn collapsed_process_hides_mid_turn_assistant_text() {
+    let turn = TurnRecord {
+        user_query: "check key".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: vec![
+            TurnProcessItem::assistant_text("Searching config for key."),
+            TurnProcessItem {
+                tool_name: "terminal".to_string(),
+                call_formatted: "$ curl example.com".to_string(),
+                result_formatted: "✔ ok".to_string(),
+                diff_lines: Vec::new(),
+                output: "HTTP 400".to_string(),
+                output_dropped: 0,
+                arguments: Some(serde_json::json!({ "command": "curl example.com" })),
+                duration_secs: Some(1.0),
+                is_error: false,
+                diff_counts: None,
+            },
+            TurnProcessItem::assistant_text("Checking a bogus key to compare."),
+        ],
+        duration: Duration::from_secs(2),
+        reply: "Final answer.".to_string(),
+        command_output: false,
+        stats: None,
+    };
+
+    let empty: HashSet<(usize, usize)> = HashSet::new();
+    let empty_turns: HashSet<usize> = HashSet::new();
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+
+    // Collapsed: only the Process header renders; mid-turn narration stays folded inside it.
+    render_completed_turn_process(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        false,
+        true,
+        None,
+        &empty,
+        &empty,
+        &empty_turns,
+        &empty_turns,
+        84,
+        80,
+    );
+    let collapsed = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(collapsed.contains("▶ Process"), "{collapsed}");
+    assert!(
+        !collapsed.contains("Searching config for key."),
+        "{collapsed}"
+    );
+    assert!(
+        !collapsed.contains("Checking a bogus key to compare."),
+        "{collapsed}"
+    );
+
+    // Expanded: mid-turn narration renders interleaved with tool cards inside Process.
+    out.clear();
+    hits.clear();
+    render_completed_turn_process(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        true,
+        true,
+        None,
+        &empty,
+        &empty,
+        &empty_turns,
+        &empty_turns,
+        84,
+        80,
+    );
+    let expanded = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(expanded.contains("▼ Process"), "{expanded}");
+    assert!(expanded.contains("Searching config for key."), "{expanded}");
+    assert!(
+        expanded.contains("Checking a bogus key to compare."),
+        "{expanded}"
+    );
+}
+
+#[test]
 fn subagent_finished_card_shows_arrow_title_and_four_line_preview() {
     let body = (1..=12)
         .map(|i| format!("output line {i}"))
