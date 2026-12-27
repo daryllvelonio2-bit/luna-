@@ -668,14 +668,14 @@ fn main() -> Result<(), HarnessError> {
     startup_trace::init();
     #[cfg(windows)]
     {
-        return std::thread::Builder::new()
+        std::thread::Builder::new()
             .stack_size(16 * 1024 * 1024)
             .spawn(run_runtime)
             .map_err(|error| {
                 HarnessError::Io(format!("could not start the Luna runtime thread: {error}"))
             })?
             .join()
-            .map_err(|_| HarnessError::Io("the Luna runtime thread panicked".to_string()))?;
+            .map_err(|_| HarnessError::Io("the Luna runtime thread panicked".to_string()))?
     }
     #[cfg(not(windows))]
     {

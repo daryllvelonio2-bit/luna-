@@ -206,6 +206,7 @@ fn write_windows_clip_exe(text: &str) -> bool {
     wait_with_timeout(&mut child, COMMAND_TIMEOUT)
 }
 
+#[cfg(not(target_os = "windows"))]
 fn write_via_command(program: &str, args: &[&str], text: &str) -> bool {
     use std::io::Write;
     let mut child = match std::process::Command::new(program)
@@ -569,6 +570,7 @@ fn png_sniff(bytes: &[u8]) -> bool {
 /// Run a helper binary and return its stdout, or `None` when the binary is
 /// missing, it fails, or it produces nothing (all mean "this source has no
 /// image", not an error worth reporting).
+#[cfg(any(not(target_os = "windows"), test))]
 fn command_bytes(program: &str, args: &[&str]) -> Option<Vec<u8>> {
     let mut child = std::process::Command::new(program)
         .args(args)
