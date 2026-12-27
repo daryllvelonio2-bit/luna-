@@ -1,9 +1,10 @@
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::Arc;
 
-use harness_core::config::{
-    LspServerConfig, LspSettings, McpServerConfig, McpSettings, McpTransportKind,
-};
+#[cfg(unix)]
+use harness_core::config::LspServerConfig;
+use harness_core::config::{LspSettings, McpServerConfig, McpSettings, McpTransportKind};
 use harness_core::tools::lsp::{LspManager, LspTool};
 use harness_core::tools::{MultiPatchTool, PatchTool, ReadCache, ReadFileTool, WriteFileTool};
 use harness_core::Tool;
