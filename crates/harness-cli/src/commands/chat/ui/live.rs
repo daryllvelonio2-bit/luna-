@@ -74,7 +74,7 @@ impl ChatUi {
         }
     }
     /// Take and clear the current live reasoning buffer if non-empty.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub fn take_live_reasoning(&self) -> Option<String> {
         self.take_live_reasoning_with_duration().map(|(t, _)| t)
     }
