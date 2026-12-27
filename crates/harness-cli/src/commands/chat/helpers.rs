@@ -3,7 +3,6 @@
 //! They live here rather than beside the REPL so `mod.rs` stays a thin facade and the
 //! interactive loop keeps to its own concerns.
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use harness_core::{Config, DefaultToolRegistry, HarnessError, ToolRegistry};
