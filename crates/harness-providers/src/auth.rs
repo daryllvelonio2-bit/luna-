@@ -130,6 +130,16 @@ fn keyring_get(provider: &str, credential_id: &str) -> Option<String> {
     keyring_entry(provider, credential_id).and_then(|e| e.get_password().ok())
 }
 
+/// Store a key in the OS keyring and confirm it reads back verbatim.
+///
+/// On Windows Credential Manager (and flaky SecretService setups), `set_password` can return `Ok`
+/// while a subsequent `get_password` fails or returns nothing. Without read-back verification,
+/// blanking `api_key` in `credentials.json` silently destroys the stored key.
+fn keyring_store_verified(provider: &str, credential_id: &str, key: &str) -> bool {
+    keyring_set(provider, credential_id, key)
+        && keyring_get(provider, credential_id).as_deref() == Some(key)
+}
+
 pub struct CredentialManager {
     storage_path: PathBuf,
     state: RwLock<LunaAuthStorage>,
@@ -572,7 +582,9 @@ impl CredentialManager {
         let mut stored = disk.clone();
         for (provider_id, p) in stored.providers.iter_mut() {
             for cred in &mut p.credentials {
-                if !cred.api_key.is_empty() && keyring_set(provider_id, &cred.id, &cred.api_key) {
+                if !cred.api_key.is_empty()
+                    && keyring_store_verified(provider_id, &cred.id, &cred.api_key)
+                {
                     cred.api_key = String::new();
                     cred.encrypted_in_keyring = Some(true);
                 } else if cred.api_key.is_empty() {
