@@ -234,7 +234,7 @@ impl McpTransportKind {
 }
 
 /// OAuth 2.0 / 2.1 grant configuration for remote MCP servers.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct McpOAuthConfig {
     /// Grant type: `"client_credentials"`, `"refresh_token"`, or `"authorization_code"`.
@@ -254,23 +254,6 @@ pub struct McpOAuthConfig {
     pub redirect_uri: Option<String>,
     /// Optional path to cache OAuth tokens on disk (written with mode 0600 on Unix).
     pub token_cache_path: Option<PathBuf>,
-}
-
-impl Default for McpOAuthConfig {
-    fn default() -> Self {
-        Self {
-            grant_type: None,
-            token_url: None,
-            authorization_url: None,
-            client_id: None,
-            client_secret: None,
-            scopes: Vec::new(),
-            refresh_token: None,
-            access_token: None,
-            redirect_uri: None,
-            token_cache_path: None,
-        }
-    }
 }
 
 impl McpOAuthConfig {

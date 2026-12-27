@@ -398,7 +398,7 @@ impl LspClient {
         }
 
         // Prefer pull diagnostics (LSP 3.17) when the server answers cleanly.
-        if let Ok(pull) = timeout(
+        if let Ok(Ok(Value::Object(obj))) = timeout(
             wait_timeout,
             self.request(
                 "textDocument/diagnostic",
@@ -408,10 +408,8 @@ impl LspClient {
         )
         .await
         {
-            if let Ok(Value::Object(obj)) = pull {
-                if let Some(items) = obj.get("items").and_then(Value::as_array) {
-                    return parse_lsp_diagnostics(items);
-                }
+            if let Some(items) = obj.get("items").and_then(Value::as_array) {
+                return parse_lsp_diagnostics(items);
             }
         }
 
