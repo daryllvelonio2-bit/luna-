@@ -872,6 +872,7 @@ fn network_probe_child() {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn terminal_turn(command: &str) -> Vec<serde_json::Value> {
     vec![
         serde_json::json!({

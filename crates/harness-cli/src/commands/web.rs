@@ -17,8 +17,10 @@ use serde::{Deserialize, Serialize};
 
 /// Grace window for a SIGTERM'd web server to exit on its own before SIGKILL: long enough for a
 /// clean tokio shutdown, short enough that `luna web --restart` feels instant.
+#[cfg(unix)]
 const TERMINATE_GRACE_SECS: u64 = 3;
 /// Liveness poll while waiting out the terminate grace window.
+#[cfg(unix)]
 const TERMINATE_POLL_MS: u64 = 50;
 /// Startup budget for a freshly spawned background `luna web` to write its ready file: the
 /// server binds, migrates, and prints on first paint, which is the slow path.
@@ -151,6 +153,7 @@ pub(crate) fn current_exe_stamp() -> (Option<String>, Option<u128>) {
 
 /// Whether the running `luna web` daemon was launched from an older/replaced binary.
 pub(crate) fn is_daemon_stale(st: &WebServerState) -> bool {
+    #[cfg_attr(not(target_os = "linux"), allow(unused_variables))]
     let (cur_path, cur_mtime) = current_exe_stamp();
     #[cfg(target_os = "linux")]
     if let Ok(proc_exe) = std::fs::read_link(format!("/proc/{}/exe", st.pid)) {
