@@ -56,11 +56,29 @@ fn find_executable_in_path(program: &str) -> Option<PathBuf> {
     if candidate.is_absolute() && candidate.is_file() {
         return Some(candidate.to_path_buf());
     }
+    #[cfg(windows)]
+    let exts: Vec<String> = if candidate.extension().is_none() {
+        std::env::var("PATHEXT")
+            .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+            .split(';')
+            .filter(|ext| !ext.is_empty())
+            .map(str::to_string)
+            .collect()
+    } else {
+        Vec::new()
+    };
     let path_var = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path_var) {
         let full = dir.join(program);
         if full.is_file() {
             return Some(full);
+        }
+        #[cfg(windows)]
+        for ext in &exts {
+            let with_ext = dir.join(format!("{program}{ext}"));
+            if with_ext.is_file() {
+                return Some(with_ext);
+            }
         }
     }
     None
@@ -98,16 +116,14 @@ impl LspManager {
             language_id,
         }) = self.settings.servers.get(&ext)
         {
-            if find_executable_in_path(command).is_some() {
-                let lang = language_id.clone().unwrap_or_else(|| ext.clone());
-                return Some((command.clone(), args.clone(), lang));
-            }
-            return None;
+            let resolved = find_executable_in_path(command)?;
+            let lang = language_id.clone().unwrap_or_else(|| ext.clone());
+            return Some((resolved.to_string_lossy().into_owned(), args.clone(), lang));
         }
         let (cmd, args, lang) = default_server_for_ext(&ext)?;
-        find_executable_in_path(cmd)?;
+        let resolved = find_executable_in_path(cmd)?;
         Some((
-            cmd.to_string(),
+            resolved.to_string_lossy().into_owned(),
             args.iter().map(|s| s.to_string()).collect(),
             lang.to_string(),
         ))
