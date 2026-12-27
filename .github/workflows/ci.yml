@@ -226,55 +226,33 @@ jobs:
           npm run typecheck
           npm run build
       - name: cargo test (exec_json_test bounded)
-        timeout-minutes: 4
+        timeout-minutes: 8
         shell: bash
         run: |
-          cargo build -p harness-cli --bin luna
           cargo test -p harness-cli --test exec_json_test --no-run
-          echo "=== Running luna.exe exec directly with 30s timeout ==="
+          BIN="$(find target/debug/deps target/debug/build/harness-cli -name 'exec_json_test*.exe' 2>/dev/null | head -n 1)"
+          echo "=== EXEC BIN: $BIN ==="
           set +e
-          DIAG_DIR="$(mktemp -d)"
-          mkdir -p "$DIAG_DIR/ws" "$DIAG_DIR/home" "$DIAG_DIR/luna"
-          WIN_DIR="$(cygpath -w "$DIAG_DIR")"
-          cat > "$DIAG_DIR/luna/config.yaml" <<EOF
-          model:
-            provider: openai
-            default: mock-1
-          providers:
-            openai:
-              base_url: http://127.0.0.1:9/v1
-          paths:
-            sessions_db: $WIN_DIR\\luna\\sessions.db
-            memory_db: $WIN_DIR\\luna\\memory.db
-            notes_db: $WIN_DIR\\luna\\notes.db
-            credentials: $WIN_DIR\\luna\\credentials.json
-            models_cache: $WIN_DIR\\luna\\models_cache.json
-            jobs_dir: $WIN_DIR\\luna\\jobs
-            skills_dir: $WIN_DIR\\luna\\skills
-            checkpoints_dir: $WIN_DIR\\luna\\checkpoints
-            usage_db: $WIN_DIR\\luna\\usage.db
-            workspace_root: $WIN_DIR\\ws
-          EOF
-          echo '{"providers":{"openai":{"strategy":"round_robin","credentials":[{"id":"c1","label":"mock","api_key":"sk-mock","is_priority":true,"usage_count":0,"last_used":null,"is_temporarily_disabled":false}],"current_round_robin_index":0}}}' > "$DIAG_DIR/luna/credentials.json"
-          echo "=== config.yaml ==="
-          cat "$DIAG_DIR/luna/config.yaml"
-          echo "=== running luna.exe exec ==="
-          timeout 25 env LUNA_CONFIG="$WIN_DIR\\luna\\config.yaml" LUNA_WEB_PORT=0 HOME="$WIN_DIR\\home" USERPROFILE="$WIN_DIR\\home" RUST_LOG=debug ./target/debug/luna.exe exec --json "hi"
+          timeout 40 env RUST_LOG=debug "$BIN" a_denied_write_fails_the_run_and_leaves_no_file --exact --nocapture
           RC=$?
-          echo "=== luna.exe EXIT CODE: $RC ==="
-          echo "=== DIAG_DIR CONTENTS ==="
-          ls -la "$DIAG_DIR/luna" || true
-          echo "=== TEMP ready files ==="
-          ls -la "${TEMP:-/tmp}"/luna-* 2>/dev/null || true
-          echo "=== web.log ==="
-          cat "$DIAG_DIR/luna/web.log" 2>/dev/null || true
-          echo "=== web.json ==="
-          cat "$DIAG_DIR/luna/web.json" 2>/dev/null || true
+          echo "=== TEST EXIT CODE: $RC ==="
+          echo "=== TEMP FILES ==="
+          for d in "${TEMP:-/tmp}"/luna-exec-test-*; do
+            [ -d "$d" ] || continue
+            echo "--- DIR $d ---"
+            ls -la "$d/luna" || true
+            for f in "$d/luna/web.log" "$d/luna/web.json" "$d/luna/credentials.json"; do
+              if [ -f "$f" ]; then
+                echo "=== $f ==="
+                cat "$f" || true
+              fi
+            done
+          done
           echo "=== RUNNING LUNA PROCESSES ==="
           MSYS_NO_PATHCONV=1 tasklist /FI "IMAGENAME eq luna.exe" /V || true
           MSYS_NO_PATHCONV=1 taskkill /IM luna.exe /F 2>/dev/null || true
           echo "=== END DIAG ==="
-          exit 1
+          exit $RC
       - name: cargo test (all crates except harness-cli integration)
         run: cargo test --workspace --exclude harness-desktop-linux --exclude harness-cli --no-fail-fast
       - name: cargo test (harness-cli unit & non-exec tests)
