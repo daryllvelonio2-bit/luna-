@@ -351,16 +351,6 @@ mod tests {
         );
     }
 
-    fn tool_round(seq: i64, id: &str, body: &str) -> Vec<StoredMessage> {
-        vec![
-            stored(seq, Message::assistant_with_tools(vec![call(id)])),
-            stored(
-                seq + 1,
-                Message::tool(crate::types::ToolResult::success(id, body)),
-            ),
-        ]
-    }
-
     /// Old terminal commands are executable code, not body payloads: clipping one inserts a
     /// placeholder into the script and turns a replayed command into a syntax error.
     #[test]
