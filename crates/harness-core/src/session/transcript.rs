@@ -405,8 +405,6 @@ mod tests {
         }
     }
 
-    
-
     /// The row bound is not a context bound: when the replayed messages exceed the token budget,
     /// the oldest non-summary messages go first and a summary always survives.
     #[test]
