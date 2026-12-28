@@ -1583,6 +1583,11 @@ mod web_only_guard_tests {
     //! - `commands/chat/setup.rs`: inert `DenyAll` stub agent carried by the
     //!   web-only runtime fields; it never executes a user turn (bridge is
     //!   always connected in `web_only`).
+    //! - `commands/team.rs`: team TUI spawns background member turns locally
+    //!   against per-member runtimes (job-based profiles); this is the
+    //!   deliberate visualization surface from the /team feature, not a
+    //!   second user-turn route for the main chat. Revisit if teams ever
+    //!   move behind the web bridge.
     //! - test code: `#[cfg(test)]` modules and `tests.rs` files never ship.
 
     const ALLOWLIST: &[&str] = &[
@@ -1590,6 +1595,7 @@ mod web_only_guard_tests {
         "commands/gateway/mod.rs",
         "commands/voice/mod.rs",
         "commands/chat/setup.rs",
+        "commands/team.rs",
     ];
 
     #[test]

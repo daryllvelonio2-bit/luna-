@@ -172,8 +172,9 @@ fn print_team_list() {
 }
 
 /// Async updates pushed from background member turn tasks back to the TUI loop.
+#[allow(clippy::enum_variant_names)]
 enum UiEvent {
-    MemberStateUpdated(TeamMemberState),
+    MemberStateUpdated(Box<TeamMemberState>),
     MemberDelta {
         member: String,
         text: String,
@@ -382,7 +383,7 @@ async fn ensure_member_runtime(
             st.latest_tool_call = Some(format!("{name}({args_preview})"));
             st.updated_at = Utc::now().to_rfc3339();
             let _ = write_member_state(&manifest_obs.team_dir, &st);
-            let _ = ui_tx.send(UiEvent::MemberStateUpdated(st));
+            let _ = ui_tx.send(UiEvent::MemberStateUpdated(Box::new(st)));
         }
         AgentEvent::ToolExecuted {
             name,
@@ -398,7 +399,7 @@ async fn ensure_member_runtime(
             ));
             st.updated_at = Utc::now().to_rfc3339();
             let _ = write_member_state(&manifest_obs.team_dir, &st);
-            let _ = ui_tx.send(UiEvent::MemberStateUpdated(st));
+            let _ = ui_tx.send(UiEvent::MemberStateUpdated(Box::new(st)));
         }
         _ => {}
     });
@@ -466,7 +467,7 @@ fn spawn_member_turn(
         st.status = "running".to_string();
         st.updated_at = Utc::now().to_rfc3339();
         let _ = write_member_state(&manifest.team_dir, &st);
-        let _ = ui_tx.send(UiEvent::MemberStateUpdated(st));
+        let _ = ui_tx.send(UiEvent::MemberStateUpdated(Box::new(st)));
 
         let agent = {
             let rt = runtime.lock().await;
@@ -485,7 +486,7 @@ fn spawn_member_turn(
         };
         st.updated_at = Utc::now().to_rfc3339();
         let _ = write_member_state(&manifest.team_dir, &st);
-        let _ = ui_tx.send(UiEvent::MemberStateUpdated(st));
+        let _ = ui_tx.send(UiEvent::MemberStateUpdated(Box::new(st)));
 
         let reply = match result {
             Ok(outcome) => Ok(outcome.reply),
@@ -520,7 +521,7 @@ async fn run_team_tui(
     loop {
         while let Ok(evt) = ui_rx.try_recv() {
             match evt {
-                UiEvent::MemberStateUpdated(next) => state.apply_state(next),
+                UiEvent::MemberStateUpdated(next) => state.apply_state(*next),
                 UiEvent::MemberDelta { member, text } => {
                     state.streaming.entry(member).or_default().push_str(&text);
                 }
@@ -759,33 +760,35 @@ async fn run_team_tui(
                         },
                     }
                 }
-                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
-                    if state.mode == FocusMode::Grid && !state.show_board {
-                        let x = mouse.column;
-                        let y = mouse.row;
-                        if let Some((_, idx)) = state
-                            .card_rects
-                            .iter()
-                            .find(|(rect, _)| {
-                                x >= rect.x
-                                    && x < rect.x + rect.width
-                                    && y >= rect.y
-                                    && y < rect.y + rect.height
-                            })
-                            .copied()
-                        {
-                            state.selected = idx;
-                            open_member_chat(
-                                &mut state,
-                                idx,
-                                &mut runtimes,
-                                &config,
-                                &cred_manager,
-                                &discovery,
-                                &ui_tx,
-                            )
-                            .await;
-                        }
+                Event::Mouse(mouse)
+                    if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                        && state.mode == FocusMode::Grid
+                        && !state.show_board =>
+                {
+                    let x = mouse.column;
+                    let y = mouse.row;
+                    if let Some((_, idx)) = state
+                        .card_rects
+                        .iter()
+                        .find(|(rect, _)| {
+                            x >= rect.x
+                                && x < rect.x + rect.width
+                                && y >= rect.y
+                                && y < rect.y + rect.height
+                        })
+                        .copied()
+                    {
+                        state.selected = idx;
+                        open_member_chat(
+                            &mut state,
+                            idx,
+                            &mut runtimes,
+                            &config,
+                            &cred_manager,
+                            &discovery,
+                            &ui_tx,
+                        )
+                        .await;
                     }
                 }
                 _ => {}
