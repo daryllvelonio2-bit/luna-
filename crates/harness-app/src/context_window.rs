@@ -1,9 +1,9 @@
 //! Shared context-window resolution across CLI, TUI, and GUI.
 //!
-//! First answer wins: discovery's measured value, the operator override, this provider's own
-//! catalogued deployment cap, then the cross-provider maximum and family rules. The deployment
-//! cap precedes the cross-provider maximum so a capped route (the free tier's 200k DeepSeek)
-//! is never over-stated by another provider's 1M for the same model.
+//! First answer wins: discovery's measured value, the operator override, then the smaller
+//! of this provider's catalogued deployment cap and the cross-provider maximum. The cap
+//! bounds the maximum so a capped route (the free tier's 200k DeepSeek) is never over-stated
+//! by another provider's 1M for the same model.
 
 use harness_core::config::Config;
 use harness_providers::{get_context_window, ModelDiscovery, DEFAULT_CONTEXT_WINDOW};
@@ -15,6 +15,8 @@ pub fn context_window(
     provider: &str,
     model: &str,
 ) -> u32 {
+    let declared = harness_providers::declared_context_window(provider, model);
+    let cross = discovery.cross_provider_context_window(model);
     discovery
         .context_window(provider, model)
         .or_else(|| {
@@ -23,8 +25,12 @@ pub fn context_window(
                 .get(provider)
                 .and_then(|over| over.context_window)
         })
-        .or_else(|| harness_providers::declared_context_window(provider, model))
-        .or_else(|| discovery.cross_provider_context_window(model))
+        .or_else(|| match (declared, cross) {
+            (Some(d), Some(c)) => Some(d.min(c)),
+            (Some(d), None) => Some(d),
+            (None, Some(c)) => Some(c),
+            (None, None) => None,
+        })
         .or_else(|| get_context_window(provider, model))
         .unwrap_or(DEFAULT_CONTEXT_WINDOW)
 }
