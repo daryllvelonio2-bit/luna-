@@ -10,11 +10,12 @@
 //! 1. what the provider published for this model (`/models`, cached by discovery) — measured, which
 //!    is why an asserted value below cannot beat it: over-stating a window fails a turn outright,
 //!    while under-stating only folds the conversation earlier than it had to;
-//! 2. the static catalog's entry for *this provider's deployment* of the model — a deployment cap
-//!    (the free tier's 200k DeepSeek) must beat another provider's 1M for the same model, or the
-//!    send path over-states the window until the provider refuses the request;
-//! 3. `providers.<id>.context_window` — the operator's statement about a model this build predates;
-//! 4. the cross-provider maximum and the model-family rules, then `DEFAULT_CONTEXT_WINDOW`.
+//! 2. `providers.<id>.context_window` — the operator's statement about a model this build predates;
+//! 3. the smaller of this provider's own catalogued deployment cap and the cross-provider
+//!    discovery maximum — a deployment cap (the free tier's 200k DeepSeek) must never be
+//!    over-stated by another provider's 1M, while a larger *measured* value still wins over
+//!    a stale guessed cap of the same magnitude;
+//! 4. the static catalog, the model-family rules, then `DEFAULT_CONTEXT_WINDOW`.
 
 use harness_core::config::Config;
 use harness_providers::{get_context_window, ModelDiscovery, DEFAULT_CONTEXT_WINDOW};
@@ -22,17 +23,19 @@ use harness_providers::{get_context_window, ModelDiscovery, DEFAULT_CONTEXT_WIND
 /// The context window for `provider`/`model`.
 ///
 /// The chosen provider's own deployment cap (catalog step 1, inside
-/// [`harness_providers::get_context_window`]) is consulted before the cross-provider maximum:
-/// another provider's 1M for the same model must never over-state a capped deployment such as
-/// the Zen free tier's 200k DeepSeek, or replay trimming and folding never fire before the
-/// provider refuses the request. The operator override still beats guesses, and discovery's
-/// measured values beat everything.
+/// [`harness_providers::get_context_window`]) bounds the cross-provider maximum:
+/// another provider's 1M for the same model must never over-state a capped deployment such
+/// as the Zen free tier's 200k DeepSeek, or replay trimming and folding never fire before
+/// the provider refuses the request. The operator override still beats guesses, and
+/// discovery's measured values beat everything.
 pub fn context_window(
     config: &Config,
     discovery: &ModelDiscovery,
     provider: &str,
     model: &str,
 ) -> u32 {
+    let declared = harness_providers::declared_context_window(provider, model);
+    let cross = discovery.cross_provider_context_window(model);
     discovery
         .context_window(provider, model)
         .or_else(|| {
@@ -41,8 +44,12 @@ pub fn context_window(
                 .get(provider)
                 .and_then(|over| over.context_window)
         })
-        .or_else(|| harness_providers::declared_context_window(provider, model))
-        .or_else(|| discovery.cross_provider_context_window(model))
+        .or_else(|| match (declared, cross) {
+            (Some(d), Some(c)) => Some(d.min(c)),
+            (Some(d), None) => Some(d),
+            (None, Some(c)) => Some(c),
+            (None, None) => None,
+        })
         .or_else(|| get_context_window(provider, model))
         .unwrap_or(DEFAULT_CONTEXT_WINDOW)
 }
@@ -162,7 +169,10 @@ mod tests {
             r#"{"version":1,"providers":{"openrouter":{"models":["minimaxai/minimax-m3.1-flash"],"fetched_at":"2999-01-01T00:00:00Z","context_windows":{"minimaxai/minimax-m3.1-flash":1048576}}}}"#,
         );
 
-        // Even though nvidia endpoint reports no context window, the real window from discovery cache is used
+        // Nvidia's own catalogued entry for this model is a stale 1M guess, while the
+        // discovery cache carries the measured 1,048,576 from OpenRouter.
+        // The declared value is not a cap here (it does not undercut the measurement),
+        // so the measured cross-provider value wins.
         assert_eq!(
             context_window(
                 &config(),

@@ -8,7 +8,7 @@ use super::{Agent, ReplayNotice};
 use crate::error::HarnessError;
 use crate::hooks::{HookContext, HookEvent};
 use crate::saver::transcript_tail;
-use crate::session::{estimate_tokens, sendable_messages, Estimate, StoredMessage};
+use crate::session::{estimate_tokens, Estimate, StoredMessage};
 use crate::traits::*;
 use crate::types::Message;
 
