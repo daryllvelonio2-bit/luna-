@@ -1255,14 +1255,14 @@ impl GenericProviderClient {
                         // IP actually changed and the persistent reset count
                         // incremented. Flush the Bun sidecar so no pre-toggle
                         // HTTP/2 socket survives, rotate the Zen affinity id,
-                        // and return immediately so the agent layer runs the
-                        // one-shot stop-session -> resend -> /continue sequence.
+                        // and return immediately so the agent layer resends the
+                        // same round in-turn on the fresh bucket.
                         crate::opencode::reset_zen_transport().await;
                         let fresh = crate::opencode::rotate_opencode_session_id();
                         warn!(
                             provider = %self.provider_id,
                             session = %fresh,
-                            "Zen free limit recovered (IP count changed); flushed transport and handing off to stop -> resend -> /continue"
+                            "Zen free limit recovered (IP count changed); flushed transport, agent resends same round"
                         );
                         return Err(free_usage_limit_error(&self.provider_id, retry_after));
                     }
@@ -1409,8 +1409,8 @@ impl GenericProviderClient {
                         // incremented. Kill/flush the persistent Bun sidecar so
                         // no stale pre-toggle HTTP/2 connection survives, rotate
                         // this session's Zen affinity id, and hand control back
-                        // immediately so the agent layer runs the one-shot
-                        // stop-session -> resend -> /continue sequence.
+                        // immediately so the agent layer resends the same round
+                        // in-turn on the fresh bucket.
                         crate::opencode::reset_zen_transport().await;
                         let fresh = crate::opencode::rotate_session_id_for(
                             self.session_id.as_deref().unwrap_or_default(),
@@ -1418,7 +1418,7 @@ impl GenericProviderClient {
                         warn!(
                             provider = %self.provider_id,
                             session = %fresh,
-                            "Zen free limit recovered (IP count changed); flushed transport and handing off to stop -> resend -> /continue"
+                            "Zen free limit recovered (IP count changed); flushed transport, agent resends same round"
                         );
                         return Err(free_usage_limit_error(&self.provider_id, retry_after));
                     }

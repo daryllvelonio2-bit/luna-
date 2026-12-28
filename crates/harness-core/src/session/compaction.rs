@@ -305,6 +305,7 @@ pub fn heuristic_tokens(messages: &[Message]) -> u32 {
 /// provider made the call, and that number is what [`crate::AgentConfig::compact_at_tokens`]
 /// compares against.
 pub fn estimate_tokens(messages: &[Message]) -> Estimate {
+    let heuristic = heuristic_tokens(messages);
     if let Some((index, usage)) = messages
         .iter()
         .enumerate()
@@ -313,14 +314,22 @@ pub fn estimate_tokens(messages: &[Message]) -> Estimate {
     {
         let reported = usage.prompt_tokens.saturating_add(usage.completion_tokens);
         let tail = heuristic_tokens(&messages[index + 1..]);
-        return Estimate {
-            tokens: reported.saturating_add(tail),
-            source: EstimateSource::Reported,
-        };
+        let reported_total = reported.saturating_add(tail);
+        // A reported figure is the size of the request that produced it. When the vector has
+        // since been trimmed or elided below that request, the number describes a prompt no
+        // longer sent — the gauge would show history the model cannot see, and the fold bar
+        // would never fire. Trust it only while it is consistent with the vector in hand; the
+        // heuristic over what is actually sent is then the honest size.
+        if reported_total >= heuristic.saturating_mul(2) / 3 {
+            return Estimate {
+                tokens: reported_total,
+                source: EstimateSource::Reported,
+            };
+        }
     }
 
     Estimate {
-        tokens: heuristic_tokens(messages),
+        tokens: heuristic,
         source: EstimateSource::Heuristic,
     }
 }
@@ -1340,5 +1349,29 @@ mod tests {
             "the cut keeps whole lines: {summary:?}"
         );
         assert!(summary.ends_with(SUMMARY_TRUNCATED), "{summary}");
+    }
+
+    /// A reported usage figure far above what the vector in hand measures describes a
+    /// request that has since been trimmed or elided below the measured size. Trusting
+    /// it would hold the gauge at the pre-trim high-water mark and never fire the fold
+    /// bar, so the estimate falls back to the heuristic over what will actually be sent.
+    #[test]
+    fn a_stale_reported_usage_is_not_trusted_over_the_vector() {
+        let mut assistant = Message::assistant("done");
+        assistant.usage = Some(crate::types::TokenUsage {
+            prompt_tokens: 407_000,
+            completion_tokens: 10,
+            total_tokens: 407_010,
+            cached_tokens: 0,
+        });
+        let messages = vec![Message::user("hi".to_string()), assistant];
+
+        let estimate = estimate_tokens(&messages);
+        assert_eq!(estimate.source, EstimateSource::Heuristic);
+        assert!(
+            estimate.tokens < 10,
+            "the stale 407k report must not survive: {}",
+            estimate.tokens
+        );
     }
 }

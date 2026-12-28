@@ -87,8 +87,6 @@ pub const STAGE_IDLE: u8 = 0;
 pub const STAGE_DOWN: u8 = 1;
 /// Toggle completed / public IP changed (up).
 pub const STAGE_UP: u8 = 2;
-/// Session hard-stopped for the `/continue` respawn (stop).
-pub const STAGE_STOPPED: u8 = 3;
 /// `/continue` turn respawned after the stop.
 pub const STAGE_RESUMED: u8 = 4;
 
@@ -106,8 +104,8 @@ pub fn set_recovery_stage(stage: u8) {
 
 /// Monotonic counter incremented once every time a bypass data toggle confirms
 /// a real public IP change and increments the persistent reset count. Callers
-/// compare snapshots before and after a send so the stop -> resend -> `/continue`
-/// sequence triggers ONLY when the IP reset count actually changed.
+/// compare snapshots before and after a send so the in-turn resend triggers
+/// ONLY when the IP reset count actually changed.
 static IP_RESET_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Current IP-reset generation counter.
@@ -116,7 +114,7 @@ pub fn ip_reset_generation() -> u64 {
 }
 
 /// Default seconds to scan for real model output after an IP reset before
-/// stopping and resending `/continue`. Configurable via `/opencode-free-bypass`.
+/// resending the same round in-turn. Configurable via `/opencode-free-bypass`.
 pub const DEFAULT_POST_RESET_TIMEOUT_SECS: u64 = 10;
 
 static POST_RESET_TIMEOUT_SECS: AtomicU64 = AtomicU64::new(DEFAULT_POST_RESET_TIMEOUT_SECS);
