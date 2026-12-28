@@ -145,7 +145,7 @@ async fn send_to_orchestrator(
 
     let _ = send_team_message(&team, "user", &orch.name, "user", &prompt);
     let sid = member_session_id(&team.name, &orch.name);
-    wake_member_session(state.clone(), sid, prompt).await;
+    tokio::spawn(async move { wake_member_session(state, sid, prompt).await });
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -189,7 +189,7 @@ async fn send_to_member(
             "[Team message from {} · {} · {}]\n\n{}",
             from, kind, msg.ts, body
         );
-        wake_member_session(state.clone(), sid, prompt).await;
+        tokio::spawn(async move { wake_member_session(state, sid, prompt).await });
     }
 
     Ok(Json(serde_json::json!({
@@ -271,15 +271,22 @@ async fn wake_member_session(state: Arc<WebState>, session_id: String, prompt: S
             return;
         }
     }
+    let pending = prompt.clone();
     if handle
         .turn_running
         .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
         .is_err()
     {
-        if let Ok(mut q) = handle.steer_handle.lock() {
-            q.push_back(prompt);
-        } else {
-            handle.queued_messages.lock().await.push_back(prompt);
+        let steered = {
+            if let Ok(mut q) = handle.steer_handle.lock() {
+                q.push_back(prompt);
+                true
+            } else {
+                false
+            }
+        };
+        if !steered {
+            handle.queued_messages.lock().await.push_back(pending);
         }
         if handle
             .turn_running
