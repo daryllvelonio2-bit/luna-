@@ -90,11 +90,6 @@ pub fn sendable_messages(history: &[StoredMessage]) -> Vec<Message> {
         }
         messages.push(message);
     }
-    elide_replayed_images(&mut messages);
-    elide_stale_tool_results(&mut messages);
-    elide_stale_tool_arguments(&mut messages);
-    elide_stale_reasoning(&mut messages);
-    elide_stale_signatures(&mut messages);
     messages
 }
 
@@ -248,296 +243,6 @@ fn drop_oldest_non_summaries(messages: &[Message], count: usize) -> Vec<Message>
     kept
 }
 
-///
-/// A pasted screenshot belongs to the conversation that was about it. Two user messages later the
-/// conversation has moved on, but the pixels were still posted on every request for the rest of the
-/// session: one tool-heavy session replayed 2.3 MB of base64 — three screenshots, one of them
-/// duplicated — on every one of its tool rounds. The marker keeps the fact that the image was
-/// there, so a later turn can still refer to it without the request carrying it.
-const REPLAYED_IMAGE_MESSAGES: usize = 2;
-
-/// What replaces an inline image whose pixels are no longer re-sent.
-const INLINE_IMAGE_ELIDED: &str = "[inline image from an earlier message: pixels not re-sent]";
-
-/// Replace the inline images of user messages older than the newest [`REPLAYED_IMAGE_MESSAGES`]
-/// image-bearing ones with a marker.
-fn elide_replayed_images(messages: &mut [Message]) {
-    let mut seen = 0usize;
-    let mut keep = vec![false; messages.len()];
-    for (index, message) in messages.iter().enumerate().rev() {
-        if message.role != Role::User {
-            continue;
-        }
-        if message.content.as_deref().is_some_and(has_inline_image) {
-            if seen < REPLAYED_IMAGE_MESSAGES {
-                keep[index] = true;
-            }
-            seen += 1;
-        }
-    }
-    for (message, keep) in messages.iter_mut().zip(keep) {
-        if keep {
-            continue;
-        }
-        if let Some(content) = message.content.as_mut() {
-            *content = without_inline_images(content);
-        }
-    }
-}
-
-/// Whether `text` carries an inline image payload, as opposed to a sentence about one.
-fn has_inline_image(text: &str) -> bool {
-    let mut rest = text;
-    while let Some(start) = rest.find("data:image/") {
-        let after_start = &rest[start..];
-        let end = after_start
-            .find(char::is_whitespace)
-            .unwrap_or(after_start.len());
-        if is_inline_image_url(&after_start[..end]) {
-            return true;
-        }
-        rest = &after_start[end..];
-    }
-    false
-}
-
-/// Whether a `data:image/...` token is a real payload rather than prose quoting the format.
-///
-/// Real inline images are kilobytes of base64; a documentation example is a handful of characters.
-/// The length floor is what keeps `data:image/png;base64,...` in a sentence from being rewritten.
-fn is_inline_image_url(url: &str) -> bool {
-    url.strip_prefix("data:image/")
-        .and_then(|rest| rest.split_once(";base64,"))
-        .is_some_and(|(mime, payload)| !mime.is_empty() && payload.len() >= 64)
-}
-
-/// Replace every inline image URL in `text` with [`INLINE_IMAGE_ELIDED`].
-///
-/// A non-payload occurrence — a link, a path, a sentence about one — is left alone: it costs a few
-/// bytes and removing it would change what the user wrote.
-fn without_inline_images(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(start) = rest.find("data:image/") {
-        out.push_str(&rest[..start]);
-        let after_start = &rest[start..];
-        let end = after_start
-            .find(char::is_whitespace)
-            .unwrap_or(after_start.len());
-        let url = &after_start[..end];
-        if is_inline_image_url(url) {
-            out.push_str(INLINE_IMAGE_ELIDED);
-        } else {
-            out.push_str(url);
-        }
-        rest = &after_start[end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// How many of the newest tool results keep their full text when replayed.
-///
-/// A result is read once, right after it arrives. The transcript keeps it forever, though, so an
-/// older result is re-sent on every request long after the conversation moved past it: measured
-/// over recent sessions, the newest ten tool results were 2.7% of the live payload, and the rest
-/// was context re-sent on every model call for the rest of the session. Six rounds keeps the work
-/// in flight and its immediate context verbatim, and clips only what the model has already used.
-const REPLAYED_TOOL_RESULTS: usize = 6;
-
-/// Characters kept from a tool result older than [`REPLAYED_TOOL_RESULTS`]: head, marker, tail.
-const STALE_TOOL_RESULT_CHARS: usize = 4_000;
-
-/// Hard ceiling for a tool result that is still among the newest [`REPLAYED_TOOL_RESULTS`].
-///
-/// The dispatch cap bounds every result produced from now on, but rows written before it existed
-/// can be megabytes. A result the model is still acting on keeps more of its text, not all of it:
-/// no single answer gets to fill the window alone.
-const FRESH_TOOL_RESULT_MAX_CHARS: usize = 100_000;
-
-/// What sits between the head and tail of a clipped tool result.
-const TOOL_RESULT_CLIPPED: &str = "\n\n[tool result clipped when replayed: middle omitted]\n\n";
-
-/// How many of the newest assistant reasoning blocks keep their text when replayed.
-///
-/// Reasoning is re-sent as a thought part by the Antigravity route and as `reasoning_content` by
-/// the OpenAI-compatible one. It is valuable for the round it belongs to and dead weight for every
-/// later round, which is why only the newest few keep it.
-const REPLAYED_REASONING: usize = 4;
-
-/// How many of the newest signed calls keep their thought signature when replayed.
-///
-/// A Gemini thought signature is opaque, often tens of kilobytes for a single call, and was 59% of
-/// all live tool-call JSON. Strict Gemini requires a signature beside a replayed call, but accepts
-/// Google's documented dummy value for a call whose original is gone; the provider layer already
-/// substitutes it when the field is `None`. Keeping the newest few preserves the chain of thought
-/// where it still matters.
-const REPLAYED_SIGNATURES: usize = 8;
-
-/// Characters of a retained reasoning block that are replayed whole.
-///
-/// One live block was 137,791 characters, about 34k tokens, for a round the model had already
-/// finished. Keeping a head and tail bounds the worst case without dropping the reasoning that
-/// still explains the current round.
-const REPLAYED_REASONING_MAX_CHARS: usize = 16_000;
-
-/// What sits between the head and tail of a clipped reasoning block.
-const REASONING_CLIPPED: &str = "\n\n[reasoning clipped when replayed: middle omitted]\n\n";
-
-/// How many of the newest tool calls keep their arguments whole when replayed.
-///
-/// The newest calls are the work in flight, and the model may still refer to exactly what it
-/// asked for. Older arguments are mostly `write_file`/`patch` bodies whose result is the useful
-/// part once the round is behind the conversation.
-const REPLAYED_TOOL_CALL_ARGUMENTS: usize = 4;
-
-/// Characters kept from one string argument of a tool call older than
-/// [`REPLAYED_TOOL_CALL_ARGUMENTS`].
-const STALE_ARGUMENT_STRING_CHARS: usize = 512;
-
-/// Prefix of the whole-argument placeholder emitted for stale tool call arguments.
-pub(crate) const REPLAY_OMISSION_OPEN: &str = "\n\n[omitted on replay:";
-
-fn omitted_argument_placeholder(text: &str) -> String {
-    let chars = text.chars().count();
-    let lines = text.lines().count();
-    format!(
-        "{REPLAY_OMISSION_OPEN} {chars} chars, {lines} lines not re-sent; the call already ran with the full text. Re-read the file for its current contents]\n\n"
-    )
-}
-
-/// Keep the head and tail of tool results older than the newest few, dropping the middle.
-///
-/// Both `content` and `tool_result.content` are written, because `Message::tool` stores the same
-/// text in both and different routes serialize one or the other.
-fn elide_stale_tool_results(messages: &mut [Message]) {
-    let mut seen = 0usize;
-    for message in messages.iter_mut().rev() {
-        let Some(result) = message.tool_result.as_mut() else {
-            continue;
-        };
-        // The newest few keep more of their text; everything older is reduced to a head and tail.
-        let cap = if seen < REPLAYED_TOOL_RESULTS {
-            seen += 1;
-            FRESH_TOOL_RESULT_MAX_CHARS
-        } else {
-            STALE_TOOL_RESULT_CHARS
-        };
-        let clipped = crate::tools::clip_middle(&result.content, cap, TOOL_RESULT_CLIPPED);
-        if clipped.len() == result.content.len() {
-            continue;
-        }
-        result.content = clipped.clone();
-        if message.content.is_some() {
-            message.content = Some(clipped);
-        }
-    }
-}
-
-/// Drop the reasoning of assistant messages older than the newest [`REPLAYED_REASONING`], and
-/// bound every retained block to [`REPLAYED_REASONING_MAX_CHARS`].
-///
-/// A message left with neither content nor a call keeps its reasoning: stripping it would make the
-/// message empty, and an empty assistant turn is worse than a little dead context.
-fn elide_stale_reasoning(messages: &mut [Message]) {
-    let mut seen = 0usize;
-    for message in messages.iter_mut().rev() {
-        let has_reasoning = matches!(
-            message.reasoning.as_deref(),
-            Some(reasoning) if !reasoning.is_empty()
-        );
-        if !has_reasoning {
-            continue;
-        }
-        if seen < REPLAYED_REASONING {
-            seen += 1;
-            if let Some(reasoning) = message.reasoning.as_mut() {
-                let clipped = crate::tools::clip_middle(
-                    reasoning,
-                    REPLAYED_REASONING_MAX_CHARS,
-                    REASONING_CLIPPED,
-                );
-                if clipped.len() != reasoning.len() {
-                    *reasoning = clipped;
-                }
-            }
-            continue;
-        }
-        if message.content.is_some() || !message.tool_calls.is_empty() {
-            message.reasoning = None;
-        }
-    }
-}
-
-/// Replace long string values inside the arguments of calls older than
-/// [`REPLAYED_TOOL_CALL_ARGUMENTS`] with a whole-value placeholder, keeping the JSON shape intact.
-///
-/// A `write_file` body or a `patch` hunk can be tens of kilobytes. Once the round is behind the
-/// conversation the model needs to remember that it wrote a file, not the file itself; the result
-/// message already carries what happened. Replacing the whole value (rather than keeping head +
-/// marker + tail) leaves no fragment for the model to imitate in later edits. Recursing instead
-/// of replacing the entire arguments object means a short `path` beside a long `content` stays
-/// readable.
-///
-/// `terminal` is exempt: its `command` is executable code, not a body payload. Splicing a
-/// placeholder into an old heredoc produced a syntax error when the clipped call was replayed.
-fn elide_stale_tool_arguments(messages: &mut [Message]) {
-    let mut seen = 0usize;
-    for message in messages.iter_mut().rev() {
-        for call in message.tool_calls.iter_mut().rev() {
-            if seen < REPLAYED_TOOL_CALL_ARGUMENTS {
-                seen += 1;
-                continue;
-            }
-            if call.name == "terminal" {
-                continue;
-            }
-            clip_argument_strings(&mut call.arguments, STALE_ARGUMENT_STRING_CHARS);
-        }
-    }
-}
-
-fn clip_argument_strings(value: &mut serde_json::Value, cap: usize) {
-    match value {
-        serde_json::Value::String(text) => {
-            if text.len() > cap {
-                *text = omitted_argument_placeholder(text);
-            }
-        }
-        serde_json::Value::Array(items) => {
-            for item in items {
-                clip_argument_strings(item, cap);
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            for item in fields.values_mut() {
-                clip_argument_strings(item, cap);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// Clear the thought signature of every signed call older than the newest
-/// [`REPLAYED_SIGNATURES`], so the provider sends its documented dummy instead of kilobytes of
-/// opaque state for a round that is already behind the conversation.
-fn elide_stale_signatures(messages: &mut [Message]) {
-    let mut seen = 0usize;
-    for message in messages.iter_mut().rev() {
-        for call in message.tool_calls.iter_mut().rev() {
-            let has_signature = matches!(call.signature.as_deref(), Some(sig) if !sig.is_empty());
-            if !has_signature {
-                continue;
-            }
-            if seen < REPLAYED_SIGNATURES {
-                seen += 1;
-            } else {
-                call.signature = None;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,69 +260,6 @@ mod tests {
     fn screenshot(tag: char) -> String {
         let payload: String = std::iter::repeat_n(tag, 80).collect();
         format!("look at this\n\ndata:image/png;base64,{payload}\n")
-    }
-
-    /// The newest two image-bearing user messages keep their pixels; an older one is replaced by a
-    /// marker rather than re-sent on every request for the rest of the session.
-    #[test]
-    fn only_the_newest_screenshots_are_replayed() {
-        let history = vec![
-            stored(1, Message::user(screenshot('A'))),
-            stored(2, Message::assistant("done")),
-            stored(3, Message::user(screenshot('B'))),
-            stored(4, Message::assistant("done")),
-            stored(5, Message::user(screenshot('C'))),
-            stored(6, Message::assistant("done")),
-        ];
-
-        let messages = sendable_messages(&history);
-        let content = |index: usize| messages[index].content.as_deref().unwrap_or("");
-
-        assert!(
-            !content(0).contains("data:image/"),
-            "the oldest screenshot is no longer sent: {}",
-            content(0)
-        );
-        assert!(
-            content(0).contains(INLINE_IMAGE_ELIDED),
-            "the fact that an image was there survives: {}",
-            content(0)
-        );
-        assert!(content(2).contains("data:image/"), "the second is kept");
-        assert!(content(4).contains("data:image/"), "the newest is kept");
-        assert!(
-            content(0).contains("look at this"),
-            "the prose around the image is untouched"
-        );
-    }
-
-    /// The turn just started: its images have not been answered yet and must survive wholesale.
-    #[test]
-    fn the_current_turns_images_are_never_elided() {
-        let history = vec![
-            stored(1, Message::user(screenshot('A'))),
-            stored(2, Message::assistant("done")),
-            stored(3, Message::user(screenshot('B'))),
-            stored(4, Message::assistant("done")),
-            stored(5, Message::user(screenshot('C'))),
-        ];
-
-        let messages = sendable_messages(&history);
-        assert!(messages[2]
-            .content
-            .as_deref()
-            .unwrap()
-            .contains("data:image/"));
-        assert!(messages[4]
-            .content
-            .as_deref()
-            .unwrap()
-            .contains("data:image/"));
-        assert!(!messages[0]
-            .content
-            .as_deref()
-            .unwrap()
-            .contains("data:image/"));
     }
 
     /// A sentence that merely mentions a data URL is prose, not pixels, and is left as written.
@@ -721,195 +363,27 @@ mod tests {
 
     /// Old tool results are clipped to a head and tail; the newest few stay whole, because they are
     /// the work the model is still acting on.
-    #[test]
-    fn only_the_newest_tool_results_keep_their_text() {
-        let body = format!("begin{}end", "x".repeat(20_000));
-        let mut history = vec![stored(1, Message::user("go"))];
-        for index in 0..8 {
-            let id = format!("call-{index}");
-            history.extend(tool_round(2 + index as i64 * 2, &id, &body));
-        }
 
-        let messages = sendable_messages(&history);
-        let results: Vec<&Message> = messages
-            .iter()
-            .filter(|message| message.role == Role::Tool)
-            .collect();
-        assert_eq!(results.len(), 8);
-
-        for result in &results[..2] {
-            let text = &result.tool_result.as_ref().unwrap().content;
-            assert!(text.len() < body.len(), "older result is clipped");
-            assert!(text.contains(TOOL_RESULT_CLIPPED), "{text}");
-            assert!(text.starts_with("begin"), "the head survives");
-            assert!(text.ends_with("end"), "the tail survives");
-            assert_eq!(
-                result.content.as_deref(),
-                Some(text.as_str()),
-                "both copies of the text are clipped"
-            );
-        }
-        for result in &results[2..] {
-            assert_eq!(&result.tool_result.as_ref().unwrap().content, &body);
-        }
-    }
 
     /// Even the newest result has a ceiling: a row written before the dispatch cap can be
     /// megabytes, and no single answer may fill the window alone.
-    #[test]
-    fn a_fresh_tool_result_is_still_capped() {
-        let body = format!("begin{}end", "x".repeat(250_000));
-        let history = vec![
-            stored(1, Message::user("go")),
-            stored(2, Message::assistant_with_tools(vec![call("call-big")])),
-            stored(
-                3,
-                Message::tool(crate::types::ToolResult::success("call-big", &body)),
-            ),
-        ];
 
-        let messages = sendable_messages(&history);
-        let text = &messages[2].tool_result.as_ref().unwrap().content;
-        assert!(text.len() <= FRESH_TOOL_RESULT_MAX_CHARS);
-        assert!(text.starts_with("begin"));
-        assert!(text.ends_with("end"));
-        assert!(text.contains(TOOL_RESULT_CLIPPED));
-    }
 
     /// Old reasoning is no longer replayed; the newest blocks keep theirs.
-    #[test]
-    fn only_the_newest_reasoning_is_replayed() {
-        let mut history = vec![stored(1, Message::user("go"))];
-        for index in 0..6 {
-            let mut message = Message::assistant(format!("answer {index}"));
-            message.reasoning = Some(format!("thought {index} {}", "r".repeat(2_000)));
-            history.push(stored(2 + index, message));
-        }
 
-        let messages = sendable_messages(&history);
-        let assistant: Vec<&Message> = messages
-            .iter()
-            .filter(|message| message.role == Role::Assistant)
-            .collect();
-        assert_eq!(assistant.len(), 6);
-
-        for message in &assistant[..2] {
-            assert!(message.reasoning.is_none(), "older reasoning is dropped");
-            assert!(message.content.as_deref().unwrap().starts_with("answer"));
-        }
-        for message in &assistant[2..] {
-            assert!(message.reasoning.is_some(), "newest reasoning is kept");
-        }
-    }
 
     /// Old thought signatures are cleared, so the provider sends its documented dummy instead of
     /// replaying opaque state for a round the conversation has left behind.
-    #[test]
-    fn only_the_newest_thought_signatures_are_replayed() {
-        let mut history = vec![stored(1, Message::user("go"))];
-        for index in 0..12 {
-            let id = format!("call-{index}");
-            let mut tool_call = call(&id);
-            tool_call.signature = Some(format!("sig-{index}-{}", "s".repeat(2_000)));
-            history.push(stored(
-                2 + index * 2,
-                Message::assistant_with_tools(vec![tool_call]),
-            ));
-            history.push(stored(
-                3 + index * 2,
-                Message::tool(crate::types::ToolResult::success(&id, "ok")),
-            ));
-        }
 
-        let messages = sendable_messages(&history);
-        let calls: Vec<&crate::types::ToolCall> = messages
-            .iter()
-            .flat_map(|message| message.tool_calls.iter())
-            .collect();
-        assert_eq!(calls.len(), 12);
-        for tool_call in &calls[..4] {
-            assert!(tool_call.signature.is_none(), "old signature is cleared");
-        }
-        for tool_call in &calls[4..] {
-            assert!(tool_call.signature.is_some(), "newest keep theirs");
-        }
-    }
 
     /// A retained reasoning block is bounded too. The newest four keep their reasoning, but a
     /// 137k-character block cannot fill the window by itself.
-    #[test]
-    fn a_retained_reasoning_block_is_capped() {
-        let mut message = Message::assistant("answer");
-        message.reasoning = Some(format!("begin{}end", "r".repeat(50_000)));
-        let history = vec![stored(1, Message::user("go")), stored(2, message)];
 
-        let messages = sendable_messages(&history);
-        let reasoning = messages[1].reasoning.as_deref().unwrap();
-        assert!(reasoning.len() <= REPLAYED_REASONING_MAX_CHARS);
-        assert!(reasoning.starts_with("begin"));
-        assert!(reasoning.ends_with("end"));
-        assert!(reasoning.contains(REASONING_CLIPPED));
-    }
 
     /// Old call arguments keep their JSON shape but replace long strings with a whole-value
     /// placeholder so no head/tail fragment remains for the model to imitate; the newest rounds
     /// stay whole because the model may still be acting on exactly what it asked for.
-    #[test]
-    fn old_tool_call_arguments_are_replaced_whole_but_keep_their_shape() {
-        let body = format!("BEGIN-MARK{}END-MARK", "x".repeat(20_000));
-        let mut history = vec![stored(1, Message::user("go"))];
-        for index in 0..8 {
-            let id = format!("call-{index}");
-            let mut tool_call = call(&id);
-            tool_call.arguments = serde_json::json!({
-                "path": "src/a.rs",
-                "content": body,
-                "options": { "dry_run": false, "note": "keep me" }
-            });
-            history.push(stored(
-                2 + index * 2,
-                Message::assistant_with_tools(vec![tool_call]),
-            ));
-            history.push(stored(
-                3 + index * 2,
-                Message::tool(crate::types::ToolResult::success(&id, "ok")),
-            ));
-        }
 
-        let messages = sendable_messages(&history);
-        let calls: Vec<&crate::types::ToolCall> = messages
-            .iter()
-            .flat_map(|message| message.tool_calls.iter())
-            .collect();
-        assert_eq!(calls.len(), 8);
-
-        let expected_chars = format!("{} chars", body.chars().count());
-        for tool_call in &calls[..4] {
-            let content = tool_call.arguments["content"].as_str().unwrap();
-            assert!(content.starts_with(REPLAY_OMISSION_OPEN));
-            assert!(!content.contains("BEGIN-MARK"));
-            assert!(!content.contains("END-MARK"));
-            assert!(content.len() < 400, "old argument placeholder is concise");
-            assert!(content.contains(&expected_chars));
-            assert_eq!(
-                tool_call.arguments["path"].as_str(),
-                Some("src/a.rs"),
-                "a short sibling stays readable"
-            );
-            assert_eq!(
-                tool_call.arguments["options"]["note"].as_str(),
-                Some("keep me"),
-                "nested short values are untouched"
-            );
-        }
-        for tool_call in &calls[4..] {
-            assert_eq!(
-                tool_call.arguments["content"].as_str(),
-                Some(body.as_str()),
-                "the newest rounds keep their arguments whole"
-            );
-        }
-    }
 
     /// Old terminal commands are executable code, not body payloads: clipping one inserts a
     /// placeholder into the script and turns a replayed command into a syntax error.
@@ -949,7 +423,6 @@ mod tests {
                 command.as_str(),
                 "the entire terminal command survives replay"
             );
-            assert!(!cmd.contains(REPLAY_OMISSION_OPEN));
         }
     }
 
@@ -1039,6 +512,40 @@ mod tests {
         assert!(
             estimated <= 1_500,
             "the gauge measures the trimmed vector, not the pre-trim request: {estimated}"
+        );
+    }
+    /// Replay shows stored content whole: no tool result, argument, reasoning,
+    /// signature, or image is clipped or replaced, however old it is. The token
+    /// trim (window bound) is the only thing that drops rows, and it drops
+    /// whole oldest messages rather than editing the kept ones.
+    #[test]
+    fn replay_shows_stored_content_whole() {
+        let body = format!("BEGIN{}END", "x".repeat(50_000));
+        let image = format!("look\ndata:image/png;base64,{}\n", "A".repeat(200));
+        let mut signed = call("call-1");
+        signed.signature = Some("sig".repeat(1_000));
+        let mut reasoning_msg = Message::assistant_with_tools(vec![signed]);
+        reasoning_msg.reasoning = Some("r".repeat(30_000));
+        let history = vec![
+            stored(1, Message::user("read it")),
+            stored(2, reasoning_msg),
+            stored(3, Message::tool(crate::types::ToolResult::success("call-1", body.clone()))),
+            stored(4, Message::user(image.clone())),
+            stored(5, Message::assistant("done")),
+        ];
+
+        let messages = sendable_messages(&history);
+        assert_eq!(messages.len(), 5, "{messages:?}");
+        let replayed_body = messages[2].tool_result.as_ref().unwrap().content.as_str();
+        assert_eq!(replayed_body, body.as_str(), "tool result replays whole");
+        let sig = messages[1].tool_calls[0].signature.as_deref().unwrap_or("");
+        assert_eq!(sig.len(), 3_000, "thought signature replays whole");
+        let reasoning = messages[1].reasoning.as_deref().unwrap_or("");
+        assert_eq!(reasoning.len(), 30_000, "reasoning replays whole");
+        assert_eq!(
+            messages[3].content.as_deref(),
+            Some(image.as_str()),
+            "inline image replays whole"
         );
     }
 }
