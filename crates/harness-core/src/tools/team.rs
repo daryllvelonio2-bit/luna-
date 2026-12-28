@@ -28,7 +28,8 @@ use crate::types::ToolResult;
 pub type TeamWakeCallback = std::sync::Arc<dyn Fn(&TeamManifest, &TeamMessage) + Send + Sync>;
 
 /// Shared runtime identity bound to one team member's tool registry.
-#[derive(Debug, Clone)]
+/// No `Debug`: the wake callback is a trait object without one.
+#[derive(Clone)]
 pub struct TeamToolContext {
     pub manifest: TeamManifest,
     pub self_name: String,
