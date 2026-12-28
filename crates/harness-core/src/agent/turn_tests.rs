@@ -1086,8 +1086,16 @@ impl ModelProvider for FreeRouteResetProvider {
     > {
         let attempt = self.stream_attempts.fetch_add(1, AtomicOrdering::SeqCst);
         if self.bump_ip_reset && attempt == 0 {
+            // The bypass minted a fresh bucket during this call, but this
+            // attempt still fails with the limit error; the in-turn resend
+            // (next attempt) is the one that succeeds.
             crate::quota_recovery::note_ip_reset_changed();
-            // The reset minted a fresh bucket: the resend succeeds with a plain reply.
+            return Err(HarnessError::RateLimited {
+                provider: "opencode-free".to_string(),
+                retry_after_secs: None,
+            });
+        }
+        if self.bump_ip_reset && attempt == 1 {
             let events = vec![
                 Ok(StreamEvent::ContentDelta("resent".to_string())),
                 Ok(StreamEvent::Completed {

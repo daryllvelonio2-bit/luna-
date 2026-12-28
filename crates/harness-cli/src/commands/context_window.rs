@@ -50,7 +50,7 @@ pub fn context_window(
             // A near-equal declared entry is a rounded catalog guess, not a cap,
             // so the measured cross-provider value wins.
             (Some(d), Some(c)) if d.saturating_mul(2) <= c => Some(d),
-            (Some(d), Some(_c)) => Some(_c),
+            (Some(_d), Some(c)) => Some(c),
             (Some(d), None) => Some(d),
             (None, Some(c)) => Some(c),
             (None, None) => None,

@@ -320,7 +320,7 @@ pub fn estimate_tokens(messages: &[Message]) -> Estimate {
         // longer sent — the gauge would show history the model cannot see, and the fold bar
         // would never fire. Trust it only while it is consistent with the vector in hand; the
         // heuristic over what is actually sent is then the honest size.
-        if reported_total >= heuristic.saturating_mul(2) / 3 {
+        if reported_total <= heuristic.saturating_mul(2) {
             return Estimate {
                 tokens: reported_total,
                 source: EstimateSource::Reported,
