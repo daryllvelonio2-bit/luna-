@@ -57,6 +57,12 @@ use harness_core::{
 };
 use harness_providers::{CredentialManager, ModelDiscovery};
 
+use crate::commands::chat::render::parse_turns_from_history;
+use crate::commands::chat::tui::state::TurnMeta;
+use crate::commands::chat::ui::TuiLiveSnapshot;
+use crate::commands::chat::tui::{detached_tui_state, render_conversation_in, FooterInfo};
+use harness_core::ApprovalLevel;
+
 /// Entry point for `luna team ...`.
 pub async fn run_team_command(
     config: Config,
@@ -199,7 +205,12 @@ struct TeamTuiState {
     input: String,
     show_board: bool,
     scroll: u16,
-    chat_lines: Vec<(String, String)>,
+    /// Main-TUI state for the open member chat (when in MemberChat mode).
+    /// Reused renderer: settled turns + composer card + hint row come from
+    /// `chat::tui::render_conversation`, never a bespoke team transcript.
+    chat_state: Option<crate::commands::chat::tui::state::TuiState>,
+    /// Provider/model/effort for `FooterInfo` while in member chat.
+    chat_footer: Option<(String, String, Option<ReasoningEffort>)>,
     streaming: HashMap<String, String>,
     orch_last_reply: String,
     status_banner: Option<String>,
@@ -222,7 +233,8 @@ impl TeamTuiState {
             input: String::new(),
             show_board: false,
             scroll: 0,
-            chat_lines: Vec::new(),
+            chat_state: None,
+            chat_footer: None,
             streaming: HashMap::new(),
             orch_last_reply: String::new(),
             status_banner: None,
@@ -426,7 +438,11 @@ async fn ensure_member_runtime(
     Ok(arc)
 }
 
-async fn load_transcript_lines(runtime: &Arc<Mutex<AppRuntime>>) -> Vec<(String, String)> {
+/// Load the member's settled turns for the main TUI renderer (same
+/// `replay_display` + `parse_turns_from_history` path as `init_tui_state`).
+async fn load_member_turns(
+    runtime: &Arc<Mutex<AppRuntime>>,
+) -> Vec<crate::commands::chat::render::TurnRecord> {
     let (store, sid) = {
         let rt = runtime.lock().await;
         (rt.store.clone(), rt.session_id.clone())
@@ -434,25 +450,7 @@ async fn load_transcript_lines(runtime: &Arc<Mutex<AppRuntime>>) -> Vec<(String,
     let Ok(outcome) = store.replay_display(&sid, 200, None).await else {
         return Vec::new();
     };
-    let mut lines = Vec::new();
-    for row in outcome.history {
-        if row.is_summary {
-            continue;
-        }
-        let role = match row.message.role {
-            Role::User => "USER",
-            Role::Assistant => "ASSISTANT",
-            Role::Tool => "TOOL",
-            Role::System => "SYSTEM",
-        };
-        if let Some(content) = row.message.content.as_deref() {
-            let trimmed = content.trim();
-            if !trimmed.is_empty() {
-                lines.push((role.to_string(), trimmed.to_string()));
-            }
-        }
-    }
-    lines
+    parse_turns_from_history(&outcome.history)
 }
 
 fn spawn_member_turn(
@@ -538,25 +536,47 @@ async fn run_team_tui(
                             if member == orch_name {
                                 state.orch_last_reply = text.clone();
                             }
-                            if let FocusMode::MemberChat(idx) = state.mode {
-                                if state.manifest.members.get(idx).map(|m| m.name.as_str())
-                                    == Some(member.as_str())
-                                {
-                                    state.chat_lines.push(("ASSISTANT".to_string(), text));
-                                }
-                            }
                         }
                         Err(err) => {
                             state.status_banner = Some(format!("{member} error: {err}"));
                         }
                     }
                     state.refresh_from_disk();
+                    // Reload settled turns so the main renderer shows the
+                    // finished turn (main cards), not a bespoke chat line.
+                    if let FocusMode::MemberChat(idx) = state.mode {
+                        if state
+                            .manifest
+                            .members
+                            .get(idx)
+                            .map(|m| m.name.as_str())
+                            == Some(member.as_str())
+                        {
+                            if let Some(rt) = runtimes
+                                .get(&normalize_team_slug(&member))
+                                .cloned()
+                            {
+                                let turns = load_member_turns(&rt).await;
+                                apply_turns_to_chat(&mut state, turns);
+                            }
+                        }
+                    }
                 }
             }
         }
 
         if last_refresh.elapsed() >= Duration::from_secs(1) {
             state.refresh_from_disk();
+            // Stay in sync with Web turns while the member chat is open:
+            // same session store, reloaded on the existing 1s tick.
+            if let FocusMode::MemberChat(idx) = state.mode {
+                if let Some(member) = state.manifest.members.get(idx).cloned() {
+                    if let Some(rt) = runtimes.get(&normalize_team_slug(&member.name)).cloned() {
+                        let turns = load_member_turns(&rt).await;
+                        apply_turns_to_chat(&mut state, turns);
+                    }
+                }
+            }
             last_refresh = Instant::now();
         }
 
@@ -714,22 +734,41 @@ async fn run_team_tui(
                             KeyCode::Esc => {
                                 state.mode = FocusMode::Grid;
                                 state.input.clear();
+                                state.chat_state = None;
+                                state.chat_footer = None;
                                 state.refresh_from_disk();
                             }
-                            KeyCode::Up => state.scroll = state.scroll.saturating_add(2),
-                            KeyCode::Down => state.scroll = state.scroll.saturating_sub(2),
+                            KeyCode::Up => {
+                                if let Some(st) = state.chat_state.as_mut() {
+                                    st.scroll_transcript_up(2);
+                                }
+                            }
+                            KeyCode::Down => {
+                                if let Some(st) = state.chat_state.as_mut() {
+                                    st.scroll_transcript_down(2);
+                                }
+                            }
                             KeyCode::Backspace => {
+                                if let Some(st) = state.chat_state.as_mut() {
+                                    st.composer.backspace();
+                                }
                                 state.input.pop();
                             }
                             KeyCode::Char(c) => {
+                                if let Some(st) = state.chat_state.as_mut() {
+                                    st.composer.insert_char(c);
+                                }
                                 state.input.push(c);
                             }
                             KeyCode::Enter => {
                                 let text = state.input.trim().to_string();
                                 if !text.is_empty() {
                                     state.input.clear();
+                                    if let Some(st) = state.chat_state.as_mut() {
+                                        st.composer.text.clear();
+                                        st.composer.cursor = 0;
+                                    }
                                     if let Some(member) = state.manifest.members.get(idx).cloned() {
-                                        state.chat_lines.push(("USER".to_string(), text.clone()));
                                         match ensure_member_runtime(
                                             &mut runtimes,
                                             &state.manifest,
@@ -816,7 +855,6 @@ async fn open_member_chat(
     state.mode = FocusMode::MemberChat(idx);
     state.input.clear();
     state.scroll = 0;
-    state.chat_lines.clear();
     match ensure_member_runtime(
         runtimes,
         &state.manifest,
@@ -829,11 +867,74 @@ async fn open_member_chat(
     .await
     {
         Ok(rt) => {
-            state.chat_lines = load_transcript_lines(&rt).await;
+            let (template_agent, provider, model, effort) = {
+                let guard = rt.lock().await;
+                let ag = guard.agent.lock().await;
+                let effort = ag.reasoning_effort();
+                // Reuse the member agent as the template (fork shape matches
+                // `init_tui_state`); the renderer only reads settled turns.
+                let tmpl = ag.fork_for_session(
+                    ag.provider().clone(),
+                    harness_core::SessionBinding {
+                        store: guard.store.clone(),
+                        session_id: guard.session_id.clone(),
+                        resume_max_messages: guard.config.session.resume_max_messages,
+                    },
+                    Arc::new(|_| {}),
+                    effort,
+                    ag.config().context_window,
+                );
+                (
+                    Arc::new(tmpl),
+                    guard.current_provider.clone(),
+                    guard.current_model.clone(),
+                    effort,
+                )
+            };
+            let cwd = crate::commands::chat::tui::theme::shorten_cwd(
+                &config.paths.workspace_root,
+            );
+            let mut chat = detached_tui_state(config, template_agent, cwd.clone());
+            chat.cwd_label = cwd;
+            chat.reasoning_effort = effort;
+            state.chat_state = Some(chat);
+            state.chat_footer = Some((provider, model, effort));
+            let turns = load_member_turns(&rt).await;
+            apply_turns_to_chat(state, turns);
         }
         Err(err) => {
             state.status_banner = Some(format!("Failed to open {}: {err}", member.name));
         }
+    }
+}
+
+/// Push reloaded settled turns into the detached main-TUI state the member
+/// chat renders. Keeps the settled cache append-only when possible.
+fn apply_turns_to_chat(
+    state: &mut TeamTuiState,
+    turns: Vec<crate::commands::chat::render::TurnRecord>,
+) {
+    let Some(chat) = state.chat_state.as_mut() else {
+        return;
+    };
+    let model = state
+        .chat_footer
+        .as_ref()
+        .map(|(_, m, _)| m.clone())
+        .unwrap_or_default();
+    let same_len = chat.turns.len() == turns.len();
+    chat.turn_meta = turns
+        .iter()
+        .map(|_| TurnMeta {
+            mode: "Build".to_string(),
+            model: model.clone(),
+            output_tokens: None,
+            stats: None,
+        })
+        .collect();
+    chat.turns = turns;
+    if !same_len {
+        chat.settled_cache = Default::default();
     }
 }
 
@@ -1089,17 +1190,13 @@ fn draw_grid_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState) {
     f.render_widget(footer, chunks[2]);
 }
 
-fn draw_member_chat_view(f: &mut Frame, area: Rect, state: &TeamTuiState, idx: usize) {
-    let Some(member) = state.manifest.members.get(idx) else {
+fn draw_member_chat_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState, idx: usize) {
+    let Some(member) = state.manifest.members.get(idx).cloned() else {
         return;
     };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(6),
-            Constraint::Length(3),
-        ])
+        .constraints([Constraint::Length(3), Constraint::Min(6)])
         .split(area);
 
     let header = Paragraph::new(Line::from(vec![
@@ -1125,55 +1222,42 @@ fn draw_member_chat_view(f: &mut Frame, area: Rect, state: &TeamTuiState, idx: u
     );
     f.render_widget(header, chunks[0]);
 
-    let mut transcript = Vec::new();
-    for (role, text) in &state.chat_lines {
-        let color = if role == "USER" {
-            Color::Rgb(120, 170, 255)
-        } else {
-            Color::Rgb(230, 230, 236)
-        };
-        transcript.push(Line::from(Span::styled(
-            format!("{role}:"),
-            Style::default().fg(color).add_modifier(Modifier::BOLD),
-        )));
-        for line in text.lines() {
-            transcript.push(Line::from(Span::styled(
-                format!("  {line}"),
-                Style::default().fg(Color::Rgb(215, 215, 224)),
-            )));
-        }
-        transcript.push(Line::from(""));
-    }
-    if let Some(stream) = state.streaming.get(&member.name) {
-        transcript.push(Line::from(Span::styled(
-            format!("ASSISTANT (streaming): {stream}"),
-            Style::default().fg(Color::Rgb(64, 214, 130)),
-        )));
-    }
-    if transcript.is_empty() {
-        transcript.push(Line::from(Span::styled(
+    let Some(chat) = state.chat_state.as_mut() else {
+        let empty = Paragraph::new(Line::from(Span::styled(
             "No messages in this member's conversation yet. Send a message below.",
             Style::default().fg(Color::Rgb(130, 130, 144)),
-        )));
-    }
-
-    let body = Paragraph::new(transcript)
-        .wrap(Wrap { trim: false })
-        .scroll((state.scroll, 0))
+        )))
         .block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::Rgb(42, 42, 48))),
         );
-    f.render_widget(body, chunks[1]);
-
-    let composer = Paragraph::new(format!(" › {}▌", state.input)).block(
-        Block::default()
-            .title(format!(" Message {} (Enter to send) ", member.name))
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::White)),
-    );
-    f.render_widget(composer, chunks[2]);
+        f.render_widget(empty, chunks[1]);
+        return;
+    };
+    let (provider, model, effort) = state
+        .chat_footer
+        .clone()
+        .unwrap_or_else(|| (String::new(), String::new(), None));
+    let snap = TuiLiveSnapshot {
+        content: state
+            .streaming
+            .get(&member.name)
+            .cloned()
+            .unwrap_or_default(),
+        ..Default::default()
+    };
+    let info = FooterInfo {
+        provider: &provider,
+        model: &model,
+        reasoning_effort: effort,
+        approval_level: ApprovalLevel::Ask,
+        bypass_armed: None,
+        session_id: &member_session_id(&state.manifest.name, &member.name),
+        in_flight_tools: &[],
+        features: Default::default(),
+    };
+    render_conversation_in(f, chunks[1], chat, &snap, &info);
 }
 
 fn draw_board_overlay(f: &mut Frame, area: Rect, manifest: &TeamManifest, scroll: u16) {

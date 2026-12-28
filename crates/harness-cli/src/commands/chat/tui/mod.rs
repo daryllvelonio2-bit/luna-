@@ -14,9 +14,184 @@ mod input;
 mod markdown;
 mod render;
 pub(in crate::commands::chat::tui) mod session_lock;
-mod state;
+pub(crate) mod state;
 pub(in crate::commands::chat) mod theme;
 pub(crate) mod web_bridge;
+
+/// Shared team-chat reuse point: the main conversation renderer is private to
+/// the chat TUI, so the team member view calls these two entry points instead
+/// of drawing its own plain-text transcript/composer.
+pub(crate) fn render_conversation_in(
+    frame: &mut ratatui::Frame,
+    area: ratatui::layout::Rect,
+    st: &mut state::TuiState,
+    snap: &crate::commands::chat::ui::TuiLiveSnapshot,
+    info: &render::FooterInfo<'_>,
+) {
+    render::render_conversation(frame, area, st, snap, info, false);
+}
+
+/// Build a detached main-TUI state for a host that only renders settled
+/// history (team member chat). Live channels are created and dropped; the
+/// caller owns turns/composer and refreshes turns from its session store.
+pub(crate) fn detached_tui_state(
+    config: &harness_core::Config,
+    template_agent: std::sync::Arc<crate::commands::chat::ChatAgent>,
+    cwd_label: String,
+) -> state::TuiState {
+    let (picker_tx, _picker_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (session_load_tx, _session_load_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (approval_reply_tx, _approval_reply_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (voice_tx, _voice_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tabs_refresh_tx, _tabs_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (subagent_refresh_tx, _subagent_refresh_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (history_load_tx, _history_load_rx) = tokio::sync::mpsc::unbounded_channel();
+    let voice_speech_queue = crate::commands::voice::VoiceSpeechQueue::new();
+    let voice_is_playing = voice_speech_queue.is_playing();
+    state::TuiState {
+        turns: Vec::new(),
+        turn_meta: Vec::new(),
+        process_expanded: !config.display.auto_collapse,
+        auto_hide_thinking: config.display.auto_hide_thinking,
+        block_limit: config.display.block_limit,
+        expanded_thinking: HashSet::new(),
+        expanded_tools: HashSet::new(),
+        expanded_turns: HashSet::new(),
+        collapsed_turns: HashSet::new(),
+        expanded_live_thinking: HashSet::new(),
+        expanded_live_tools: HashSet::new(),
+        live_thinking_view: state::LiveThinkingView::Tail,
+        reasoning_effort: None,
+        pending_model_choice: None,
+        pending_subagent_choice: None,
+        mode: state::AgentMode::Default,
+        composer: state::ComposerState::default(),
+        tabs: Vec::new(),
+        total_sessions_count: 0,
+        hit_boxes: Vec::new(),
+        transcript_hit_boxes: Vec::new(),
+        composer_hit_boxes: Vec::new(),
+        hint_hit_boxes: Vec::new(),
+        hover_hit_boxes: Vec::new(),
+        pointer: None,
+        last_click: None,
+        click_count: 0,
+        modal_rect: None,
+        composer_area: (0, 0, 0, 0),
+        composer_input_area: (0, 0, 0, 0),
+        composer_scroll_off: 0,
+        composer_selection: None,
+        transcript_area: (0, 0, 0, 0),
+        transcript_start: 0,
+        transcript_visible_text: Vec::new(),
+        selection: None,
+        pending_transcript_click: None,
+        selection_notice: None,
+        scroll_from_bottom: 0,
+        scroll_anchor_top: None,
+        max_scroll: 0,
+        modal: state::ActiveModal::None,
+        slash_popup: state::SlashPopupState::default(),
+        queue: VecDeque::new(),
+        decision_gate: None,
+        deferred_commands: VecDeque::new(),
+        settle_replay: None,
+        current_cancel: CancellationToken::new(),
+        active_turn: None,
+        active_goal: None,
+        active_work: None,
+        work_wake_at: None,
+        current_query: String::new(),
+        turn_start: std::time::Instant::now(),
+        quota_refreshed_at: std::time::Instant::now(),
+        idle_pass: IdleMemoryPass::new(0),
+        pending_job_turn: None,
+        pending_delegate_turn: None,
+        last_watchdog_sweep: None,
+        watchdog_known_jobs: HashSet::new(),
+        watchdog_known_subs: HashSet::new(),
+        pending_images: Arc::new(Mutex::new(Vec::new())),
+        history_path: None,
+        ctrl_c_armed: None,
+        esc_armed: None,
+        spinner_tick: 0,
+        cwd_label,
+        session_pinned_skills: Vec::new(),
+        startup_session_name: None,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        update_status: None,
+        last_rendered_rect: (120, 34),
+        provider_items: Vec::new(),
+        picker_loading: None,
+        picker_tx,
+        picker_rx: _picker_rx,
+        session_switching: None,
+        session_load_tx,
+        session_load_rx: _session_load_rx,
+        approval_reply_tx,
+        approval_reply_rx: _approval_reply_rx,
+        voice_active: false,
+        voice_cancel: None,
+        voice_speech_queue,
+        voice_is_playing,
+        voice_speaking_detected: false,
+        voice_transcribing: false,
+        voice_audio_level: 0.0,
+        voice_auto_send: config.voice.auto_send,
+        voice_pending_autosend_at: None,
+        voice_stream_offset: 0,
+        voice_stream_in_code: false,
+        voice_spoken_any: false,
+        voice_ack_sent: false,
+        voice_reply_cancel: None,
+        voice_tx,
+        voice_rx: _voice_rx,
+        settled_cache: state::SettledTranscriptCache::default(),
+        subagent_inspector_cache: state::SubagentInspectorCache::default(),
+        subagent_inspector_revision: 0,
+        live_content_cache: state::LiveContentCache::default(),
+        live_reasoning_cache: state::LiveReasoningCache::default(),
+        template_agent,
+        background_sessions: HashMap::new(),
+        pending_modals: VecDeque::new(),
+        orphan_pending_modals: HashMap::new(),
+        orchestrator_draft: None,
+        model_runs: Default::default(),
+        active_orchestrator: None,
+        phase: actions::orchestrator::Phase::Planner,
+        handoff_streak: 0,
+        memory_project_filter: None,
+        compacted_added: 0,
+        compacted_deleted: 0,
+        session_max_added: 0,
+        session_max_deleted: 0,
+        diff_anim_from_added: 0,
+        diff_anim_from_deleted: 0,
+        diff_anim_target_added: 0,
+        diff_anim_target_deleted: 0,
+        diff_anim_start: None,
+        active_item_cache: Vec::new(),
+        diff_cache_fingerprint: 0,
+        diff_cache_added: 0,
+        diff_cache_deleted: 0,
+        diff_cache_valid: false,
+        session_lock: None,
+        web_bridge: None,
+        remote_turn_active: false,
+        tabs_refresh_tx,
+        tabs_refresh_rx: _tabs_refresh_rx,
+        subagent_refresh_tx,
+        subagent_refresh_rx: _subagent_refresh_rx,
+        subagent_refresh_in_flight: false,
+        subagent_refresh_queued: false,
+        history_load_tx,
+        history_load_rx: _history_load_rx,
+        startup_history_seed_len: 0,
+        remote_event_rx: None,
+    }
+}
+
+pub(crate) use render::FooterInfo;
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
