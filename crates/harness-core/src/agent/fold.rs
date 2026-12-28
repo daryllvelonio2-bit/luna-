@@ -41,12 +41,12 @@ where
     N: NotesEngine + 'static,
     R: ToolRegistry + 'static,
 {
-    /// Fold the *entire* live transcript of the current session into a summary, ignoring
-    /// `agent.compact_at_tokens`, `keep_recent_turns`, and every auto-compact setting —
-    /// this is the `/compact` command, a full compaction between turns. Nothing is kept
-    /// verbatim, so the next request is system prompt + checkpoint alone. Nothing live to
-    /// fold (empty, or already only a summary), no compaction setup, or a failed summary
-    /// is an error, because the user asked for the fold explicitly.
+    /// Fold the oldest turns of the current session into a checkpoint so the resulting context
+    /// lands at approximately [`crate::agent::EXPLICIT_COMPACT_TARGET_TOKENS`] (30k tokens),
+    /// ignoring `agent.compact_at_tokens`, `keep_recent_turns`, and auto-compact settings.
+    /// Sessions already smaller than the target still fold in half when explicitly requested.
+    /// Nothing live to fold (empty, or already only a summary), no compaction setup, or a failed
+    /// summary is an error, because the user asked for the fold explicitly.
     ///
     /// Every outcome is also announced as a [`AgentEvent::CompactionFinished`] with `forced: true`,
     /// including the failures raised here before `compact_now` would have run — a UI that reports
@@ -76,13 +76,15 @@ where
             Vec::new()
         };
         let system_text = self.system_prompt("").await?;
+        let system_tokens =
+            heuristic_tokens(std::slice::from_ref(&Message::system(system_text.clone()))) as usize;
         let mut messages = Vec::new();
         let notice = match self
             .compact_now(
                 &history,
                 &system_text,
                 &mut messages,
-                self.explicit_fold_policy(),
+                self.explicit_fold_policy(system_tokens),
                 true,
             )
             .await?

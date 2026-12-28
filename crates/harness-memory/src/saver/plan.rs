@@ -197,9 +197,10 @@ impl MemorySaver {
             return None;
         }
         let item = operation.memory?;
+        let formatted_obj = item.formatted_object();
         if item.subject.trim().is_empty()
             || item.predicate.trim().is_empty()
-            || item.object.trim().is_empty()
+            || formatted_obj.trim().is_empty()
         {
             report.skip(
                 SaveStorage::Memory,
@@ -208,11 +209,24 @@ impl MemorySaver {
             );
             return None;
         }
+        if crate::tools::is_bare_trivia_card(
+            &item.subject,
+            &item.predicate,
+            &formatted_obj,
+            item.name.as_deref(),
+        ) {
+            report.skip(
+                SaveStorage::Memory,
+                display,
+                "bare trivia without rationale (add why/instead_of/rule)",
+            );
+            return None;
+        }
         if already_known(
             &inventory.memories,
             item.subject.trim(),
             item.predicate.trim(),
-            item.object.trim(),
+            formatted_obj.trim(),
         ) {
             report.skip(SaveStorage::Memory, display, "already known");
             return None;
@@ -241,7 +255,7 @@ impl MemorySaver {
             return None;
         };
         let item = operation.memory?;
-        if item.object.trim().is_empty() {
+        if item.formatted_object().trim().is_empty() {
             report.skip(SaveStorage::Memory, display, "empty object");
             return None;
         }

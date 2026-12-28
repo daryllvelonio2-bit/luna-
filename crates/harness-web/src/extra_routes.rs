@@ -827,6 +827,7 @@ async fn get_session_state(
         let (
             reasoning_effort,
             memory_project_filter,
+            auto_project_focus,
             context_tokens,
             context_window,
             auto_compact_threshold,
@@ -835,6 +836,7 @@ async fn get_session_state(
             if let Ok(ag) = rt.agent.try_lock() {
                 let effort = ag.reasoning_effort().map(|e| e.to_string());
                 let filter = ag.memory_project_filter().map(str::to_string);
+                let auto_focus = ag.auto_project_focus();
                 let tokens = ag.estimate_session_tokens().await.unwrap_or(0);
                 let window = harness_app::context_window::context_window(
                     &rt.config,
@@ -843,7 +845,15 @@ async fn get_session_state(
                     &rt.current_model,
                 );
                 let (_, ac_threshold, ac_percent) = ag.auto_compact_settings();
-                (effort, filter, tokens, window, ac_threshold, ac_percent)
+                (
+                    effort,
+                    filter,
+                    auto_focus,
+                    tokens,
+                    window,
+                    ac_threshold,
+                    ac_percent,
+                )
             } else {
                 let window = harness_app::context_window::context_window(
                     &rt.config,
@@ -852,6 +862,7 @@ async fn get_session_state(
                     &rt.current_model,
                 );
                 (
+                    None,
                     None,
                     None,
                     0,
@@ -871,6 +882,7 @@ async fn get_session_state(
             "context_tokens": context_tokens,
             "context_window": context_window,
             "memory_project_filter": memory_project_filter,
+            "auto_project_focus": auto_project_focus,
             "auto_compact_threshold": auto_compact_threshold,
             "auto_compact_percent": auto_compact_percent,
             "goal": goal,

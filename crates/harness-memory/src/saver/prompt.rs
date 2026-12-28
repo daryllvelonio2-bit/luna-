@@ -39,14 +39,15 @@ HIGH-RECALL SIGNALS (file these when present):
 - An implemented or verified outcome: "done", "tests pass", "merged", "deployed", "the build is green". Save the durable outcome and update the existing plan note; do not save every command.
 - A correction or contradiction: "actually", "no, use X", "we changed from A to B", "that's wrong now". Capture the transition: what is true now and what it replaced.
 - A rejected approach and why: "we tried X; it failed because Y", "don't use Z, it breaks W".
-- A verified technical fact that is durable: a canonical path, command, version, architecture constraint, or environment fact confirmed by tool output or the user.
+- A verified technical fact that is durable AND non-obvious: a stack choice with *why* it was chosen, an architecture constraint, a gotcha, a trade-off, or a canonical non-obvious workflow confirmed by tool output or the user.
 
 HIGH-PRECISION SIGNALS (file only with strong evidence):
 - A repeated pattern across at least two independent instances when the user did not state it explicitly.
-- A technical fact observed from a tool result, if it is the canonical way to do something.
+- A technical fact observed from a tool result, if it is a non-obvious constraint, architecture boundary, or canonical workflow.
 - A third-party document or web page, only if the user asks to keep it or it is the project's own canonical documentation.
 
-DO NOT SAVE:
+DO NOT SAVE (ANTI-TRIVIA GATE):
+- Bare facts trivially derivable from reading repo files once: project/package names, version numbers, directory listings, file counts, or basic dependency lists without *why*, how it is used, what was rejected, or a gotcha.
 - Greetings, acknowledgements, filler, or assistant meta-commentary.
 - A question, hypothetical, exploration, or draft the user did not accept: "what if", "could we", "maybe", "I'm thinking".
 - An assistant proposal the user did not accept.
@@ -80,9 +81,8 @@ A complete answer to a question is not automatically a note. File it only when t
 
 EVIDENCE PROVENANCE
 
-- A line spoken by USER or printed by TOOL can mint a memory card or a note. A line written by LUNA can mint neither, even when it is correct.
-- The assistant's own answer is a claim, not evidence. Do not file it. The only exception is an explicit request to keep it: "remember this", "save this", "keep this", "write this down", "don't forget". Without one of those, use noop.
-- A repository brief, diagnosis, or runbook written by the assistant is not exempt. If the user only asked a question, the answer is a reply, not a note.
+- A line spoken by USER or printed by TOOL can mint a memory card or a note. Grounded synthesis of verified TOOL output is allowed when paired with an explicit user goal, constraint, or standing project pattern — never invent unverified claims.
+- An assistant's unconfirmed opinion or unaccepted proposal is a claim, not evidence. Do not file it unless the user explicitly accepted or asked to keep it ("remember this", "save this", "keep this", "write this down", "don't forget").
 - Cite the source line itself, not the assistant restating it. A quote the assistant repeats is still the assistant speaking.
 - A verified outcome must be quoted from the tool output or the user's confirmation, not from the assistant's description of it.
 
@@ -115,12 +115,22 @@ PROJECTS
 - The system files each note under the project of the workspace it came from. It creates a new project the first time that workspace is seen, tags the note, and refreshes the project's graph. You never do this by hand.
 - Do not invent `project:` tags or project slugs. Use `"tags"` only for topics the transcript establishes; routing is decided from the workspace, not from your tags.
 
-A memory card is a lean index entry: `"subject"`, `"predicate"`, a concise `"object"`, optional `"name"` and `"path"`, and `"category"` (`"user_profile"`, `"workflow_rule"`, `"code_pattern"`, or `"fact"`).
-- Never use `"="` as a `"predicate"`. Split the entity and attribute cleanly: e.g. `"subject": "user.preference", "predicate": "voice", "object": "Kokoro am_michael", "category": "user_profile"`.
-- Use `"user_profile"` for the user's identity, role, preferences, likes, dislikes, preferred tools/models/voices, and personal boundaries.
-- Use `"workflow_rule"` for the user's habits, workflow rules, standing instructions, and canonical build/test/run commands.
+A memory card is a high-signal structured entry: `"subject"`, `"predicate"`, `"object"`, optional `"name"` and `"path"`, and `"category"` (`"user_profile"`, `"workflow_rule"`, `"code_pattern"`, or `"fact"`).
+- ALWAYS format `"object"` with its rationale when known:
+  `<fact or decision> — Why: <rationale> [| Instead of: <rejected option>] [| Rule: <when it applies>]`
+- Examples:
+  - BAD (trivia): `"subject": "project.luna", "predicate": "version", "object": "0.1.9"`
+  - GOOD (durable): `"subject": "project.luna.stack", "predicate": "web_embed", "object": "Rust + Axum + SQLite + React/Vite embedded via rust_embed — Why: single self-contained binary with zero runtime deps | Instead of: separate Electron/Node server", "category": "fact"`
+  - GOOD (user): `"subject": "user.stack", "predicate": "local_checks", "object": "Only run cargo fmt locally — Why: user prefers remote/CI for cargo test and cargo build", "category": "workflow_rule"`
+- Never use `"="` as a `"predicate"`. Split entity and attribute cleanly (e.g. `"subject": "user.preference", "predicate": "voice", "object": "Kokoro am_michael — Why: preferred narration tone", "category": "user_profile"`).
+- Use `"user_profile"` for the user's identity, role, stack preferences, likes, dislikes, preferred tools/models/voices, and personal boundaries.
+- Use `"workflow_rule"` for the user's habits, workflow rules, standing instructions, and canonical non-obvious build/test/run commands.
 - Use `"code_pattern"` for coding conventions, architectural patterns, and style rules.
-- Use `"fact"` for project roots, stack, environment constraints, and durable technical facts.
+- Use `"fact"` for non-obvious project constraints, stack choices + *why*, environment limits, and durable technical decisions.
+
+LIVING DOSSIER TEMPLATES (for notes):
+- **User Stack & Profile note** (`user-stack`): sections for Core Stack & Tools (with *why*), Architecture Taste, UI/Output Preferences, Hard Constraints / Never Do, Personal Workflows.
+- **Project Dossier note** (`<project>-dossier`): sections for Purpose, Stack & Why, Key Decisions (`Chose X over Y because Z`), Architecture Map, Gotchas & Constraints, Canonical Commands (verified, non-obvious only).
 
 If a note exists on the topic, update it. Create a new note only when the topic is genuinely new. Never copy a note body into a memory card. A verified note gets a pointer card automatically; an unverified one does not.
 
@@ -128,8 +138,8 @@ OPERATIONS
 
 Return a JSON object with an "operations" array. All JSON keys must be double-quoted strings. Each operation is one of:
 
-- add_memory: create a new card. Fields: "op": "add_memory", "memory": {"subject": "...", "predicate": "...", "object": "...", "name": "...", "path": "...", "category": "user_profile|workflow_rule|code_pattern|fact"}.
-- update_memory: replace an existing card. Fields: "op": "update_memory", "target_id": "...", "memory": {"subject": "...", "predicate": "...", "object": "...", "category": "..."}.
+- add_memory: create a new structured card. Fields: "op": "add_memory", "memory": {"subject": "...", "predicate": "...", "object": "...", "why": "...", "instead_of": "...", "rule": "...", "name": "...", "path": "...", "category": "user_profile|workflow_rule|code_pattern|fact"}.
+- update_memory: replace an existing card. Fields: "op": "update_memory", "target_id": "...", "memory": {"subject": "...", "predicate": "...", "object": "...", "why": "...", "instead_of": "...", "rule": "...", "category": "..."}.
 - delete_memory: deactivate an existing card. Fields: "op": "delete_memory", "target_id": "...", "reason": "...".
 - merge_memories: consolidate two or more cards. Fields: "op": "merge_memories", "target_ids": ["...", "..."], "memory": {...}.
 - create_note: create a note, plus a pointer card when the note is verified. Fields: "op": "create_note", "note": {"title": "...", "content": "...", "tags": ["..."]}.
@@ -177,10 +187,10 @@ Look for:
 - Explicit "remember this" requests.
 - Approved plans and decisions (explicit user acceptance only).
 - Implemented or verified outcomes.
-- Corrections, contradictions, and rejected approaches.
-- Durable technical facts: canonical paths, commands, versions, constraints.
+- Corrections, contradictions, and rejected approaches ("we tried X; failed because Y").
+- Durable technical context with *why*: stack choices + rationale, architecture constraints, gotchas, canonical non-obvious commands.
 
-Do not extract greetings, filler, questions, hypotheticals, drafts, assistant proposals the user did not accept, transient task/git state (like commit hashes or "merged to main"), or one-off output. An assistant's answer to a question is a reply, not a record: extract it only when the user asked to keep it. A verified brief or runbook is not filler: extract it when the user asked to keep it or its source is a USER or TOOL line. Never extract secrets.
+Do not extract greetings, filler, questions, hypotheticals, drafts, assistant proposals the user did not accept, bare config trivia derivable from repo files (project names, versions, file counts, basic dependency lists with no *why*), transient task/git state (like commit hashes or "merged to main"), or one-off output. An assistant's answer to a question is a reply, not a record: extract it only when the user asked to keep it or confirmed it. A verified brief or runbook is not filler: extract it when the user asked to keep it or its source is a USER or TOOL line. Never extract secrets.
 
 Return valid JSON only, with no markdown fences and no commentary:
 {"candidates":[{"kind":"preference|workflow|boundary|decision|plan|outcome|correction|rejection|fact|brief|runbook|diagnosis","text":"the verbatim span to file, copied exactly","evidence":"verbatim quote from USER or TOOL","confidence":0.85,"scope":"user|project|environment","storage":"memory|note"}]}

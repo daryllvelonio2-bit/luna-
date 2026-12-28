@@ -102,8 +102,9 @@ pub(super) fn note_is_verbatim(content: &str, transcript: &str) -> bool {
 /// The share of a synthesized note's distinctive terms that must also appear in the transcript.
 ///
 /// High enough that a note cannot smuggle in invented entities, paths, or versions, low enough
-/// that a faithful digest which drops connective words and compresses phrasing still passes.
-const GROUNDED_MIN_SHARE: f32 = 0.85;
+/// that a faithful structured dossier (with section labels like Purpose / Stack / Decisions /
+/// Gotchas / Rationale) passes cleanly.
+const GROUNDED_MIN_SHARE: f32 = 0.78;
 
 /// How many distinct terms a note needs before this judgement is meaningful. A short note is
 /// either verbatim (and caught above) or too thin to call a digest.
@@ -252,6 +253,49 @@ const STOPWORDS: &[&str] = &[
     "would",
     "your",
     "yourself",
+    // Structured dossier & rationale template scaffolding words (not factual claims)
+    "applies",
+    "architecture",
+    "avoids",
+    "canonical",
+    "command",
+    "commands",
+    "constraint",
+    "constraints",
+    "context",
+    "decision",
+    "decisions",
+    "dossier",
+    "entry",
+    "flow",
+    "gotcha",
+    "gotchas",
+    "instead",
+    "module",
+    "modules",
+    "notes",
+    "overview",
+    "pattern",
+    "patterns",
+    "points",
+    "preference",
+    "preferences",
+    "preferred",
+    "profile",
+    "purpose",
+    "rationale",
+    "reason",
+    "rejected",
+    "rule",
+    "rules",
+    "section",
+    "stack",
+    "summary",
+    "tradeoff",
+    "tradeoffs",
+    "verified",
+    "workflow",
+    "workflows",
 ];
 
 /// Whether an evidence quote appears in the rendered transcript.

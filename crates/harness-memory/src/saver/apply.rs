@@ -183,7 +183,8 @@ impl MemorySaver {
     ) {
         let subject = item.subject.trim();
         let predicate = item.predicate.trim();
-        let object = item.object.trim();
+        let formatted_obj = item.formatted_object();
+        let object = formatted_obj.trim();
         let key = (subject.to_ascii_lowercase(), predicate.to_ascii_lowercase());
         let existed = written_keys.contains(&key)
             || inventory.memories.iter().any(|record| {
@@ -198,6 +199,15 @@ impl MemorySaver {
             "object": object,
             "category": item.category.as_deref().unwrap_or("fact"),
         });
+        if let Some(why) = item.why.as_deref().filter(|v| !v.trim().is_empty()) {
+            args["why"] = json!(why.trim());
+        }
+        if let Some(alt) = item.instead_of.as_deref().filter(|v| !v.trim().is_empty()) {
+            args["instead_of"] = json!(alt.trim());
+        }
+        if let Some(rule) = item.rule.as_deref().filter(|v| !v.trim().is_empty()) {
+            args["rule"] = json!(rule.trim());
+        }
         if let Some(name) = item.name.as_deref().filter(|name| !name.trim().is_empty()) {
             args["name"] = json!(name.trim());
         }
@@ -398,8 +408,18 @@ impl MemorySaver {
         report: &mut SaveReport,
     ) -> bool {
         let mut args = json!({ "memory_id": target });
-        if !item.object.trim().is_empty() {
-            args["object"] = json!(item.object.trim());
+        let formatted_obj = item.formatted_object();
+        if !formatted_obj.trim().is_empty() {
+            args["object"] = json!(formatted_obj.trim());
+        }
+        if let Some(why) = item.why.as_deref().filter(|v| !v.trim().is_empty()) {
+            args["why"] = json!(why.trim());
+        }
+        if let Some(alt) = item.instead_of.as_deref().filter(|v| !v.trim().is_empty()) {
+            args["instead_of"] = json!(alt.trim());
+        }
+        if let Some(rule) = item.rule.as_deref().filter(|v| !v.trim().is_empty()) {
+            args["rule"] = json!(rule.trim());
         }
         if !item.subject.trim().is_empty() {
             args["subject"] = json!(item.subject.trim());
@@ -450,21 +470,21 @@ impl MemorySaver {
             Ok(result) if !result.is_error => {
                 let detail = if let Some(rec) = existing {
                     if !rec.object.trim().is_empty()
-                        && !item.object.trim().is_empty()
-                        && rec.object.trim() != item.object.trim()
+                        && !formatted_obj.trim().is_empty()
+                        && rec.object.trim() != formatted_obj.trim()
                     {
                         Some(format!(
                             "\"{}\" → \"{}\"",
                             rec.object.trim(),
-                            item.object.trim()
+                            formatted_obj.trim()
                         ))
-                    } else if !item.object.trim().is_empty() {
-                        Some(format!("\"{}\"", item.object.trim()))
+                    } else if !formatted_obj.trim().is_empty() {
+                        Some(format!("\"{}\"", formatted_obj.trim()))
                     } else {
                         None
                     }
-                } else if !item.object.trim().is_empty() {
-                    Some(format!("\"{}\"", item.object.trim()))
+                } else if !formatted_obj.trim().is_empty() {
+                    Some(format!("\"{}\"", formatted_obj.trim()))
                 } else {
                     None
                 };

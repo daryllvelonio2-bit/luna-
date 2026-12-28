@@ -365,6 +365,13 @@ pub enum FoldTarget {
     All,
 }
 
+/// Target total context size (in tokens) that an explicit `/compact` aims to land at,
+/// accounting for the static system prompt, the summary checkpoint, and the kept tail.
+pub const EXPLICIT_COMPACT_TARGET_TOKENS: usize = 30_000;
+
+/// Estimated token budget reserved for the summary checkpoint written by `/compact`.
+const EXPLICIT_COMPACT_SUMMARY_OVERHEAD_TOKENS: usize = 1_500;
+
 /// When the transcript gets folded, and how much of it stays verbatim afterwards.
 ///
 /// There is one fold in this harness, so there is one policy for it: the auto-compact settings
@@ -671,6 +678,10 @@ where
     /// without this an unchanged tail is sent to the saver model twice. `/remember` ignores it:
     /// an explicit request always runs.
     saver_fingerprint: Arc<Mutex<Option<u64>>>,
+    /// Sticky project focus inferred automatically after Turn 1 when no manual
+    /// `memory_project_filter` is pinned. Keeps Turn 1 broad/global, then focuses memory
+    /// retrieval on the active project (plus linked context & universal user rules).
+    auto_project_focus: Arc<Mutex<Option<String>>>,
     /// Set by the free-route stall rescue: stop this turn hard, then have
     /// the host respawn it as a `/continue` turn (nothing new sent). The
     /// daemon's turn-finally path consumes it via
@@ -785,6 +796,7 @@ where
             saver: None,
             turns_completed: AtomicUsize::new(0),
             saver_fingerprint: Arc::new(Mutex::new(None)),
+            auto_project_focus: Arc::new(Mutex::new(None)),
             resume_after_stop: Arc::new(AtomicBool::new(false)),
             post_reset_watch_pending: Arc::new(AtomicBool::new(false)),
             fold_in_flight: Arc::new(AtomicBool::new(false)),
@@ -909,16 +921,18 @@ where
     }
 
     /// The policy a fold the user asked for by hand runs under: the threshold is irrelevant
-    /// (`force` skips the check), and the target is the *whole* live transcript. `/compact`
-    /// is a full compaction between turns — it must land on system prompt + checkpoint
-    /// alone, not on the automatic fold's kept tail (auto-compact percent/turns,
-    /// `keep_recent_turns`, or a nominal token budget), which left the gauge anywhere
-    /// from 5k to 100k depending on what the newest kept turns happened to carry.
-    pub(super) fn explicit_fold_policy(&self) -> FoldPolicy {
+    /// (`force` skips the check), and the target keeps enough recent context so the resulting
+    /// request (system prompt + summary checkpoint + kept tail) lands right around
+    /// [`EXPLICIT_COMPACT_TARGET_TOKENS`] (30k tokens).
+    pub(super) fn explicit_fold_policy(&self, system_tokens: usize) -> FoldPolicy {
+        let keep_budget = EXPLICIT_COMPACT_TARGET_TOKENS
+            .saturating_sub(system_tokens)
+            .saturating_sub(EXPLICIT_COMPACT_SUMMARY_OVERHEAD_TOKENS)
+            .max(1_000);
         FoldPolicy {
             threshold: self.bounded_threshold(self.config.compact_at_tokens),
             ceiling: urgent_fold_threshold(self.config.context_window),
-            target: FoldTarget::All,
+            target: FoldTarget::Tokens(keep_budget),
         }
     }
 
@@ -1213,9 +1227,25 @@ where
         self.config.memory_cards_per_turn
     }
 
-    /// The current memory project filter, if any.
+    /// The current memory project filter, if any (manual pin takes priority over auto-focus).
     pub fn memory_project_filter(&self) -> Option<&str> {
         self.config.memory_project_filter.as_deref()
+    }
+
+    /// The automatically inferred sticky project focus, when no manual filter is pinned.
+    pub fn auto_project_focus(&self) -> Option<String> {
+        self.auto_project_focus
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    /// Update the automatically inferred sticky project focus.
+    pub(super) fn set_auto_project_focus(&self, project: Option<String>) {
+        *self
+            .auto_project_focus
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = project;
     }
 
     /// Access the underlying memory engine.
@@ -1327,6 +1357,7 @@ where
             saver: self.saver.clone(),
             turns_completed: AtomicUsize::new(0),
             saver_fingerprint: Arc::new(Mutex::new(None)),
+            auto_project_focus: Arc::new(Mutex::new(None)),
             resume_after_stop: Arc::new(AtomicBool::new(false)),
             post_reset_watch_pending: Arc::new(AtomicBool::new(false)),
             fold_in_flight: Arc::new(AtomicBool::new(false)),

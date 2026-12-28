@@ -7,11 +7,11 @@ use serde::{Deserialize, Serialize};
 use harness_core::{MemoryRecord, Note};
 
 /// Per-pass cap on new or revised memory cards.
-pub const MAX_MEMORY_WRITES_PER_PASS: usize = 3;
+pub const MAX_MEMORY_WRITES_PER_PASS: usize = 5;
 /// Per-pass cap on new or revised notes.
 pub const MAX_NOTE_WRITES_PER_PASS: usize = 2;
 /// Per-pass cap on every operation, including deletes.
-pub const MAX_OPERATIONS_PER_PASS: usize = 6;
+pub const MAX_OPERATIONS_PER_PASS: usize = 8;
 /// Below this confidence an operation is refused. Explicit user statements clear it easily;
 /// guesses do not.
 pub const MIN_CONFIDENCE: f32 = 0.65;
@@ -89,6 +89,12 @@ pub(super) struct Item {
     #[serde(default)]
     pub(super) object: String,
     #[serde(default)]
+    pub(super) why: Option<String>,
+    #[serde(default)]
+    pub(super) instead_of: Option<String>,
+    #[serde(default)]
+    pub(super) rule: Option<String>,
+    #[serde(default)]
     pub(super) name: Option<String>,
     #[serde(default)]
     pub(super) path: Option<String>,
@@ -96,6 +102,17 @@ pub(super) struct Item {
     pub(super) category: Option<String>,
     #[serde(default)]
     pub(super) confidence: Option<f32>,
+}
+
+impl Item {
+    pub(super) fn formatted_object(&self) -> String {
+        crate::tools::compose_memory_object(
+            &self.object,
+            self.why.as_deref(),
+            self.instead_of.as_deref(),
+            self.rule.as_deref(),
+        )
+    }
 }
 
 /// One note body the model asked to record or change.
@@ -147,6 +164,12 @@ pub(super) struct Operation {
     pub(super) predicate: String,
     #[serde(default)]
     pub(super) object: String,
+    #[serde(default)]
+    pub(super) why: Option<String>,
+    #[serde(default)]
+    pub(super) instead_of: Option<String>,
+    #[serde(default)]
+    pub(super) rule: Option<String>,
     #[serde(default)]
     pub(super) name: Option<String>,
     #[serde(default)]
@@ -203,6 +226,9 @@ impl Operation {
                 subject: self.subject.clone(),
                 predicate: self.predicate.clone(),
                 object: self.object.clone(),
+                why: self.why.clone(),
+                instead_of: self.instead_of.clone(),
+                rule: self.rule.clone(),
                 name: self.name.clone(),
                 path: self.path.clone(),
                 category: self.category.clone(),

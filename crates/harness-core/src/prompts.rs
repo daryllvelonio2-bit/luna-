@@ -208,22 +208,20 @@ mod tests {
     fn the_memory_and_note_protocols_are_separate_sections() {
         let memory = section(MEMORY_SESSION_PROMPT).expect("memory prompt loads");
         assert!(memory.contains("save_memory"), "{memory}");
-        assert!(memory.contains("single-line index cards"), "{memory}");
-        assert!(
-            memory.contains("One authoritative record per domain"),
-            "{memory}"
-        );
+        assert!(memory.contains("Why:"), "{memory}");
+        assert!(memory.contains("Anti-trivia gate"), "{memory}");
+        assert!(memory.contains("user.stack"), "{memory}");
         assert!(memory.contains("forget_memory"), "{memory}");
         assert!(
-            !memory.contains("Project Notes"),
-            "notes moved to their own section: {memory}"
+            !memory.contains("2–5 word summary"),
+            "the old 2-5 word trivia format is replaced: {memory}"
         );
 
         let notes = section(NOTES_SESSION_PROMPT).expect("notes prompt loads");
         assert!(notes.contains("Project Notes"), "{notes}");
         assert!(notes.contains("save_note"), "{notes}");
-        assert!(notes.contains("markdown notes"), "{notes}");
-        assert!(notes.contains("audits"), "{notes}");
+        assert!(notes.contains("Project Dossier"), "{notes}");
+        assert!(notes.contains("Stack & Why"), "{notes}");
 
         // The old contract — a rich record per entity — is gone.
         assert!(!memory.contains("consolidated memory record"), "{memory}");
