@@ -1087,6 +1087,15 @@ impl ModelProvider for FreeRouteResetProvider {
         let attempt = self.stream_attempts.fetch_add(1, AtomicOrdering::SeqCst);
         if self.bump_ip_reset && attempt == 0 {
             crate::quota_recovery::note_ip_reset_changed();
+            // The reset minted a fresh bucket: the resend succeeds with a plain reply.
+            let events = vec![
+                Ok(StreamEvent::ContentDelta("resent".to_string())),
+                Ok(StreamEvent::Completed {
+                    usage: None,
+                    finish_reason: None,
+                }),
+            ];
+            return Ok(Box::pin(futures_util::stream::iter(events)));
         }
         Err(HarnessError::RateLimited {
             provider: "opencode-free".to_string(),
@@ -1099,12 +1108,12 @@ impl ModelProvider for FreeRouteResetProvider {
     }
 }
 
-/// When the bypass confirms an IP change and increments the reset count, the
-/// active free-route turn stops immediately (`STAGE_STOPPED`, turn token
-/// cancelled), arms the one-shot `/continue` respawn, makes no second retry
-/// inside the stopped turn, and never falls back to buffered `complete()`.
+/// When the bypass confirms an IP change and increments the reset count during
+/// a call, the same round is resent inside the turn (`STAGE_UP`, turn token
+/// untouched, no host respawn armed) and the turn completes on the fresh bucket.
+/// The free route never falls back to buffered `complete()`.
 #[tokio::test]
-async fn opencode_free_stops_and_arms_continue_once_when_ip_count_changes() {
+async fn opencode_free_resends_same_round_when_ip_count_changes() {
     let _guard = FREE_ROUTE_TEST_LOCK.lock().await;
     crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_IDLE);
 
@@ -1116,38 +1125,34 @@ async fn opencode_free_stops_and_arms_continue_once_when_ip_count_changes() {
     let agent = counting_agent(provider.clone(), Arc::new(DefaultToolRegistry::new()));
     let cancel = CancellationToken::new();
 
-    let err = agent
+    let outcome = agent
         .run_turn("hi", cancel.clone())
         .await
-        .expect_err("turn must stop cleanly after IP count changed");
+        .expect("turn must complete on the resent round, not stop");
 
-    assert!(matches!(err, HarnessError::Cancelled), "got {err}");
     assert!(
-        cancel.is_cancelled(),
-        "session turn token must be cancelled"
+        !cancel.is_cancelled(),
+        "session turn token must not be cancelled by an IP-reset resend"
     );
     assert_eq!(
         crate::quota_recovery::recovery_stage(),
-        crate::quota_recovery::STAGE_STOPPED
-    );
-    assert!(
-        agent.take_resume_after_stop(),
-        "one-shot /continue respawn must be armed"
+        crate::quota_recovery::STAGE_UP
     );
     assert!(
         !agent.take_resume_after_stop(),
-        "resume flag must be one-shot (no repeating)"
+        "in-loop resend must not arm a host /continue respawn"
     );
     assert_eq!(
         provider.stream_attempts.load(AtomicOrdering::SeqCst),
-        1,
-        "must not repeat retries inside the stopped turn"
+        2,
+        "first attempt hits the limit, second resends on the fresh bucket"
     );
     assert_eq!(
         provider.complete_attempts.load(AtomicOrdering::SeqCst),
         0,
         "free route must never fall back to buffered complete()"
     );
+    assert_eq!(outcome.reply, "resent");
 }
 
 /// When a free-route rate-limit error occurs WITHOUT an IP count change, the

@@ -108,6 +108,11 @@ pub fn sendable_messages(history: &[StoredMessage]) -> Vec<Message> {
 ///
 /// The character heuristic is the right measure here: provider usage on the kept rows describes
 /// prompts that included the dropped rows and would make a trimmed transcript look untrimmed.
+///
+/// Dropping rows also retires their `usage` reports. A kept row's report covers the whole request
+/// that produced it — including rows this trim just removed — so forwarding it would make the
+/// context gauge and the fold bar read the untrimmed size of a transcript that will never be
+/// sent again. The kept vector is measured by the heuristic until the next real reply lands.
 pub fn trim_messages_to_tokens(messages: Vec<Message>, max_tokens: usize) -> Vec<Message> {
     if max_tokens == 0 || messages.is_empty() {
         return messages;
@@ -181,7 +186,12 @@ pub fn trim_messages_to_tokens(messages: Vec<Message>, max_tokens: usize) -> Vec
         }
     }
 
-    let trimmed = drop_oldest_non_summaries(&messages, low);
+    let mut trimmed = drop_oldest_non_summaries(&messages, low);
+    // The dropped prefix carried the usage reports of requests that included it. Retire every
+    // report on the kept vector so the gauge and the fold policy measure what will be sent.
+    for message in &mut trimmed {
+        message.usage = None;
+    }
     debug!(
         "Replay trimmed {} oldest messages to fit {} tokens ({} -> {} messages)",
         low,
@@ -190,6 +200,20 @@ pub fn trim_messages_to_tokens(messages: Vec<Message>, max_tokens: usize) -> Vec
         trimmed.len()
     );
     trimmed
+}
+
+/// The replayed transcript bounded for one request: sendable rows, trimmed to the model's
+/// replay budget — or untrimmed when the window is unknown.
+///
+/// This is the single send-vector builder every host shares (`open_turn`, the context gauge,
+/// `/context`): trimming retires the dropped rows' usage reports, so the gauge, the fold bar,
+/// and the request all measure the same vector instead of diverging.
+pub fn trimmed_replay(history: &[StoredMessage], context_window: Option<usize>) -> Vec<Message> {
+    let messages = sendable_messages(history);
+    match crate::agent::replay_token_budget(context_window) {
+        Some(budget) => trim_messages_to_tokens(messages, budget),
+        None => messages,
+    }
 }
 
 /// `messages` without its oldest `count` non-summary messages; system summaries always survive.
@@ -1048,6 +1072,44 @@ mod tests {
         assert!(
             first_non_summary.is_none_or(|message| message.role != Role::Tool),
             "the trim does not leave an orphaned tool result at the start"
+        );
+    }
+
+    /// A trim retires the usage reports on the kept vector: a kept row's report covers the
+    /// whole pre-trim request, so forwarding it would make the gauge and the fold bar read
+    /// the untrimmed size of a transcript that will never be sent again.
+    #[test]
+    fn a_trim_retires_the_usage_reports_of_dropped_rows() {
+        let body = "y".repeat(8_000);
+        let usage = crate::types::TokenUsage {
+            prompt_tokens: 400_000,
+            completion_tokens: 7,
+            total_tokens: 400_007,
+            cached_tokens: 0,
+        };
+        let mut history = Vec::new();
+        for index in 0..6 {
+            let mut assistant = Message::assistant("done");
+            assistant.usage = Some(usage.clone());
+            history.push(stored(index * 2 + 1, Message::user(body.clone())));
+            history.push(stored(index * 2 + 2, assistant));
+        }
+
+        let untrimmed = sendable_messages(&history);
+        let trimmed = trim_messages_to_tokens(untrimmed, 1_000);
+
+        assert!(
+            trimmed.len() < history.len(),
+            "the oldest rows were dropped to fit the budget"
+        );
+        assert!(
+            trimmed.iter().all(|message| message.usage.is_none()),
+            "no pre-trim usage report survives on the kept vector"
+        );
+        let estimated = super::super::compaction::estimate_tokens(&trimmed).tokens;
+        assert!(
+            estimated <= 1_500,
+            "the gauge measures the trimmed vector, not the pre-trim request: {estimated}"
         );
     }
 }

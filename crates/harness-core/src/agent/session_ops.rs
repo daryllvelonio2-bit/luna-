@@ -347,15 +347,13 @@ where
     /// The replayed transcript as one request should carry it: sendable rows, bounded by the
     /// model's replay budget.
     ///
-    /// [`sendable_messages`] removes rows no provider will accept (orphaned results, unanswered
-    /// calls) and elides what the conversation has moved past. This adds the token bound — the row
-    /// limit alone let a 200-row agentic window reach ~365k heuristic tokens on a 256k model.
+    /// [`crate::session::sendable_messages`] removes rows no provider will accept (orphaned
+    /// results, unanswered calls) and elides what the conversation has moved past. This adds the
+    /// token bound — the row limit alone let a 200-row agentic window reach ~365k heuristic
+    /// tokens on a 256k model. Trimming retires the dropped rows' usage reports, so the gauge
+    /// and the fold policy measure the same vector the request sends.
     pub(super) fn replay_messages(&self, history: &[StoredMessage]) -> Vec<Message> {
-        let messages = sendable_messages(history);
-        match crate::agent::replay_token_budget(self.config.context_window) {
-            Some(budget) => crate::session::trim_messages_to_tokens(messages, budget),
-            None => messages,
-        }
+        crate::session::trimmed_replay(history, self.config.context_window)
     }
 
     /// The same transcript [`Self::estimate_session_tokens`] measures, split by what fills it.

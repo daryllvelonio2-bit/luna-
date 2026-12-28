@@ -1167,11 +1167,12 @@ pub(crate) fn spawn_session_turn(
                         state.sync_plugins_after_change().await;
                     }
                     if cancelled && resume {
-                        // IP count changed (or post-reset watchdog expired) on the free route:
-                        // keep `turn_running` held continuously across the stop -> `/continue`
-                        // handoff with no forced sleep so nothing can steal the slot or add
-                        // unnecessary waiting time. Re-arm the post-reset watchdog for this
-                        // agent so the next send verifies real model output arrives.
+                        // Legacy host respawn for turns cancelled before the in-turn
+                        // resend existed: keep `turn_running` held continuously across
+                        // the stop -> `/continue` handoff with no forced sleep so
+                        // nothing can steal the slot or add unnecessary waiting time.
+                        // Re-arm the post-reset watchdog for this agent so the next
+                        // send verifies real model output arrives.
                         {
                             let ag = agent.lock().await;
                             ag.arm_post_reset_watch();

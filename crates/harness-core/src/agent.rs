@@ -700,11 +700,12 @@ where
     /// `memory_project_filter` is pinned. Keeps Turn 1 broad/global, then focuses memory
     /// retrieval on the active project (plus linked context & universal user rules).
     auto_project_focus: Arc<Mutex<Option<String>>>,
-    /// Set by the free-route stall rescue: stop this turn hard, then have
-    /// the host respawn it as a `/continue` turn (nothing new sent). The
-    /// daemon's turn-finally path consumes it via
-    /// [`Self::take_resume_after_stop`]; direct/classic hosts ignore it
-    /// (the turn simply ends cancelled, as a hard stop would).
+    /// Legacy one-shot host-respawn flag, kept for hosts that still consume it.
+    ///
+    /// The free-route IP-reset path no longer sets this: `stream_completion`
+    /// resends the same round inside the turn, so no host (daemon, classic, or
+    /// subagent) needs to respawn a `/continue` turn. Retained so existing
+    /// consumers keep compiling; new code must not arm it.
     resume_after_stop: Arc<AtomicBool>,
     /// Armed immediately after an IP-reset `/continue` handoff so this specific
     /// agent/session (main or subagent) watches for real model output within
@@ -994,8 +995,9 @@ where
         self.interrupt.clone()
     }
 
-    /// Arm the host respawn: after this turn stops, the daemon should
-    /// continue the session with a `/continue` turn (nothing new sent).
+    /// Arm the legacy host respawn (see the `resume_after_stop` field).
+    /// Unused by the free-route path since the in-loop resend; retained for
+    /// API compatibility with any host still consuming the flag.
     pub fn request_resume_after_stop(&self) {
         self.resume_after_stop
             .store(true, std::sync::atomic::Ordering::SeqCst);

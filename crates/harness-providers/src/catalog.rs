@@ -1051,9 +1051,11 @@ pub fn get_context_window(provider: &str, model: &str) -> Option<u32> {
     // 2. Cross-provider catalog lookup.
     //
     // A provider's entry is that provider's DEPLOYMENT of the model, which may cap it lower than
-    // the model allows (an aggregator serving a 1M model through a 196k window). So the lookup
-    // takes the LARGEST window any provider publishes for this model: that is the model's own
-    // capability, and the chosen provider's own cap still wins in step 1 above.
+    // the model allows (an aggregator serving a 1M model through a 196k window, the Zen free
+    // tier's 200k DeepSeek). Step 1 already returned the chosen provider's own cap when it
+    // declares this model, so reaching here means the deployment is undeclared and the largest
+    // window any provider publishes is the model's own capability — the best available bound.
+    // The chosen provider's cap still wins whenever step 1 can speak.
     let leaf = model_trimmed.rsplit('/').next().unwrap_or(model_trimmed);
     if let Some(window) = cross_provider_context_window(model_trimmed, leaf) {
         return Some(window);
@@ -1064,7 +1066,10 @@ pub fn get_context_window(provider: &str, model: &str) -> Option<u32> {
 }
 
 /// Step 1: an exact or leaf match in `provider`'s declared context windows.
-fn declared_context_window(provider: &str, model_trimmed: &str) -> Option<u32> {
+///
+/// This is the provider's own deployment cap for the model — the number the send path must
+/// honour even when another provider serves the same model through a larger window.
+pub fn declared_context_window(provider: &str, model_trimmed: &str) -> Option<u32> {
     let desc = find_provider(provider)?;
     for (k, v) in &desc.context_windows {
         if k.eq_ignore_ascii_case(model_trimmed) {

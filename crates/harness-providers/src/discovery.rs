@@ -265,6 +265,12 @@ impl ModelDiscovery {
 
     /// Search across all providers in the discovery cache for a published context window
     /// matching the given model ID or its trailing leaf name.
+    ///
+    /// This is the model's own capability as the largest deployment reports it. Callers must
+    /// consult the chosen provider's own entry first ([`Self::context_window`]): a deployment
+    /// cap below the model maximum (the free tier's 200k DeepSeek) is exactly the number the
+    /// send path must honour, and taking the cross-provider maximum over it would over-state
+    /// the window until the provider refuses the request outright.
     pub fn cross_provider_context_window(&self, model: &str) -> Option<u32> {
         let cache = self.load_cache();
         let leaf = model.rsplit('/').next().unwrap_or(model);
@@ -629,6 +635,12 @@ impl ModelDiscovery {
 /// effect on a machine that already has a cache: an older version 0 file is refetched once instead
 /// of being served for the rest of its 24h TTL, which would otherwise leave every model on its
 /// guessed window for a day after the upgrade.
+///
+/// A provider whose fetch records windows (`opencode-free` from its descriptor, `opencode` from
+/// the daemon's `limit.context`) must not serve an entry recorded by an older build that stored
+/// ids only: the resolver would fall through to the cross-provider maximum and over-state that
+/// provider's window (a 200k free-tier cap read as 1M), so the empty window map is treated as
+/// stale and refetched once, the same self-heal the schema bump performs for the whole file.
 fn serve_from_cache(
     cache: &ModelsCache,
     provider_id: &str,
@@ -639,7 +651,22 @@ fn serve_from_cache(
         return None;
     }
     let entry = cache.providers.get(provider_id)?;
+    if entry.context_windows.is_empty() && fetch_records_context_windows(provider_id) {
+        return None;
+    }
     (now - entry.fetched_at < ttl).then(|| entry.models.clone())
+}
+
+/// Whether fetching `provider_id`'s listing records per-model context windows this build can
+/// trust. Providers fetched through [`names_only`] publish no windows and legitimately cache an
+/// empty map — refetching them would burn a round trip every startup for nothing.
+fn fetch_records_context_windows(provider_id: &str) -> bool {
+    // `get_models` keys entries by canonical key, with an optional `::<credential>` suffix.
+    let key = provider_id.rsplit("::").next().unwrap_or(provider_id);
+    matches!(
+        crate::catalog::canonical_provider_key(key).as_str(),
+        "opencode-free" | "opencode"
+    )
 }
 
 /// The ids and published windows in a `/models` body.
@@ -827,6 +854,45 @@ mod tests {
             )]),
         };
         assert_eq!(serve_from_cache(&expired, "openrouter", ttl, now), None);
+    }
+
+    /// An entry recorded by a build that stored ids only (empty window map) must be
+    /// refetched for providers whose fetch records windows: serving it would let the
+    /// resolver fall through to the cross-provider maximum and over-state that
+    /// provider's capped window. Providers fetched names-only keep serving theirs.
+    #[test]
+    fn an_entry_without_windows_is_refetched_only_where_windows_are_recorded() {
+        let now = Utc::now();
+        let bare = ModelCacheEntry {
+            models: vec!["deepseek-v4.1-flash-free".to_string()],
+            fetched_at: now,
+            context_windows: HashMap::new(),
+        };
+        let ttl = Duration::hours(24);
+        let cache = ModelsCache {
+            version: CACHE_SCHEMA_VERSION,
+            providers: HashMap::from([
+                ("opencode-free".to_string(), bare.clone()),
+                ("opencode".to_string(), bare.clone()),
+                ("openrouter".to_string(), bare),
+            ]),
+        };
+
+        assert_eq!(
+            serve_from_cache(&cache, "opencode-free", ttl, now),
+            None,
+            "the free route records windows; an ids-only entry is stale"
+        );
+        assert_eq!(
+            serve_from_cache(&cache, "opencode", ttl, now),
+            None,
+            "the daemon listing records windows; an ids-only entry is stale"
+        );
+        assert_eq!(
+            serve_from_cache(&cache, "openrouter", ttl, now),
+            Some(vec!["deepseek-v4.1-flash-free".to_string()]),
+            "names-only providers legitimately cache an empty window map"
+        );
     }
 
     #[test]

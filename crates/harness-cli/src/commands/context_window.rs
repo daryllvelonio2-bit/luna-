@@ -10,14 +10,23 @@
 //! 1. what the provider published for this model (`/models`, cached by discovery) — measured, which
 //!    is why an asserted value below cannot beat it: over-stating a window fails a turn outright,
 //!    while under-stating only folds the conversation earlier than it had to;
-//! 2. `providers.<id>.context_window` — the operator's statement about a model this build predates;
-//! 3. the static catalog tables and the model-family rules;
-//! 4. `DEFAULT_CONTEXT_WINDOW`.
+//! 2. the static catalog's entry for *this provider's deployment* of the model — a deployment cap
+//!    (the free tier's 200k DeepSeek) must beat another provider's 1M for the same model, or the
+//!    send path over-states the window until the provider refuses the request;
+//! 3. `providers.<id>.context_window` — the operator's statement about a model this build predates;
+//! 4. the cross-provider maximum and the model-family rules, then `DEFAULT_CONTEXT_WINDOW`.
 
 use harness_core::config::Config;
 use harness_providers::{get_context_window, ModelDiscovery, DEFAULT_CONTEXT_WINDOW};
 
 /// The context window for `provider`/`model`.
+///
+/// The chosen provider's own deployment cap (catalog step 1, inside
+/// [`harness_providers::get_context_window`]) is consulted before the cross-provider maximum:
+/// another provider's 1M for the same model must never over-state a capped deployment such as
+/// the Zen free tier's 200k DeepSeek, or replay trimming and folding never fire before the
+/// provider refuses the request. The operator override still beats guesses, and discovery's
+/// measured values beat everything.
 pub fn context_window(
     config: &Config,
     discovery: &ModelDiscovery,
@@ -32,6 +41,7 @@ pub fn context_window(
                 .get(provider)
                 .and_then(|over| over.context_window)
         })
+        .or_else(|| harness_providers::declared_context_window(provider, model))
         .or_else(|| discovery.cross_provider_context_window(model))
         .or_else(|| get_context_window(provider, model))
         .unwrap_or(DEFAULT_CONTEXT_WINDOW)
@@ -181,6 +191,28 @@ mod tests {
                 "anthropic/claude-3.5-sonnet"
             ),
             200_000
+        );
+    }
+
+    /// The chosen provider's own deployment cap beats another provider's larger window
+    /// for the same model: the Zen free tier serves DeepSeek through 200k while other
+    /// providers report the model's 1M capability. Taking the cross-provider maximum
+    /// over the cap over-states the window until the provider refuses the request.
+    #[test]
+    fn this_providers_own_cap_beats_another_providers_larger_window() {
+        let (_dir, discovery) = discovery_with(
+            r#"{"version":1,"providers":{"opencode":{"models":["deepseek-v4.1-flash-free"],"fetched_at":"2999-01-01T00:00:00Z","context_windows":{"deepseek-v4.1-flash-free":1000000}}}}"#,
+        );
+
+        assert_eq!(
+            context_window(
+                &config(),
+                &discovery,
+                "opencode-free",
+                "deepseek-v4.1-flash-free"
+            ),
+            200_000,
+            "the free route's own 200k cap must win over the 1M cross-provider maximum"
         );
     }
 }

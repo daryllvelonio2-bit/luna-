@@ -46,7 +46,7 @@ pub use compaction::{
 };
 pub use context::{measure as measure_context_parts, ContextParts};
 pub(crate) use transcript::find_replay_marker;
-pub use transcript::{last_fold_seq, sendable_messages, trim_messages_to_tokens};
+pub use transcript::{last_fold_seq, sendable_messages, trim_messages_to_tokens, trimmed_replay};
 
 /// One chat session as `luna sessions list` reports it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
