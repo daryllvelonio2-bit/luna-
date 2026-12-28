@@ -1392,7 +1392,13 @@ impl TerminalTool {
         log_path: &str,
         output_tail: &str,
     ) -> String {
-        self.detach_result_text_for(job_id, command, log_path, output_tail, "by the user (Ctrl+D)")
+        self.detach_result_text_for(
+            job_id,
+            command,
+            log_path,
+            output_tail,
+            "by the user (Ctrl+D)",
+        )
     }
 
     fn detach_result_text_for(

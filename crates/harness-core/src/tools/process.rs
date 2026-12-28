@@ -157,11 +157,7 @@ impl Tool for ProcessTool {
                     .filter(|&t| t > 0)
                     .map(|t| std::time::Duration::from_secs(t.min(3600)));
                 let tail = args.get("tail").and_then(|t| t.as_u64()).unwrap_or(40) as usize;
-                match self
-                    .queue
-                    .wait(job_id, timeout, tail, cancel_token)
-                    .await
-                {
+                match self.queue.wait(job_id, timeout, tail, cancel_token).await {
                     Ok(res) => {
                         let out = serde_json::to_string_pretty(&res).unwrap_or_default();
                         Ok(ToolResult::success(call_id, out))
