@@ -372,8 +372,9 @@ fn spawn_web_member_turn(
                 ..
             } => {
                 let mut cur = read_member_state(&team_obs, &member_obs);
-                let tag = if *is_error { "err" } else { "ok" };
-                cur.latest_tool_result = Some(format!("[{tag}] {name}: {}", clip_line(output, 96)));
+                let tag = if is_error { "err" } else { "ok" };
+                cur.latest_tool_result =
+                    Some(format!("[{tag}] {name}: {}", clip_line(&output, 96)));
                 cur.updated_at = Utc::now().to_rfc3339();
                 let _ = write_member_state(&team_obs.team_dir, &cur);
             }
