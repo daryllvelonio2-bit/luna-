@@ -511,20 +511,22 @@ impl WebState {
         let is_control = msg.kind.eq_ignore_ascii_case("control");
         let sender_slug = normalize_team_slug(&msg.from);
         let to_slug = normalize_team_slug(&msg.to);
-        let recipients: Vec<&harness_core::team::TeamMember> = manifest
+        let recipients: Vec<harness_core::team::TeamMember> = manifest
             .members
             .iter()
             .filter(|m| {
                 let slug = normalize_team_slug(&m.name);
                 slug != sender_slug && (to_slug == "all" || slug == to_slug)
             })
+            .cloned()
             .collect();
         if recipients.is_empty() {
             return;
         }
         let state = self.clone();
+        let manifest = manifest.clone();
         tokio::spawn(async move {
-            for member in recipients {
+            for member in &recipients {
                 let sid = member_session_id(&manifest.name, &member.name);
                 let handle = match state.get_or_open_session(&sid, None).await {
                     Ok(h) => h,
