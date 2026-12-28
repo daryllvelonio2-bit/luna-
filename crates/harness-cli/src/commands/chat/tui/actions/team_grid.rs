@@ -8,8 +8,8 @@ use harness_core::team::{
     member_session_id, read_all_member_states, send_team_message, TeamManifest,
 };
 
-use super::super::interactive::state::{Env, Flow};
-use super::super::state::{ActiveModal, TeamGridView, TuiState};
+use crate::commands::chat::interactive::state::{Env, Flow};
+use crate::commands::chat::tui::state::{ActiveModal, TeamGridView, TuiState};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use harness_core::HarnessError;
 use ratatui::backend::CrosstermBackend;
