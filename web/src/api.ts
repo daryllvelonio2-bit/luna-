@@ -1143,30 +1143,6 @@ class ApiClient {
     });
   }
 
-  public async sendTeamMemberMessage(
-    teamName: string,
-    memberName: string,
-    body: string,
-    runTurn = true,
-  ): Promise<{ ok: boolean; session_id: string }> {
-    return this.request(
-      `/api/teams/${encodeURIComponent(teamName)}/members/${encodeURIComponent(memberName)}/message`,
-      {
-        method: 'POST',
-        body: JSON.stringify({ body, from: 'user', kind: 'message', run_turn: runTurn }),
-      },
-    );
-  }
-
-  public async getTeamMemberTranscript(
-    teamName: string,
-    memberName: string,
-  ): Promise<import('./types').TeamTranscriptPayload> {
-    return this.request(
-      `/api/teams/${encodeURIComponent(teamName)}/members/${encodeURIComponent(memberName)}/transcript`,
-    );
-  }
-
   public async saveTeamBoard(
     teamName: string,
     content: string,

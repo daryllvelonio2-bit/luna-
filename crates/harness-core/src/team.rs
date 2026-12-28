@@ -385,6 +385,91 @@ pub fn delete_registered_team(name: &str) -> Result<bool, HarnessError> {
     Ok(true)
 }
 
+/// One member's daemon-side binding: which team/member a `team_*` session
+/// belongs to, plus the prompt/tool inputs that session needs. Resolved from
+/// the session id alone so any host (TUI, Web, exec) gets the same binding.
+#[derive(Debug, Clone)]
+pub struct TeamSessionBinding {
+    pub manifest: TeamManifest,
+    pub member: TeamMember,
+    pub persona: String,
+    pub behavior: String,
+    pub team_context: String,
+}
+
+/// Split a member's `profile.md` into (persona, behavior); falls back to the
+/// generated profile text when the file or a section is missing.
+pub fn load_member_profile_sections(manifest: &TeamManifest, member: &TeamMember) -> (String, String) {
+    let path = manifest
+        .team_dir
+        .join("profiles")
+        .join(normalize_team_slug(&member.name))
+        .join("profile.md");
+    let raw = fs::read_to_string(path).unwrap_or_else(|_| render_member_profile_md(member));
+    let mut persona = String::new();
+    let mut behavior = String::new();
+    let mut section = "";
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.eq_ignore_ascii_case("## Persona") {
+            section = "persona";
+            continue;
+        }
+        if trimmed.eq_ignore_ascii_case("## Behavior") {
+            section = "behavior";
+            continue;
+        }
+        match section {
+            "persona" => {
+                persona.push_str(line);
+                persona.push('\n');
+            }
+            "behavior" => {
+                behavior.push_str(line);
+                behavior.push('\n');
+            }
+            _ => {}
+        }
+    }
+    if persona.trim().is_empty() {
+        persona = format!(
+            "You are {}, a {}. Job: {}.",
+            member.name, member.role, member.job
+        );
+    }
+    if behavior.trim().is_empty() {
+        behavior = render_member_profile_md(member);
+    }
+    (persona.trim().to_string(), behavior.trim().to_string())
+}
+
+/// Resolve a `team_<team>_<member>` session id to its team binding.
+/// Returns `None` for non-team sessions and unknown teams/members.
+pub fn team_binding_for_session(session_id: &str) -> Option<TeamSessionBinding> {
+    let rest = session_id.strip_prefix("team_")?;
+    for manifest in list_registered_teams() {
+        let prefix = format!("{}_", normalize_team_slug(&manifest.name));
+        let Some(member_slug) = rest.strip_prefix(&prefix) else {
+            continue;
+        };
+        let member = manifest
+            .members
+            .iter()
+            .find(|m| normalize_team_slug(&m.name) == member_slug)?
+            .clone();
+        let (persona, behavior) = load_member_profile_sections(&manifest, &member);
+        let team_context = render_teammates_prompt(&manifest, &member.name);
+        return Some(TeamSessionBinding {
+            manifest,
+            member,
+            persona,
+            behavior,
+            team_context,
+        });
+    }
+    None
+}
+
 /// Deterministic session id for one team member so restarts resume the exact member conversation.
 pub fn member_session_id(team_name: &str, member_name: &str) -> String {
     format!(

@@ -1176,6 +1176,36 @@ impl SubagentInspectorCache {
     }
 }
 
+/// Full-screen team grid state (inside the main TUI loop). The grid is a
+/// *view over normal sessions*: selecting a card switches sessions with the
+/// existing `switch_to_session`; the orchestrator input sends through the
+/// existing composer/submit path. No team loop, no local runtimes.
+#[derive(Debug, Clone)]
+pub struct TeamGridView {
+    pub manifest: harness_core::team::TeamManifest,
+    /// Live member states (`read_all_member_states`), refreshed on open and
+    /// on each draw tick while the grid is open.
+    pub states: Vec<harness_core::team::TeamMemberState>,
+    pub selected: usize,
+    /// Orchestrator composer text (sent to the orchestrator session only).
+    pub input: String,
+    pub input_cursor: usize,
+    pub show_board: bool,
+    pub board_scroll: u16,
+    /// Card rects from the last draw, for click handling.
+    pub card_rects: Vec<(ratatui::layout::Rect, usize)>,
+}
+
+impl TeamGridView {
+    pub fn orchestrator_index(&self) -> usize {
+        self.manifest
+            .members
+            .iter()
+            .position(|m| m.is_orchestrator)
+            .unwrap_or(0)
+    }
+}
+
 /// Result of an off-loop subagent drawer/inspector refresh, applied to `TuiState`
 /// by the event loop once the background collection task lands.
 pub struct SubagentRefreshSnapshot {
@@ -1413,6 +1443,9 @@ pub struct TuiState {
     pub voice_rx: tokio::sync::mpsc::UnboundedReceiver<crate::commands::voice::VoiceEvent>,
     pub settled_cache: SettledTranscriptCache,
     pub subagent_inspector_cache: SubagentInspectorCache,
+    /// Open team grid context (`None` = not in a team launch/grid). Presence
+    /// alone does not open the grid; `ActiveModal::TeamGrid` does.
+    pub team_grid: Option<TeamGridView>,
     /// Bumped whenever the subagent entries in the active inspector/drawer are
     /// replaced or mutated, so the inspector cache can skip content checks on
     /// ordinary frames.

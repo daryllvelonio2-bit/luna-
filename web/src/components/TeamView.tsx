@@ -1,14 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, MessageSquare, PanelLeft, RefreshCw, Send, X } from 'lucide-react';
+import { MessageSquare, PanelLeft, RefreshCw, Send, X } from 'lucide-react';
 import { api } from '../api';
-import type { TeamDetailPayload, TeamManifest, TeamMemberState } from '../types';
+import type { TeamDetailPayload, TeamManifest } from '../types';
 
 interface TeamViewProps {
   sidebarOpen: boolean;
   onToggleSidebar: () => void;
+  /** Open a member's normal chat session (same surface as any session). */
+  onOpenMemberChat?: (sessionId: string) => void;
 }
 
-export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar }) => {
+export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar, onOpenMemberChat }) => {
   const [teams, setTeams] = useState<TeamManifest[]>([]);
   const [selectedTeam, setSelectedTeam] = useState<string>('');
   const [detail, setDetail] = useState<TeamDetailPayload | null>(null);
@@ -17,13 +19,6 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
 
   const [orchInput, setOrchInput] = useState('');
   const [sendingOrch, setSendingOrch] = useState(false);
-
-  const [activeMember, setActiveMember] = useState<TeamMemberState | null>(null);
-  const [memberMessages, setMemberMessages] = useState<Array<{ role: string; content: string }>>(
-    [],
-  );
-  const [memberInput, setMemberInput] = useState('');
-  const [sendingMember, setSendingMember] = useState(false);
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerTab, setDrawerTab] = useState<'messages' | 'board'>('messages');
@@ -56,15 +51,6 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
     }
   }, []);
 
-  const loadTranscript = useCallback(async (teamName: string, memberName: string) => {
-    try {
-      const res = await api.getTeamMemberTranscript(teamName, memberName);
-      setMemberMessages(res.messages);
-    } catch {
-      setMemberMessages([]);
-    }
-  }, []);
-
   useEffect(() => {
     void loadTeams();
   }, [loadTeams]);
@@ -78,29 +64,6 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
     return () => window.clearInterval(id);
   }, [selectedTeam, loadDetail]);
 
-  useEffect(() => {
-    if (!activeMember || !selectedTeam) return;
-    void loadTranscript(selectedTeam, activeMember.name);
-    const id = window.setInterval(() => {
-      void loadTranscript(selectedTeam, activeMember.name);
-    }, 2000);
-    return () => window.clearInterval(id);
-  }, [activeMember, selectedTeam, loadTranscript]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        if (activeMember) {
-          setActiveMember(null);
-        } else if (drawerOpen) {
-          setDrawerOpen(false);
-        }
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [activeMember, drawerOpen]);
-
   const orchestrator = useMemo(() => {
     if (!detail) return null;
     return detail.states.find((m) => m.is_orchestrator) || detail.states[0] || null;
@@ -112,30 +75,18 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
     if (!prompt || !selectedTeam || sendingOrch) return;
     setSendingOrch(true);
     try {
-      await api.sendTeamOrchestrator(selectedTeam, prompt);
+      const orch = detail?.states.find((m) => m.is_orchestrator) || detail?.states[0];
+      if (orch) {
+        await api.sendMessage(orch.session_id, prompt);
+      } else {
+        await api.sendTeamOrchestrator(selectedTeam, prompt);
+      }
       setOrchInput('');
       await loadDetail(selectedTeam);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to message orchestrator');
     } finally {
       setSendingOrch(false);
-    }
-  };
-
-  const handleSendMember = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const body = memberInput.trim();
-    if (!body || !selectedTeam || !activeMember || sendingMember) return;
-    setSendingMember(true);
-    try {
-      await api.sendTeamMemberMessage(selectedTeam, activeMember.name, body, true);
-      setMemberInput('');
-      setMemberMessages((prev) => [...prev, { role: 'user', content: body }]);
-      await loadDetail(selectedTeam);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to message member');
-    } finally {
-      setSendingMember(false);
     }
   };
 
@@ -162,46 +113,6 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
             <code>luna team &lt;name&gt;</code> or return here.
           </div>
         </div>
-      ) : activeMember ? (
-        <div className="team-member-screen">
-          <button
-            type="button"
-            className="team-btn team-back-btn"
-            onClick={() => setActiveMember(null)}
-            title="Back to team"
-          >
-            <ArrowLeft size={13} />
-          </button>
-
-          <div className="team-member-transcript">
-            {memberMessages.length === 0 ? (
-              <div className="team-empty-sub">
-                No conversation history yet for {activeMember.name}. Send a message below.
-              </div>
-            ) : (
-              memberMessages.map((msg, idx) => (
-                <div key={idx} className={`team-chat-msg team-chat-${msg.role}`}>
-                  <div className="team-chat-role">{msg.role.toUpperCase()}</div>
-                  <div className="team-chat-body">{msg.content}</div>
-                </div>
-              ))
-            )}
-          </div>
-
-          <form className="team-member-composer" onSubmit={handleSendMember}>
-            <input
-              type="text"
-              value={memberInput}
-              onChange={(e) => setMemberInput(e.target.value)}
-              placeholder={`Message ${activeMember.name}...`}
-              disabled={sendingMember}
-            />
-            <button type="submit" className="team-send-btn" disabled={sendingMember}>
-              <Send size={14} />
-              <span>Send</span>
-            </button>
-          </form>
-        </div>
       ) : (
         <div className="team-stage">
           <div className="team-grid">
@@ -210,7 +121,7 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
                 key={member.name}
                 type="button"
                 className={`team-card ${member.is_orchestrator ? 'orchestrator' : ''} status-${member.status}`}
-                onClick={() => setActiveMember(member)}
+                onClick={() => onOpenMemberChat?.(member.session_id)}
               >
                 <div className="team-card-head">
                   <span className="team-card-badge">
@@ -264,7 +175,6 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
                 value={selectedTeam}
                 onChange={(e) => {
                   setSelectedTeam(e.target.value);
-                  setActiveMember(null);
                   setBoardDraft('');
                 }}
                 title="Team"

@@ -7,26 +7,21 @@
 //! - `GET  /api/teams/{name}/members/{member}/transcript` — load a member's full conversation
 //! - `POST /api/teams/{name}/board` — update shared `BOARD.md`
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use chrono::Utc;
 use serde::{Deserialize, Serialize};
-use tokio_util::sync::CancellationToken;
 
-use harness_app::runtime::{AppRuntime, AppSessionOptions};
-use harness_app::session::SessionSelection;
 use harness_core::team::{
     list_registered_teams, load_team, member_session_id, normalize_team_slug,
-    read_all_member_states, read_board, read_member_state, read_messages_log,
-    render_member_profile_md, render_teammates_prompt, send_team_message, write_board,
-    write_member_state, TeamManifest, TeamMember, TeamMemberState, TeamMessage,
+    read_all_member_states, read_board, read_messages_log, send_team_message, write_board,
+    TeamManifest, TeamMemberState, TeamMessage,
 };
-use harness_core::tools::register_team_tools;
-use harness_core::{AgentEvent, AgentObserver, ReasoningEffort, Role, SessionStore};
+use harness_core::{Role, SessionStore};
 
 use crate::state::WebState;
 
@@ -149,7 +144,8 @@ async fn send_to_orchestrator(
         .ok_or_else(|| (StatusCode::BAD_REQUEST, "team has no members".into()))?;
 
     let _ = send_team_message(&team, "user", &orch.name, "user", &prompt);
-    spawn_web_member_turn(state, team.clone(), orch.clone(), prompt);
+    let sid = member_session_id(&team.name, &orch.name);
+    wake_member_session(state.clone(), sid, prompt).await;
 
     Ok(Json(serde_json::json!({
         "ok": true,
@@ -188,7 +184,12 @@ async fn send_to_member(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     if req.run_turn {
-        spawn_web_member_turn(state, team.clone(), member.clone(), body);
+        let sid = member_session_id(&team.name, &member.name);
+        let prompt = format!(
+            "[Team message from {} · {} · {}]\n\n{}",
+            from, kind, msg.ts, body
+        );
+        wake_member_session(state.clone(), sid, prompt).await;
     }
 
     Ok(Json(serde_json::json!({
@@ -253,184 +254,56 @@ async fn get_member_transcript(
     }))
 }
 
-fn load_profile_sections(team: &TeamManifest, member: &TeamMember) -> (String, String) {
-    let path = team
-        .team_dir
-        .join("profiles")
-        .join(normalize_team_slug(&member.name))
-        .join("profile.md");
-    let raw = std::fs::read_to_string(path).unwrap_or_else(|_| render_member_profile_md(member));
-    let mut persona = String::new();
-    let mut behavior = String::new();
-    let mut section = "";
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.eq_ignore_ascii_case("## Persona") {
-            section = "persona";
-            continue;
+
+/// Deliver a prompt to a member session through the normal session send
+/// semantics (idle start / busy steer), exactly like the TUI composer.
+/// Team binding (persona/tools/model) already happened on session open.
+async fn wake_member_session(state: Arc<WebState>, session_id: String, prompt: String) {
+    let handle = match state.get_or_open_session(&session_id, None).await {
+        Ok(h) => h,
+        Err(err) => {
+            tracing::warn!("team wake: could not open {session_id}: {err}");
+            return;
         }
-        if trimmed.eq_ignore_ascii_case("## Behavior") {
-            section = "behavior";
-            continue;
-        }
-        match section {
-            "persona" => {
-                persona.push_str(line);
-                persona.push('\n');
-            }
-            "behavior" => {
-                behavior.push_str(line);
-                behavior.push('\n');
-            }
-            _ => {}
+    };
+    {
+        let rt = handle.runtime.lock().await;
+        if rt.approval_level() == harness_core::ApprovalLevel::Auto && !rt.auto_decider_ready() {
+            return;
         }
     }
-    if persona.trim().is_empty() {
-        persona = format!(
-            "You are {}, a {}. Job: {}.",
-            member.name, member.role, member.job
-        );
-    }
-    if behavior.trim().is_empty() {
-        behavior = render_member_profile_md(member);
-    }
-    (persona.trim().to_string(), behavior.trim().to_string())
-}
-
-fn spawn_web_member_turn(
-    state: Arc<WebState>,
-    team: TeamManifest,
-    member: TeamMember,
-    prompt: String,
-) {
-    tokio::spawn(async move {
-        let mut st = read_member_state(&team, &member);
-        st.status = "running".to_string();
-        st.updated_at = Utc::now().to_rfc3339();
-        let _ = write_member_state(&team.team_dir, &st);
-
-        let mut cfg = state.config.read().await.clone();
-        let explicit_model = member.provider.is_some() || member.model.is_some();
-        if let Some(ref p) = member.provider {
-            if !p.trim().is_empty() {
-                cfg.model.provider = p.clone();
+    if handle
+        .turn_running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        if let Ok(mut q) = handle.steer_handle.lock() {
+            q.push_back(prompt);
+        } else {
+            handle.queued_messages.lock().await.push_back(prompt);
+        }
+        if handle
+            .turn_running
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            if let Some(next) = crate::state::pop_next_turn_prompt(&handle).await {
+                crate::routes::spawn_session_turn(
+                    state,
+                    session_id,
+                    handle,
+                    crate::routes::SessionTurnInput::Prompt(next),
+                );
+            } else {
+                handle.turn_running.store(false, Ordering::SeqCst);
             }
         }
-        if let Some(ref m) = member.model {
-            if !m.trim().is_empty() {
-                cfg.model.default = m.clone();
-            }
-        }
-        let effort = ReasoningEffort::from_str_loose(&member.reasoning_effort)
-            .unwrap_or(ReasoningEffort::High);
-
-        let (persona, behavior) = load_profile_sections(&team, &member);
-        let team_ctx = render_teammates_prompt(&team, &member.name);
-        let team_for_tools = team.clone();
-        let name_for_tools = member.name.clone();
-        let is_orch = member.is_orchestrator;
-
-        let extra_tools: harness_app::runtime::ExtraToolRegistrar = Arc::new(move |registry| {
-            let t = team_for_tools.clone();
-            let n = name_for_tools.clone();
-            Box::pin(async move {
-                let reg_dyn: Arc<dyn harness_core::ToolRegistry> = registry;
-                register_team_tools(&reg_dyn, t, n, is_orch).await
-            })
-        });
-
-        let options = AppSessionOptions {
-            interactive: false,
-            explicit_model,
-            system_prompt_prefix: None,
-            extra_tools: Some(extra_tools),
-            approval_mode_override: None,
-            shared_store: Some(state.store.clone()),
-            shared_subagent_registry: None,
-            command_bans: None,
-            is_team_worker: !member.is_orchestrator,
-            team_context: Some(team_ctx),
-            profile_persona: Some(persona),
-            profile_behavior: Some(behavior),
-        };
-
-        let team_obs = team.clone();
-        let member_obs = member.clone();
-        let observer: AgentObserver = Arc::new(move |event| match event {
-            AgentEvent::ToolExecuting { name, arguments } => {
-                let mut cur = read_member_state(&team_obs, &member_obs);
-                cur.status = "running".to_string();
-                cur.latest_tool_call =
-                    Some(format!("{name}({})", clip_line(&arguments.to_string(), 96)));
-                cur.updated_at = Utc::now().to_rfc3339();
-                let _ = write_member_state(&team_obs.team_dir, &cur);
-            }
-            AgentEvent::ToolExecuted {
-                name,
-                output,
-                is_error,
-                ..
-            } => {
-                let mut cur = read_member_state(&team_obs, &member_obs);
-                let tag = if is_error { "err" } else { "ok" };
-                cur.latest_tool_result =
-                    Some(format!("[{tag}] {name}: {}", clip_line(&output, 96)));
-                cur.updated_at = Utc::now().to_rfc3339();
-                let _ = write_member_state(&team_obs.team_dir, &cur);
-            }
-            _ => {}
-        });
-
-        let sid = member_session_id(&team.name, &member.name);
-        let rt_res = AppRuntime::prepare(
-            cfg,
-            state.cred_manager.clone(),
-            state.discovery.clone(),
-            SessionSelection::Resume(sid),
-            options,
-            Some(observer),
-        )
-        .await;
-
-        let mut final_status = "idle";
-        match rt_res {
-            Ok(rt) => {
-                let mut ag = rt.agent.lock().await;
-                ag.set_reasoning_effort(Some(effort));
-                if let Err(err) = ag.run_turn(&prompt, CancellationToken::new()).await {
-                    final_status = "error";
-                    let mut cur = read_member_state(&team, &member);
-                    cur.latest_tool_result = Some(format!("[err] {err}"));
-                    cur.status = final_status.to_string();
-                    cur.updated_at = Utc::now().to_rfc3339();
-                    let _ = write_member_state(&team.team_dir, &cur);
-                    return;
-                }
-            }
-            Err(err) => {
-                final_status = "error";
-                let mut cur = read_member_state(&team, &member);
-                cur.latest_tool_result = Some(format!("[err] init: {err}"));
-                cur.status = final_status.to_string();
-                cur.updated_at = Utc::now().to_rfc3339();
-                let _ = write_member_state(&team.team_dir, &cur);
-                return;
-            }
-        }
-
-        let mut cur = read_member_state(&team, &member);
-        cur.status = final_status.to_string();
-        cur.updated_at = Utc::now().to_rfc3339();
-        let _ = write_member_state(&team.team_dir, &cur);
-    });
-}
-
-fn clip_line(text: &str, max: usize) -> String {
-    let single = text.replace(['\n', '\r'], " ");
-    let t = single.trim();
-    if t.chars().count() <= max {
-        return t.to_string();
+        return;
     }
-    let prefix: String = t.chars().take(max.saturating_sub(1)).collect();
-    format!("{prefix}…")
+    crate::routes::spawn_session_turn(
+        state,
+        session_id,
+        handle,
+        crate::routes::SessionTurnInput::Prompt(prompt),
+    );
 }

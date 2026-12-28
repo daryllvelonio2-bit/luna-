@@ -9137,8 +9137,7 @@ html .app-container.zen-mode .sidebar-scrim { display: none; }
 
 
 
-.team-orch-composer input,
-.team-member-composer input {
+.team-orch-composer input {
   flex: 1;
   background: #050507;
   color: #fff;
@@ -9150,62 +9149,13 @@ html .app-container.zen-mode .sidebar-scrim { display: none; }
   outline: none;
 }
 
-.team-orch-composer input:focus,
-.team-member-composer input:focus {
+.team-orch-composer input:focus {
   border-color: #fff;
 }
 
-.team-member-screen {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-}
 
 
 
-
-
-.team-member-transcript {
-  flex: 1;
-  overflow-y: auto;
-  padding: 18px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.team-chat-msg {
-  border: 1px solid #24242a;
-  padding: 10px 12px;
-  background: #060608;
-}
-
-.team-chat-user {
-  border-color: #3b539e;
-}
-
-.team-chat-role {
-  font-size: 10px;
-  letter-spacing: 0.1em;
-  color: #8a8a96;
-  margin-bottom: 4px;
-}
-
-.team-chat-body {
-  font-size: 12px;
-  line-height: 1.5;
-  white-space: pre-wrap;
-  color: #f4f4f5;
-}
-
-.team-member-composer {
-  display: flex;
-  gap: 8px;
-  padding: 12px 14px;
-  border-top: 1px solid #24242a;
-  background: #050507;
-}
 
 .team-orch-composer {
   position: absolute;
@@ -9218,13 +9168,6 @@ html .app-container.zen-mode .sidebar-scrim { display: none; }
   padding: 12px 14px;
   border-top: 1px solid #24242a;
   background: #050507;
-}
-
-.team-back-btn {
-  position: absolute;
-  top: 10px;
-  left: 10px;
-  z-index: 5;
 }
 
 .team-drawer {

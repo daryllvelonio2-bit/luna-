@@ -1696,6 +1696,9 @@ pub(crate) fn render_modal(
         ActiveModal::SubagentInspector { .. } => {
             // Rendered full-TUI in `render::draw` (no floating popup box).
         }
+        ActiveModal::TeamGrid { .. } => {
+            // Rendered full-TUI in `render::draw` (no floating popup box).
+        }
         ActiveModal::SkillsList { entries, selected } => {
             let (w, h) = responsive_modal_size(screen, 4, 2, 54, 88, 12, 24);
             let rect = centered_rect(screen, w, h);

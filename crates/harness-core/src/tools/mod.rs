@@ -37,8 +37,9 @@ pub use shell::{
 pub use sleep::SleepTool;
 use std::sync::{Arc, Mutex};
 pub use team::{
-    register_team_tools, TeamBoardTool, TeamInboxTool, TeamKillTool, TeamMessageTool,
-    TeamPauseTool, TeamStatusTool, TeamToolContext,
+    register_team_tools, register_team_tools_with_wake, TeamBoardTool, TeamInboxTool,
+    TeamKillTool, TeamMessageTool, TeamPauseTool, TeamStatusTool, TeamToolContext,
+    TeamWakeCallback,
 };
 pub use todo::{
     read_snapshot, unfinished_todo_block, TodoItem, TodoListTool, TodoScope, TodoSnapshot,

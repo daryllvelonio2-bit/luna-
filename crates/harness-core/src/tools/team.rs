@@ -21,12 +21,21 @@ use crate::team::{
 use crate::traits::{Tool, ToolRegistry};
 use crate::types::ToolResult;
 
+/// Delivered after `team_message` persists a message: the host (daemon)
+/// wakes each recipient through its normal send path (idle turn start /
+/// busy steer). `None` keeps the old mailbox-only behavior for hosts that
+/// cannot wake sessions (tests, headless tools checks).
+pub type TeamWakeCallback = std::sync::Arc<
+    dyn Fn(&TeamManifest, &TeamMessage) + Send + Sync,
+>;
+
 /// Shared runtime identity bound to one team member's tool registry.
 #[derive(Debug, Clone)]
 pub struct TeamToolContext {
     pub manifest: TeamManifest,
     pub self_name: String,
     pub is_orchestrator: bool,
+    pub wake: Option<TeamWakeCallback>,
 }
 
 impl TeamToolContext {
@@ -39,7 +48,13 @@ impl TeamToolContext {
             manifest,
             self_name: self_name.into(),
             is_orchestrator,
+            wake: None,
         }
+    }
+
+    pub fn with_wake(mut self, wake: TeamWakeCallback) -> Self {
+        self.wake = Some(wake);
+        self
     }
 }
 
@@ -51,7 +66,22 @@ pub async fn register_team_tools(
     self_name: impl Into<String>,
     is_orchestrator: bool,
 ) -> Result<(), HarnessError> {
-    let ctx = TeamToolContext::new(manifest, self_name, is_orchestrator);
+    register_team_tools_with_wake(registry, manifest, self_name, is_orchestrator, None).await
+}
+
+/// Same as [`register_team_tools`] with a wake callback invoked after every
+/// `team_message` persists (see [`TeamWakeCallback`]).
+pub async fn register_team_tools_with_wake(
+    registry: &Arc<dyn ToolRegistry>,
+    manifest: TeamManifest,
+    self_name: impl Into<String>,
+    is_orchestrator: bool,
+    wake: Option<TeamWakeCallback>,
+) -> Result<(), HarnessError> {
+    let mut ctx = TeamToolContext::new(manifest, self_name, is_orchestrator);
+    if let Some(wake) = wake {
+        ctx = ctx.with_wake(wake);
+    }
     registry
         .register(Arc::new(TeamMessageTool { ctx: ctx.clone() }))
         .await?;
@@ -163,6 +193,9 @@ impl Tool for TeamMessageTool {
         }
 
         let msg = send_team_message(&self.ctx.manifest, &self.ctx.self_name, to, kind, body)?;
+        if let Some(wake) = &self.ctx.wake {
+            wake(&self.ctx.manifest, &msg);
+        }
         Ok(ToolResult::success(
             call_id,
             json!({
@@ -419,13 +452,16 @@ impl Tool for TeamPauseTool {
         state.status = "paused".to_string();
         state.updated_at = Utc::now().to_rfc3339();
         write_member_state(&self.ctx.manifest.team_dir, &state)?;
-        let _ = send_team_message(
+        let msg = send_team_message(
             &self.ctx.manifest,
             &self.ctx.self_name,
             &member.name,
             "control",
             &format!("PAUSED: {reason}"),
-        );
+        )?;
+        if let Some(wake) = &self.ctx.wake {
+            wake(&self.ctx.manifest, &msg);
+        }
         Ok(ToolResult::success(
             call_id,
             json!({ "ok": true, "member": member.name, "status": "paused" }).to_string(),
@@ -501,13 +537,16 @@ impl Tool for TeamKillTool {
         state.status = "stopped".to_string();
         state.updated_at = Utc::now().to_rfc3339();
         write_member_state(&self.ctx.manifest.team_dir, &state)?;
-        let _ = send_team_message(
+        let msg = send_team_message(
             &self.ctx.manifest,
             &self.ctx.self_name,
             &member.name,
             "control",
             &format!("STOPPED: {reason}"),
-        );
+        )?;
+        if let Some(wake) = &self.ctx.wake {
+            wake(&self.ctx.manifest, &msg);
+        }
         Ok(ToolResult::success(
             call_id,
             json!({ "ok": true, "member": member.name, "status": "stopped" }).to_string(),

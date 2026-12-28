@@ -15,7 +15,8 @@ use harness_core::profiles::{
     apply_profile_prompt_and_overrides, load as load_profile, DEFAULT_PROFILE,
 };
 use harness_core::session::{SessionStore, SqliteSessionStore};
-use harness_core::tools::register_profile_tools;
+use harness_core::team::team_binding_for_session;
+use harness_core::tools::{register_profile_tools, register_team_tools_with_wake};
 use harness_core::{ApprovalDecision, ClarifyResponse, HarnessError, ToolRegistry};
 use harness_plugins::{
     plugin_skill, register_plugin_tools, PluginManager, SkillLoader, SkillViewTool, SkillsListTool,
@@ -438,7 +439,170 @@ impl WebState {
 
     pub fn emit_event(&self, event: AppEvent) {
         self.record_active_turn_event(&event);
+        self.sync_team_member_state(&event);
         let _ = self.event_tx.send(event);
+    }
+
+    /// Mirror daemon turn events into the per-member state files the team
+    /// grid/cards read. Only `team_*` sessions participate; normal sessions
+    /// return immediately after the binding lookup misses.
+    fn sync_team_member_state(&self, event: &AppEvent) {
+        use harness_core::team::{read_member_state, team_binding_for_session, write_member_state};
+
+        let session_id = event.session_id();
+        let Some(binding) = team_binding_for_session(session_id) else {
+            return;
+        };
+        let mut state = read_member_state(&binding.manifest, &binding.member);
+        match event {
+            AppEvent::TurnStarted { .. } => {
+                state.status = "running".to_string();
+            }
+            AppEvent::TurnFinished { .. } => {
+                // `paused`/`stopped` set by control tools win over idle.
+                if state.status != "paused" && state.status != "stopped" {
+                    state.status = "idle".to_string();
+                }
+            }
+            AppEvent::TurnFailed { .. } => {
+                if state.status != "paused" && state.status != "stopped" {
+                    state.status = "error".to_string();
+                }
+            }
+            AppEvent::ToolExecuting { name, arguments, .. } => {
+                state.status = "running".to_string();
+                let preview: String = arguments.to_string().chars().take(96).collect();
+                state.latest_tool_call = Some(format!("{name}({preview})"));
+            }
+            AppEvent::ToolExecuted {
+                name, output, is_error, ..
+            } => {
+                let tag = if *is_error { "err" } else { "ok" };
+                let preview: String =
+                    output.replace(['\n', '\r'], " ").chars().take(96).collect();
+                state.latest_tool_result = Some(format!("[{tag}] {name}: {preview}"));
+            }
+            _ => return,
+        }
+        state.updated_at = Utc::now().to_rfc3339();
+        let _ = write_member_state(&binding.manifest.team_dir, &state);
+    }
+
+    /// Wake team recipients after `team_message` persisted. Delivery reuses
+    /// the normal session send semantics: idle sessions start a turn with the
+    /// message, busy sessions get it steered (then queued) into the running
+    /// turn. The inbox file stays the record; this only triggers the turn.
+    /// `self` must be `Arc`-backed (true for the daemon's `WebState`).
+    pub fn wake_team_recipients(
+        self: &Arc<Self>,
+        manifest: &harness_core::team::TeamManifest,
+        msg: &harness_core::team::TeamMessage,
+    ) {
+        use harness_core::team::{member_session_id, normalize_team_slug};
+
+        let prompt = format!(
+            "[Team message from {} · {} · {}]\n\n{}",
+            msg.from, msg.kind, msg.ts, msg.body
+        );
+        let is_control = msg.kind.eq_ignore_ascii_case("control");
+        let sender_slug = normalize_team_slug(&msg.from);
+        let to_slug = normalize_team_slug(&msg.to);
+        let recipients: Vec<&harness_core::team::TeamMember> = manifest
+            .members
+            .iter()
+            .filter(|m| {
+                let slug = normalize_team_slug(&m.name);
+                slug != sender_slug && (to_slug == "all" || slug == to_slug)
+            })
+            .collect();
+        if recipients.is_empty() {
+            return;
+        }
+        let state = self.clone();
+        tokio::spawn(async move {
+            for member in recipients {
+                let sid = member_session_id(&manifest.name, &member.name);
+                let handle = match state.get_or_open_session(&sid, None).await {
+                    Ok(h) => h,
+                    Err(err) => {
+                        tracing::warn!("team wake: could not open {sid}: {err}");
+                        continue;
+                    }
+                };
+                // Control (pause/kill): actually stop the running turn via
+                // the normal interrupt path; never steer a new turn.
+                if is_control {
+                    if let Some(cancel) = handle
+                        .active_cancel
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .take()
+                    {
+                        cancel.cancel();
+                    }
+                    handle.pending_approvals.lock().await.clear();
+                    handle.pending_clarifies.lock().await.clear();
+                    handle.pending_sudos.lock().await.clear();
+                    if let Ok(rt) = handle.runtime.try_lock() {
+                        rt.interrupt_handle.cancel_call();
+                    } else {
+                        let runtime = handle.runtime.clone();
+                        tokio::spawn(async move {
+                            let rt = runtime.lock().await;
+                            rt.interrupt_handle.cancel_call();
+                        });
+                    }
+                    continue;
+                }
+                // `auto` without a decider must never start/queue/steer (same
+                // gate as HTTP send): leave the inbox row parked for when the
+                // user configures it instead of leaking past the gate.
+                {
+                    let rt = handle.runtime.lock().await;
+                    if rt.approval_level() == harness_core::ApprovalLevel::Auto
+                        && !rt.auto_decider_ready()
+                    {
+                        continue;
+                    }
+                }
+                if handle
+                    .turn_running
+                    .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                    .is_err()
+                {
+                    // Busy: steer into the running turn (soft, no cancel).
+                    if let Ok(mut q) = handle.steer_handle.lock() {
+                        q.push_back(prompt.clone());
+                    } else {
+                        handle.queued_messages.lock().await.push_back(prompt.clone());
+                    }
+                    // Raced turn end: claim the slot back if it freed up.
+                    if handle
+                        .turn_running
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        if let Some(next) = pop_next_turn_prompt(&handle).await {
+                            crate::routes::spawn_session_turn(
+                                state.clone(),
+                                sid.clone(),
+                                handle.clone(),
+                                crate::routes::SessionTurnInput::Prompt(next),
+                            );
+                        } else {
+                            handle.turn_running.store(false, Ordering::SeqCst);
+                        }
+                    }
+                    continue;
+                }
+                crate::routes::spawn_session_turn(
+                    state.clone(),
+                    sid,
+                    handle,
+                    crate::routes::SessionTurnInput::Prompt(prompt.clone()),
+                );
+            }
+        });
     }
 
     fn record_active_turn_event(&self, event: &AppEvent) {
@@ -733,6 +897,24 @@ impl WebState {
 
             let mut cfg_snapshot = self.config.read().await.clone();
             let mut explicit_model = false;
+            // Team sessions (`team_<team>_<member>`) bind here, once, on normal
+            // open: persona/behavior/team tools/model/effort come from the
+            // manifest. No separate spawner — every host reuses this path.
+            let team_binding = team_binding_for_session(session_id);
+            if let Some(ref binding) = team_binding {
+                if let Some(ref prov) = binding.member.provider {
+                    if !prov.trim().is_empty() {
+                        cfg_snapshot.model.provider = prov.clone();
+                        explicit_model = true;
+                    }
+                }
+                if let Some(ref model) = binding.member.model {
+                    if !model.trim().is_empty() {
+                        cfg_snapshot.model.default = model.clone();
+                        explicit_model = true;
+                    }
+                }
+            }
             let active_profile_name = self.session_profiles.read().await.get(session_id).cloned();
             if let Some(ref pname) = active_profile_name {
                 if pname != DEFAULT_PROFILE {
@@ -767,6 +949,10 @@ impl WebState {
                 .as_ref()
                 .filter(|a| !a.registered_tools.is_empty())
                 .map(|a| a.registered_tools.clone());
+            let team_binding_for_tools = team_binding.clone();
+            let team_wake_state: Option<Weak<WebState>> = team_binding
+                .as_ref()
+                .map(|_| Arc::downgrade(self));
             let extra_tools: Option<ExtraToolRegistrar> = Some(Arc::new(move |registry| {
                 let skills_dir = skills_dir.clone();
                 let ws_skills_dir = ws_skills_dir.clone();
@@ -775,6 +961,8 @@ impl WebState {
                 let cfg_for_profiles = cfg_for_profiles.clone();
                 let sid_for_tools = sid_for_tools.clone();
                 let agent_tool_filter = agent_tool_filter.clone();
+                let team_binding_for_tools = team_binding_for_tools.clone();
+                let team_wake_state = team_wake_state.clone();
                 Box::pin(async move {
                     let mut all_skills = Vec::new();
                     if let Ok(skills) = SkillLoader::load_skills_from_dir(&skills_dir) {
@@ -815,6 +1003,25 @@ impl WebState {
                     )
                     .await?;
                     register_profile_tools(&reg_dyn, &cfg_for_profiles, true).await?;
+                    if let (Some(binding), Some(weak)) =
+                        (team_binding_for_tools.clone(), team_wake_state.clone())
+                    {
+                        let wake_state = weak;
+                        let wake: harness_core::tools::TeamWakeCallback =
+                            std::sync::Arc::new(move |manifest, msg| {
+                                if let Some(state) = wake_state.upgrade() {
+                                    state.wake_team_recipients(manifest, msg);
+                                }
+                            });
+                        register_team_tools_with_wake(
+                            &reg_dyn,
+                            binding.manifest.clone(),
+                            binding.member.name.clone(),
+                            binding.member.is_orchestrator,
+                            Some(wake),
+                        )
+                        .await?;
+                    }
                     register_plugin_tools(&reg_dyn, plugin_mgr.clone()).await?;
                     for tool in plugin_mgr.registered_tools() {
                         if let Some(allowed) = &agent_tool_filter {
@@ -838,6 +1045,16 @@ impl WebState {
                 sub_map.entry(session_id.to_string()).or_default().clone()
             };
 
+            let (is_team_worker, team_context, profile_persona, profile_behavior) =
+                match &team_binding {
+                    Some(binding) => (
+                        !binding.member.is_orchestrator,
+                        Some(binding.team_context.clone()),
+                        Some(binding.persona.clone()),
+                        Some(binding.behavior.clone()),
+                    ),
+                    None => (false, None, None, None),
+                };
             let options = AppSessionOptions {
                 interactive: true,
                 explicit_model,
@@ -847,10 +1064,10 @@ impl WebState {
                 shared_store: Some(self.store.clone()),
                 shared_subagent_registry: Some(shared_subagent_registry),
                 command_bans: Some(self.session_command_bans(session_id)),
-                is_team_worker: false,
-                team_context: None,
-                profile_persona: None,
-                profile_behavior: None,
+                is_team_worker,
+                team_context,
+                profile_persona,
+                profile_behavior,
             };
 
             let event_tx = self.event_tx.clone();

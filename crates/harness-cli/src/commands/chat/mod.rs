@@ -67,6 +67,32 @@ fn spawn_update_notice(config: Config) {
     });
 }
 
+/// Open the main TUI on a team orchestrator session with the team grid open.
+/// `luna team <name>` is exactly this: no separate team loop, no local runtimes.
+pub async fn run_team_main_tui(
+    config: Config,
+    cred_manager: Arc<CredentialManager>,
+    discovery: Arc<ModelDiscovery>,
+    selection: SessionSelection,
+    explicit_model: bool,
+    team_name: String,
+) -> Result<(), HarnessError> {
+    let mut runtime =
+        setup::web_only(config, cred_manager, discovery, selection, explicit_model).await?;
+    if !runtime.is_attended {
+        return piped::run(&mut runtime).await;
+    }
+    let force_cli = std::env::var("LUNA_UI")
+        .map(|v| v.eq_ignore_ascii_case("cli"))
+        .unwrap_or(false);
+    if force_cli {
+        spawn_update_notice(runtime.config.clone());
+        interactive::run(&mut runtime).await
+    } else {
+        tui::run_with_team_grid(&mut runtime, team_name).await
+    }
+}
+
 /// Run a chat session: set it up once, then hand it to the TUI (or piped loop if unattended).
 pub async fn run_interactive_chat(
     config: Config,
@@ -90,7 +116,7 @@ pub async fn run_interactive_chat(
         spawn_update_notice(runtime.config.clone());
         interactive::run(&mut runtime).await
     } else {
-        tui::run(&mut runtime).await
+        tui::run(&mut runtime, None).await
     }
 }
 
