@@ -475,16 +475,16 @@ async fn a_fact_the_store_already_states_is_skipped_not_duplicated() {
 
 #[tokio::test]
 async fn a_pass_is_capped_and_the_overflow_is_reported() {
-    let memories: Vec<String> = (0..10)
+    let memories: Vec<String> = (0..12)
         .map(|index| {
             format!(
-                r#"{{"subject":"p{index}","predicate":"k","object":"v{index}","category":"fact"}}"#
+                r#"{{"subject":"p{index}","predicate":"k","object":"fact {index} — Why: verified build rule","category":"fact"}}"#
             )
         })
         .collect();
     // Note bodies must be copied from the transcript, so each one repeats a phrase that
     // actually appears in the canned tail.
-    let note_bodies: Vec<String> = (0..5)
+    let note_bodies: Vec<String> = (0..6)
         .map(|index| {
             format!(
                 "Release note {index}: I always build with cargo and run tests with cargo test before installing the release binary to the local bin directory so the next session uses the same build and never guesses the command"

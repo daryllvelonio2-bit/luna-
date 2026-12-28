@@ -789,17 +789,12 @@ pub fn record_matches_project(record: &MemoryRecord, project_filter: &str) -> bo
     //    without another project's affiliation. Unlabeled facts from other projects stay blocked
     //    so random unrelated memories stop leaking into focused sessions.
     let subject_lower = record.subject.to_ascii_lowercase();
-    if subject_lower.starts_with("user.")
+    subject_lower.starts_with("user.")
         || subject_lower.starts_with("env.")
         || matches!(
             record.category,
             MemoryCategory::UserProfile | MemoryCategory::WorkflowRule
         )
-    {
-        return true;
-    }
-
-    false
 }
 
 /// Format memory records into clean, scannable sections for the system prompt.
