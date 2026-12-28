@@ -369,7 +369,10 @@ mod tests {
             "python3 - <<'PY'\n{}print('done')\nPY",
             "print('a long line of code')\n".repeat(100)
         );
-        assert!(command.len() > 512, "the command exceeds the old stale-argument cap");
+        assert!(
+            command.len() > 512,
+            "the command exceeds the old stale-argument cap"
+        );
         let mut history = vec![stored(1, Message::user("go"))];
         for index in 0..8 {
             let id = format!("call-{index}");
@@ -505,7 +508,10 @@ mod tests {
         let history = vec![
             stored(1, Message::user("read it")),
             stored(2, reasoning_msg),
-            stored(3, Message::tool(crate::types::ToolResult::success("call-1", body.clone()))),
+            stored(
+                3,
+                Message::tool(crate::types::ToolResult::success("call-1", body.clone())),
+            ),
             stored(4, Message::user(image.clone())),
             stored(5, Message::assistant("done")),
         ];
