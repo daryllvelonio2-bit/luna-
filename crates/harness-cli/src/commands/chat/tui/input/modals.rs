@@ -2153,13 +2153,10 @@ pub async fn handle_modal_key(
                 }
             }
         }
-        ActiveModal::TeamGrid { .. } => {
+        ActiveModal::TeamGrid => {
             // Restore the modal first; the handler re-sets it (or clears it
             // when opening a member session / breaking out).
-            if let Some(view) = st.team_grid.as_ref() {
-                let sel = view.selected;
-                st.modal = ActiveModal::TeamGrid { selected: sel };
-            }
+            st.modal = ActiveModal::TeamGrid;
             return super::super::actions::handle_team_grid_key(env, st, key).await;
         }
         ActiveModal::SubagentInspector {

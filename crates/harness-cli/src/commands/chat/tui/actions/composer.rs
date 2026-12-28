@@ -496,9 +496,8 @@ pub async fn run_slash_command(
         {
             let rest = arg
                 .unwrap()
-                .splitn(2, char::is_whitespace)
-                .nth(1)
-                .map(str::trim)
+                .split_once(char::is_whitespace)
+                .map(|(_, rest)| rest.trim())
                 .filter(|s| !s.is_empty());
             match rest {
                 Some(name) => match harness_core::team::load_team(name) {
