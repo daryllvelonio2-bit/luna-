@@ -1128,33 +1128,6 @@ fn draw_member_chat_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState, id
     let Some(member) = state.manifest.members.get(idx).cloned() else {
         return;
     };
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(6)])
-        .split(area);
-
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled(
-            format!(" {} [{}]", member.name, member.role),
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!(
-                "  ·  session: {}  ·  thinking: {}  ·  [Esc back to team grid]",
-                member_session_id(&state.manifest.name, &member.name),
-                member.reasoning_effort
-            ),
-            Style::default().fg(Color::Rgb(138, 138, 148)),
-        ),
-    ]))
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Rgb(64, 64, 72))),
-    );
-    f.render_widget(header, chunks[0]);
 
     let Some(chat) = state.chat_state.as_mut() else {
         let empty = Paragraph::new(Line::from(Span::styled(
@@ -1166,7 +1139,7 @@ fn draw_member_chat_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState, id
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(Color::Rgb(42, 42, 48))),
         );
-        f.render_widget(empty, chunks[1]);
+        f.render_widget(empty, area);
         return;
     };
     let (provider, model, effort) = state
@@ -1191,7 +1164,7 @@ fn draw_member_chat_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState, id
         in_flight_tools: &[],
         features: Default::default(),
     };
-    render_conversation_in(f, chunks[1], chat, &snap, &info);
+    render_conversation_in(f, area, chat, &snap, &info);
 }
 
 fn draw_board_overlay(f: &mut Frame, area: Rect, manifest: &TeamManifest, scroll: u16) {
