@@ -395,7 +395,7 @@ fn spawn_web_member_turn(
         let mut final_status = "idle";
         match rt_res {
             Ok(rt) => {
-                let ag = rt.agent.lock().await;
+                let mut ag = rt.agent.lock().await;
                 ag.set_reasoning_effort(Some(effort));
                 if let Err(err) = ag.run_turn(&prompt, CancellationToken::new()).await {
                     final_status = "error";
