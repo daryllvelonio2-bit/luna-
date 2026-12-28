@@ -2488,6 +2488,10 @@ export const App: React.FC = () => {
             <TeamView
               sidebarOpen={sidebarOpen}
               onToggleSidebar={() => setSidebarOpen((v) => !v)}
+              onOpenMemberChat={(sessionId) => {
+                setCurrentTab('chat');
+                handleSelectSession(sessionId);
+              }}
             />
           </Suspense>
         )}

@@ -986,7 +986,7 @@ struct SendMessageReq {
 /// `/continue` wake that replays the stored transcript without writing a new
 /// user row.
 #[derive(Clone)]
-enum SessionTurnInput {
+pub(crate) enum SessionTurnInput {
     Prompt(String),
     /// Headless `luna exec`/`goal` turn: usage records under the `exec`
     /// source (not `chat`) so `luna usage` attribution matches the old
@@ -1005,7 +1005,7 @@ impl SessionTurnInput {
 }
 
 /// Caller must already have claimed `handle.turn_running` via `compare_exchange(false, true, ...)`.
-fn spawn_session_turn(
+pub(crate) fn spawn_session_turn(
     state: Arc<WebState>,
     session_id: String,
     handle: Arc<crate::state::ActiveSessionHandle>,

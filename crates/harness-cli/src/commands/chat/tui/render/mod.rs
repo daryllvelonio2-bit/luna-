@@ -271,6 +271,24 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
         height: area.height.saturating_sub(1),
     };
 
+    // Full-TUI team grid: cards over normal sessions; Enter switches session,
+    // bottom input talks to the orchestrator session. No separate loop.
+    if matches!(st.modal, ActiveModal::TeamGrid { .. }) {
+        st.transcript_hit_boxes.clear();
+        st.transcript_area = (0, 0, 0, 0);
+        st.transcript_start = 0;
+        st.transcript_visible_text.clear();
+        st.selection = None;
+        st.pending_transcript_click = None;
+        // Live member states refresh on every frame while open (cheap file
+        // reads; matches the old grid's 1s refresh without a timer task).
+        if let Some(view) = st.team_grid.as_mut() {
+            view.states = harness_core::team::read_all_member_states(&view.manifest);
+            render_team_grid_full_tui(frame, body_area, view);
+        }
+        return;
+    }
+
     // Full-TUI subagent view: no floating popup box; renders the subagent
     // transcript on the main canvas and replaces the bottom input box with the
     // subagent list drawer.
@@ -1480,6 +1498,7 @@ pub mod composer;
 pub mod modals;
 pub mod palette;
 pub mod subagents;
+pub mod team_grid;
 
 #[cfg(test)]
 pub(crate) mod tests;
@@ -1489,3 +1508,4 @@ pub(crate) use composer::*;
 pub(crate) use modals::*;
 pub use palette::*;
 pub(crate) use subagents::*;
+pub(crate) use team_grid::*;

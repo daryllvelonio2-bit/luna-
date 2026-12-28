@@ -1214,6 +1214,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         settled_cache: crate::commands::chat::tui::state::SettledTranscriptCache::default(),
         subagent_inspector_cache:
             crate::commands::chat::tui::state::SubagentInspectorCache::default(),
+        team_grid: None,
         subagent_inspector_revision: 0,
         live_content_cache: crate::commands::chat::tui::state::LiveContentCache::default(),
         live_reasoning_cache: crate::commands::chat::tui::state::LiveReasoningCache::default(),

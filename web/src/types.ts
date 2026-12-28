@@ -823,9 +823,3 @@ export interface TeamDetailPayload {
   messages: TeamMessage[];
   board: string;
 }
-
-export interface TeamTranscriptPayload {
-  session_id: string;
-  member: string;
-  messages: Array<{ role: string; content: string }>;
-}

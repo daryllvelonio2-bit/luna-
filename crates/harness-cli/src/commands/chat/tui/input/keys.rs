@@ -195,8 +195,23 @@ pub async fn handle_key(
         return Ok(Flow::Continue);
     }
 
-    // Ctrl+T: todos are conversation cards now; nothing to fold.
+    // Ctrl+T toggles the team grid for the team owning this session (or the
+    // first registered team). Todos are conversation cards now.
     if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('t') {
+        let teams = harness_core::team::list_registered_teams();
+        let current = teams.iter().find(|m| {
+            m.members.iter().any(|mb| {
+                harness_core::team::member_session_id(&m.name, &mb.name) == *env.session_id
+            })
+        }).or_else(|| teams.first());
+        match current {
+            Some(manifest) => {
+                super::super::actions::open_team_grid(env, st, manifest.clone()).await;
+            }
+            None => env.ui.set_transient_error(Some(
+                "No teams registered yet. Create one with /team".to_string(),
+            )),
+        }
         return Ok(Flow::Continue);
     }
 
