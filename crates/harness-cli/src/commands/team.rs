@@ -391,10 +391,10 @@ async fn ensure_member_runtime(
             ..
         } => {
             let mut st = read_member_state(&manifest_obs, &member_obs);
-            let status_tag = if *is_error { "err" } else { "ok" };
+            let status_tag = if is_error { "err" } else { "ok" };
             st.latest_tool_result = Some(format!(
                 "[{status_tag}] {name}: {}",
-                truncate_single_line(output, 96)
+                truncate_single_line(&output, 96)
             ));
             st.updated_at = Utc::now().to_rfc3339();
             let _ = write_member_state(&manifest_obs.team_dir, &st);
@@ -624,9 +624,10 @@ async fn run_team_tui(
                                 state.selected = state.selected.saturating_sub(2);
                             }
                             KeyCode::Char('o') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                                let idx = state.selected;
                                 open_member_chat(
                                     &mut state,
-                                    state.selected,
+                                    idx,
                                     &mut runtimes,
                                     &config,
                                     &cred_manager,
@@ -649,9 +650,10 @@ async fn run_team_tui(
                             KeyCode::Enter => {
                                 let text = state.input.trim().to_string();
                                 if text.is_empty() {
+                                    let idx = state.selected;
                                     open_member_chat(
                                         &mut state,
-                                        state.selected,
+                                        idx,
                                         &mut runtimes,
                                         &config,
                                         &cred_manager,
