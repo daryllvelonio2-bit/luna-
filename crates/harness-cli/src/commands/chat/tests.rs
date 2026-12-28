@@ -211,36 +211,16 @@ fn slash_commands_includes_default_model() {
 }
 
 #[test]
-fn slash_commands_includes_workers() {
+fn slash_commands_includes_team_and_removes_worker() {
     use super::commands::SLASH_COMMANDS;
     assert!(
-        SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/worker"),
-        "/worker command must be registered in SLASH_COMMANDS"
+        SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/team"),
+        "/team command must be registered in SLASH_COMMANDS"
     );
-}
-
-#[test]
-fn command_entries_lists_configured_workers_as_invokable_commands() {
-    use super::commands::command_entries;
-    use harness_core::{Config, WorkerProfile};
-
-    let mut config = Config::default();
-    config.workers.insert(
-        "carbon".to_string(),
-        WorkerProfile {
-            provider: "nvidia".to_string(),
-            model: "tiny-model".to_string(),
-            reasoning_effort: None,
-        },
+    assert!(
+        !SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/worker"),
+        "/worker command must be replaced by /team"
     );
-
-    let entries = command_entries(&config, &[], true);
-    let carbon = entries
-        .iter()
-        .find(|entry| entry.name == "/carbon")
-        .expect("a worker shows up as its own slash command");
-    assert!(carbon.details.contains("tiny-model"), "{}", carbon.details);
-    assert!(entries.iter().any(|entry| entry.name == "/worker"));
 }
 
 #[test]
@@ -286,46 +266,6 @@ fn command_entries_lists_installed_skills_as_invokable_commands() {
 }
 
 #[test]
-fn built_in_commands_shadow_a_worker_with_the_same_name() {
-    use super::commands::command_entries;
-    use harness_core::{Config, WorkerProfile};
-
-    let mut config = Config::default();
-    config.workers.insert(
-        "model".to_string(),
-        WorkerProfile {
-            provider: "nvidia".to_string(),
-            model: "tiny-model".to_string(),
-            reasoning_effort: None,
-        },
-    );
-
-    let entries = command_entries(&config, &[], true);
-    assert!(
-        entries
-            .iter()
-            .filter(|entry| entry.name == "/model")
-            .count()
-            == 1,
-        "the built-in /model must not be duplicated by a worker"
-    );
-
-    config.workers.insert(
-        "provider".to_string(),
-        WorkerProfile {
-            provider: "nvidia".to_string(),
-            model: "tiny-model".to_string(),
-            reasoning_effort: None,
-        },
-    );
-    let entries = command_entries(&config, &[], true);
-    assert!(
-        !entries.iter().any(|entry| entry.name == "/provider"),
-        "an alias of a built-in command must not be listed as a worker"
-    );
-}
-
-#[test]
 fn slash_commands_includes_sessions_picker() {
     use super::commands::SLASH_COMMANDS;
     assert!(
@@ -336,14 +276,10 @@ fn slash_commands_includes_sessions_picker() {
 
 #[test]
 fn slash_commands_includes_continue() {
-    use super::commands::{RESERVED_COMMAND_NAMES, SLASH_COMMANDS};
+    use super::commands::SLASH_COMMANDS;
     assert!(
         SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/continue"),
         "/continue must be registered in SLASH_COMMANDS"
-    );
-    assert!(
-        RESERVED_COMMAND_NAMES.contains(&"/continue"),
-        "/continue must be reserved so no worker can shadow it"
     );
 }
 
@@ -357,32 +293,6 @@ fn slash_commands_includes_bg_model_and_instructions() {
     assert!(
         SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/instructions"),
         "/instructions must be registered in SLASH_COMMANDS"
-    );
-}
-
-#[test]
-fn a_worker_cannot_shadow_the_bg_model_command() {
-    use super::commands::command_entries;
-    use harness_core::{Config, WorkerProfile};
-
-    let mut config = Config::default();
-    config.workers.insert(
-        "bg-model".to_string(),
-        WorkerProfile {
-            provider: "nvidia".to_string(),
-            model: "tiny-model".to_string(),
-            reasoning_effort: None,
-        },
-    );
-
-    let entries = command_entries(&config, &[], true);
-    assert!(
-        entries
-            .iter()
-            .filter(|entry| entry.name == "/bg-model")
-            .count()
-            == 1,
-        "the built-in /bg-model must not be duplicated by a worker"
     );
 }
 

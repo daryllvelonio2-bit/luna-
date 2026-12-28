@@ -847,6 +847,10 @@ impl WebState {
                 shared_store: Some(self.store.clone()),
                 shared_subagent_registry: Some(shared_subagent_registry),
                 command_bans: Some(self.session_command_bans(session_id)),
+                is_team_worker: false,
+                team_context: None,
+                profile_persona: None,
+                profile_behavior: None,
             };
 
             let event_tx = self.event_tx.clone();

@@ -206,6 +206,14 @@ pub struct AgentConfig {
     /// How many read-only calls may run in parallel (default 4).
     #[serde(default = "default_max_parallel_tool_calls")]
     pub max_parallel_tool_calls: usize,
+    /// When true, this agent is a specialist team member (NOT the orchestrator) and is
+    /// strictly forbidden from calling `delegate_task` or orchestrator-only `team_*` controls.
+    #[serde(skip)]
+    pub is_team_worker: bool,
+    /// Runtime-only teammate roster & communication block injected into every team member's
+    /// system prompt so teammates know each other's jobs and messaging tools.
+    #[serde(skip)]
+    pub team_context: Option<String>,
 }
 
 fn default_max_parallel_tool_calls() -> usize {
@@ -310,6 +318,8 @@ impl Default for AgentConfig {
             priority_instructions: Vec::new(),
             context_window: None,
             max_parallel_tool_calls: 4,
+            is_team_worker: false,
+            team_context: None,
         }
     }
 }
@@ -334,6 +344,14 @@ impl AgentConfig {
     /// loop's tool list and the dispatcher's rejection check can never disagree about what
     /// `/memory off`, `/notes off`, `/skills off`, or `/mcp off` actually disabled.
     pub fn tool_enabled(&self, name: &str) -> bool {
+        if self.is_team_worker
+            && matches!(
+                name,
+                "delegate_task" | "team_spawn" | "team_pause" | "team_kill"
+            )
+        {
+            return false;
+        }
         if name.starts_with("mcp__") {
             return self.mcp_enabled;
         }

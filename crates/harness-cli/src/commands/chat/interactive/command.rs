@@ -253,8 +253,6 @@ pub(super) async fn run_tail(
             );
             Ok(Flow::Continue)
         }
-        SlashOutcome::Continue
-        | SlashOutcome::WorkerSpawned(_)
-        | SlashOutcome::OpenBypassMenu { .. } => Ok(Flow::Continue),
+        SlashOutcome::Continue | SlashOutcome::OpenBypassMenu { .. } => Ok(Flow::Continue),
     }
 }

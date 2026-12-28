@@ -628,7 +628,7 @@ pub async fn apply_model_target(
     provider: &str,
     model: &str,
 ) -> Result<(), HarnessError> {
-    if st.is_turn_active() && !matches!(target, ModelTarget::Worker(_) | ModelTarget::Approval) {
+    if st.is_turn_active() && !matches!(target, ModelTarget::Approval) {
         env.ui.set_transient_error(Some(
             "Wait for or interrupt the active turn in this session before changing models.".into(),
         ));
@@ -671,7 +671,6 @@ pub async fn apply_model_target(
             env.config.tools.approval_reasoning_effort,
         ),
         ModelTarget::ImageFallback => apply_image_fallback_choice(env, st, provider, model),
-        ModelTarget::Worker(name) => apply_worker_target(env, st, &name, provider, model),
         ModelTarget::OrchestratorMain => {
             if let Some(ref mut draft) = st.orchestrator_draft {
                 draft.config.orchestrator.provider = provider.to_string();

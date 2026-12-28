@@ -34,8 +34,6 @@ pub enum ModelTarget {
     Approval,
     /// The model asked to describe an image when the session model rejects one.
     ImageFallback,
-    /// A named worker's model (`/worker <name>`).
-    Worker(String),
     /// Main model inside the `/orchestrator` editor.
     OrchestratorMain,
     /// Subagent entry inside the `/orchestrator` editor (`None` = append new, `Some(i)` = replace).

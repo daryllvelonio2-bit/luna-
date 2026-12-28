@@ -5,6 +5,7 @@ import {
   Clock,
   Layers,
   BookOpen,
+  Users,
   Settings,
   Plus,
   SquarePen,
@@ -27,8 +28,8 @@ interface SidebarProps {
   isOpen: boolean;
   onOpen: () => void;
   onClose: () => void;
-  currentTab: 'chat' | 'automations' | 'plugins' | 'memories';
-  onSelectTab: (tab: 'chat' | 'automations' | 'plugins' | 'memories') => void;
+  currentTab: 'chat' | 'automations' | 'plugins' | 'memories' | 'teams';
+  onSelectTab: (tab: 'chat' | 'automations' | 'plugins' | 'memories' | 'teams') => void;
   sessions: GuiSessionItem[];
   activeSessionId: string | null;
   onSelectSession: (id: string) => void;
@@ -251,6 +252,16 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             >
               <BookOpen size={17} />
             </button>
+
+            <button
+              type="button"
+              className={`sidebar-rail-btn ${currentTab === 'teams' ? 'active' : ''}`}
+              onClick={() => onSelectTab('teams')}
+              title="Teams"
+              aria-label="Teams"
+            >
+              <Users size={17} />
+            </button>
           </div>
 
           <div className="sidebar-rail-footer">
@@ -363,6 +374,14 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
           >
             <BookOpen size={15} />
             <span>Memory & Notes</span>
+          </button>
+          <button
+            type="button"
+            className={`nav-item ${currentTab === 'teams' ? 'active' : ''}`}
+            onClick={() => onSelectTab('teams')}
+          >
+            <Users size={15} />
+            <span>Teams</span>
           </button>
         </nav>
 

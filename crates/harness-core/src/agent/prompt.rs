@@ -160,11 +160,21 @@ where
             Some(block) if !block.trim().is_empty() => format!("\n\n{}\n", block.trim()),
             _ => String::new(),
         };
+        let team_block = match &self.config.team_context {
+            Some(block) if !block.trim().is_empty() => format!("\n\n{}\n", block.trim()),
+            _ => String::new(),
+        };
 
         Ok((
             format!(
-                "{}{}{}{}{}{}",
-                base, plain_block, priority_block, env_info, voice_instruction, pinned_skills_block
+                "{}{}{}{}{}{}{}",
+                base,
+                plain_block,
+                team_block,
+                priority_block,
+                env_info,
+                voice_instruction,
+                pinned_skills_block
             ),
             active_memories_for_turn,
         ))

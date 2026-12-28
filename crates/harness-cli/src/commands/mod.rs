@@ -24,6 +24,7 @@ pub mod sessions;
 pub mod skill;
 pub mod skills;
 pub mod supervisor;
+pub mod team;
 pub mod update;
 pub mod usage;
 pub mod voice;

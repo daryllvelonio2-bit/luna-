@@ -317,6 +317,15 @@ enum Commands {
         #[command(subcommand)]
         subcommand: ProfileCommand,
     },
+    /// Create, list, register, or launch a job-based multi-agent team visualization
+    Team {
+        /// Subcommand (`list`, `register <dir>`, `delete <name>`) or team name to launch
+        #[arg(value_name = "ARGS")]
+        args: Vec<String>,
+        /// Launch the Web UI server for this team instead of the terminal visualization
+        #[arg(long)]
+        web: bool,
+    },
     /// Run the setup / onboarding flow, or target a specific subsystem
     #[command(name = "setup", alias = "onboard", alias = "onboarding")]
     Setup {
@@ -918,6 +927,9 @@ async fn dispatch_command(
         }
         Some(Commands::Profile { subcommand }) => {
             run_profile_command(subcommand, &config).await?;
+        }
+        Some(Commands::Team { args, web }) => {
+            commands::team::run_team_command(config, cred_manager, discovery, args, web).await?;
         }
         // Explicitly re-runnable: the `first_run` gate is bypassed because asking for the flow is
         // itself the intent. Recalibrating a core later is a config edit, not a memory wipe.

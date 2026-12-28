@@ -379,7 +379,7 @@ pub(crate) fn route_profile_command(env: &mut Env<'_>, st: &mut TuiState, arg: O
 ///   turn/session state — daemon-state queries/toggles over the bridge
 ///   (`/opencode-free-bypass`), ledger reads (`/usage` takes `try_lock` by design,
 ///   `/opencode-free`), a `try_lock` status read (`/heartbeat`), pure UI/config writes
-///   (`/todo`, `/expand`, `/collapse`, `/help`, `/settings`, `/worker` list/delete), or a
+///   (`/todo`, `/expand`, `/collapse`, `/help`, `/settings`, `/team` list/show/delete), or a
 ///   session-name column write (`/name`, `/pair` only talks to the mobile connector).
 /// - **Safe only while the turn runs remotely** (`remote_turn_with_bridge`): the arm does
 ///   take the agent lock, but in web-only mode a remote turn runs in the daemon, so the
@@ -417,11 +417,19 @@ fn slash_command_safe_mid_turn(
             | "/heartbeat"
             | "/hb"
             | "/settings"
-            | "/worker"
             | "/ban"
             | "/unban"
     ) {
         return true;
+    }
+    if name == "/team" || name == "/teams" {
+        return arg.is_some_and(|raw| {
+            let sub = raw.split_whitespace().next().unwrap_or("");
+            matches!(
+                sub.to_ascii_lowercase().as_str(),
+                "list" | "ls" | "show" | "open" | "status" | "info" | "delete" | "remove" | "rm"
+            )
+        });
     }
     if !remote_turn_with_bridge {
         return false;
@@ -804,29 +812,6 @@ pub async fn run_slash_command(
                     ) {
                         st.memory_project_filter = Some(val.to_string());
                     }
-                }
-            }
-        }
-        "/worker" => {
-            if let Some(raw) = arg {
-                let name = raw.trim().to_ascii_lowercase();
-                let is_delete = name == "delete" || name.starts_with("delete ");
-                if !name.is_empty() && name != "list" && !is_delete {
-                    if let Err(error) = harness_core::config::validate_worker_name(&name) {
-                        env.ui
-                            .set_transient_error(Some(format!("Worker setup failed: {error}")));
-                        return Ok(Flow::Continue);
-                    }
-                    if RESERVED_COMMAND_NAMES.iter().any(|reserved| {
-                        reserved.trim_start_matches('/').eq_ignore_ascii_case(&name)
-                    }) {
-                        env.ui.set_transient_error(Some(format!(
-                            "Worker name '{name}' is a built-in command; pick another name"
-                        )));
-                        return Ok(Flow::Continue);
-                    }
-                    open_provider_picker_for(env, st, ModelTarget::Worker(name)).await;
-                    return Ok(Flow::Continue);
                 }
             }
         }
@@ -1398,52 +1383,6 @@ pub async fn run_slash_command(
             super::launch_remote_or_local_turn(&prompt, Some(&display), env, st);
             Ok(Flow::Continue)
         }
-        SlashOutcome::WorkerSpawned(info) => {
-            let _ = env.ui.end_command_capture();
-            env.ui.start_delegate_task(
-                &info.child_id,
-                &format!("[{}] {}", info.worker_name, info.task),
-            );
-            let args = serde_json::json!({
-                "task_id": info.child_id,
-                "worker": info.worker_name,
-                "provider": info.provider,
-                "model": info.model,
-                "tasks": [{ "goal": info.task }],
-            });
-            let item = TurnProcessItem {
-                tool_name: "delegate_task".to_string(),
-                call_formatted: format!("Subagent [{}]: {}", info.worker_name, info.task),
-                result_formatted: "running · starting (click or Ctrl+B to inspect)".to_string(),
-                diff_lines: Vec::new(),
-                output: String::new(),
-                output_dropped: 0,
-                arguments: Some(args),
-                duration_secs: None,
-                is_error: false,
-                diff_counts: None,
-            };
-            st.turns.push(TurnRecord {
-                user_query: display.trim().to_string(),
-                reasoning: None,
-                tools: Vec::new(),
-                tool_items: vec![item],
-                duration: std::time::Duration::ZERO,
-                reply: String::new(),
-                command_output: false,
-                stats: None,
-            });
-            st.turn_meta.push(TurnMeta {
-                mode: format!("Subagent · {}", info.worker_name),
-                model: format!("{}/{}", info.provider, info.model),
-                output_tokens: None,
-                stats: None,
-            });
-            sync_turn_meta_len(env, st);
-            st.settled_cache.clear();
-            st.jump_to_latest();
-            Ok(Flow::Continue)
-        }
         SlashOutcome::OpenBypassMenu {
             armed,
             timeout_secs,
@@ -1490,7 +1429,6 @@ mod mid_turn_safety_tests {
             "/heartbeat",
             "/hb",
             "/settings",
-            "/worker",
         ] {
             assert!(
                 slash_command_safe_mid_turn(name, None, false),
