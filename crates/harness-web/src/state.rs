@@ -575,9 +575,17 @@ impl WebState {
                     .is_err()
                 {
                     // Busy: steer into the running turn (soft, no cancel).
-                    if let Ok(mut q) = handle.steer_handle.lock() {
-                        q.push_back(prompt.clone());
-                    } else {
+                    // Scope the sync guard: it must drop before any await
+                    // below or the spawn future stops being Send.
+                    let steered = {
+                        if let Ok(mut q) = handle.steer_handle.lock() {
+                            q.push_back(prompt.clone());
+                            true
+                        } else {
+                            false
+                        }
+                    };
+                    if !steered {
                         handle
                             .queued_messages
                             .lock()
