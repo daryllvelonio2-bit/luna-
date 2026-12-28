@@ -947,37 +947,8 @@ fn draw_team_ui(f: &mut Frame, state: &mut TeamTuiState) {
 fn draw_grid_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(3),
-            Constraint::Min(8),
-            Constraint::Length(3),
-            Constraint::Length(1),
-        ])
+        .constraints([Constraint::Min(8), Constraint::Length(3)])
         .split(area);
-
-    let header_text = format!(
-        " LUNA TEAM · {}  │  {} member(s)  │  shared memory  │  thinking: high",
-        state.manifest.name.to_uppercase(),
-        state.manifest.members.len()
-    );
-    let header = Paragraph::new(Line::from(vec![
-        Span::styled(
-            header_text,
-            Style::default()
-                .fg(Color::White)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            "   [Tab/Arrows select · Enter/Click open chat · m board/log · q quit]",
-            Style::default().fg(Color::Rgb(138, 138, 148)),
-        ),
-    ]))
-    .block(
-        Block::default()
-            .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Rgb(42, 42, 48))),
-    );
-    f.render_widget(header, chunks[0]);
 
     // Grid of member profile boxes.
     state.card_rects.clear();
@@ -995,7 +966,7 @@ fn draw_grid_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState) {
         let row_areas = Layout::default()
             .direction(Direction::Vertical)
             .constraints(row_constraints)
-            .split(chunks[1]);
+            .split(chunks[0]);
 
         for r in 0..rows {
             let col_constraints = vec![Constraint::Ratio(1, cols as u32); cols];
@@ -1122,7 +1093,7 @@ fn draw_grid_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState) {
         .map(|m| m.name.as_str())
         .unwrap_or("orchestrator")
         .to_string();
-    let input_rect = chunks[2];
+    let input_rect = chunks[1];
     let prompt_display = if state.input.is_empty() {
         format!(" › Message orchestrator ({orch_name}) — Enter with empty opens selected card")
     } else {
@@ -1151,14 +1122,6 @@ fn draw_grid_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState) {
     );
     f.render_widget(input_box, input_rect);
 
-    let footer_msg = state.status_banner.as_deref().unwrap_or(
-        "Type below to talk to the orchestrator · Clicking any profile opens its full conversation",
-    );
-    let footer = Paragraph::new(Line::from(Span::styled(
-        format!(" {footer_msg}"),
-        Style::default().fg(Color::Rgb(120, 120, 134)),
-    )));
-    f.render_widget(footer, chunks[3]);
 }
 
 fn draw_member_chat_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState, idx: usize) {
