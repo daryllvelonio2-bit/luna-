@@ -343,10 +343,12 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
             render_job_inspector(
                 frame,
                 body_area,
-                command,
-                status,
-                *elapsed_secs,
-                lines,
+                JobInspectorView {
+                    command,
+                    status,
+                    elapsed_secs: *elapsed_secs,
+                    lines,
+                },
                 scroll,
                 follow,
             );
