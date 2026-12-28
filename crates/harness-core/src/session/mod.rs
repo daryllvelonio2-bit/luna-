@@ -45,7 +45,6 @@ pub use compaction::{
     CHECKPOINT_SECTIONS, HEURISTIC_IMAGE_CHARS, HEURISTIC_TOLERANCE,
 };
 pub use context::{measure as measure_context_parts, ContextParts};
-pub(crate) use transcript::find_replay_marker;
 pub use transcript::{last_fold_seq, sendable_messages, trim_messages_to_tokens, trimmed_replay};
 
 /// One chat session as `luna sessions list` reports it.

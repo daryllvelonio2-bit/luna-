@@ -11,9 +11,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
-use super::fs::{
-    apply_single_patch, replay_marker_refusal, write_file_atomic, ReadCache, SinglePatchError,
-};
+use super::fs::{apply_single_patch, write_file_atomic, ReadCache, SinglePatchError};
 use super::lsp::LspManager;
 use super::sandbox::Sandbox;
 use crate::approval::{unified_diff, ToolPreview};
@@ -97,19 +95,6 @@ fn parse_edits<'a>(args: &'a serde_json::Value) -> Result<Vec<PatchEdit<'a>>, St
             .get("replace_all")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
-
-        if let Some(marker) = crate::session::find_replay_marker(new_string) {
-            return Err(replay_marker_refusal(
-                &format!("edits[{index}].new_string"),
-                marker,
-            ));
-        }
-        if let Some(marker) = crate::session::find_replay_marker(old_string) {
-            return Err(replay_marker_refusal(
-                &format!("edits[{index}].old_string"),
-                marker,
-            ));
-        }
 
         edits.push(PatchEdit {
             index,
