@@ -945,3 +945,61 @@ mod tests {
         assert!(!should_clear_active_only(false, &finished, &[]));
     }
 }
+
+/// Open the live-output inspector for one background job.
+pub async fn open_job_inspector(env: &Env<'_>, st: &mut TuiState, job_id: String) {
+    st.modal = ActiveModal::JobInspector {
+        job_id,
+        lines: Vec::new(),
+        command: String::new(),
+        status: String::new(),
+        elapsed_secs: 0,
+        scroll: 0,
+        follow: true,
+    };
+    refresh_job_inspector(env, st).await;
+}
+
+/// Refresh the open job inspector's tail (peek: never claims delivery).
+pub async fn refresh_job_inspector(env: &Env<'_>, st: &mut TuiState) {
+    let job_id = match &st.modal {
+        ActiveModal::JobInspector { job_id, .. } => job_id.clone(),
+        _ => return,
+    };
+    let Some(bridge) = &env.web_bridge else {
+        return;
+    };
+    let Ok(v) = bridge.poll_job(env.session_id.as_str(), &job_id, 200).await else {
+        return;
+    };
+    let text = v.get("output_tail").and_then(|o| o.as_str()).unwrap_or("");
+    let lines: Vec<String> = if text.is_empty() {
+        Vec::new()
+    } else {
+        text.lines().map(|l| l.to_string()).collect()
+    };
+    let status = v
+        .get("status")
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
+    let elapsed = v.get("elapsed_secs").and_then(|e| e.as_u64()).unwrap_or(0);
+    let command = v
+        .get("command")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string();
+    if let ActiveModal::JobInspector {
+        lines: cur_lines,
+        command: cur_cmd,
+        status: cur_status,
+        elapsed_secs: cur_elapsed,
+        ..
+    } = &mut st.modal
+    {
+        *cur_lines = lines;
+        *cur_cmd = command;
+        *cur_status = status;
+        *cur_elapsed = elapsed;
+    }
+}

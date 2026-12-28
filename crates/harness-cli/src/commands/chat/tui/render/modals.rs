@@ -1696,6 +1696,9 @@ pub(crate) fn render_modal(
         ActiveModal::SubagentInspector { .. } => {
             // Rendered full-TUI in `render::draw` (no floating popup box).
         }
+        ActiveModal::JobInspector { .. } => {
+            // Rendered full-TUI in `render::draw` (no floating popup box).
+        }
         ActiveModal::TeamGrid => {
             // Rendered full-TUI in `render::draw` (no floating popup box).
         }

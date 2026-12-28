@@ -512,6 +512,16 @@ pub enum ActiveModal {
         current_idx: usize,
         scroll: usize,
     },
+    /// Full-screen live output of one background job (Shell/Terminals).
+    JobInspector {
+        job_id: String,
+        lines: Vec<String>,
+        command: String,
+        status: String,
+        elapsed_secs: u64,
+        scroll: usize,
+        follow: bool,
+    },
     /// Full-screen team grid inside the main loop (cards + orchestrator
     /// input at bottom). Enter on a card switches to that member's normal
     /// session; typing + Enter sends to the orchestrator session.

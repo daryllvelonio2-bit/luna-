@@ -236,7 +236,7 @@ fn drawer_title(tab: DrawerTab) -> String {
 /// Hint for the drawer frame bottom border (same slot every modal uses).
 fn drawer_hint(tab: DrawerTab) -> &'static str {
     let _ = tab;
-    "←/→ tabs · enter open · ctrl+d stop · ctrl+a inactive · esc"
+    "←/→ tabs · enter open · q stdin · ctrl+d stop · ctrl+a inactive · esc"
 }
 
 /// The drawer itself: canonical modal frame (title = tabs, bottom hint =
@@ -1600,6 +1600,83 @@ mod tests {
         assert!(
             screen.contains("opencode-free/muse-ember-1.1-free"),
             "{screen}"
+        );
+    }
+}
+
+/// Full-TUI live view of one background job: header (command/status), the
+/// output tail on the main canvas, and a one-row key hint. Esc returns to the
+/// drawer; output refreshes on the subagent tick.
+pub(crate) fn render_job_inspector(
+    frame: &mut Frame,
+    area: Rect,
+    command: &str,
+    status: &str,
+    elapsed_secs: u64,
+    lines: &[String],
+    scroll: &mut usize,
+    follow: &mut bool,
+) {
+    let margin = if area.width >= 48 { 2 } else { 1 };
+    let content_x = area.x + margin;
+    let content_w = area.width.saturating_sub(margin * 2).max(16) as usize;
+    let hint = "esc back · ↑/↓ scroll · G follow · q stdin · ctrl+d stop";
+    let hint_label = format!("{status} · {elapsed_secs}s");
+    let header_h: u16 = 2;
+    let known = lines.len() + header_h as usize + 1;
+    let visible_h = area.height.saturating_sub(header_h + 1) as usize;
+    let max_scroll = known.saturating_sub(visible_h).max(1);
+    if *follow {
+        *scroll = known.saturating_sub(visible_h);
+    }
+    let clamped = (*scroll).min(max_scroll);
+    *scroll = clamped;
+    let mut body: Vec<Line<'static>> = Vec::with_capacity(header_h as usize + 1);
+    body.push(Line::from(Span::styled(
+        truncate_str(command, content_w),
+        Style::default()
+            .fg(accent_coral())
+            .add_modifier(Modifier::BOLD)
+            .bg(bg_canvas()),
+    )));
+    body.push(Line::from(Span::styled(
+        truncate_str(&hint_label, content_w),
+        Style::default().fg(text_muted()).bg(bg_canvas()),
+    )));
+    if lines.is_empty() && status == "running" {
+        body.push(Line::from(Span::styled(
+            "(no output yet)",
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        )));
+    }
+    for line in lines.iter().skip(clamped).take(visible_h) {
+        body.push(Line::from(Span::styled(
+            truncate_str(line, content_w),
+            Style::default().fg(text_primary()).bg(bg_canvas()),
+        )));
+    }
+    frame.render_widget(
+        Paragraph::new(body),
+        Rect {
+            x: content_x,
+            y: area.y,
+            width: content_w as u16,
+            height: area.height.saturating_sub(1).max(1),
+        },
+    );
+    let hint_y = area.y + area.height.saturating_sub(1);
+    if hint_y < area.y + area.height {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                truncate_str(hint, content_w),
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            ))),
+            Rect {
+                x: content_x,
+                y: hint_y,
+                width: content_w as u16,
+                height: 1,
+            },
         );
     }
 }
