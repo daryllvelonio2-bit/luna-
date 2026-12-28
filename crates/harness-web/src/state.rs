@@ -469,17 +469,21 @@ impl WebState {
                     state.status = "error".to_string();
                 }
             }
-            AppEvent::ToolExecuting { name, arguments, .. } => {
+            AppEvent::ToolExecuting {
+                name, arguments, ..
+            } => {
                 state.status = "running".to_string();
                 let preview: String = arguments.to_string().chars().take(96).collect();
                 state.latest_tool_call = Some(format!("{name}({preview})"));
             }
             AppEvent::ToolExecuted {
-                name, output, is_error, ..
+                name,
+                output,
+                is_error,
+                ..
             } => {
                 let tag = if *is_error { "err" } else { "ok" };
-                let preview: String =
-                    output.replace(['\n', '\r'], " ").chars().take(96).collect();
+                let preview: String = output.replace(['\n', '\r'], " ").chars().take(96).collect();
                 state.latest_tool_result = Some(format!("[{tag}] {name}: {preview}"));
             }
             _ => return,
@@ -574,7 +578,11 @@ impl WebState {
                     if let Ok(mut q) = handle.steer_handle.lock() {
                         q.push_back(prompt.clone());
                     } else {
-                        handle.queued_messages.lock().await.push_back(prompt.clone());
+                        handle
+                            .queued_messages
+                            .lock()
+                            .await
+                            .push_back(prompt.clone());
                     }
                     // Raced turn end: claim the slot back if it freed up.
                     if handle
@@ -950,9 +958,8 @@ impl WebState {
                 .filter(|a| !a.registered_tools.is_empty())
                 .map(|a| a.registered_tools.clone());
             let team_binding_for_tools = team_binding.clone();
-            let team_wake_state: Option<Weak<WebState>> = team_binding
-                .as_ref()
-                .map(|_| Arc::downgrade(self));
+            let team_wake_state: Option<Weak<WebState>> =
+                team_binding.as_ref().map(|_| Arc::downgrade(self));
             let extra_tools: Option<ExtraToolRegistrar> = Some(Arc::new(move |registry| {
                 let skills_dir = skills_dir.clone();
                 let ws_skills_dir = ws_skills_dir.clone();

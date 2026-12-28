@@ -487,26 +487,41 @@ pub async fn run_slash_command(
             super::open_skills_list(env, st).await;
             return Ok(Flow::Continue);
         }
-        "/team" | "/teams" if arg.is_some_and(|a| a.split_whitespace().next().is_some_and(|s| s.eq_ignore_ascii_case("open") || s.eq_ignore_ascii_case("grid"))) => {
-            let rest = arg.unwrap().splitn(2, char::is_whitespace).nth(1).map(str::trim).filter(|s| !s.is_empty());
+        "/team" | "/teams"
+            if arg.is_some_and(|a| {
+                a.split_whitespace().next().is_some_and(|s| {
+                    s.eq_ignore_ascii_case("open") || s.eq_ignore_ascii_case("grid")
+                })
+            }) =>
+        {
+            let rest = arg
+                .unwrap()
+                .splitn(2, char::is_whitespace)
+                .nth(1)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             match rest {
-                Some(name) => {
-                    match harness_core::team::load_team(name) {
-                        Ok(manifest) => super::open_team_grid(env, st, manifest).await,
-                        Err(err) => env.ui.emit_above(&format!("✖ {err}")),
-                    }
-                }
+                Some(name) => match harness_core::team::load_team(name) {
+                    Ok(manifest) => super::open_team_grid(env, st, manifest).await,
+                    Err(err) => env.ui.emit_above(&format!("✖ {err}")),
+                },
                 None => {
                     // No name: open grid for the team owning the current session, else first registered.
                     let teams = harness_core::team::list_registered_teams();
-                    let current = teams.iter().find(|m| {
-                        m.members.iter().any(|mb| {
-                            harness_core::team::member_session_id(&m.name, &mb.name) == *env.session_id
+                    let current = teams
+                        .iter()
+                        .find(|m| {
+                            m.members.iter().any(|mb| {
+                                harness_core::team::member_session_id(&m.name, &mb.name)
+                                    == *env.session_id
+                            })
                         })
-                    }).or_else(|| teams.first());
+                        .or_else(|| teams.first());
                     match current {
                         Some(manifest) => super::open_team_grid(env, st, manifest.clone()).await,
-                        None => env.ui.emit_above("• No teams registered yet. Create one with /team"),
+                        None => env
+                            .ui
+                            .emit_above("• No teams registered yet. Create one with /team"),
                     }
                 }
             }

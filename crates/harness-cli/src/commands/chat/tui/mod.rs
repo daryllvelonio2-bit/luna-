@@ -18,7 +18,6 @@ pub(crate) mod state;
 pub(in crate::commands::chat) mod theme;
 pub(crate) mod web_bridge;
 
-
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::sync::atomic::Ordering;
@@ -1087,7 +1086,10 @@ pub(in crate::commands::chat) async fn run(
     Ok(())
 }
 
-async fn init_tui_state(env: &mut Env<'_>, open_team: Option<String>) -> Result<TuiState, HarnessError> {
+async fn init_tui_state(
+    env: &mut Env<'_>,
+    open_team: Option<String>,
+) -> Result<TuiState, HarnessError> {
     let replayed = env
         .store
         .replay_display(

@@ -254,7 +254,6 @@ async fn get_member_transcript(
     }))
 }
 
-
 /// Deliver a prompt to a member session through the normal session send
 /// semantics (idle start / busy steer), exactly like the TUI composer.
 /// Team binding (persona/tools/model) already happened on session open.

@@ -25,11 +25,7 @@ fn truncate_line(text: &str, max_chars: usize) -> String {
 
 /// Draw the team grid over `area` (already the tab-bar-adjusted body).
 /// Returns nothing; card rects are recorded on `view.card_rects` for clicks.
-pub(crate) fn render_team_grid_full_tui(
-    frame: &mut Frame,
-    area: Rect,
-    view: &mut TeamGridView,
-) {
+pub(crate) fn render_team_grid_full_tui(frame: &mut Frame, area: Rect, view: &mut TeamGridView) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(8), Constraint::Length(3)])
@@ -130,46 +126,29 @@ pub(crate) fn render_team_grid_full_tui(
                         format!("{} — {}", member.role, member.job),
                         Style::default().fg(text_primary()),
                     )),
-                    Line::from(Span::styled(
-                        model_label,
-                        Style::default().fg(text_dim()),
-                    )),
+                    Line::from(Span::styled(model_label, Style::default().fg(text_dim()))),
                     Line::from(""),
                     Line::from(vec![
+                        Span::styled("CALL  ", Style::default().fg(text_dim())),
                         Span::styled(
-                            "CALL  ",
-                            Style::default().fg(text_dim()),
-                        ),
-                        Span::styled(
-                            truncate_line(
-                                tool_call,
-                                rect.width.saturating_sub(10) as usize,
-                            ),
+                            truncate_line(tool_call, rect.width.saturating_sub(10) as usize),
                             Style::default().fg(cyan_link()),
                         ),
                     ]),
                     Line::from(vec![
+                        Span::styled("RES   ", Style::default().fg(text_dim())),
                         Span::styled(
-                            "RES   ",
-                            Style::default().fg(text_dim()),
-                        ),
-                        Span::styled(
-                            truncate_line(
-                                tool_res,
-                                rect.width.saturating_sub(10) as usize,
-                            ),
+                            truncate_line(tool_res, rect.width.saturating_sub(10) as usize),
                             Style::default().fg(green_ok()),
                         ),
                     ]),
                 ];
-                let card = Paragraph::new(lines)
-                    .wrap(Wrap { trim: true })
-                    .block(
-                        Block::default()
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(border_color))
-                            .style(Style::default().bg(bg_surface())),
-                    );
+                let card = Paragraph::new(lines).wrap(Wrap { trim: true }).block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(border_color))
+                        .style(Style::default().bg(bg_surface())),
+                );
                 frame.render_widget(card, *rect);
                 view.card_rects.push((*rect, idx));
             }
@@ -258,10 +237,7 @@ fn render_team_board_overlay(frame: &mut Frame, area: Rect, view: &TeamGridView)
     } else {
         for msg in messages {
             lines.push(Line::from(vec![
-                Span::styled(
-                    format!("[{}] ", msg.kind),
-                    Style::default().fg(cyan_link()),
-                ),
+                Span::styled(format!("[{}] ", msg.kind), Style::default().fg(cyan_link())),
                 Span::styled(
                     format!("{} -> {}: ", msg.from, msg.to),
                     Style::default()

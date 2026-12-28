@@ -12,9 +12,9 @@ use super::super::interactive::state::{Env, Flow};
 use super::super::state::{ActiveModal, TeamGridView, TuiState};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use harness_core::HarnessError;
-use std::io;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use std::io;
 
 /// Open (or refresh) the team grid for `manifest` over the current session.
 pub async fn open_team_grid(env: &mut Env<'_>, st: &mut TuiState, manifest: TeamManifest) {
@@ -47,10 +47,7 @@ pub async fn handle_team_grid_key(
     key: KeyEvent,
 ) -> Result<Flow, HarnessError> {
     // Board overlay owns keys while open (matches old grid/board split).
-    let board_open = st
-        .team_grid
-        .as_ref()
-        .is_some_and(|v| v.show_board);
+    let board_open = st.team_grid.as_ref().is_some_and(|v| v.show_board);
     if board_open {
         match key.code {
             KeyCode::Esc | KeyCode::Char('m') | KeyCode::Char('q') => {
@@ -87,7 +84,11 @@ pub async fn handle_team_grid_key(
         return Ok(Flow::Continue);
     };
     let count = view.states.len().max(1);
-    let cols = if view.manifest.members.len() >= 3 { 3 } else { 2usize.min(count) };
+    let cols = if view.manifest.members.len() >= 3 {
+        3
+    } else {
+        2usize.min(count)
+    };
 
     match key.code {
         KeyCode::Esc => {
@@ -189,14 +190,8 @@ pub async fn handle_team_grid_key(
                     let _ = send_team_message(&manifest, "user", &member.name, "user", &text);
                     let sid = member_session_id(&manifest.name, &member.name);
                     if let Some(bridge) = &env.web_bridge {
-                        let mode = if st.remote_turn_active {
-                            "steer"
-                        } else {
-                            ""
-                        };
-                        if let Err(err) =
-                            bridge.send_message(&sid, text, Vec::new(), mode).await
-                        {
+                        let mode = if st.remote_turn_active { "steer" } else { "" };
+                        if let Err(err) = bridge.send_message(&sid, text, Vec::new(), mode).await {
                             env.ui.set_transient_error(Some(format!(
                                 "Team send to {} failed: {err}",
                                 member.name

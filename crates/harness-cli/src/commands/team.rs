@@ -99,7 +99,9 @@ pub async fn run_team_command(
             println!("  luna team list               List registered teams");
             println!("  luna team register <dir>     Initialize and register <dir>/team.json");
             println!("  luna team delete <name>      Unregister a team (keeps folder)");
-            println!("  luna team <name>             Open main TUI on the team (grid + normal sessions)");
+            println!(
+                "  luna team <name>             Open main TUI on the team (grid + normal sessions)"
+            );
             println!("  luna team <name> --web       Launch Web server for team UI");
             return Ok(());
         }
@@ -127,10 +129,7 @@ pub async fn run_team_command(
         .or_else(|| manifest.members.first())
         .cloned()
         .ok_or_else(|| {
-            HarnessError::ConfigurationError(format!(
-                "team '{}' has no members",
-                manifest.name
-            ))
+            HarnessError::ConfigurationError(format!("team '{}' has no members", manifest.name))
         })?;
     let sid = member_session_id(&manifest.name, &orch.name);
     crate::commands::chat::run_team_main_tui(
