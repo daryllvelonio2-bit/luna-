@@ -1546,15 +1546,13 @@ async fn queue_backed_terminal_waits_without_deadline_and_survives_cancel() {
     let peek = queue.poll_peek(&job_id, 40).unwrap();
     assert_eq!(peek.status, "running", "job survived the cancelled wait");
     let waited = queue
-        .wait(
-            Some(&job_id),
-            None,
-            40,
-            &CancellationToken::new(),
-        )
+        .wait(Some(&job_id), None, 40, &CancellationToken::new())
         .await
         .unwrap();
-    assert!(waited.completed, "job completes after the wait was cancelled");
+    assert!(
+        waited.completed,
+        "job completes after the wait was cancelled"
+    );
     assert!(
         waited.job.output_tail.contains("survived"),
         "output lands in the log for the reconnected reader: {}",

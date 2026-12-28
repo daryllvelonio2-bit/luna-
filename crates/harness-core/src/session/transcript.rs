@@ -361,30 +361,6 @@ mod tests {
         ]
     }
 
-    /// Old tool results are clipped to a head and tail; the newest few stay whole, because they are
-    /// the work the model is still acting on.
-
-
-    /// Even the newest result has a ceiling: a row written before the dispatch cap can be
-    /// megabytes, and no single answer may fill the window alone.
-
-
-    /// Old reasoning is no longer replayed; the newest blocks keep theirs.
-
-
-    /// Old thought signatures are cleared, so the provider sends its documented dummy instead of
-    /// replaying opaque state for a round the conversation has left behind.
-
-
-    /// A retained reasoning block is bounded too. The newest four keep their reasoning, but a
-    /// 137k-character block cannot fill the window by itself.
-
-
-    /// Old call arguments keep their JSON shape but replace long strings with a whole-value
-    /// placeholder so no head/tail fragment remains for the model to imitate; the newest rounds
-    /// stay whole because the model may still be acting on exactly what it asked for.
-
-
     /// Old terminal commands are executable code, not body payloads: clipping one inserts a
     /// placeholder into the script and turns a replayed command into a syntax error.
     #[test]
@@ -393,7 +369,7 @@ mod tests {
             "python3 - <<'PY'\n{}print('done')\nPY",
             "print('a long line of code')\n".repeat(100)
         );
-        assert!(command.len() > STALE_ARGUMENT_STRING_CHARS);
+        assert!(command.len() > 512, "the command exceeds the old stale-argument cap");
         let mut history = vec![stored(1, Message::user("go"))];
         for index in 0..8 {
             let id = format!("call-{index}");
