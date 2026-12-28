@@ -212,7 +212,6 @@ struct TeamTuiState {
     /// Provider/model/effort for `FooterInfo` while in member chat.
     chat_footer: Option<(String, String, Option<ReasoningEffort>)>,
     streaming: HashMap<String, String>,
-    orch_last_reply: String,
     status_banner: Option<String>,
     card_rects: Vec<(Rect, usize)>,
 }
@@ -236,7 +235,6 @@ impl TeamTuiState {
             chat_state: None,
             chat_footer: None,
             streaming: HashMap::new(),
-            orch_last_reply: String::new(),
             status_banner: None,
             card_rects: Vec::new(),
         }
@@ -525,18 +523,8 @@ async fn run_team_tui(
                 }
                 UiEvent::MemberTurnDone { member, reply } => {
                     state.streaming.remove(&member);
-                    let orch_name = state
-                        .manifest
-                        .members
-                        .get(state.orchestrator_index())
-                        .map(|m| m.name.as_str())
-                        .unwrap_or("");
                     match reply {
-                        Ok(text) => {
-                            if member == orch_name {
-                                state.orch_last_reply = text.clone();
-                            }
-                        }
+                        Ok(_text) => {}
                         Err(err) => {
                             state.status_banner = Some(format!("{member} error: {err}"));
                         }
@@ -962,7 +950,8 @@ fn draw_grid_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState) {
         .constraints([
             Constraint::Length(3),
             Constraint::Min(8),
-            Constraint::Length(2),
+            Constraint::Length(3),
+            Constraint::Length(1),
         ])
         .split(area);
 
@@ -1123,49 +1112,31 @@ fn draw_grid_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState) {
         }
     }
 
-    // Floating center input box communicating ONLY with the orchestrator.
-    let box_w = area.width.saturating_sub(16).clamp(42, 86);
-    let box_h = if state.orch_last_reply.is_empty() {
-        3
-    } else {
-        5
-    };
-    let box_x = area.x + area.width.saturating_sub(box_w) / 2;
-    let box_y = area.y + area.height.saturating_sub(box_h) / 2;
-    let float_rect = Rect::new(box_x, box_y, box_w, box_h);
-    f.render_widget(Clear, float_rect);
-
+    // Center-bottom orchestrator input (typing goes to the orchestrator only).
+    // This is an input, not a status readout: no last-reply text lives here.
+    // Full reply lives in the orchestrator card conversation.
     let orch_name = state
         .manifest
         .members
         .get(state.orchestrator_index())
         .map(|m| m.name.as_str())
-        .unwrap_or("orchestrator");
-    let mut float_lines = Vec::new();
-    if !state.orch_last_reply.is_empty() {
-        float_lines.push(Line::from(Span::styled(
-            format!(
-                " {orch_name}: {}",
-                truncate_single_line(&state.orch_last_reply, box_w.saturating_sub(18) as usize)
-            ),
-            Style::default().fg(Color::Rgb(156, 163, 175)),
-        )));
-    }
+        .unwrap_or("orchestrator")
+        .to_string();
+    let input_rect = chunks[2];
     let prompt_display = if state.input.is_empty() {
         format!(" › Message orchestrator ({orch_name}) — Enter with empty opens selected card")
     } else {
         format!(" › {}▌", state.input)
     };
-    float_lines.push(Line::from(Span::styled(
+    let input_box = Paragraph::new(Line::from(Span::styled(
         prompt_display,
         Style::default().fg(if state.input.is_empty() {
             Color::Rgb(130, 130, 144)
         } else {
             Color::White
         }),
-    )));
-
-    let float_box = Paragraph::new(float_lines).wrap(Wrap { trim: true }).block(
+    )))
+    .block(
         Block::default()
             .title(Span::styled(
                 format!(" ORCHESTRATOR: {orch_name} "),
@@ -1178,16 +1149,16 @@ fn draw_grid_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState) {
             .border_style(Style::default().fg(Color::White))
             .style(Style::default().bg(Color::Rgb(0, 0, 0))),
     );
-    f.render_widget(float_box, float_rect);
+    f.render_widget(input_box, input_rect);
 
     let footer_msg = state.status_banner.as_deref().unwrap_or(
-        "Orchestrator input floats in center · Clicking any profile opens its full conversation",
+        "Type below to talk to the orchestrator · Clicking any profile opens its full conversation",
     );
     let footer = Paragraph::new(Line::from(Span::styled(
         format!(" {footer_msg}"),
         Style::default().fg(Color::Rgb(120, 120, 134)),
     )));
-    f.render_widget(footer, chunks[2]);
+    f.render_widget(footer, chunks[3]);
 }
 
 fn draw_member_chat_view(f: &mut Frame, area: Rect, state: &mut TeamTuiState, idx: usize) {
