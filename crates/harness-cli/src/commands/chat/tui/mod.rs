@@ -1413,7 +1413,6 @@ async fn init_tui_state(
                 card_rects: Vec::new(),
             });
             if open_team.is_some() {
-                let sel = st.team_grid.as_ref().map(|v| v.selected).unwrap_or(0);
                 st.modal = state::ActiveModal::TeamGrid;
             }
         }
