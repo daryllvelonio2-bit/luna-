@@ -25,7 +25,7 @@ use harness_core::team::{
     delete_registered_team, init_team_workspace, list_registered_teams, load_team,
     load_team_from_dir, member_session_id, DEFAULT_TEAM_REASONING_EFFORT,
 };
-use harness_core::HarnessError;
+use harness_core::{Config, HarnessError};
 use harness_providers::{CredentialManager, ModelDiscovery};
 use std::sync::Arc;
 
