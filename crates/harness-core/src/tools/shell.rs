@@ -20,9 +20,12 @@ const RTK_REWRITE_TIMEOUT_MS: u64 = 1500;
 /// How long the non-interactive `sudo -n` probe may take before sudo is treated as unavailable.
 const SUDO_PROBE_TIMEOUT_MS: u64 = 500;
 
-/// Ceiling for a model-supplied `timeout_s`. The configured default (800s) already covers cold
-/// builds, and a model may ask for more — but an unbounded value turns a wedged command into a
-/// turn that only manual cancellation can end, so explicit requests cap at one hour.
+/// Ceiling for a model-supplied positive `timeout_s`.
+/// `timeout_s = 0` (and a configured default of 0) means no deadline: the
+/// foreground wait ends only when the command exits, the user detaches
+/// (Ctrl+D), or the user cancels. Commands run behind the background queue
+/// and survive a lost connection; an explicit positive bound keeps the old
+/// detach-on-timeout behaviour for queue-backed runs.
 const MAX_TERMINAL_TIMEOUT_SECS: u64 = 3600;
 
 #[async_trait]
@@ -584,16 +587,20 @@ impl Tool for TerminalTool {
     }
 
     fn description(&self) -> &str {
-        "Execute shell commands in the workspace (builds, tests, git, package managers, processes). A cold build or a full test suite routinely outruns the default timeout: give those a larger timeout_s, or run them with background: true and poll them. Do NOT use for inspecting or searching files — use read_file and search_files instead."
+        "Execute shell commands in the workspace (builds, tests, git, package managers, processes). The wait has no deadline by default (timeout_s=0); give a positive timeout_s only to bound a call explicitly, or run it with background: true and poll it. Do NOT use for inspecting or searching files — use read_file and search_files instead."
     }
 
     fn parameters(&self) -> serde_json::Value {
         // The budget is not guessable from the schema, and a model that does not know it is 120s
         // retries the same too-long command instead of raising it (see the timeout message).
-        let timeout_hint = format!(
-            "Max seconds to wait before timing out (default {})",
-            self.default_timeout_secs
-        );
+        let timeout_hint = if self.default_timeout_secs == 0 {
+            "Seconds to wait before timing out; 0 or omitted waits without a deadline (default: no timeout)".to_string()
+        } else {
+            format!(
+                "Max seconds to wait before timing out (default {}); 0 waits without a deadline",
+                self.default_timeout_secs
+            )
+        };
         json!({
             "type": "object",
             "properties": {
@@ -861,6 +868,7 @@ impl Tool for TerminalTool {
             .and_then(|t| t.as_u64())
             .unwrap_or(self.default_timeout_secs)
             .min(MAX_TERMINAL_TIMEOUT_SECS);
+        let timeout = (timeout_secs > 0).then(|| Duration::from_secs(timeout_secs));
 
         let (exec_command, sudo_stdin) = self
             .prepare_exec_command(&effective_command, &resolved_workdir)
@@ -887,7 +895,7 @@ impl Tool for TerminalTool {
                         cancel_token,
                         &ban_guard,
                         progress,
-                        timeout_secs,
+                        timeout,
                     )
                     .await;
             }
@@ -937,17 +945,24 @@ impl Tool for TerminalTool {
                 kill_process_group(child_pid);
                 Ok(ToolResult::error(call_id, "Command cancelled"))
             }
-            res = tokio::time::timeout(Duration::from_secs(timeout_secs), async move {
+            res = async {
                 // Drain both pipes while the child runs. `wait_with_output` did this too, but it
                 // handed the bytes back only once the process was gone; here every chunk is also
                 // forwarded, which is what makes a long build visible while it is still running.
-                let (stdout, stderr, status) = tokio::join!(
-                    drain_pipe(stdout_pipe, progress.clone(), output_cap),
-                    drain_pipe(stderr_pipe, progress, output_cap),
-                    child.wait(),
-                );
-                (stdout, stderr, status)
-            }) => {
+                // With no deadline (`timeout_s = 0`) the wait ends only on exit, ban, or cancel.
+                let run = async {
+                    let (stdout, stderr, status) = tokio::join!(
+                        drain_pipe(stdout_pipe, progress.clone(), output_cap),
+                        drain_pipe(stderr_pipe, progress, output_cap),
+                        child.wait(),
+                    );
+                    (stdout, stderr, status)
+                };
+                match timeout {
+                    Some(d) => tokio::time::timeout(d, run).await,
+                    None => Ok(run.await),
+                }
+            } => {
                 self.finish_command(call_id, res, child_pid, timeout_secs, &final_exec_command)
             }
         }
@@ -1121,7 +1136,7 @@ impl TerminalTool {
         cancel_token: &CancellationToken,
         ban_guard: &crate::command_bans::ActiveBanGuard,
         progress: Option<&ToolProgress>,
-        timeout_secs: u64,
+        timeout: Option<Duration>,
     ) -> Result<ToolResult, HarnessError> {
         // A detach requested while no tool was running belongs to nobody;
         // consume and ignore it so it can never detach this command.
@@ -1242,12 +1257,7 @@ impl TerminalTool {
         };
         tokio::pin!(feed);
 
-        let outcome = queue.wait(
-            Some(&job_id),
-            Some(Duration::from_secs(timeout_secs)),
-            400,
-            cancel_token,
-        );
+        let outcome = queue.wait(Some(&job_id), timeout, 400, cancel_token);
         tokio::pin!(outcome);
 
         enum Done {
@@ -1281,8 +1291,27 @@ impl TerminalTool {
                 ))
             }
             Done::Cancelled => {
-                let _ = queue.kill(&job_id);
-                Ok(ToolResult::error(call_id, "Command cancelled"))
+                // A lost connection (or a turn stop) cancels this wait, not
+                // the command: the job keeps running in the daemon session
+                // and its completion notice wakes the session on reconnect.
+                // Explicit stop remains `process(action='kill')` / drawer x.
+                let job = queue.poll_peek(&job_id, 40);
+                let still_running = matches!(&job, Ok(j) if j.status == "running");
+                if still_running {
+                    let j = job.expect("checked above");
+                    Ok(ToolResult::success(
+                        call_id,
+                        self.detach_result_text_for(
+                            &job_id,
+                            &j.command,
+                            &j.log_path,
+                            &j.output_tail,
+                            "because the wait was interrupted (connection lost or turn stopped); the job keeps running in the daemon session",
+                        ),
+                    ))
+                } else {
+                    Ok(ToolResult::error(call_id, "Command cancelled"))
+                }
             }
             Done::Detached => {
                 signal.take();
@@ -1328,8 +1357,23 @@ impl TerminalTool {
                 ))
             }
             Done::Finished(Err(HarnessError::Cancelled)) => {
-                let _ = queue.kill(&job_id);
-                Ok(ToolResult::error(call_id, "Command cancelled"))
+                // Same survival rule as the select cancel arm above.
+                let job = queue.poll_peek(&job_id, 40);
+                if matches!(&job, Ok(j) if j.status == "running") {
+                    let j = job.expect("checked above");
+                    Ok(ToolResult::success(
+                        call_id,
+                        self.detach_result_text_for(
+                            &job_id,
+                            &j.command,
+                            &j.log_path,
+                            &j.output_tail,
+                            "because the wait was interrupted (connection lost or turn stopped); the job keeps running in the daemon session",
+                        ),
+                    ))
+                } else {
+                    Ok(ToolResult::error(call_id, "Command cancelled"))
+                }
             }
             Done::Finished(Err(e)) => Ok(ToolResult::error(call_id, e.to_string())),
         }
@@ -1348,6 +1392,17 @@ impl TerminalTool {
         log_path: &str,
         output_tail: &str,
     ) -> String {
+        self.detach_result_text_for(job_id, command, log_path, output_tail, "by the user (Ctrl+D)")
+    }
+
+    fn detach_result_text_for(
+        &self,
+        job_id: &str,
+        command: &str,
+        log_path: &str,
+        output_tail: &str,
+        reason: &str,
+    ) -> String {
         let mut msg = json!({
             "job_id": job_id,
             "command": command,
@@ -1357,7 +1412,7 @@ impl TerminalTool {
             "log_path": log_path,
             "output_tail": output_tail,
             "message": format!(
-                "This command was moved to the background by the user (Ctrl+D); it was NOT cancelled and is still running as job {job_id}. \
+                "This command was moved to the background {reason}; it was NOT cancelled and is still running as job {job_id}. \
                  You may reply to the user and end your turn now — do not wait on it, poll it in a loop, or re-run it. \
                  You will be notified automatically when it finishes. To check on it meanwhile use process(action='poll'|'wait'|'kill', job_id='{job_id}')."
             ),
@@ -1404,8 +1459,8 @@ impl TerminalTool {
                     call_id: call_id.to_string(),
                     content: format!(
                         "Command timed out after {}s; it and everything it had started were killed. \
-                         A cold build or a full test suite needs a bigger budget: pass timeout_s \
-                         (e.g. 600) for this call, or run it with background: true and poll it.",
+                         This call asked for an explicit bound: pass timeout_s: 0 to wait without \
+                         a deadline, or run it with background: true and poll it.",
                         timeout_secs
                     ),
                     is_error: true,
