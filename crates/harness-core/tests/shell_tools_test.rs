@@ -1471,3 +1471,93 @@ async fn test_foreground_terminal_run_claims_delivery_and_stays_silent() {
         "web forwarder must lose the claim — no phantom background notice"
     );
 }
+
+/// A queue-backed foreground command with no deadline (default 0) waits for
+/// the command to actually finish instead of detaching at a timeout, and a
+/// cancelled wait (lost connection) detaches instead of killing: the job
+/// stays pollable in the same queue, which is what a reconnect reads.
+#[cfg(unix)]
+#[tokio::test]
+async fn queue_backed_terminal_waits_without_deadline_and_survives_cancel() {
+    use harness_core::tasks::BackgroundTaskQueue;
+
+    let dir = tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let queue = Arc::new(BackgroundTaskQueue::new(root.join("jobs")));
+    // Default timeout 0 = no deadline.
+    let term = TerminalTool::new(root.clone(), 0, 50_000).with_background_queue(queue.clone());
+
+    // 1) No-deadline foreground wait completes in the foreground.
+    let cancel = CancellationToken::new();
+    let res = term
+        .execute(
+            "call_nodeadline",
+            &json!({ "command": "sleep 1; echo finished" }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(!res.is_error, "{}", res.content);
+    assert!(
+        res.content.contains("finished"),
+        "foreground result carries the command output, not a detach notice: {}",
+        res.content
+    );
+    assert!(
+        !res.content.contains("running in background"),
+        "no deadline means no early detach: {}",
+        res.content
+    );
+
+    // 2) Cancel mid-wait detaches: the job keeps running and stays pollable
+    //    (the reconnect path), instead of being killed.
+    let cancel2 = CancellationToken::new();
+    let cancel2_spawn = cancel2.clone();
+    let term2 = TerminalTool::new(root.clone(), 0, 50_000).with_background_queue(queue.clone());
+    let handle = tokio::spawn(async move {
+        term2
+            .execute(
+                "call_cancel_detach",
+                &json!({ "command": "sleep 2; echo survived" }),
+                &cancel2_spawn,
+            )
+            .await
+    });
+    // Give the job time to spawn, then simulate the dropped connection.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    cancel2.cancel();
+    let res2 = handle.await.unwrap().unwrap();
+    assert!(
+        !res2.is_error,
+        "cancelled wait detaches, not an error: {}",
+        res2.content
+    );
+    assert!(
+        res2.content.contains("running in background"),
+        "cancelled wait reports the surviving job: {}",
+        res2.content
+    );
+    let job_id: String = serde_json::from_str::<serde_json::Value>(&res2.content)
+        .ok()
+        .and_then(|v| v.get("job_id").and_then(|j| j.as_str()).map(str::to_string))
+        .expect("detach result carries the job id");
+
+    // Reconnect view: same queue, job still running, then completes.
+    let peek = queue.poll_peek(&job_id, 40).unwrap();
+    assert_eq!(peek.status, "running", "job survived the cancelled wait");
+    let waited = queue
+        .wait(
+            Some(&job_id),
+            None,
+            40,
+            &CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert!(waited.completed, "job completes after the wait was cancelled");
+    assert!(
+        waited.job.output_tail.contains("survived"),
+        "output lands in the log for the reconnected reader: {}",
+        waited.job.output_tail
+    );
+}

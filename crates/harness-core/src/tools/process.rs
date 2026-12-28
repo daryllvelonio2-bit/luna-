@@ -44,7 +44,7 @@ impl Tool for ProcessTool {
                 },
                 "timeout_s": {
                     "type": "integer",
-                    "description": "Max seconds to wait for 'wait' action before returning current status (default 300, max 3600)"
+                    "description": "Max seconds to wait for 'wait' action before returning current status; omitted or 0 waits without a deadline until the job finishes (explicit positive values cap at 3600)"
                 },
                 "input": {
                     "type": "string",
@@ -151,20 +151,15 @@ impl Tool for ProcessTool {
             }
             "wait" => {
                 let job_id = args.get("job_id").and_then(|j| j.as_str());
-                let timeout_s = args
+                let timeout = args
                     .get("timeout_s")
                     .and_then(|t| t.as_u64())
-                    .unwrap_or(300)
-                    .clamp(1, 3600);
+                    .filter(|&t| t > 0)
+                    .map(|t| std::time::Duration::from_secs(t.min(3600)));
                 let tail = args.get("tail").and_then(|t| t.as_u64()).unwrap_or(40) as usize;
                 match self
                     .queue
-                    .wait(
-                        job_id,
-                        Some(std::time::Duration::from_secs(timeout_s)),
-                        tail,
-                        cancel_token,
-                    )
+                    .wait(job_id, timeout, tail, cancel_token)
                     .await
                 {
                     Ok(res) => {
