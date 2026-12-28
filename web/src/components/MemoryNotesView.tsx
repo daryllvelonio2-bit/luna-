@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type {
-  KnowledgeEdge,
   KnowledgeGraphResponse,
   KnowledgeNode,
   MemoryFact,
@@ -19,15 +18,13 @@ import {
   type ColorByMode,
   type FormationMode,
 } from './brainLayouts';
-import { MarkdownContent } from './MarkdownContent';
+import { MemoryDetailScreen, type DetailTarget } from './MemoryDetailScreen';
 import {
   PanelLeft,
   Maximize2,
   Minimize2,
   X,
   RefreshCw,
-  ArrowUpRight,
-  GitBranch,
   Play,
   Square,
   List,
@@ -205,7 +202,8 @@ export const MemoryNotesView: React.FC<MemoryNotesViewProps> = ({
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
-  const [selectedEdgeInfo, setSelectedEdgeInfo] = useState<HoverEdgeInfo | null>(null);
+  const [detailTarget, setDetailTarget] = useState<DetailTarget | null>(null);
+  const [detailHistory, setDetailHistory] = useState<DetailTarget[]>([]);
   const [hoverNode, setHoverNode] = useState<HoverNodeInfo | null>(null);
   const [hoverEdge, setHoverEdge] = useState<HoverEdgeInfo | null>(null);
 
@@ -289,11 +287,29 @@ export const MemoryNotesView: React.FC<MemoryNotesViewProps> = ({
     };
   }, [growthPlaying]);
 
-  // Escape closes popovers / selection / immersive mode cleanly
+  // Escape steps back through detail screen / popovers / selection / immersive mode cleanly
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (settingsOpen) {
+        if (detailTarget) {
+          if (detailHistory.length > 0) {
+            const prev = detailHistory[detailHistory.length - 1];
+            setDetailHistory((h) => h.slice(0, -1));
+            setDetailTarget(prev);
+            if (prev.kind === 'node') {
+              setSelectedNodeId(prev.nodeId);
+              setSelectedEdgeId(null);
+            } else {
+              setSelectedEdgeId(prev.edgeId);
+              setSelectedNodeId(null);
+            }
+          } else {
+            setDetailTarget(null);
+            setDetailHistory([]);
+            setSelectedNodeId(null);
+            setSelectedEdgeId(null);
+          }
+        } else if (settingsOpen) {
           setSettingsOpen(false);
         } else if (levelsOpen) {
           setLevelsOpen(false);
@@ -302,7 +318,6 @@ export const MemoryNotesView: React.FC<MemoryNotesViewProps> = ({
         } else if (selectedNodeId || selectedEdgeId) {
           setSelectedNodeId(null);
           setSelectedEdgeId(null);
-          setSelectedEdgeInfo(null);
         } else if (immersive) {
           setImmersive(false);
         }
@@ -310,7 +325,16 @@ export const MemoryNotesView: React.FC<MemoryNotesViewProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [settingsOpen, levelsOpen, directoryOpen, selectedNodeId, selectedEdgeId, immersive]);
+  }, [
+    detailTarget,
+    detailHistory,
+    settingsOpen,
+    levelsOpen,
+    directoryOpen,
+    selectedNodeId,
+    selectedEdgeId,
+    immersive,
+  ]);
 
   const nodeById = useMemo(
     () => new Map<string, KnowledgeNode>(graph.nodes.map((n) => [n.id, n])),
@@ -381,26 +405,6 @@ export const MemoryNotesView: React.FC<MemoryNotesViewProps> = ({
       .finally(() => setLoadingNote(false));
   }, [selectedNode?.id]);
 
-  const selectedMemoryRecord = useMemo(() => {
-    if (!selectedNode || selectedNode.kind !== 'memory' || !selectedNode.ref_id) return null;
-    return memories.find((m) => m.id === selectedNode.ref_id) || null;
-  }, [selectedNode, memories]);
-
-  const selectedConnections = useMemo(() => {
-    if (!selectedNodeId) return [];
-    const list: Array<{ node: KnowledgeNode; edge: KnowledgeEdge }> = [];
-    for (const edge of graph.edges) {
-      if (edge.source === selectedNodeId) {
-        const other = nodeById.get(edge.target);
-        if (other) list.push({ node: other, edge });
-      } else if (edge.target === selectedNodeId) {
-        const other = nodeById.get(edge.source);
-        if (other) list.push({ node: other, edge });
-      }
-    }
-    return list;
-  }, [selectedNodeId, graph.edges, nodeById]);
-
   const activeAccentHex =
     settings.colorBy === 'mono'
       ? rgbToCss(settings.monoRgb, 1)
@@ -418,13 +422,58 @@ export const MemoryNotesView: React.FC<MemoryNotesViewProps> = ({
     return rgbToCss(rgb, 1);
   };
 
-  const handleSelectSuggestion = (nodeId: string) => {
-    setSelectedEdgeId(null);
-    setSelectedEdgeInfo(null);
-    setSelectedNodeId(nodeId);
-    setSearchFocused(false);
+  const openDetail = (next: DetailTarget, pushCurrent = false) => {
+    if (pushCurrent && detailTarget) {
+      setDetailHistory((prev) => [...prev.slice(-12), detailTarget]);
+    } else if (!pushCurrent) {
+      setDetailHistory([]);
+    }
+    setDetailTarget(next);
+    if (next.kind === 'node') {
+      setSelectedNodeId(next.nodeId);
+      setSelectedEdgeId(null);
+    } else {
+      setSelectedEdgeId(next.edgeId);
+      setSelectedNodeId(null);
+    }
     setSettingsOpen(false);
     setLevelsOpen(false);
+    setSearchFocused(false);
+    setHoverNode(null);
+    setHoverEdge(null);
+  };
+
+  const handleDetailBack = () => {
+    if (detailHistory.length === 0) {
+      setDetailTarget(null);
+      return;
+    }
+    const prev = detailHistory[detailHistory.length - 1];
+    setDetailHistory((h) => h.slice(0, -1));
+    setDetailTarget(prev);
+    if (prev.kind === 'node') {
+      setSelectedNodeId(prev.nodeId);
+      setSelectedEdgeId(null);
+    } else {
+      setSelectedEdgeId(prev.edgeId);
+      setSelectedNodeId(null);
+    }
+  };
+
+  const handleViewOnMap = (t: DetailTarget) => {
+    setDetailTarget(null);
+    setDetailHistory([]);
+    if (t.kind === 'node') {
+      setSelectedNodeId(t.nodeId);
+      setSelectedEdgeId(null);
+    } else {
+      setSelectedEdgeId(t.edgeId);
+      setSelectedNodeId(null);
+    }
+  };
+
+  const handleSelectSuggestion = (nodeId: string) => {
+    openDetail({ kind: 'node', nodeId }, false);
   };
 
   const handleAskSubmit = (e?: React.FormEvent) => {
@@ -436,23 +485,19 @@ export const MemoryNotesView: React.FC<MemoryNotesViewProps> = ({
     }
   };
 
-  const handleSelectEdge = (edgeId: string | null, info?: HoverEdgeInfo | null) => {
-    setSelectedEdgeId(edgeId);
-    setSelectedEdgeInfo(info || null);
+  const handleSelectEdge = (edgeId: string | null) => {
     if (edgeId) {
-      setSelectedNodeId(null);
-      setSettingsOpen(false);
-      setLevelsOpen(false);
+      openDetail({ kind: 'edge', edgeId }, false);
+    } else {
+      setSelectedEdgeId(null);
     }
   };
 
   const handleSelectNode = (nodeId: string | null) => {
-    setSelectedNodeId(nodeId);
     if (nodeId) {
-      setSelectedEdgeId(null);
-      setSelectedEdgeInfo(null);
-      setSettingsOpen(false);
-      setLevelsOpen(false);
+      openDetail({ kind: 'node', nodeId }, false);
+    } else {
+      setSelectedNodeId(null);
     }
   };
 
@@ -464,8 +509,8 @@ export const MemoryNotesView: React.FC<MemoryNotesViewProps> = ({
         s.rgb[2] === settings.monoRgb[2]
     )?.hex || MONO_SWATCHES[4].hex;
 
-  const showSuggestions = searchFocused && trimmedQuery.length > 0;
-  const activeHoverTooltip = !selectedNodeId && !selectedEdgeId && (hoverNode || hoverEdge);
+  const showSuggestions = searchFocused && trimmedQuery.length > 0 && !detailTarget;
+  const activeHoverTooltip = !detailTarget && (hoverNode || hoverEdge);
 
   return (
     <div className={`mind-shell ${immersive ? 'is-immersive' : ''}`}>
@@ -863,220 +908,26 @@ export const MemoryNotesView: React.FC<MemoryNotesViewProps> = ({
         </div>
       )}
 
-      {/* Selected Link Popup (appears only when clicking a link) */}
-      {selectedEdgeInfo && !selectedNode && (
-        <div className="mind-panel mind-edge-popup">
-          <div className="mind-panel-head">
-            <span className="mind-dim">
-              Link · {selectedEdgeInfo.edge.relation.replace(/_/g, ' ')}
-            </span>
-            <button
-              type="button"
-              className="mind-panel-close"
-              onClick={() => {
-                setSelectedEdgeId(null);
-                setSelectedEdgeInfo(null);
-              }}
-              aria-label="Close link detail"
-            >
-              <X size={13} />
-            </button>
-          </div>
-
-          <div className="mind-edge-endpoints">
-            <span className="mind-edge-node">
-              {maskText(selectedEdgeInfo.source.label, settings.privateMode)}
-            </span>
-            <span className="mind-dim">↔</span>
-            <span className="mind-edge-node">
-              {maskText(selectedEdgeInfo.target.label, settings.privateMode)}
-            </span>
-          </div>
-
-          <div className="mind-edge-reason">
-            {maskText(
-              selectedEdgeInfo.edge.reason || `Connected via ${selectedEdgeInfo.edge.relation}`,
-              settings.privateMode
-            )}
-          </div>
-
-          <div className="mind-edge-meta">
-            <span>{selectedEdgeInfo.edge.confidence}</span>
-            <span>strength {Math.round(selectedEdgeInfo.edge.weight * 100)}%</span>
-          </div>
-
-          <div className="mind-edge-actions">
-            <button
-              type="button"
-              className="mind-btn mind-btn-full"
-              onClick={() => handleSelectSuggestion(selectedEdgeInfo.source.id)}
-            >
-              <span>Open source</span>
-              <ArrowUpRight size={11} />
-            </button>
-            <button
-              type="button"
-              className="mind-btn mind-btn-full"
-              onClick={() => handleSelectSuggestion(selectedEdgeInfo.target.id)}
-            >
-              <span>Open target</span>
-              <ArrowUpRight size={11} />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Selected Node / Note / Hub Floating Popup Drawer (ONLY opens on click/select!) */}
-      {selectedNode && (
-        <aside className="mind-panel mind-detail-drawer" role="dialog" aria-label={selectedNode.label}>
-          <div className="mind-detail-head">
-            <div className="mind-detail-badge" style={{ borderColor: nodeAccentCss(selectedNode), color: nodeAccentCss(selectedNode) }}>
-              <span
-                className="mind-detail-dot"
-                style={{ backgroundColor: nodeAccentCss(selectedNode) }}
-              />
-            </div>
-            <div className="mind-detail-title-wrap">
-              <div className="mind-detail-crumb">
-                {formatCategoryTitle(selectedNode.category)}
-                {selectedNode.meta.project ? ` · ${maskText(selectedNode.meta.project, settings.privateMode)}` : ''}
-              </div>
-              <h2 className="mind-detail-title">
-                {maskText(selectedNode.label, settings.privateMode)}
-              </h2>
-            </div>
-            <button
-              type="button"
-              className="mind-panel-close"
-              onClick={() => setSelectedNodeId(null)}
-              aria-label="Close detail panel"
-            >
-              <X size={14} />
-            </button>
-          </div>
-
-          {/* Hub corner-bracket KPI summary (matches reference 00:04.0) */}
-          {selectedNode.kind === 'hub' && (
-            <div className="mind-kpi-strip">
-              <div className="mind-kpi-cell">
-                <span className="mind-kpi-k">Nodes</span>
-                <span className="mind-kpi-v tabular-nums">
-                  {graph.nodes.filter((n) => n.cluster === selectedNode.cluster && n.id !== selectedNode.id).length}
-                </span>
-              </div>
-              <div className="mind-kpi-cell">
-                <span className="mind-kpi-k">Links</span>
-                <span className="mind-kpi-v tabular-nums">{selectedConnections.length}</span>
-              </div>
-              <div className="mind-kpi-cell">
-                <span className="mind-kpi-k">Updated</span>
-                <span className="mind-kpi-v">{formatShortDate(selectedNode.updated_at)}</span>
-              </div>
-            </div>
-          )}
-
-          {/* Scrollable detail body */}
-          <div className="mind-detail-body">
-            {selectedNode.kind === 'note' ? (
-              loadingNote && !fullNote ? (
-                <div className="mind-dim">Loading note…</div>
-              ) : (
-                <div className={`mind-markdown ${settings.privateMode ? 'is-masked' : ''}`}>
-                  <MarkdownContent
-                    content={fullNote?.body || selectedNode.preview || 'Empty note.'}
-                  />
-                </div>
-              )
-            ) : selectedNode.kind === 'memory' ? (
-              <div className="mind-memory-copy">
-                <p className="mind-prose">
-                  {settings.privateMode
-                    ? 'Private mode is active. Content hidden for screen recording.'
-                    : selectedMemoryRecord
-                    ? memoryPrimaryText(selectedMemoryRecord)
-                    : selectedNode.preview}
-                </p>
-
-                <div className="mind-meta-callout">
-                  <div className="mind-meta-callout-label">Details</div>
-                  {selectedNode.meta.subject && (
-                    <div className="mind-meta-line">
-                      <span className="mind-dim">subject</span>{' '}
-                      <span>{maskText(selectedNode.meta.subject, settings.privateMode)}</span>
-                    </div>
-                  )}
-                  {selectedNode.meta.predicate && (
-                    <div className="mind-meta-line">
-                      <span className="mind-dim">predicate</span>{' '}
-                      <span>{maskText(selectedNode.meta.predicate, settings.privateMode)}</span>
-                    </div>
-                  )}
-                  {selectedNode.meta.path && (
-                    <div className="mind-meta-line">
-                      <span className="mind-dim">path</span>{' '}
-                      <span>{maskText(selectedNode.meta.path, settings.privateMode)}</span>
-                    </div>
-                  )}
-                  {selectedNode.meta.confidence !== undefined &&
-                    selectedNode.meta.confidence !== null && (
-                      <div className="mind-meta-line">
-                        <span className="mind-dim">confidence</span>{' '}
-                        <span>{Math.round(selectedNode.meta.confidence * 100)}%</span>
-                      </div>
-                    )}
-                </div>
-              </div>
-            ) : (
-              <p className="mind-prose">
-                {maskText(selectedNode.preview, settings.privateMode)}
-              </p>
-            )}
-
-            {selectedNode.tags.length > 0 && !settings.privateMode && (
-              <div className="mind-tags">
-                {selectedNode.tags.map((t) => (
-                  <span key={t} className="mind-tag">#{t}</span>
-                ))}
-              </div>
-            )}
-
-            <div className="mind-detail-footer-meta">
-              <span className="tabular-nums">
-                <GitBranch size={11} /> {selectedConnections.length} links
-              </span>
-              {selectedNode.updated_at && (
-                <span>{formatShortDate(selectedNode.updated_at)}</span>
-              )}
-            </div>
-
-            {selectedConnections.length > 0 && (
-              <div className="mind-links-list">
-                {selectedConnections.map(({ node, edge }) => (
-                  <button
-                    key={`${edge.id}-${node.id}`}
-                    type="button"
-                    className="mind-link-row"
-                    onClick={() => handleSelectSuggestion(node.id)}
-                  >
-                    <span
-                      className="mind-link-dot"
-                      style={{ backgroundColor: nodeAccentCss(node) }}
-                    />
-                    <div className="mind-link-text">
-                      <span className="mind-link-title">
-                        {maskText(node.label, settings.privateMode)}
-                      </span>
-                      <span className="mind-link-reason">
-                        {maskText(edge.reason || edge.relation, settings.privateMode)}
-                      </span>
-                    </div>
-                    <ArrowUpRight size={12} className="mind-dim" />
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </aside>
+      {/* Dedicated Full-Screen Detail Screen (Memory / Note / Topic Hub / Link / Concept) */}
+      {detailTarget && (
+        <MemoryDetailScreen
+          target={detailTarget}
+          history={detailHistory}
+          graph={graph}
+          memories={memories}
+          notes={notes}
+          fullNote={fullNote}
+          loadingNote={loadingNote}
+          privateMode={settings.privateMode}
+          nodeAccentCss={nodeAccentCss}
+          onBack={handleDetailBack}
+          onJumpTo={(next) => openDetail(next, true)}
+          onViewOnMap={handleViewOnMap}
+          onClose={() => {
+            setDetailTarget(null);
+            setDetailHistory([]);
+          }}
+        />
       )}
 
       {/* Optional On-Demand Directory Drawer (never shown unless user clicks Levels -> Open list) */}
