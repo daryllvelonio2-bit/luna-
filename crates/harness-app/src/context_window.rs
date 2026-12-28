@@ -26,7 +26,12 @@ pub fn context_window(
                 .and_then(|over| over.context_window)
         })
         .or_else(|| match (declared, cross) {
-            (Some(d), Some(c)) => Some(d.min(c)),
+            // A declared entry far below the measured maximum is a deployment
+            // cap (free-tier 200k vs another provider's 1M): it bounds the send.
+            // A near-equal declared entry is a rounded catalog guess, not a cap,
+            // so the measured cross-provider value wins.
+            (Some(d), Some(c)) if d.saturating_mul(2) <= c => Some(d),
+            (Some(d), Some(_c)) => Some(_c),
             (Some(d), None) => Some(d),
             (None, Some(c)) => Some(c),
             (None, None) => None,

@@ -1874,7 +1874,7 @@ pub async fn handle_modal_key(
                                 selected_job,
                                 active_only,
                             );
-                            actions::open_job_send_input(env, st, job_id).await;
+                            actions::open_job_inspector(env, st, job_id).await;
                         } else {
                             rebuild(
                                 items,
@@ -2287,6 +2287,95 @@ pub async fn handle_modal_key(
                     };
                 }
             }
+        }
+        ActiveModal::JobInspector {
+            job_id,
+            lines,
+            command,
+            status,
+            elapsed_secs,
+            mut scroll,
+            mut follow,
+        } => {
+            if key.code == KeyCode::Esc || key.code == KeyCode::Backspace {
+                st.modal = ActiveModal::SubagentsModal {
+                    items: Vec::new(),
+                    jobs: Vec::new(),
+                    tab: DrawerTab::Shell,
+                    selected: 0,
+                    selected_sub: 0,
+                    selected_job: 0,
+                    active_only: false,
+                };
+                actions::open_subagents_list(env, st).await;
+                return Ok(Flow::Continue);
+            }
+            match key.code {
+                KeyCode::Up | KeyCode::Char('k') => {
+                    scroll = scroll.saturating_sub(1);
+                    follow = false;
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    scroll = scroll.saturating_add(1);
+                    follow = false;
+                }
+                KeyCode::PageUp => {
+                    scroll = scroll.saturating_sub(10);
+                    follow = false;
+                }
+                KeyCode::PageDown => {
+                    scroll = scroll.saturating_add(10);
+                    follow = false;
+                }
+                KeyCode::Home | KeyCode::Char('g') => {
+                    scroll = 0;
+                    follow = false;
+                }
+                KeyCode::End | KeyCode::Char('G') => {
+                    follow = true;
+                }
+                KeyCode::Char('q') => {
+                    let id = job_id.clone();
+                    st.modal = ActiveModal::JobInspector {
+                        job_id,
+                        lines,
+                        command,
+                        status,
+                        elapsed_secs,
+                        scroll,
+                        follow,
+                    };
+                    actions::open_job_send_input(env, st, id).await;
+                    return Ok(Flow::Continue);
+                }
+                KeyCode::Char('x') | KeyCode::Char('c')
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        || key.code == KeyCode::Char('x') =>
+                {
+                    let id = job_id.clone();
+                    st.modal = ActiveModal::JobInspector {
+                        job_id,
+                        lines,
+                        command,
+                        status,
+                        elapsed_secs,
+                        scroll,
+                        follow,
+                    };
+                    actions::interrupt_job(env, st, &id).await;
+                    return Ok(Flow::Continue);
+                }
+                _ => {}
+            }
+            st.modal = ActiveModal::JobInspector {
+                job_id,
+                lines,
+                command,
+                status,
+                elapsed_secs,
+                scroll,
+                follow,
+            };
         }
         ActiveModal::UpdateAvailable {
             status,

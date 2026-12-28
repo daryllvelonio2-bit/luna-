@@ -323,6 +323,28 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
         return;
     }
 
+    if matches!(st.modal, ActiveModal::JobInspector { .. }) {
+        st.transcript_hit_boxes.clear();
+        st.transcript_area = (0, 0, 0, 0);
+        st.transcript_start = 0;
+        st.transcript_visible_text.clear();
+        st.selection = None;
+        st.pending_transcript_click = None;
+        if let ActiveModal::JobInspector {
+            command,
+            status,
+            elapsed_secs,
+            lines,
+            scroll,
+            follow,
+            ..
+        } = &mut st.modal
+        {
+            render_job_inspector(frame, body_area, command, status, *elapsed_secs, lines, scroll, follow);
+        }
+        return;
+    }
+
     let turn_active = st.is_turn_active();
 
     let show_landing = st.turns.is_empty()

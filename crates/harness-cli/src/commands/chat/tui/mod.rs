@@ -527,6 +527,7 @@ pub(in crate::commands::chat) async fn run(
             || matches!(
                 st.modal,
                 ActiveModal::SubagentInspector { .. }
+                    | ActiveModal::JobInspector { .. }
                     | ActiveModal::SubagentsModal { .. }
                     | ActiveModal::Approval { asking: true, .. }
             )
@@ -931,6 +932,9 @@ pub(in crate::commands::chat) async fn run(
                 {
                     last_subagent_refresh = Some(now);
                     actions::refresh_subagents_if_open(&env, &mut st);
+                    if matches!(st.modal, ActiveModal::JobInspector { .. }) {
+                        actions::refresh_job_inspector(&env, &mut st).await;
+                    }
                 }
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;

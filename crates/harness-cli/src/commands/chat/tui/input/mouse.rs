@@ -51,6 +51,10 @@ pub async fn handle_mouse(
                 | ActiveModal::Help { scroll } => {
                     *scroll = scroll.saturating_sub(3);
                 }
+                ActiveModal::JobInspector { scroll, follow, .. } => {
+                    *scroll = scroll.saturating_sub(3);
+                    *follow = false;
+                }
                 ActiveModal::TeamGrid => {
                     if let Some(view) = st.team_grid.as_mut() {
                         if view.show_board {
@@ -188,6 +192,10 @@ pub async fn handle_mouse(
                 }
                 ActiveModal::SubagentInspector { scroll, .. } => {
                     *scroll += 3;
+                }
+                ActiveModal::JobInspector { scroll, follow, .. } => {
+                    *scroll += 3;
+                    *follow = false;
                 }
                 ActiveModal::TeamGrid => {
                     if let Some(view) = st.team_grid.as_mut() {
