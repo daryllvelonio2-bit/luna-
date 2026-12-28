@@ -340,7 +340,16 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
             ..
         } = &mut st.modal
         {
-            render_job_inspector(frame, body_area, command, status, *elapsed_secs, lines, scroll, follow);
+            render_job_inspector(
+                frame,
+                body_area,
+                command,
+                status,
+                *elapsed_secs,
+                lines,
+                scroll,
+                follow,
+            );
         }
         return;
     }
