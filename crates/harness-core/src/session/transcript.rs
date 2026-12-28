@@ -396,37 +396,7 @@ const REPLAYED_TOOL_CALL_ARGUMENTS: usize = 4;
 const STALE_ARGUMENT_STRING_CHARS: usize = 512;
 
 /// Prefix of the whole-argument placeholder emitted for stale tool call arguments.
-///
-/// Starts with real newlines so the escaped `\n\n[omitted on replay:` spelling inside Rust source
-/// files never matches [`find_replay_marker`].
 pub(crate) const REPLAY_OMISSION_OPEN: &str = "\n\n[omitted on replay:";
-
-/// Legacy middle-clipping marker from earlier releases.
-///
-/// No longer produced by replay, because showing a head + marker + tail taught the model to copy
-/// the clipped shape into new `patch` / `write_file` payloads. Kept so [`find_replay_marker`]
-/// still catches imitations carried in stored sessions.
-const LEGACY_TOOL_ARGUMENT_CLIPPED: &str =
-    "\n\n[tool argument clipped when replayed: middle omitted]\n\n";
-
-/// Replay placeholders that must never be written back into workspace files.
-///
-/// Excludes `INLINE_IMAGE_ELIDED`, which has no newline framing and would match source code
-/// mentioning it.
-const REPLAY_MARKERS: &[&str] = &[
-    REPLAY_OMISSION_OPEN,
-    LEGACY_TOOL_ARGUMENT_CLIPPED,
-    TOOL_RESULT_CLIPPED,
-    REASONING_CLIPPED,
-];
-
-/// Return the first replay placeholder embedded in `text`, if any.
-pub(crate) fn find_replay_marker(text: &str) -> Option<&'static str> {
-    REPLAY_MARKERS
-        .iter()
-        .copied()
-        .find(|marker| text.contains(marker))
-}
 
 fn omitted_argument_placeholder(text: &str) -> String {
     let chars = text.chars().count();
@@ -979,52 +949,11 @@ mod tests {
                 command.as_str(),
                 "the entire terminal command survives replay"
             );
-            assert!(!cmd.contains(LEGACY_TOOL_ARGUMENT_CLIPPED));
             assert!(!cmd.contains(REPLAY_OMISSION_OPEN));
         }
     }
 
-    #[test]
-    fn find_replay_marker_flags_every_placeholder_but_not_source_spelling() {
-        let body = "x".repeat(2_000);
-        let mut history = vec![stored(1, Message::user("go"))];
-        for index in 0..5 {
-            let id = format!("call-{index}");
-            let mut tool_call = call(&id);
-            tool_call.arguments = serde_json::json!({ "content": body });
-            history.push(stored(
-                2 + index * 2,
-                Message::assistant_with_tools(vec![tool_call]),
-            ));
-            history.push(stored(
-                3 + index * 2,
-                Message::tool(crate::types::ToolResult::success(&id, "ok")),
-            ));
-        }
-        let messages = sendable_messages(&history);
-        let replayed_placeholder = messages[1].tool_calls[0].arguments["content"]
-            .as_str()
-            .unwrap();
-        assert_eq!(
-            find_replay_marker(replayed_placeholder),
-            Some(REPLAY_OMISSION_OPEN)
-        );
-        assert_eq!(
-            find_replay_marker(&format!("before{LEGACY_TOOL_ARGUMENT_CLIPPED}after")),
-            Some(LEGACY_TOOL_ARGUMENT_CLIPPED)
-        );
-        assert_eq!(
-            find_replay_marker(&format!("before{TOOL_RESULT_CLIPPED}after")),
-            Some(TOOL_RESULT_CLIPPED)
-        );
-        assert_eq!(
-            find_replay_marker(
-                r#"const X: &str = "\n\n[tool argument clipped when replayed: middle omitted]\n\n";"#
-            ),
-            None
-        );
-        assert_eq!(find_replay_marker("omitted on replay"), None);
-    }
+    
 
     /// The row bound is not a context bound: when the replayed messages exceed the token budget,
     /// the oldest non-summary messages go first and a summary always survives.
