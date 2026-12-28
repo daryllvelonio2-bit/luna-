@@ -18,9 +18,9 @@ mod reasoning;
 mod session_ops;
 mod settings;
 mod subagent;
+mod team;
 mod usage;
 mod value_prompt;
-mod worker;
 
 pub(crate) use catalog::looks_like_path;
 #[allow(unused_imports)]
@@ -57,5 +57,5 @@ pub(crate) use goal::{emit_goal_status, handle_goal_command};
 pub(crate) use pair::handle_pair_command;
 pub(crate) use picker::{input_from_rx, select_from_rx, select_slash_command};
 pub(crate) use subagent::{handle_subagent_command, save_subagent_list};
+pub(crate) use team::handle_team_command;
 pub(crate) use usage::{handle_opencode_free_usage_command, handle_usage_command};
-pub(crate) use worker::RESERVED_COMMAND_NAMES;

@@ -20,6 +20,7 @@ pub mod saver;
 pub mod session;
 pub mod session_context;
 pub mod tasks;
+pub mod team;
 pub mod text;
 pub mod tools;
 pub mod traits;
@@ -87,6 +88,14 @@ pub use session::{
     CHECKPOINT_SECTIONS, HEURISTIC_IMAGE_CHARS, HEURISTIC_TOLERANCE,
 };
 pub use tasks::{BackgroundTaskQueue, DetachSignal};
+pub use team::{
+    default_member_state, delete_registered_team, init_team_workspace, list_registered_teams,
+    load_team, load_team_from_dir, member_session_id, normalize_team_slug, read_all_member_states,
+    read_board, read_member_state, read_messages_log, read_team_inbox, register_team,
+    render_member_profile_md, render_teammates_prompt, send_team_message, team_registry_path,
+    teams_registry_dir, unread_count, write_board, write_member_state, TeamManifest, TeamMember,
+    TeamMemberState, TeamMessage, DEFAULT_ORCHESTRATOR_NAME, DEFAULT_TEAM_REASONING_EFFORT,
+};
 pub use traits::{
     is_opencode_agent_route_id, MemoryEngine, ModelProvider, NotesEngine, Tool, ToolMiddleware,
     ToolProgress, ToolRegistry,

@@ -29,8 +29,8 @@ use super::{
     handle_memory_command_remote, handle_model_switch, handle_name_command, handle_new_command,
     handle_pair_command, handle_reasoning_switch, handle_rewind_command, handle_sessions_switch,
     handle_settings_command, handle_subagent_command, handle_summarize_and_new_command,
-    handle_thinking_switch, handle_usage_command, parse_profile_command, profile_wizard, worker,
-    Feature, FeatureToggles,
+    handle_team_command, handle_thinking_switch, handle_usage_command, parse_profile_command,
+    profile_wizard, Feature, FeatureToggles,
 };
 
 mod context;
@@ -58,8 +58,6 @@ pub(crate) enum SlashOutcome {
         prompt: String,
         display: String,
     },
-    /// A `/<worker> <task>` invocation: spawned as a background subagent in `delegate_tool`.
-    WorkerSpawned(worker::WorkerSpawnInfo),
     /// Open the quick `/opencode-free-bypass` menu (toggle ON/OFF, timeout picker,
     /// or re-run device setup) without forcing the full setup flow.
     OpenBypassMenu { armed: bool, timeout_secs: u64 },
@@ -96,9 +94,7 @@ pub(crate) async fn execute_slash_command(
     active_goal: Option<&harness_core::GoalRunState>,
     bg_queue: Option<&harness_core::tasks::BackgroundTaskQueue>,
     delegate_tool: Option<&harness_core::tools::DelegateTaskTool>,
-    // Clipboard images waiting to ride the next prompt. Worker invocations consume them the same
-    // way a normal turn does, so `/carbon look at this` can carry a pasted screenshot.
-    pending_images: Option<&Arc<std::sync::Mutex<Vec<String>>>>,
+    _pending_images: Option<&Arc<std::sync::Mutex<Vec<String>>>>,
     display_settings: &Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
     // Web-only: the daemon owns the live agent. Feature toggles and memory scope
     // are written through it instead of a local stub that no turn ever reads.
@@ -135,7 +131,6 @@ pub(crate) async fn execute_slash_command(
         active_goal,
         bg_queue,
         delegate_tool,
-        pending_images,
         display_settings,
         web_bridge,
     }
@@ -167,7 +162,6 @@ struct SlashContext<'a> {
     active_goal: Option<&'a harness_core::GoalRunState>,
     bg_queue: Option<&'a harness_core::tasks::BackgroundTaskQueue>,
     delegate_tool: Option<&'a harness_core::tools::DelegateTaskTool>,
-    pending_images: Option<&'a Arc<std::sync::Mutex<Vec<String>>>>,
     display_settings: &'a Arc<std::sync::RwLock<harness_core::DisplaySettings>>,
     web_bridge: Option<&'a crate::commands::chat::tui::web_bridge::WebBridge>,
 }
@@ -228,7 +222,7 @@ impl<'a> SlashContext<'a> {
             "/tasks" | "/jobs" | "/subagents" => self.cmd_tasks().await,
             "/help" | "/commands" | "/?" => self.cmd_help().await,
             "/profile" | "/profiles" => self.cmd_profile(arg).await,
-            "/worker" => self.cmd_worker(arg).await,
+            "/team" | "/teams" => self.cmd_team(arg).await,
             "/voice" => self.cmd_voice(arg).await,
             "/settings" => self.cmd_settings(arg).await,
             "/update" => self.cmd_update(arg).await,

@@ -1125,6 +1125,58 @@ class ApiClient {
     return this.request('/api/memory/crosslinks/propose', { method: 'POST' });
   }
 
+  public async listTeams(): Promise<{ teams: import('./types').TeamManifest[] }> {
+    return this.request('/api/teams');
+  }
+
+  public async getTeam(name: string): Promise<import('./types').TeamDetailPayload> {
+    return this.request(`/api/teams/${encodeURIComponent(name)}`);
+  }
+
+  public async sendTeamOrchestrator(
+    name: string,
+    prompt: string,
+  ): Promise<{ ok: boolean; member: string; status: string; session_id: string }> {
+    return this.request(`/api/teams/${encodeURIComponent(name)}/orchestrator/send`, {
+      method: 'POST',
+      body: JSON.stringify({ prompt }),
+    });
+  }
+
+  public async sendTeamMemberMessage(
+    teamName: string,
+    memberName: string,
+    body: string,
+    runTurn = true,
+  ): Promise<{ ok: boolean; session_id: string }> {
+    return this.request(
+      `/api/teams/${encodeURIComponent(teamName)}/members/${encodeURIComponent(memberName)}/message`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ body, from: 'user', kind: 'message', run_turn: runTurn }),
+      },
+    );
+  }
+
+  public async getTeamMemberTranscript(
+    teamName: string,
+    memberName: string,
+  ): Promise<import('./types').TeamTranscriptPayload> {
+    return this.request(
+      `/api/teams/${encodeURIComponent(teamName)}/members/${encodeURIComponent(memberName)}/transcript`,
+    );
+  }
+
+  public async saveTeamBoard(
+    teamName: string,
+    content: string,
+  ): Promise<{ ok: boolean; board: string }> {
+    return this.request(`/api/teams/${encodeURIComponent(teamName)}/board`, {
+      method: 'POST',
+      body: JSON.stringify({ content, append: false }),
+    });
+  }
+
   public async synthesizeSpeech(text: string): Promise<Blob> {
     const res = await fetch('/api/voice/tts', {
       method: 'POST',

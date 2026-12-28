@@ -1,4 +1,4 @@
-//! The remaining arms: connect, dir, tasks, profile, worker, exit, and the fallback.
+//! The remaining arms: connect, dir, tasks, profile, team, exit, and the fallback.
 
 use super::*;
 
@@ -162,27 +162,11 @@ impl<'a> SlashContext<'a> {
         Ok(SlashOutcome::Continue)
     }
 
-    pub(super) async fn cmd_worker(
+    pub(super) async fn cmd_team(
         &mut self,
         arg: Option<&str>,
     ) -> Result<SlashOutcome, HarnessError> {
-        self.ui.redraw_input_line();
-        if let Err(e) = worker::handle_worker_command(
-            self.key_rx.as_deref_mut(),
-            self.ui,
-            self.config,
-            self.cred_manager,
-            self.discovery,
-            self.current_provider,
-            self.current_model,
-            arg,
-        )
-        .await
-        {
-            self.ui
-                .emit_above(&format!("{} Worker setup failed: {}", "✖".red().bold(), e));
-        }
-        Ok(SlashOutcome::Continue)
+        handle_team_command(self.ui, arg)
     }
 
     pub(super) async fn cmd_continue(
@@ -342,46 +326,8 @@ impl<'a> SlashContext<'a> {
         &mut self,
         cmd: &str,
         name: &str,
-        arg: Option<&str>,
+        _arg: Option<&str>,
     ) -> Result<SlashOutcome, HarnessError> {
-        if let Some(worker_name) = name.strip_prefix('/') {
-            let worker_name = worker_name.to_ascii_lowercase();
-            if self.config.workers.contains_key(&worker_name) {
-                match arg {
-                    Some(task) => match worker::handle_worker_invocation(
-                        &worker_name,
-                        task,
-                        self.ui,
-                        self.config,
-                        self.cred_manager,
-                        self.discovery,
-                        self.agent,
-                        self.session_id,
-                        self.delegate_tool,
-                        self.pending_images,
-                    )
-                    .await
-                    {
-                        Ok(Some(info)) => return Ok(SlashOutcome::WorkerSpawned(info)),
-                        Ok(None) => {}
-                        Err(e) => {
-                            self.ui.emit_above(&format!(
-                                "{} Worker {} failed to start: {}",
-                                "✖".red().bold(),
-                                worker_name.cyan().bold(),
-                                e
-                            ));
-                        }
-                    },
-                    None => self.ui.emit_above(&format!(
-                        "{} Usage: {}",
-                        "•".cyan(),
-                        format!("/{worker_name} <task>").yellow()
-                    )),
-                }
-                return Ok(SlashOutcome::Continue);
-            }
-        }
         // An installed skill is a command too. The caller turns this prompt into a normal
         // turn, so the skill runs with the session's tools, history, and approvals. With
         // `/skills off` the names are not commands, so a typed one falls through to the

@@ -65,6 +65,15 @@ pub struct AppSessionOptions {
     pub shared_subagent_registry: Option<harness_core::tools::SharedSubagentRegistry>,
     /// Optional shared session command ban list, so bans survive runtime rebuilds.
     pub command_bans: Option<Arc<harness_core::CommandBans>>,
+    /// When true, this runtime belongs to a specialist team member (cannot call `delegate_task`
+    /// or orchestrator-only `team_*` control tools).
+    pub is_team_worker: bool,
+    /// Optional team roster & communication prompt injected into the member's system prompt.
+    pub team_context: Option<String>,
+    /// Optional job-based persona override (for team members).
+    pub profile_persona: Option<String>,
+    /// Optional job-based behavior override (for team members).
+    pub profile_behavior: Option<String>,
 }
 
 pub struct AppSessionChannels {
@@ -558,7 +567,9 @@ impl AppRuntime {
             delegate_tool = delegate_tool.with_shared_registry(shared);
         }
         let delegate_tool = Arc::new(delegate_tool);
-        registry.register(delegate_tool.clone()).await?;
+        if !options.is_team_worker {
+            registry.register(delegate_tool.clone()).await?;
+        }
 
         let sudo_cache = Arc::new(Mutex::new(std::env::var("SUDO_PASSWORD").ok()));
         let (sudo_tx, sudo_rx) =
@@ -729,6 +740,14 @@ impl AppRuntime {
         // headless runtime silently never did, which also meant `auto` judging had nothing to
         // enforce against here.
         agent_config.priority_instructions = priority_instructions.clone();
+        agent_config.is_team_worker = options.is_team_worker;
+        agent_config.team_context = options.team_context.clone();
+        if let Some(persona) = options.profile_persona.clone() {
+            agent_config.profile_persona = Some(persona);
+        }
+        if let Some(behavior) = options.profile_behavior.clone() {
+            agent_config.profile_behavior = Some(behavior);
+        }
 
         let mut agent = Agent::new(
             provider,

@@ -38,6 +38,9 @@ const PluginsView = lazy(() =>
 const MemoryNotesView = lazy(() =>
   import('./components/MemoryNotesView').then((m) => ({ default: m.MemoryNotesView })),
 );
+const TeamView = lazy(() =>
+  import('./components/TeamView').then((m) => ({ default: m.TeamView })),
+);
 const SettingsModal = lazy(() =>
   import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal })),
 );
@@ -88,7 +91,7 @@ function notifyDevice(title: string, body: string) {
 }
 
 export const App: React.FC = () => {
-  const [currentTab, setCurrentTab] = useState<'chat' | 'automations' | 'plugins' | 'memories'>(
+  const [currentTab, setCurrentTab] = useState<'chat' | 'automations' | 'plugins' | 'memories' | 'teams'>(
     'chat'
   );
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
@@ -2476,6 +2479,15 @@ export const App: React.FC = () => {
             onSearchNotes={api.searchNotes.bind(api)}
             onGetNote={api.getNote.bind(api)}
             onGetKnowledgeGraph={api.getKnowledgeGraph.bind(api)}
+            />
+          </Suspense>
+        )}
+
+        {currentTab === 'teams' && (
+          <Suspense fallback={null}>
+            <TeamView
+              sidebarOpen={sidebarOpen}
+              onToggleSidebar={() => setSidebarOpen((v) => !v)}
             />
           </Suspense>
         )}

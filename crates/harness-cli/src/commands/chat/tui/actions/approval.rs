@@ -384,28 +384,6 @@ pub(crate) fn open_model_scope(
     };
 }
 
-pub(crate) fn apply_worker_target(
-    env: &mut Env<'_>,
-    _st: &mut TuiState,
-    name: &str,
-    provider: &str,
-    model: &str,
-) -> Result<(), HarnessError> {
-    let profile = harness_core::WorkerProfile {
-        provider: provider.to_string(),
-        model: model.to_string(),
-        reasoning_effort: env
-            .config
-            .workers
-            .get(name)
-            .and_then(|w| w.reasoning_effort),
-    };
-    let layers = harness_core::config::process_layers(crate::commands::config::catalog_defaults())?;
-    harness_core::config::set_worker_in_file(&layers, name, &profile)?;
-    env.config.workers.insert(name.to_string(), profile);
-    Ok(())
-}
-
 /// Put plain text into a scrollable TUI modal. ANSI styling is stripped because ratatui cells
 /// render escape sequences literally.
 pub(crate) fn show_text_modal(st: &mut TuiState, title: &str, body: &str) {

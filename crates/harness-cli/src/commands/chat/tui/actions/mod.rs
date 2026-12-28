@@ -17,7 +17,7 @@ use super::super::commands::{
     apply_auto_compact_values, apply_dir_choice, command_entries, connected_providers,
     execute_slash_command, format_settings_summary, handle_settings_command, list_keys_text,
     looks_like_path, parse_dir_args, provider_id_of, provider_items, reset_workspace, Feature,
-    SlashOutcome, RESERVED_COMMAND_NAMES,
+    SlashOutcome,
 };
 use super::super::helpers::{finish_slash_command, IdleMemoryPass};
 use super::super::history::append_prompt_history;

@@ -384,6 +384,7 @@ where
             .saturating_add(extra(&self.config.system_prompt_override))
             .saturating_add(extra(&self.config.profile_persona))
             .saturating_add(extra(&self.config.profile_behavior))
+            .saturating_add(extra(&self.config.team_context))
     }
 
     /// Get the estimated token count for the current session's conversation history.

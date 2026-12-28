@@ -17,6 +17,7 @@ pub mod routes;
 pub mod schedule_routes;
 pub mod server;
 pub mod state;
+pub mod team_routes;
 
 pub use mobile_connector::{run_mobile_connector, MobileConnectorOptions};
 pub use server::{open_browser_detached, run_web_server, WebServerOptions};

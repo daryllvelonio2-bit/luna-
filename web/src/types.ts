@@ -771,3 +771,61 @@ export interface PluginBuilderSpec {
     interval_secs?: number;
   }>;
 }
+
+export interface TeamMember {
+  name: string;
+  role: string;
+  job: string;
+  provider?: string | null;
+  model?: string | null;
+  reasoning_effort: string;
+  is_orchestrator: boolean;
+}
+
+export interface TeamManifest {
+  name: string;
+  team_dir: string;
+  orchestrator: string;
+  goal_summary: string;
+  shared_memory: boolean;
+  members: TeamMember[];
+  created_at: string;
+}
+
+export interface TeamMemberState {
+  name: string;
+  role: string;
+  job: string;
+  status: string;
+  provider?: string | null;
+  model?: string | null;
+  reasoning_effort: string;
+  is_orchestrator: boolean;
+  session_id: string;
+  latest_tool_call?: string | null;
+  latest_tool_result?: string | null;
+  unread_count: number;
+  updated_at: string;
+}
+
+export interface TeamMessage {
+  id: string;
+  ts: string;
+  from: string;
+  to: string;
+  kind: string;
+  body: string;
+}
+
+export interface TeamDetailPayload {
+  team: TeamManifest;
+  states: TeamMemberState[];
+  messages: TeamMessage[];
+  board: string;
+}
+
+export interface TeamTranscriptPayload {
+  session_id: string;
+  member: string;
+  messages: Array<{ role: string; content: string }>;
+}

@@ -1,31 +1,24 @@
 //! The slash-command surface as data: the static table the picker lists, the row type it
-//! carries, the merge with configured workers and installed skills, and the one predicate that
+//! carries, the merge with installed skills, and the one predicate that
 //! tells a typed absolute path apart from a command.
 
 use harness_core::Config;
-
-use super::worker;
 
 pub struct SlashCommand {
     pub name: &'static str,
     pub details: &'static str,
 }
 
-/// One row in the slash menu: a built-in command or a configured worker.
-///
-/// Built-ins are `&'static str`, workers are owned, so the menu works on owned rows uniformly.
+/// One row in the slash menu: a built-in command or an installed skill.
 #[derive(Debug, Clone)]
 pub struct CommandEntry {
     pub name: String,
     pub details: String,
 }
 
-/// The built-in command table plus every configured worker, as `/<name>`.
-///
-/// A worker whose name collides with a built-in never appears: the dispatcher gives built-ins
-/// priority, so listing it as a worker would be a lie.
+/// The built-in command table plus every installed skill, as `/<name>`.
 pub fn command_entries(
-    config: &Config,
+    _config: &Config,
     skills: &[harness_plugins::Skill],
     skills_enabled: bool,
 ) -> Vec<CommandEntry> {
@@ -37,23 +30,8 @@ pub fn command_entries(
         })
         .collect();
 
-    for (name, worker) in &config.workers {
-        let command = format!("/{name}");
-        if entries
-            .iter()
-            .any(|entry| entry.name.eq_ignore_ascii_case(&command))
-            || worker::RESERVED_COMMAND_NAMES.contains(&command.as_str())
-        {
-            continue;
-        }
-        entries.push(CommandEntry {
-            name: command,
-            details: format!("Worker · {} ({})", worker.model, worker.provider),
-        });
-    }
-
     // Installed skills are invokable too: `/<skill-name> [input]` runs the skill's instructions as
-    // the next turn. Built-ins and workers keep their names; a skill cannot shadow them. With
+    // the next turn. Built-ins keep their names; a skill cannot shadow them. With
     // `/skills off` the skill commands disappear from the menu and from `/help`, but the built-in
     // `/skills` command stays so the feature can be turned back on.
     if skills_enabled {
@@ -343,8 +321,8 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         details: "List, create, show, or delete profiles (/profile create [name])",
     },
     SlashCommand {
-        name: "/worker",
-        details: "Create, list, or delete named workers invoked as /<name> <task>",
+        name: "/team",
+        details: "Create, list, show, or remove job-based agent teams (/team [list|show|delete])",
     },
     SlashCommand {
         name: "/voice",
