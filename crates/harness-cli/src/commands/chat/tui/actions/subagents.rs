@@ -1003,4 +1003,3 @@ mod tests {
         assert!(!should_clear_active_only(false, &finished, &[]));
     }
 }
-
