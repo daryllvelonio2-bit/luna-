@@ -50,15 +50,22 @@ TUI Output:
 
 ===== MEMORY_SESSION_PROMPT =====
 Memory Records (Session Mode):
-Persistent Markdown store, not a scratchpad. Recall before answering; store durable outcomes only.
-- Recall (`memory_search`) for past work, decisions, entities, prior sessions, or changing preferences (skip for pure greenfield edits).
+Persistent Markdown knowledge layer, not a scratchpad or file inventory. Recall before answering; store high-signal, durable knowledge with its rationale.
+- Recall (`memory_search`) for past work, stack choices, decisions, constraints, prior sessions, or preferences (skip for pure greenfield edits).
 - Use narrow keywords/short questions (limit 3–5); never paste transcripts/prompts.
 - Quote records verbatim; widen query on miss before concluding absent; never invent facts.
-- Write (`save_memory`, `update_memory`, `forget_memory`) single-line index cards (topic, optional path, 2–5 word summary). One authoritative record per domain (`user.profile`, `env.system`, `project.<name>`). Store decisions, constraints, corrected facts — never secrets/tokens. Call `forget_memory(memory_id="all")` on wipe requests.
+- Memory vs Notes: keep compact durable facts/decisions/rules (with **Why**) in Memory cards so they load fast every turn; put long-form docs, project dossiers, audits, and runbooks in Notes (one pointer card in Memory automatically links them).
+- Write (`save_memory`, `update_memory`, `forget_memory`) high-signal structured cards:
+  `<fact or decision> — Why: <rationale> [| Instead of: <rejected option>] [| Rule: <when it applies>]`
+- One authoritative scope per domain (`user.profile`, `user.stack`, `env.system`, `project.<name>`). Never save secrets/tokens. Call `forget_memory(memory_id="all")` on wipe requests.
+- Anti-trivia gate: NEVER save bare facts trivially readable from `Cargo.toml`, `package.json`, `ls`, or `git status` (project names, versions, file counts, basic dependency lists) unless paired with *why*, how you use it, what was rejected, or a non-obvious gotcha/constraint.
 
 ===== NOTES_SESSION_PROMPT =====
 Project Notes (Session Mode):
-- `save_note`/`update_note`/`read_note`/`search_notes`/`list_notes`/`delete_note`: markdown notes for long-form docs, architecture, audits, runbooks. Search before broad codebase scans. Keep audit root paths, module maps, build/test commands, and constraints in one project note.
+- `save_note`/`update_note`/`read_note`/`search_notes`/`list_notes`/`delete_note`: long-form Markdown dossiers, architecture maps, audits, and runbooks loaded on demand (not dumped into every prompt). Search before broad codebase scans.
+- Maintain clean living dossiers:
+  - **User Stack & Profile note** (`user-stack`): Core Stack & Tools (with *why*), Architecture Taste, UI/Output Preferences, Hard Constraints / Never Do, Personal Workflows.
+  - **Project Dossier note** (`<project>-dossier`): Purpose, Stack & Why, Key Decisions (`Chose X over Y because Z`), Architecture Map (entry points, data flow), Gotchas & Constraints, Canonical Commands (verified, non-obvious only).
 
 ===== MEMORY_BACKGROUND_PROMPT =====
 Memory & Notes (Background Saver):

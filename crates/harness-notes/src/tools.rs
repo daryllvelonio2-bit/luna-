@@ -22,7 +22,7 @@ impl Tool for SaveNoteTool {
     }
 
     fn description(&self) -> &str {
-        "Save large text, logs, specifications, transcripts, or documentation to persistent storage as a markdown file. Automatically generates a 1-5 word memory pointer so you retain awareness of the document."
+        "Save a long-form Markdown dossier, architecture map, audit, runbook, or stack profile as a note loaded on demand. Use `<project>-dossier` (Purpose, Stack & Why, Key Decisions, Architecture Map, Gotchas & Constraints, Canonical Commands) or `user-stack` (Core Stack & Tools + Why, Architecture Taste, UI/Output Preferences, Hard Constraints). Automatically creates a compact pointer card in Memory."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -329,7 +329,7 @@ impl Tool for UpdateNoteTool {
     }
 
     fn description(&self) -> &str {
-        "Update the title or content of an existing note. Automatically refreshes the 1-5 word summary pointer."
+        "Update an existing living note or project dossier (title, content, and/or tags). Automatically refreshes its Memory pointer."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -338,7 +338,12 @@ impl Tool for UpdateNoteTool {
             "properties": {
                 "id": { "type": "string", "description": "Note title or unique note identifier" },
                 "title": { "type": "string", "description": "New title (optional)" },
-                "content": { "type": "string", "description": "New content body (optional)" }
+                "content": { "type": "string", "description": "New content body (optional)" },
+                "tags": {
+                    "type": "array",
+                    "items": { "type": "string" },
+                    "description": "Optional updated tags list"
+                }
             },
             "required": ["id"]
         })
@@ -395,8 +400,17 @@ impl Tool for UpdateNoteTool {
             .unwrap_or_default();
         let title = args.get("title").and_then(|t| t.as_str());
         let content = args.get("content").and_then(|c| c.as_str());
+        let tags_owned: Option<Vec<String>> =
+            args.get("tags").and_then(|t| t.as_array()).map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(str::to_string))
+                    .collect()
+            });
 
-        let note = self.engine.update_note(id, title, content, None).await?;
+        let note = self
+            .engine
+            .update_note(id, title, content, tags_owned.as_deref())
+            .await?;
         Ok(ToolResult::success(
             call_id,
             serde_json::to_string_pretty(&note).unwrap_or_default(),

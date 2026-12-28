@@ -26,22 +26,25 @@ impl Tool for SaveMemoryTool {
     }
 
     fn description(&self) -> &str {
-        "Save a lean index card into persistent memory (name, path, short 2-5 word about). Detailed notes, architectures, specs, and instructions belong in notes, not memories. Exactly one active memory record is kept per topic."
+        "Save a high-signal durable record into persistent memory with its rationale. Use structured fields (`object`, `why`, optional `instead_of`, `rule`). Rejects bare trivia like version numbers or project names with no rationale. Long-form docs, architectures, audits, and dossiers belong in `save_note`."
     }
 
     fn parameters(&self) -> serde_json::Value {
         json!({
             "type": "object",
             "properties": {
-                "subject": { "type": "string", "description": "Entity topic or subject (e.g. 'project.astra', 'user.profile', 'user.editor')" },
-                "object": { "type": "string", "description": "Short description or value of what to remember (also accepts content/value)" },
-                "predicate": { "type": "string", "description": "Optional property or qualifier (default: 'profile')" },
-                "name": { "type": "string", "description": "Optional friendly name (e.g. 'Astra IDE')" },
+                "subject": { "type": "string", "description": "Entity scope or subject (e.g. 'project.luna.stack', 'user.stack', 'user.preference')" },
+                "predicate": { "type": "string", "description": "Specific attribute or decision key (e.g. 'web_embed', 'local_checks', 'voice')" },
+                "object": { "type": "string", "description": "Substantive fact, stack choice, preference, or decision (also accepts content/value)" },
+                "why": { "type": "string", "description": "Why this matters, was chosen, or should be followed" },
+                "instead_of": { "type": "string", "description": "Optional rejected alternative or replaced approach" },
+                "rule": { "type": "string", "description": "Optional rule stating when/how future sessions must apply this" },
+                "name": { "type": "string", "description": "Optional friendly project/entity name" },
                 "path": { "type": "string", "description": "Optional absolute project or file path" },
                 "category": {
                     "type": "string",
                     "enum": ["user_profile", "code_pattern", "workflow_rule", "fact"],
-                    "description": "Optional category (default: 'fact' or 'user_profile' for user.*)"
+                    "description": "Optional category (default: inferred from subject/predicate)"
                 },
                 "confidence": { "type": "number", "description": "Confidence score from 0.0 to 1.0 (default 1.0)" }
             },
@@ -86,19 +89,23 @@ impl Tool for SaveMemoryTool {
             .map(str::trim)
             .unwrap_or_default();
         let (subject, predicate) = normalize_subject_predicate(raw_subject, raw_predicate);
-        let object = args
+        let raw_object = args
             .get("object")
             .or_else(|| args.get("content"))
             .or_else(|| args.get("value"))
             .and_then(|o| o.as_str())
             .unwrap_or_default()
             .trim();
-        let cat_opt = args.get("category").and_then(|c| c.as_str());
-        let category = parse_memory_category(cat_opt, &subject, &predicate);
-        let confidence = args
-            .get("confidence")
-            .and_then(|c| c.as_f64())
-            .unwrap_or(1.0) as f32;
+        let why = args.get("why").and_then(|v| v.as_str());
+        let instead_of = args.get("instead_of").and_then(|v| v.as_str());
+        let rule = args.get("rule").and_then(|v| v.as_str());
+        let object = compose_memory_object(raw_object, why, instead_of, rule);
+        if object.is_empty() {
+            return Ok(ToolResult::error(
+                call_id,
+                "Missing required 'object' content.",
+            ));
+        }
 
         let name = args
             .get("name")
@@ -111,6 +118,20 @@ impl Tool for SaveMemoryTool {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
 
+        if is_bare_trivia_card(&subject, &predicate, &object, name.as_deref()) {
+            return Ok(ToolResult::error(
+                call_id,
+                "Rejected bare trivia (e.g. version number or bare name with no rationale). Include `why` (rationale), `instead_of` (rejected option), or `rule` (when it applies), or skip saving facts trivially readable from repo files.",
+            ));
+        }
+
+        let cat_opt = args.get("category").and_then(|c| c.as_str());
+        let category = parse_memory_category(cat_opt, &subject, &predicate);
+        let confidence = args
+            .get("confidence")
+            .and_then(|c| c.as_f64())
+            .unwrap_or(1.0) as f32;
+
         let id = derive_memory_id(&subject, &predicate);
         let raw_content = format!("{} {} {}", subject, predicate, object);
 
@@ -118,7 +139,7 @@ impl Tool for SaveMemoryTool {
             id: id.clone(),
             subject: subject.clone(),
             predicate: predicate.clone(),
-            object: object.to_string(),
+            object: object.clone(),
             name,
             path,
             raw_content,
@@ -143,6 +164,109 @@ impl Tool for SaveMemoryTool {
             .to_string(),
         ))
     }
+}
+
+/// Compose a structured memory `object` string embedding `why`, `instead_of`, and `rule`
+/// without duplicating clauses already present in `object`.
+pub(crate) fn compose_memory_object(
+    object: &str,
+    why: Option<&str>,
+    instead_of: Option<&str>,
+    rule: Option<&str>,
+) -> String {
+    let base = object.trim();
+    if base.is_empty() {
+        return String::new();
+    }
+    let lower = base.to_ascii_lowercase();
+    let mut extras: Vec<String> = Vec::new();
+    if let Some(w) = why.map(str::trim).filter(|s| !s.is_empty()) {
+        if !lower.contains("why:") {
+            extras.push(format!("Why: {w}"));
+        }
+    }
+    if let Some(alt) = instead_of.map(str::trim).filter(|s| !s.is_empty()) {
+        if !lower.contains("instead of:") {
+            extras.push(format!("Instead of: {alt}"));
+        }
+    }
+    if let Some(r) = rule.map(str::trim).filter(|s| !s.is_empty()) {
+        if !lower.contains("rule:") {
+            extras.push(format!("Rule: {r}"));
+        }
+    }
+    if extras.is_empty() {
+        base.to_string()
+    } else {
+        format!("{base} — {}", extras.join(" | "))
+    }
+}
+
+/// Reject obvious bare trivia (version-only strings, bare names matching `subject`/`name`)
+/// unless paired with rationale (`why:`, `because`, `instead of:`, `rule:`).
+pub(crate) fn is_bare_trivia_card(
+    subject: &str,
+    predicate: &str,
+    object: &str,
+    name: Option<&str>,
+) -> bool {
+    let obj = object.trim();
+    if obj.is_empty() {
+        return true;
+    }
+    let lower = obj.to_ascii_lowercase();
+    let has_rationale = lower.contains("why:")
+        || lower.contains("instead of:")
+        || lower.contains("rule:")
+        || lower.contains("because ")
+        || lower.contains("avoid ")
+        || lower.contains("never ")
+        || lower.contains("always ");
+    if has_rationale {
+        return false;
+    }
+
+    let pred_l = predicate.trim().to_ascii_lowercase();
+    // Reject bare version/name trivia unless rationale is included.
+    if matches!(pred_l.as_str(), "version" | "app_version" | "pkg_version") && obj.len() <= 24 {
+        return true;
+    }
+    let words: Vec<&str> = obj.split_whitespace().collect();
+    if words.len() <= 2 {
+        let looks_like_version = words.iter().all(|w| {
+            let trimmed = w.trim_start_matches('v');
+            trimmed
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == '-' || c == '_')
+                && trimmed.chars().any(|c| c.is_ascii_digit())
+        });
+        if looks_like_version {
+            return true;
+        }
+        // Reject `"<name> <version>"` (e.g. "luna 0.1.9")
+        if words.len() == 2 {
+            let second = words[1].trim_start_matches('v');
+            let second_is_ver = second
+                .chars()
+                .all(|c| c.is_ascii_digit() || c == '.' || c == '-')
+                && second.chars().any(|c| c.is_ascii_digit())
+                && second.contains('.');
+            if second_is_ver {
+                return true;
+            }
+        }
+    }
+
+    // Reject bare self-repetition (object equals subject or display name).
+    if lower == subject.trim().to_ascii_lowercase() {
+        return true;
+    }
+    if let Some(n) = name {
+        if !n.trim().is_empty() && lower == n.trim().to_ascii_lowercase() {
+            return true;
+        }
+    }
+    false
 }
 
 /// Normalizes `(subject, predicate)` pairs so models that emit `predicate = "="` with a dotted
@@ -291,7 +415,7 @@ impl Tool for UpdateMemoryTool {
     }
 
     fn description(&self) -> &str {
-        "Update or edit an existing memory record. Accepts memory_id (or topic/subject) and any fields to update (e.g. object/content, name, path). Omitted fields are automatically preserved from the existing record. If the record does not exist yet, it will be created."
+        "Update or edit an existing memory record with high-signal structured context. Accepts memory_id (or topic/subject) and any fields to update (object, why, instead_of, rule, name, path). Omitted fields are preserved from the existing record. Creates the record if missing."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -300,12 +424,15 @@ impl Tool for UpdateMemoryTool {
             "properties": {
                 "memory_id": {
                     "type": "string",
-                    "description": "ID or topic of memory record to update (e.g. 'user.profile', 'project.luna')"
+                    "description": "ID or topic of memory record to update (e.g. 'user.stack', 'project.luna.stack')"
                 },
                 "object": {
                     "type": "string",
-                    "description": "Updated short description, content, preference, or fact"
+                    "description": "Updated fact, stack choice, preference, or decision"
                 },
+                "why": { "type": "string", "description": "Optional rationale / why this matters or was chosen" },
+                "instead_of": { "type": "string", "description": "Optional rejected alternative" },
+                "rule": { "type": "string", "description": "Optional rule stating when/how to apply this" },
                 "name": {
                     "type": "string",
                     "description": "Optional updated display name"
@@ -405,7 +532,7 @@ impl Tool for UpdateMemoryTool {
 
         let (subject, predicate) = normalize_subject_predicate(&raw_subject, &raw_predicate);
 
-        let object = args
+        let raw_object = args
             .get("object")
             .or_else(|| args.get("content"))
             .or_else(|| args.get("value"))
@@ -421,6 +548,12 @@ impl Tool for UpdateMemoryTool {
                     .map(|r| r.object.clone())
                     .unwrap_or_default()
             });
+        let object = compose_memory_object(
+            &raw_object,
+            args.get("why").and_then(|v| v.as_str()),
+            args.get("instead_of").and_then(|v| v.as_str()),
+            args.get("rule").and_then(|v| v.as_str()),
+        );
 
         let name = args
             .get("name")

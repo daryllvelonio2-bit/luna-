@@ -785,8 +785,121 @@ pub fn record_matches_project(record: &MemoryRecord, project_filter: &str) -> bo
         return true;
     }
 
-    // 5. Universal preferences / developer tools / profile items
-    true
+    // 5. Truly global records only: explicit user/env scope or global user_profile / workflow_rule
+    //    without another project's affiliation. Unlabeled facts from other projects stay blocked
+    //    so random unrelated memories stop leaking into focused sessions.
+    let subject_lower = record.subject.to_ascii_lowercase();
+    if subject_lower.starts_with("user.")
+        || subject_lower.starts_with("env.")
+        || matches!(
+            record.category,
+            MemoryCategory::UserProfile | MemoryCategory::WorkflowRule
+        )
+    {
+        return true;
+    }
+
+    false
+}
+
+/// Format memory records into clean, scannable sections for the system prompt.
+///
+/// Shared by both `SqliteMemoryEngine` and `MemoryStore` so both backends present identical
+/// grouped layout (`User & Standing Rules`, `Project Context & Decisions`, `Linked Context`,
+/// and `Project Notes & Dossiers`).
+pub(crate) fn format_grouped_memories(memories: &[MemoryRecord]) -> String {
+    if memories.is_empty() {
+        return "(No persistent memories registered yet)".to_string();
+    }
+
+    let mut user_rules = Vec::new();
+    let mut project_ctx = Vec::new();
+    let mut linked_ctx = Vec::new();
+    let mut note_ptrs = Vec::new();
+
+    for m in memories {
+        if m.category == MemoryCategory::NotePointer {
+            let note_id = m.id.strip_prefix("mem_ptr_").unwrap_or(&m.id);
+            note_ptrs.push(format!("- [Note] {} (id: {})", m.object, note_id));
+            continue;
+        }
+
+        let display_cat = match m.category {
+            MemoryCategory::UserProfile => "User Profile",
+            MemoryCategory::CodePattern => "Code Pattern",
+            MemoryCategory::WorkflowRule => "Workflow Rule",
+            MemoryCategory::Fact => "Fact",
+            MemoryCategory::NotePointer => "Note",
+            MemoryCategory::Transcript => "Transcript",
+        };
+
+        let mut parts = Vec::new();
+        if let Some(name) = &m.name {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(&m.subject) {
+                parts.push(trimmed.to_string());
+            }
+        }
+        let obj_trimmed = m.object.trim();
+        if !obj_trimmed.is_empty() {
+            parts.push(obj_trimmed.to_string());
+        }
+        if let Some(path) = &m.path {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() {
+                parts.push(format!("path: {}", trimmed));
+            }
+        }
+
+        let summary = if parts.is_empty() {
+            m.object.clone()
+        } else {
+            parts.join(" · ")
+        };
+
+        let key = if m.predicate == "profile" || m.predicate == "=" || m.predicate.is_empty() {
+            m.subject.clone()
+        } else {
+            format!("{}.{}", m.subject, m.predicate)
+        };
+        let line = format!("- [{}] {}: {}", display_cat, key, summary);
+
+        if obj_trimmed.starts_with("[Linked via ") {
+            linked_ctx.push(line);
+        } else {
+            match m.category {
+                MemoryCategory::UserProfile | MemoryCategory::WorkflowRule => user_rules.push(line),
+                _ => project_ctx.push(line),
+            }
+        }
+    }
+
+    let mut sections = Vec::new();
+    if !user_rules.is_empty() {
+        sections.push(format!(
+            "### User & Standing Rules\n{}",
+            user_rules.join("\n")
+        ));
+    }
+    if !project_ctx.is_empty() {
+        sections.push(format!(
+            "### Project Context & Decisions\n{}",
+            project_ctx.join("\n")
+        ));
+    }
+    if !linked_ctx.is_empty() {
+        sections.push(format!(
+            "### Linked Context (1-hop related)\n{}",
+            linked_ctx.join("\n")
+        ));
+    }
+    if !note_ptrs.is_empty() {
+        sections.push(format!(
+            "### Project Notes & Dossiers\n{}",
+            note_ptrs.join("\n")
+        ));
+    }
+    sections.join("\n\n")
 }
 
 #[async_trait]
@@ -1326,59 +1439,7 @@ impl MemoryEngine for SqliteMemoryEngine {
     }
 
     fn format_as_system_prompt(&self, memories: &[MemoryRecord]) -> String {
-        if memories.is_empty() {
-            return "(No persistent memories registered yet)".to_string();
-        }
-
-        let mut lines = Vec::new();
-        for m in memories {
-            if m.category == MemoryCategory::NotePointer {
-                let note_id = m.id.strip_prefix("mem_ptr_").unwrap_or(&m.id);
-                lines.push(format!("- [Note] {} (id: {})", m.object, note_id));
-            } else {
-                let display_cat = match m.category {
-                    MemoryCategory::UserProfile => "User Profile",
-                    MemoryCategory::CodePattern => "Code Pattern",
-                    MemoryCategory::WorkflowRule => "Workflow Rule",
-                    MemoryCategory::Fact => "Fact",
-                    MemoryCategory::NotePointer => "Note",
-                    MemoryCategory::Transcript => "Transcript",
-                };
-
-                let mut parts = Vec::new();
-                if let Some(name) = &m.name {
-                    let trimmed = name.trim();
-                    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(&m.subject) {
-                        parts.push(trimmed.to_string());
-                    }
-                }
-                let obj_trimmed = m.object.trim();
-                if !obj_trimmed.is_empty() {
-                    parts.push(obj_trimmed.to_string());
-                }
-                if let Some(path) = &m.path {
-                    let trimmed = path.trim();
-                    if !trimmed.is_empty() {
-                        parts.push(format!("path: {}", trimmed));
-                    }
-                }
-
-                let summary = if parts.is_empty() {
-                    m.object.clone()
-                } else {
-                    parts.join(" · ")
-                };
-
-                let key =
-                    if m.predicate == "profile" || m.predicate == "=" || m.predicate.is_empty() {
-                        m.subject.clone()
-                    } else {
-                        format!("{}.{}", m.subject, m.predicate)
-                    };
-                lines.push(format!("- [{}] {}: {}", display_cat, key, summary));
-            }
-        }
-        lines.join("\n")
+        format_grouped_memories(memories)
     }
 }
 

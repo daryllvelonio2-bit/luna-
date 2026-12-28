@@ -519,7 +519,11 @@ pub fn fold_boundary_tokens(history: &[StoredMessage], target_keep_tokens: usize
 
     if let Some(idx) = chosen_user_idx {
         let b = snap_to_round_boundary(history, idx);
-        if b > 0 && !history[..b].iter().all(|s| s.is_summary) {
+        let kept_tokens = total.saturating_sub(prefix[b]);
+        // Only lock to the whole-turn cut when it keeps a substantial share of the target budget;
+        // otherwise fall through to tool-round snapping so one huge turn cannot leave `/compact`
+        // way below target (e.g., landing at 7k instead of 30k).
+        if b > 0 && !history[..b].iter().all(|s| s.is_summary) && kept_tokens >= (budget * 3) / 4 {
             return b;
         }
     }

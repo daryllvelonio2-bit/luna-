@@ -1377,7 +1377,8 @@ impl MemoryStore {
         Ok(memories)
     }
 
-    /// Retrieve records for the prompt block, optionally scoped to a single project.
+    /// Retrieve records for the prompt block, scoped to a single project plus truly universal
+    /// rules and explicit 1-hop cross-linked records from other projects.
     pub fn retrieve_cards_scoped(
         &self,
         query: &str,
@@ -1393,12 +1394,88 @@ impl MemoryStore {
         }
 
         let candidates = self.retrieve_cards(query, limit.saturating_mul(6).max(60))?;
-        let filtered: Vec<MemoryRecord> = candidates
-            .into_iter()
-            .filter(|rec| crate::engine::record_matches_project(rec, &norm))
-            .take(limit)
-            .collect();
-        Ok(filtered)
+
+        // Build 1-hop linked endpoint reasons from stored crosslinks & domain links touching `norm`.
+        let mut linked_reasons: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        let target_needles = [norm.clone(), norm.replace('-', "_")];
+        let matches_target_endpoint = |ep: &str| {
+            let lower = ep.to_ascii_lowercase().replace('_', "-");
+            target_needles
+                .iter()
+                .any(|n| lower.contains(&n.replace('_', "-")))
+        };
+
+        if let Ok(crosslinks) = self.crosslinks_store().list_all_crosslinks() {
+            for link in crosslinks {
+                if link.status.eq_ignore_ascii_case("rejected") {
+                    continue;
+                }
+                let from_hits = matches_target_endpoint(&link.from_endpoint);
+                let to_hits = matches_target_endpoint(&link.to_endpoint);
+                if from_hits && !to_hits {
+                    let key = link.to_endpoint.to_ascii_lowercase().replace('_', "-");
+                    linked_reasons
+                        .entry(key)
+                        .or_insert_with(|| link.label.clone());
+                } else if to_hits && !from_hits {
+                    let key = link.from_endpoint.to_ascii_lowercase().replace('_', "-");
+                    linked_reasons
+                        .entry(key)
+                        .or_insert_with(|| link.label.clone());
+                }
+            }
+        }
+        if let Ok(dlinks) = self.links_store().list_all_links() {
+            for link in dlinks {
+                let dom = link.domain.to_ascii_lowercase().replace('_', "-");
+                if dom == norm || dom.contains(&norm) {
+                    for rid in link.records {
+                        linked_reasons
+                            .entry(rid.to_ascii_lowercase())
+                            .or_insert_with(|| format!("shared {}", link.entity_a));
+                    }
+                }
+            }
+        }
+
+        let mut direct: Vec<MemoryRecord> = Vec::new();
+        let mut bridged: Vec<MemoryRecord> = Vec::new();
+        for mut rec in candidates {
+            if crate::engine::record_matches_project(&rec, &norm) {
+                direct.push(rec);
+                continue;
+            }
+            // Tier 2: allow records from other projects ONLY if explicitly 1-hop linked to `norm`.
+            let rec_id_l = rec.id.to_ascii_lowercase();
+            let subj_l = rec.subject.to_ascii_lowercase().replace('_', "-");
+            let name_l = rec
+                .name
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .replace('_', "-");
+            let reason = linked_reasons.get(&rec_id_l).cloned().or_else(|| {
+                linked_reasons
+                    .iter()
+                    .find(|(k, _)| {
+                        !k.is_empty()
+                            && (subj_l.contains(k.as_str())
+                                || (!name_l.is_empty() && k.contains(name_l.as_str())))
+                    })
+                    .map(|(_, r)| r.clone())
+            });
+            if let Some(why) = reason {
+                if !rec.object.trim_start().starts_with("[Linked via ") {
+                    rec.object = format!("[Linked via {why}] {}", rec.object.trim());
+                }
+                bridged.push(rec);
+            }
+        }
+
+        direct.extend(bridged);
+        direct.truncate(limit);
+        Ok(direct)
     }
 
     /// Enumerate all project names discovered in active records.
@@ -1451,62 +1528,9 @@ impl MemoryStore {
         Ok(projects.into_iter().collect())
     }
 
-    /// Records rendered into the system-prompt block. Kept byte-compatible
-    /// with the SQLite engine so prompt caching and model behavior do not shift.
+    /// Records rendered into the system-prompt block using grouped sections.
     pub fn format_as_system_prompt(&self, memories: &[MemoryRecord]) -> String {
-        if memories.is_empty() {
-            return "(No persistent memories registered yet)".to_string();
-        }
-
-        let mut lines = Vec::new();
-        for m in memories {
-            if m.category == MemoryCategory::NotePointer {
-                let note_id = m.id.strip_prefix("mem_ptr_").unwrap_or(&m.id);
-                lines.push(format!("- [Note] {} (id: {})", m.object, note_id));
-            } else {
-                let display_cat = match m.category {
-                    MemoryCategory::UserProfile => "User Profile",
-                    MemoryCategory::CodePattern => "Code Pattern",
-                    MemoryCategory::WorkflowRule => "Workflow Rule",
-                    MemoryCategory::Fact => "Fact",
-                    MemoryCategory::NotePointer => "Note",
-                    MemoryCategory::Transcript => "Transcript",
-                };
-
-                let mut parts = Vec::new();
-                if let Some(name) = &m.name {
-                    let trimmed = name.trim();
-                    if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case(&m.subject) {
-                        parts.push(trimmed.to_string());
-                    }
-                }
-                let obj_trimmed = m.object.trim();
-                if !obj_trimmed.is_empty() {
-                    parts.push(obj_trimmed.to_string());
-                }
-                if let Some(path) = &m.path {
-                    let trimmed = path.trim();
-                    if !trimmed.is_empty() {
-                        parts.push(format!("path: {}", trimmed));
-                    }
-                }
-
-                let summary = if parts.is_empty() {
-                    m.object.clone()
-                } else {
-                    parts.join(" · ")
-                };
-
-                let key =
-                    if m.predicate == "profile" || m.predicate == "=" || m.predicate.is_empty() {
-                        m.subject.clone()
-                    } else {
-                        format!("{}.{}", m.subject, m.predicate)
-                    };
-                lines.push(format!("- [{}] {}: {}", display_cat, key, summary));
-            }
-        }
-        lines.join("\n")
+        crate::engine::format_grouped_memories(memories)
     }
 
     /// 4-layer context stack handle.

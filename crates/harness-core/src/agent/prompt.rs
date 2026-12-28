@@ -205,12 +205,27 @@ where
     }
 
     /// The retrieved memory cards, as the block the system prompt carries.
+    ///
+    /// - Manual `memory_project_filter` always wins.
+    /// - Otherwise, Turn 1 of a fresh session stays broad/global (`None`) so cross-project
+    ///   discovery still works.
+    /// - Starting on subsequent turns (or immediately if the user explicitly names a known
+    ///   project), `auto_project_focus` locks onto that project (and switches cleanly if the
+    ///   user pivots to a different project).
     async fn memory_prompt(&self, user_input: &str) -> Result<String, HarnessError> {
         if !self.config.memory_enabled {
             return Ok(String::new());
         }
-        let project_filter = self.config.memory_project_filter.as_deref();
-        let query = if let Some(filter) = project_filter {
+
+        let manual_filter = self.config.memory_project_filter.as_deref();
+        let resolved_auto = if manual_filter.is_none() {
+            self.resolve_auto_project_focus(user_input).await
+        } else {
+            None
+        };
+        let active_filter = manual_filter.or(resolved_auto.as_deref());
+
+        let query = if let Some(filter) = active_filter {
             if !user_input.contains(filter) {
                 format!("{user_input} {filter}")
             } else {
@@ -230,11 +245,71 @@ where
             .memory
             .retrieve_cards_scoped(
                 &query,
-                project_filter,
+                active_filter,
                 self.config.memory_cards_per_turn.max(1),
             )
             .await?;
         Ok(self.memory.format_as_system_prompt(&relevant_memories))
+    }
+
+    /// Infer or switch the sticky `auto_project_focus` from the user prompt and workspace root.
+    async fn resolve_auto_project_focus(&self, user_input: &str) -> Option<String> {
+        let projects = self.memory.list_projects().await.unwrap_or_default();
+        if projects.is_empty() {
+            return self.auto_project_focus();
+        }
+
+        let lower_input = user_input.to_ascii_lowercase();
+        let mentioned: Vec<String> = projects
+            .iter()
+            .filter(|slug| {
+                let norm = slug.to_ascii_lowercase();
+                if norm.len() < 3 {
+                    return false;
+                }
+                let spaced = norm.replace('-', " ");
+                let underscored = norm.replace('-', "_");
+                lower_input.contains(&norm)
+                    || lower_input.contains(&spaced)
+                    || lower_input.contains(&underscored)
+            })
+            .cloned()
+            .collect();
+
+        // Explicit mention of a single known project locks or switches focus immediately.
+        if mentioned.len() == 1 {
+            let picked = mentioned[0].clone();
+            self.set_auto_project_focus(Some(picked.clone()));
+            return Some(picked);
+        }
+
+        // Preserve existing sticky lock if still valid.
+        if let Some(existing) = self.auto_project_focus() {
+            return Some(existing);
+        }
+
+        // On a fresh session's very first turn with no explicit project mention, keep memory global.
+        let has_prior_messages = self
+            .load_history()
+            .await
+            .map(|(h, _)| !h.is_empty())
+            .unwrap_or(false);
+        if !has_prior_messages {
+            return None;
+        }
+
+        // From Turn 2 onward, auto-focus on the workspace folder if it matches a known project.
+        if let Some(root) = &self.config.workspace_root {
+            if let Some(name) = root.file_name().and_then(|n| n.to_str()) {
+                let ws_slug = name.trim().to_ascii_lowercase().replace('_', "-");
+                if projects.iter().any(|p| p.eq_ignore_ascii_case(&ws_slug)) {
+                    self.set_auto_project_focus(Some(ws_slug.clone()));
+                    return Some(ws_slug);
+                }
+            }
+        }
+
+        None
     }
 
     /// The memory/notes protocol for the configured mode.
