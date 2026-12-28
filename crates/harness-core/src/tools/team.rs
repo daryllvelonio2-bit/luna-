@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::HarnessError;
 use crate::team::{
     normalize_team_slug, read_all_member_states, read_board, read_member_state, read_team_inbox,
-    send_team_message, write_board, write_member_state, TeamManifest,
+    send_team_message, write_board, write_member_state, TeamManifest, TeamMessage,
 };
 use crate::traits::{Tool, ToolRegistry};
 use crate::types::ToolResult;
@@ -25,9 +25,7 @@ use crate::types::ToolResult;
 /// wakes each recipient through its normal send path (idle turn start /
 /// busy steer). `None` keeps the old mailbox-only behavior for hosts that
 /// cannot wake sessions (tests, headless tools checks).
-pub type TeamWakeCallback = std::sync::Arc<
-    dyn Fn(&TeamManifest, &TeamMessage) + Send + Sync,
->;
+pub type TeamWakeCallback = std::sync::Arc<dyn Fn(&TeamManifest, &TeamMessage) + Send + Sync>;
 
 /// Shared runtime identity bound to one team member's tool registry.
 #[derive(Debug, Clone)]

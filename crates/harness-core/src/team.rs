@@ -399,7 +399,10 @@ pub struct TeamSessionBinding {
 
 /// Split a member's `profile.md` into (persona, behavior); falls back to the
 /// generated profile text when the file or a section is missing.
-pub fn load_member_profile_sections(manifest: &TeamManifest, member: &TeamMember) -> (String, String) {
+pub fn load_member_profile_sections(
+    manifest: &TeamManifest,
+    member: &TeamMember,
+) -> (String, String) {
     let path = manifest
         .team_dir
         .join("profiles")

@@ -515,7 +515,9 @@ pub enum ActiveModal {
     /// Full-screen team grid inside the main loop (cards + orchestrator
     /// input at bottom). Enter on a card switches to that member's normal
     /// session; typing + Enter sends to the orchestrator session.
-    TeamGrid { selected: usize },
+    TeamGrid {
+        selected: usize,
+    },
     /// The `/mcp` popup: one row per configured server, space cycles its enablement.
     McpList {
         entries: Vec<McpListEntry>,
