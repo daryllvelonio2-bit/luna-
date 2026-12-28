@@ -273,7 +273,7 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
 
     // Full-TUI team grid: cards over normal sessions; Enter switches session,
     // bottom input talks to the orchestrator session. No separate loop.
-    if matches!(st.modal, ActiveModal::TeamGrid { .. }) {
+    if matches!(st.modal, ActiveModal::TeamGrid) {
         st.transcript_hit_boxes.clear();
         st.transcript_area = (0, 0, 0, 0);
         st.transcript_start = 0;

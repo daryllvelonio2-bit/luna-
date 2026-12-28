@@ -1696,7 +1696,7 @@ pub(crate) fn render_modal(
         ActiveModal::SubagentInspector { .. } => {
             // Rendered full-TUI in `render::draw` (no floating popup box).
         }
-        ActiveModal::TeamGrid { .. } => {
+        ActiveModal::TeamGrid => {
             // Rendered full-TUI in `render::draw` (no floating popup box).
         }
         ActiveModal::SkillsList { entries, selected } => {

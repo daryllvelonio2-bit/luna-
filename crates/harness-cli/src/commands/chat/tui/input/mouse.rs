@@ -51,7 +51,7 @@ pub async fn handle_mouse(
                 | ActiveModal::Help { scroll } => {
                     *scroll = scroll.saturating_sub(3);
                 }
-                ActiveModal::TeamGrid { .. } => {
+                ActiveModal::TeamGrid => {
                     if let Some(view) = st.team_grid.as_mut() {
                         if view.show_board {
                             view.board_scroll = view.board_scroll.saturating_sub(3);
@@ -189,7 +189,7 @@ pub async fn handle_mouse(
                 ActiveModal::SubagentInspector { scroll, .. } => {
                     *scroll += 3;
                 }
-                ActiveModal::TeamGrid { .. } => {
+                ActiveModal::TeamGrid => {
                     if let Some(view) = st.team_grid.as_mut() {
                         if view.show_board {
                             view.board_scroll = view.board_scroll.saturating_add(3);
@@ -224,7 +224,7 @@ pub async fn handle_mouse(
                 _ => {}
             },
             MouseEventKind::Down(MouseButton::Left)
-                if matches!(st.modal, ActiveModal::TeamGrid { .. }) =>
+                if matches!(st.modal, ActiveModal::TeamGrid) =>
             {
                 super::super::actions::team_grid_click(st, mouse.column, mouse.row);
             }

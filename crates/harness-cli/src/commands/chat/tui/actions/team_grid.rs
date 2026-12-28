@@ -36,7 +36,7 @@ pub async fn open_team_grid(env: &mut Env<'_>, st: &mut TuiState, manifest: Team
         card_rects: Vec::new(),
     };
     st.team_grid = Some(view);
-    st.modal = ActiveModal::TeamGrid { selected };
+    st.modal = ActiveModal::TeamGrid;
     let _ = env;
 }
 
@@ -96,7 +96,7 @@ pub async fn handle_team_grid_key(
                 view.input.clear();
                 view.input_cursor = 0;
                 let sel = view.selected;
-                st.modal = ActiveModal::TeamGrid { selected: sel };
+                st.modal = ActiveModal::TeamGrid;
             } else {
                 st.modal = ActiveModal::None;
             }
@@ -104,28 +104,28 @@ pub async fn handle_team_grid_key(
         KeyCode::Tab | KeyCode::Right => {
             view.selected = (view.selected + 1) % count;
             let sel = view.selected;
-            st.modal = ActiveModal::TeamGrid { selected: sel };
+            st.modal = ActiveModal::TeamGrid;
         }
         KeyCode::BackTab | KeyCode::Left => {
             view.selected = (view.selected + count - 1) % count;
             let sel = view.selected;
-            st.modal = ActiveModal::TeamGrid { selected: sel };
+            st.modal = ActiveModal::TeamGrid;
         }
         KeyCode::Down => {
             view.selected = (view.selected + cols).min(count - 1);
             let sel = view.selected;
-            st.modal = ActiveModal::TeamGrid { selected: sel };
+            st.modal = ActiveModal::TeamGrid;
         }
         KeyCode::Up => {
             view.selected = view.selected.saturating_sub(cols);
             let sel = view.selected;
-            st.modal = ActiveModal::TeamGrid { selected: sel };
+            st.modal = ActiveModal::TeamGrid;
         }
         KeyCode::Char('m') if view.input.is_empty() => {
             view.show_board = true;
             view.board_scroll = 0;
             let sel = view.selected;
-            st.modal = ActiveModal::TeamGrid { selected: sel };
+            st.modal = ActiveModal::TeamGrid;
         }
         KeyCode::Char('q') if view.input.is_empty() => {
             st.modal = ActiveModal::None;
@@ -154,13 +154,13 @@ pub async fn handle_team_grid_key(
                 view.input_cursor = prev;
             }
             let sel = view.selected;
-            st.modal = ActiveModal::TeamGrid { selected: sel };
+            st.modal = ActiveModal::TeamGrid;
         }
         KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             view.input.insert(view.input_cursor, c);
             view.input_cursor += c.len_utf8();
             let sel = view.selected;
-            st.modal = ActiveModal::TeamGrid { selected: sel };
+            st.modal = ActiveModal::TeamGrid;
         }
         KeyCode::Enter => {
             let text = view.input.trim().to_string();
@@ -185,7 +185,7 @@ pub async fn handle_team_grid_key(
                 view.input.clear();
                 view.input_cursor = 0;
                 let sel = view.selected;
-                st.modal = ActiveModal::TeamGrid { selected: sel };
+                st.modal = ActiveModal::TeamGrid;
                 if let Some(member) = orch {
                     let _ = send_team_message(&manifest, "user", &member.name, "user", &text);
                     let sid = member_session_id(&manifest.name, &member.name);
@@ -207,7 +207,7 @@ pub async fn handle_team_grid_key(
         }
         _ => {
             let sel = view.selected;
-            st.modal = ActiveModal::TeamGrid { selected: sel };
+            st.modal = ActiveModal::TeamGrid;
         }
     }
     Ok(Flow::Continue)
@@ -230,7 +230,7 @@ pub(crate) fn team_grid_click(st: &mut TuiState, column: u16, row: u16) -> bool 
             && row < rect.y + rect.height
         {
             view.selected = idx;
-            st.modal = ActiveModal::TeamGrid { selected: idx };
+            st.modal = ActiveModal::TeamGrid;
             return true;
         }
     }
