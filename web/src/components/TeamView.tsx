@@ -151,69 +151,6 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
 
   return (
     <div className="team-view">
-      <header className="team-topbar">
-        <div className="team-topbar-left">
-          {!sidebarOpen && (
-            <button
-              type="button"
-              className="team-icon-btn"
-              onClick={onToggleSidebar}
-              title="Open sidebar"
-            >
-              <PanelLeft size={16} />
-            </button>
-          )}
-          <span className="team-title">TEAM</span>
-          {teams.length > 0 && (
-            <select
-              className="team-select"
-              value={selectedTeam}
-              onChange={(e) => {
-                setSelectedTeam(e.target.value);
-                setActiveMember(null);
-                setBoardDraft('');
-              }}
-            >
-              {teams.map((t) => (
-                <option key={t.name} value={t.name}>
-                  {t.name} ({t.members.length})
-                </option>
-              ))}
-            </select>
-          )}
-          {detail && (
-            <div className="team-meta-row">
-              <span className="team-meta-chip">{detail.states.length} MEMBERS</span>
-              <span className="team-meta-chip">
-                {detail.team.shared_memory ? 'SHARED MEMORY' : 'ISOLATED'}
-              </span>
-              <span className="team-meta-chip">THINKING: HIGH</span>
-            </div>
-          )}
-        </div>
-
-        <div className="team-topbar-right">
-          <button
-            type="button"
-            className={`team-btn ${drawerOpen ? 'active' : ''}`}
-            onClick={() => setDrawerOpen((v) => !v)}
-          >
-            <MessageSquare size={13} />
-            <span>Log / Board</span>
-          </button>
-          <button
-            type="button"
-            className="team-icon-btn"
-            onClick={() => {
-              void loadTeams();
-              if (selectedTeam) void loadDetail(selectedTeam);
-            }}
-            title="Refresh"
-          >
-            <RefreshCw size={14} className={loading ? 'spin' : ''} />
-          </button>
-        </div>
-      </header>
 
       {error && <div className="team-error">{error}</div>}
 
@@ -227,26 +164,14 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
         </div>
       ) : activeMember ? (
         <div className="team-member-screen">
-          <div className="team-member-header">
-            <button
-              type="button"
-              className="team-btn"
-              onClick={() => setActiveMember(null)}
-            >
-              <ArrowLeft size={13} />
-              <span>Back to team</span>
-            </button>
-            <div className="team-member-heading">
-              <span className="team-member-name">{activeMember.name}</span>
-              <span className="team-member-role">
-                {activeMember.is_orchestrator ? 'ORCHESTRATOR' : activeMember.role}
-              </span>
-              <span className="team-meta-chip">{activeMember.session_id}</span>
-              <span className="team-meta-chip">
-                thinking: {activeMember.reasoning_effort || 'high'}
-              </span>
-            </div>
-          </div>
+          <button
+            type="button"
+            className="team-btn team-back-btn"
+            onClick={() => setActiveMember(null)}
+            title="Back to team"
+          >
+            <ArrowLeft size={13} />
+          </button>
 
           <div className="team-member-transcript">
             {memberMessages.length === 0 ? (
@@ -322,23 +247,64 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
             ))}
           </div>
 
-          {/* Floating center input box communicating ONLY with the orchestrator */}
-          <form className="team-float-composer" onSubmit={handleSendOrchestrator}>
-            <div className="team-float-label">
-              ORCHESTRATOR · {orchestrator?.name || 'orchestrator'}
-            </div>
-            <div className="team-float-row">
-              <input
-                type="text"
-                value={orchInput}
-                onChange={(e) => setOrchInput(e.target.value)}
-                placeholder={`Talk to ${orchestrator?.name || 'orchestrator'} (coordinates teammates)...`}
-                disabled={sendingOrch}
-              />
-              <button type="submit" className="team-send-btn" disabled={sendingOrch}>
-                <Send size={14} />
+          <form className="team-orch-composer" onSubmit={handleSendOrchestrator}>
+            {!sidebarOpen && (
+              <button
+                type="button"
+                className="team-icon-btn"
+                onClick={onToggleSidebar}
+                title="Open sidebar"
+              >
+                <PanelLeft size={16} />
               </button>
-            </div>
+            )}
+            {teams.length > 0 && (
+              <select
+                className="team-select"
+                value={selectedTeam}
+                onChange={(e) => {
+                  setSelectedTeam(e.target.value);
+                  setActiveMember(null);
+                  setBoardDraft('');
+                }}
+                title="Team"
+              >
+                {teams.map((t) => (
+                  <option key={t.name} value={t.name}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            )}
+            <input
+              type="text"
+              value={orchInput}
+              onChange={(e) => setOrchInput(e.target.value)}
+              placeholder={`Message ${orchestrator?.name || 'orchestrator'}...`}
+              disabled={sendingOrch}
+            />
+            <button type="submit" className="team-send-btn" disabled={sendingOrch}>
+              <Send size={14} />
+            </button>
+            <button
+              type="button"
+              className={`team-btn ${drawerOpen ? 'active' : ''}`}
+              onClick={() => setDrawerOpen((v) => !v)}
+              title="Log / Board"
+            >
+              <MessageSquare size={13} />
+            </button>
+            <button
+              type="button"
+              className="team-icon-btn"
+              onClick={() => {
+                void loadTeams();
+                if (selectedTeam) void loadDetail(selectedTeam);
+              }}
+              title="Refresh"
+            >
+              <RefreshCw size={14} className={loading ? 'spin' : ''} />
+            </button>
           </form>
         </div>
       )}
