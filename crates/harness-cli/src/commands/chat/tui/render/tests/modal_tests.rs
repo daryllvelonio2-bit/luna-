@@ -536,6 +536,64 @@ fn modals_adapt_responsively_to_small_terminal_sizes() {
     assert!(text3.contains("max"), "{text3}");
 }
 
+#[test]
+fn skills_and_mcp_list_modals_render_through_facade_dispatch() {
+    use crate::commands::chat::tui::state::{McpListEntry, SkillListEntry};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot::default();
+
+    let mut st = test_dummy_tui_state();
+    st.modal = ActiveModal::SkillsList {
+        entries: vec![
+            SkillListEntry {
+                name: "alpha-skill".to_string(),
+                global: true,
+                session: false,
+            },
+            SkillListEntry {
+                name: "beta-skill".to_string(),
+                global: false,
+                session: true,
+            },
+        ],
+        selected: 1,
+    };
+    let mut term = Terminal::new(TestBackend::new(90, 24)).unwrap();
+    term.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    st.modal_rect.expect("skills modal_rect set");
+    let text = buffer_text(&term, 90, 24);
+    assert!(text.contains("Skills list"), "{text}");
+    assert!(text.contains("alpha-skill"), "{text}");
+    assert!(text.contains("beta-skill"), "{text}");
+
+    st.modal = ActiveModal::McpList {
+        entries: vec![McpListEntry {
+            name: "alpha-server".to_string(),
+            global: true,
+            session: false,
+        }],
+        selected: 0,
+    };
+    let mut term2 = Terminal::new(TestBackend::new(90, 24)).unwrap();
+    term2.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+    st.modal_rect.expect("mcp modal_rect set");
+    let text2 = buffer_text(&term2, 90, 24);
+    assert!(text2.contains("MCP list"), "{text2}");
+    assert!(text2.contains("alpha-server"), "{text2}");
+}
+
 #[tokio::test]
 async fn scrolled_up_viewport_stays_pinned_while_agent_streams_at_bottom() {
     use ratatui::backend::TestBackend;
