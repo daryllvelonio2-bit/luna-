@@ -3888,10 +3888,12 @@ pub(crate) fn build_todo_panel_lines(
     let total = snapshot.items.len();
     let bg = bg_surface();
 
-    let mut count_label = format!("  {done}/{total}");
-    if active > 0 {
-        count_label.push_str(&format!(" · {active} active"));
-    }
+    let short_count = format!("  {done}/{total}");
+    let full_count = if active > 0 {
+        format!("{short_count} · {active} active")
+    } else {
+        short_count.clone()
+    };
 
     let mut header_spans = vec![
         Span::styled("│ ", Style::default().fg(accent_plan()).bg(bg)),
@@ -3902,8 +3904,22 @@ pub(crate) fn build_todo_panel_lines(
                 .bg(bg)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(count_label, Style::default().fg(text_muted()).bg(bg)),
     ];
+    let title_w: usize = header_spans.iter().map(|s| s.content.width()).sum();
+    let count_rem = width.saturating_sub(title_w);
+    if count_rem > 0 {
+        let count_text = if full_count.width() <= count_rem {
+            full_count
+        } else if short_count.width() <= count_rem {
+            short_count
+        } else {
+            truncate_str(&short_count, count_rem)
+        };
+        header_spans.push(Span::styled(
+            count_text,
+            Style::default().fg(text_muted()).bg(bg),
+        ));
+    }
 
     if collapsed {
         // Keep the latest changed (or active/next pending) item visible on the folded row.
