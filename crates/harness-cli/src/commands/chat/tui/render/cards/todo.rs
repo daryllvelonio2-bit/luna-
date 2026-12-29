@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::shared::*;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 /// Maximum number of task rows shown in a folded inline to-do card.
 pub(crate) const MAX_TODO_PANEL_ROWS: usize = 6;

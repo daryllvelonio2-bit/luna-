@@ -35,7 +35,10 @@ pub(crate) use process::*;
 
 #[cfg(test)]
 mod tests {
+    use super::super::*;
     use super::*;
+    use crate::commands::chat::tui::state::{LiveThinkingView, TranscriptClickTarget};
+    use unicode_width::UnicodeWidthStr;
 
     fn line_text(line: &Line<'_>) -> String {
         line.spans

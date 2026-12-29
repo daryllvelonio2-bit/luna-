@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::{shared::*, thinking::*, todo::*, tool::*};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 /// Emit a cached active-turn item, applying smooth card unfolding and a brief
 /// top-to-bottom left-rail settlement glow when the item just arrived.

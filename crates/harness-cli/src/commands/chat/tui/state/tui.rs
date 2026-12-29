@@ -558,7 +558,6 @@ impl TuiState {
 /// `0` up through `1, 2, 3, 4` before landing on `5`, and `direction = -1` rolls a deletion
 /// counter downward. The result is right-aligned to the target's width, so the row keeps its
 /// footprint while the number grows instead of shifting sideways.
-
 #[cfg(test)]
 mod roll_tests {
     use super::super::diff::roll_number;
