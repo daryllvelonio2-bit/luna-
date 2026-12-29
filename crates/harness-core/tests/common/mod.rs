@@ -512,7 +512,7 @@ pub async fn seeded_store_with_reported_usage(
         store
             .append(
                 "s1",
-                &Message::user(format!("question {} {}", turn, "x".repeat(400))),
+                &Message::user(format!("question {} {}", turn, "x".repeat(8_000))),
                 false,
             )
             .await
