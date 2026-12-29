@@ -1,7 +1,6 @@
 //! modals::frame — Canonical modal frame: sizing, centering, borders, search row, and the update popup lines.
 
 use super::super::*;
-use super::*;
 
 /// Canonical modal sizing: one place that turns a sizing request into the
 /// centered rect every modal records in `TuiState::modal_rect`.
@@ -52,24 +51,24 @@ impl ModalSize {
 pub(crate) fn open_modal_frame(
     frame: &mut Frame,
     screen: Rect,
-    st: &mut TuiState,
+    modal_rect: &mut Option<Rect>,
     size: ModalSize,
     title: &str,
     hint: &str,
 ) -> Rect {
     let rect = size.rect(screen);
-    st.modal_rect = Some(rect);
+    *modal_rect = Some(rect);
     draw_modal_frame(frame, rect, title, hint)
 }
 
 /// Approval variant of [`open_modal_frame`] (thick warning frame).
 pub(crate) fn open_approval_modal(
     frame: &mut Frame,
-    st: &mut TuiState,
+    modal_rect: &mut Option<Rect>,
     rect: Rect,
     hint: &str,
 ) -> Rect {
-    st.modal_rect = Some(rect);
+    *modal_rect = Some(rect);
     draw_approval_frame(frame, rect, hint)
 }
 

@@ -1,7 +1,8 @@
 //! cards::todo — Todo cards and panel: snapshot folding, delta parsing, inline cards, and the panel builder.
 
-use super::*;
-use super::{diff::*, process::*, shared::*, status::*, thinking::*, todo::*, tool::*};
+use super::super::*;
+use super::shared::*;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Maximum number of task rows shown in a folded inline to-do card.
 pub(crate) const MAX_TODO_PANEL_ROWS: usize = 6;

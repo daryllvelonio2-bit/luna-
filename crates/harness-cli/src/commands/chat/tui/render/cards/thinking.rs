@@ -1,7 +1,7 @@
 //! cards::thinking — Thinking blocks: settled reasoning cards and the live `luna_thinking_line` status.
 
-use super::*;
-use super::{diff::*, process::*, shared::*, status::*, thinking::*, todo::*, tool::*};
+use super::super::*;
+use super::{shared::*, status::*};
 
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn push_settled_thinking_block(

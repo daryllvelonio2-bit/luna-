@@ -11,7 +11,6 @@ pub(crate) mod surfaces;
 #[allow(unused_imports)]
 use super::*;
 pub(crate) use frame::*;
-#[allow(unused_imports)]
 
 pub(crate) fn render_modal(
     frame: &mut Frame,

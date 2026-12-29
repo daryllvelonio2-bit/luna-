@@ -1,7 +1,8 @@
 //! cards::process — Turn process assembly: settled/active transcript building, chrome lines, user and compaction cards, slash popup.
 
-use super::*;
-use super::{diff::*, process::*, shared::*, status::*, thinking::*, todo::*, tool::*};
+use super::super::*;
+use super::{shared::*, thinking::*, todo::*, tool::*};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Emit a cached active-turn item, applying smooth card unfolding and a brief
 /// top-to-bottom left-rail settlement glow when the item just arrived.
