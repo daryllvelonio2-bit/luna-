@@ -22,6 +22,121 @@ pub(crate) fn remote_working_mode(mode: AgentMode) -> &'static str {
     }
 }
 
+type SnapshotToolCall = crate::commands::chat::tui::web_bridge::RemoteToolCallSnapshot;
+
+/// One preserved local row, ready to merge back into a snapshot rebuild.
+struct PreservedStep {
+    /// Index of the snapshot tool this step belongs before (the call that
+    /// consumed it), or `snapshot_tools.len()` when it follows every call.
+    before_tool: usize,
+    item: TurnProcessItem,
+}
+
+fn is_local_only_step(item: &TurnProcessItem) -> bool {
+    item.is_thinking()
+        || item.is_assistant_text()
+        || item.is_user_message()
+        || item.is_subagent_finished()
+        || item.is_job_finished()
+        || item.is_compaction()
+}
+
+fn same_tool_call(item: &TurnProcessItem, tool: &SnapshotToolCall) -> bool {
+    item.tool_name == tool.name
+        && item
+            .arguments
+            .as_ref()
+            .is_some_and(|args| args == &tool.arguments)
+}
+
+/// Assign each locally settled step to the snapshot tool it precedes, then
+/// merge those steps into the snapshot's tool order.
+///
+/// The daemon snapshot carries tool calls only: at every `ToolExecuting`
+/// boundary it clears live reasoning/content because those segments became
+/// settled rows on the streaming client. A TUI that already received those
+/// live events therefore owns the only copy of earlier Thought/prose rows.
+/// Identity is tool name + arguments (replayed transient rows are rebuilt
+/// from the same payload), matched in order so repeated identical calls
+/// consume distinct local rows. A finished verdict on the snapshot side
+/// retires the local tool row; the locally-only steps in front of it stay.
+fn merge_preserved_steps_with_snapshot_tools(
+    preserved: Vec<TurnProcessItem>,
+    snapshot_tools: &[SnapshotToolCall],
+) -> Vec<TurnProcessItem> {
+    // Local tool rows, in the order this client settled them. Snapshot
+    // tools consume these in order (see `same_tool_call`); a snapshot tool
+    // with no local twin is simply absent locally (fresh attach), and a
+    // local tool with no snapshot twin belongs to a call the daemon has
+    // already finished and dropped from `tool_calls` — it is not emitted,
+    // because the settle replay owns finished history.
+    let mut local_tools: Vec<&TurnProcessItem> = preserved
+        .iter()
+        .filter(|item| !is_local_only_step(item))
+        .collect();
+
+    // Assign every locally-only step to the snapshot tool index it precedes
+    // in local order: a thinking/prose row settles immediately before the
+    // tool that consumed it, so it belongs before that tool's snapshot row.
+    let mut steps: Vec<PreservedStep> = Vec::new();
+    let mut next_tool_idx = 0usize;
+    for item in &preserved {
+        if is_local_only_step(item) {
+            steps.push(PreservedStep {
+                before_tool: next_tool_idx,
+                item: item.clone(),
+            });
+        } else {
+            next_tool_idx += 1;
+        }
+    }
+
+    let mut merged: Vec<TurnProcessItem> = Vec::new();
+    for (tool_idx, tool) in snapshot_tools.iter().enumerate() {
+        merged.extend(
+            steps
+                .iter()
+                .filter(|step| step.before_tool == tool_idx)
+                .map(|step| step.item.clone()),
+        );
+        // Consume the oldest unmatched local row for this call. Identity is
+        // name + arguments; when the snapshot carries a call this client
+        // never saw (fresh attach), there is no twin to emit and the tool
+        // renders from the live snapshot instead.
+        if let Some(pos) = local_tools
+            .iter()
+            .position(|local| same_tool_call(local, tool))
+        {
+            let mut row = local_tools.remove(pos).clone();
+            if !tool.finished {
+                // Still running: keep the row unfinished so the running
+                // card renders from the live snapshot tail.
+                row.result_formatted.clear();
+                row.output.clear();
+                row.output_dropped = 0;
+            } else if row.result_formatted.is_empty() {
+                // The snapshot says finished but this client's row never
+                // got a verdict (the `ToolExecuted` event was missed in
+                // the lag that triggered the resync): stamp one so the
+                // row renders as a completed card, not a phantom spinner.
+                row.result_formatted = if tool.is_error.unwrap_or(false) {
+                    "✖ failed".to_string()
+                } else {
+                    "✔ ok".to_string()
+                };
+            }
+            merged.push(row);
+        }
+    }
+    merged.extend(
+        steps
+            .iter()
+            .filter(|step| step.before_tool >= snapshot_tools.len())
+            .map(|step| step.item.clone()),
+    );
+    merged
+}
+
 /// Sync the current local working mode (`default` / `work` / `plan`) to `luna web`
 /// when a remote bridge is attached.
 pub(crate) fn sync_working_mode_remote(env: &Env<'_>, st: &TuiState) {
@@ -305,10 +420,24 @@ async fn apply_remote_active_snapshot(
         );
     }
     env.ui.clear_live_state();
-    env.in_flight_tools
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clear();
+    {
+        let mut tools = env
+            .in_flight_tools
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        // A mid-turn resync must not discard steps this client has already
+        // settled locally (thinking/prose/tool rows built from live events):
+        // the daemon snapshot carries tool calls only, with live reasoning
+        // cleared at each tool boundary, so replaying it alone would make
+        // every earlier Thought vanish until the next settle. Keep the
+        // local steps and merge the replayed tool rows into them by
+        // identity below, instead of replacing the whole list.
+        let preserved_steps = std::mem::take(&mut *tools);
+        tools.extend(merge_preserved_steps_with_snapshot_tools(
+            preserved_steps,
+            &snap.tool_calls,
+        ));
+    }
     env.ui.set_turn_active(true);
 
     let obs = build_observer(env);
@@ -1588,5 +1717,210 @@ mod settled_cached_tokens_tests {
             error: "boom".into(),
         };
         assert!(settled_turn_stats(&evt, "openai", "gpt-4o", &prices).is_none());
+    }
+}
+
+/// Snapshot-rebuild merge: a mid-turn resync must keep steps this client
+/// settled from live events (the daemon snapshot carries tool calls only).
+#[cfg(test)]
+mod snapshot_merge_tests {
+    use super::super::super::web_bridge::RemoteToolCallSnapshot;
+    use super::*;
+
+    fn local_tool(name: &str, args: serde_json::Value, verdict: &str) -> TurnProcessItem {
+        TurnProcessItem {
+            tool_name: name.to_string(),
+            call_formatted: format!("{name}(captured)"),
+            result_formatted: verdict.to_string(),
+            diff_lines: Vec::new(),
+            output: String::new(),
+            output_dropped: 0,
+            arguments: Some(args),
+            duration_secs: None,
+            is_error: false,
+            diff_counts: None,
+        }
+    }
+
+    fn snap_tool(
+        name: &str,
+        args: serde_json::Value,
+        finished: bool,
+        is_error: Option<bool>,
+    ) -> RemoteToolCallSnapshot {
+        RemoteToolCallSnapshot {
+            name: name.to_string(),
+            arguments: args,
+            output: String::new(),
+            is_error,
+            finished,
+            elapsed_secs: None,
+        }
+    }
+
+    fn kinds(items: &[TurnProcessItem]) -> Vec<String> {
+        items
+            .iter()
+            .map(|it| {
+                if it.is_thinking() {
+                    format!("thought:{}", it.output)
+                } else if it.is_assistant_text() {
+                    format!("prose:{}", it.output)
+                } else {
+                    format!("tool:{}", it.tool_name)
+                }
+            })
+            .collect()
+    }
+
+    /// Regression: `apply_remote_active_snapshot` used to clear the whole
+    /// in-flight list and replay tool calls only, so every earlier Thought
+    /// vanished on a mid-turn resync. Preserved steps must survive in order.
+    #[test]
+    fn merge_preserves_settled_thoughts_in_snapshot_order() {
+        let preserved = vec![
+            TurnProcessItem::thinking_with_duration("first thought", Some(1.5)),
+            local_tool("terminal", serde_json::json!({"command": "ls"}), "✔ ok"),
+            TurnProcessItem::thinking_with_duration("second thought", Some(2.5)),
+            local_tool("terminal", serde_json::json!({"command": "pwd"}), "✔ ok"),
+            TurnProcessItem::thinking_with_duration("third thought", Some(3.5)),
+        ];
+        let snapshot = vec![
+            snap_tool(
+                "terminal",
+                serde_json::json!({"command": "ls"}),
+                true,
+                Some(false),
+            ),
+            snap_tool(
+                "terminal",
+                serde_json::json!({"command": "pwd"}),
+                true,
+                Some(false),
+            ),
+        ];
+
+        let merged = merge_preserved_steps_with_snapshot_tools(preserved, &snapshot);
+
+        assert_eq!(
+            kinds(&merged),
+            vec![
+                "thought:first thought",
+                "tool:terminal",
+                "thought:second thought",
+                "tool:terminal",
+                "thought:third thought",
+            ]
+        );
+        assert_eq!(merged[0].duration_secs, Some(1.5));
+        assert_eq!(merged[1].result_formatted, "✔ ok");
+    }
+
+    /// A finished snapshot tool whose local row missed its verdict (the
+    /// event was lost in the lag that triggered the resync) gets stamped,
+    /// so it renders as a completed card instead of a phantom spinner.
+    #[test]
+    fn merge_stamps_verdict_for_finished_snapshot_tool_without_local_verdict() {
+        let preserved = vec![
+            TurnProcessItem::thinking_with_duration("planning", Some(1.0)),
+            local_tool("terminal", serde_json::json!({"command": "ls"}), ""),
+        ];
+        let snapshot = vec![snap_tool(
+            "terminal",
+            serde_json::json!({"command": "ls"}),
+            true,
+            Some(true),
+        )];
+
+        let merged = merge_preserved_steps_with_snapshot_tools(preserved, &snapshot);
+
+        assert_eq!(kinds(&merged), vec!["thought:planning", "tool:terminal"]);
+        assert_eq!(merged[1].result_formatted, "✖ failed");
+    }
+
+    /// A still-running snapshot tool keeps its local row unfinished (verdict
+    /// and captured output cleared) so the running card renders from the
+    /// live snapshot tail.
+    #[test]
+    fn merge_clears_local_verdict_for_running_snapshot_tool() {
+        let preserved = vec![
+            TurnProcessItem::thinking_with_duration("planning", Some(1.0)),
+            local_tool(
+                "terminal",
+                serde_json::json!({"command": "sleep 5"}),
+                "✔ ok",
+            ),
+        ];
+        let snapshot = vec![snap_tool(
+            "terminal",
+            serde_json::json!({"command": "sleep 5"}),
+            false,
+            None,
+        )];
+
+        let merged = merge_preserved_steps_with_snapshot_tools(preserved, &snapshot);
+
+        assert_eq!(merged[1].tool_name, "terminal");
+        assert!(merged[1].result_formatted.is_empty());
+        assert!(merged[1].output.is_empty());
+    }
+
+    /// Repeated identical calls consume distinct local rows in order, and a
+    /// snapshot tool with no local twin (fresh attach) emits no row — the
+    /// tool renders from the live snapshot instead.
+    #[test]
+    fn merge_matches_duplicate_calls_in_order_and_skips_unmatched_snapshot_tools() {
+        let preserved = vec![
+            TurnProcessItem::thinking_with_duration("one", Some(1.0)),
+            local_tool("terminal", serde_json::json!({"command": "ls"}), "✔ ok"),
+            TurnProcessItem::thinking_with_duration("two", Some(2.0)),
+            local_tool("terminal", serde_json::json!({"command": "ls"}), "✔ ok"),
+        ];
+        let snapshot = vec![
+            snap_tool(
+                "terminal",
+                serde_json::json!({"command": "ls"}),
+                true,
+                Some(false),
+            ),
+            snap_tool(
+                "terminal",
+                serde_json::json!({"command": "ls"}),
+                true,
+                Some(false),
+            ),
+            snap_tool(
+                "terminal",
+                serde_json::json!({"command": "unseen"}),
+                false,
+                None,
+            ),
+        ];
+
+        let merged = merge_preserved_steps_with_snapshot_tools(preserved, &snapshot);
+
+        assert_eq!(
+            kinds(&merged),
+            vec![
+                "thought:one",
+                "tool:terminal",
+                "thought:two",
+                "tool:terminal"
+            ]
+        );
+    }
+
+    /// Empty local state (fresh attach) merges to nothing: the snapshot
+    /// tools render from the live snapshot, matching prior behavior.
+    #[test]
+    fn merge_with_no_local_state_is_empty() {
+        let snapshot = vec![snap_tool(
+            "terminal",
+            serde_json::json!({"command": "ls"}),
+            true,
+            Some(false),
+        )];
+        let merged = merge_preserved_steps_with_snapshot_tools(Vec::new(), &snapshot);
+        assert!(merged.is_empty());
     }
 }

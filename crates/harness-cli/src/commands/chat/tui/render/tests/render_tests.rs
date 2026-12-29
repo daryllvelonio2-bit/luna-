@@ -252,6 +252,77 @@ fn active_tool_collapses_previous_thinking_only_when_auto_hide_is_on() {
     assert!(visible.contains("plan the work"), "{visible}");
 }
 
+/// The live step the user explicitly expanded (`expanded_live_thinking`)
+/// must stay open while its tool runs even with auto-hide on — the settled
+/// path already treats `expanded_thinking` as an override, and the live
+/// path passed the same set as "collapsed" with inverted polarity, so a
+/// click could never reopen a thought during an active tool.
+#[test]
+fn explicitly_expanded_live_thinking_stays_open_under_auto_hide_and_active_tool() {
+    let in_flight = vec![
+        TurnProcessItem::thinking_with_duration("keep me open", Some(0.7)),
+        TurnProcessItem {
+            tool_name: "terminal".to_string(),
+            call_formatted: "sleep 5".to_string(),
+            result_formatted: String::new(),
+            diff_lines: Vec::new(),
+            output: String::new(),
+            output_dropped: 0,
+            arguments: Some(serde_json::json!({ "command": "sleep 5" })),
+            duration_secs: None,
+            is_error: false,
+            diff_counts: None,
+        },
+    ];
+    let snap = TuiLiveSnapshot::default();
+
+    let render = |expanded_live_thinking: &HashSet<usize>| {
+        let mut out = Vec::new();
+        let mut hits = Vec::new();
+        let mut content_cache = crate::commands::chat::tui::state::LiveContentCache::default();
+        let mut reasoning_cache = crate::commands::chat::tui::state::LiveReasoningCache::default();
+        let mut active_cache = Vec::new();
+        render_active_turn_process(
+            &mut out,
+            &mut hits,
+            &mut content_cache,
+            &mut reasoning_cache,
+            &mut active_cache,
+            &snap,
+            &in_flight,
+            false,
+            true,
+            None,
+            expanded_live_thinking,
+            &HashSet::new(),
+            LiveThinkingView::Tail,
+            0,
+            3.0,
+            84,
+            80,
+            false,
+            false, // scrolled_up
+        );
+        out.iter().map(line_text).collect::<Vec<_>>().join("\n")
+    };
+
+    let collapsed = render(&HashSet::new());
+    assert!(
+        collapsed.contains("▸ Thought: 0.7s (1 line)"),
+        "{collapsed}"
+    );
+    assert!(!collapsed.contains("keep me open"), "{collapsed}");
+
+    let expanded = HashSet::from([0usize]);
+    let opened = render(&expanded);
+    assert!(opened.contains("Thought: 0.7s"), "{opened}");
+    assert!(opened.contains("keep me open"), "{opened}");
+    assert!(
+        !opened.contains("▸ Thought"),
+        "expanded thought must not fold: {opened}"
+    );
+}
+
 #[test]
 fn a_preview_is_scaled_down_to_the_card_instead_of_clipped() {
     let preview = ImagePreview {

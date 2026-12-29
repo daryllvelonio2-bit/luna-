@@ -114,6 +114,9 @@ pub async fn register_core_tools_shared_queue(
     // `read_file` and `terminal` cannot disagree about what "outside the workspace" means.
     let extra_roots = config.paths.extra_roots.clone();
     let lsp_manager = LspManager::new(ws.clone(), config.tools.lsp.clone());
+    // A ban must stop queued jobs too, including ones already detached past
+    // their per-call guard: register this queue with the shared ban list.
+    registry.command_bans().register_queue(&bg_queue);
 
     for tool_name in &config.tools.enabled {
         match tool_name.as_str() {

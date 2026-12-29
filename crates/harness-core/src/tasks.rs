@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot, Notify};
 use tokio_util::sync::CancellationToken;
 use tracing::info;
 
+use crate::command_bans::CommandBans;
 use crate::error::HarnessError;
 
 static JOB_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -302,6 +303,11 @@ pub struct BackgroundTaskQueue {
     /// the same boundary rather than escaping it by adding `&`.
     network: crate::tools::netguard::NetworkPolicy,
     session_id: Option<String>,
+    /// Session-scoped command bans shared with the terminal tool. A queued
+    /// job outlives the tool call that spawned it (background/detach), so the
+    /// per-call ban guard cannot stop it — the queue checks the same list at
+    /// spawn time and kills matching running jobs when a ban lands.
+    command_bans: Option<Arc<CommandBans>>,
     /// Shared with every terminal tool built on this queue: the host requests
     /// a detach here (Ctrl+D) and the running tool consumes it.
     detach_signal: DetachSignal,
@@ -321,6 +327,7 @@ impl BackgroundTaskQueue {
             any_done_notify: Arc::new(Notify::new()),
             network: crate::tools::netguard::NetworkPolicy::Allow,
             session_id: None,
+            command_bans: None,
             detach_signal: DetachSignal::new(),
         }
     }
@@ -356,6 +363,49 @@ impl BackgroundTaskQueue {
     pub fn with_network_policy(mut self, policy: crate::tools::netguard::NetworkPolicy) -> Self {
         self.network = policy;
         self
+    }
+
+    /// Share the session's command-ban list with this queue: banned commands
+    /// are refused at spawn, and a ban landing later kills matching running
+    /// jobs (the per-call guard only covers the foreground wait).
+    pub fn with_command_bans(mut self, bans: Arc<CommandBans>) -> Self {
+        self.command_bans = Some(bans);
+        self
+    }
+
+    /// The ban pattern matching `command`, when this queue enforces bans.
+    pub fn banned_pattern(&self, command: &str) -> Option<String> {
+        self.command_bans.as_ref().and_then(|bans| bans.matching(command))
+    }
+
+    /// Kill every running job whose command matches `pattern`. Called when a
+    /// ban lands so detached/background jobs stop too, not just the
+    /// foreground wait. Returns the killed job ids.
+    pub fn kill_matching(&self, pattern: &str) -> Vec<String> {
+        let pattern = pattern.trim();
+        if pattern.is_empty() {
+            return Vec::new();
+        }
+        let ids: Vec<String> = {
+            let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            jobs.values()
+                .filter(|job| {
+                    job.command.contains(pattern)
+                        && matches!(
+                            &*job.status.lock().unwrap_or_else(|e| e.into_inner()),
+                            s if s == "running"
+                        )
+                })
+                .map(|job| job.id.clone())
+                .collect()
+        };
+        let mut killed = Vec::new();
+        for id in &ids {
+            if matches!(self.kill(id), Ok(true)) {
+                killed.push(id.clone());
+            }
+        }
+        killed
     }
 
     /// Create the jobs directory if needed and open a fresh log file for `log_path`.
@@ -421,6 +471,15 @@ impl BackgroundTaskQueue {
         workdir: &Path,
         options: SpawnOptions,
     ) -> Result<String, HarnessError> {
+        if let Some(pattern) = self.banned_pattern(command) {
+            return Err(HarnessError::ToolExecutionFailed {
+                tool: "terminal".to_string(),
+                reason: format!(
+                    "Command blocked: the user banned commands matching `{pattern}` for this session. Refused command: `{}`.",
+                    command.trim()
+                ),
+            });
+        }
         let num = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
         let id = format!("job_{:06x}", num);
         let log_path = self.jobs_dir.join(format!("{}.log", id));
@@ -1157,5 +1216,56 @@ mod tests {
 
         // unscoped queue sees both
         assert_eq!(q_base.list().len(), 2);
+    }
+
+    #[test]
+    fn a_banned_command_is_refused_at_spawn() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bans = Arc::new(CommandBans::new());
+        bans.ban("npm install");
+        let queue =
+            BackgroundTaskQueue::new(dir.path().join("jobs")).with_command_bans(bans);
+        let err = queue
+            .spawn("npm install left-pad", dir.path())
+            .expect_err("banned command must be refused");
+        assert!(
+            err.to_string().contains("banned"),
+            "error should name the ban: {err}"
+        );
+        assert!(queue.list().is_empty(), "no job may be registered");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn banning_kills_a_matching_detached_job_but_not_others() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let bans = Arc::new(CommandBans::new());
+        let queue = Arc::new(
+            BackgroundTaskQueue::new(dir.path().join("jobs")).with_command_bans(bans.clone()),
+        );
+        bans.register_queue(&queue);
+
+        let victim = queue.spawn("sleep 30 # ban-victim", Path::new(".")).expect("spawn");
+        let bystander = queue.spawn("sleep 30 # keep-running", Path::new(".")).expect("spawn");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        bans.ban("ban-victim");
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let polled = queue.poll_peek(&victim, 10).expect("poll victim");
+            if polled.status == "killed" {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "banned job never stopped: {}",
+                polled.status
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let bystander_status = queue.poll_peek(&bystander, 10).expect("poll bystander").status;
+        assert_eq!(bystander_status, "running", "unrelated job must survive");
+        assert!(queue.kill(&bystander).expect("cleanup kill"));
     }
 }
