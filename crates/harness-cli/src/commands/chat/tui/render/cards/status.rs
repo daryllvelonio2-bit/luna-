@@ -1,7 +1,5 @@
 //! cards::status — Deterministic `luna` status lines for live thinking/tool activity (pure data + pickers).
 
-use super::super::*;
-
 /// Seconds of turn time per status line: the idle row changes at most once
 /// per bucket, so it never flickers on the 80ms animation tick.
 pub(super) const LUNA_STATUS_BUCKET_SECS: f32 = 5.0;

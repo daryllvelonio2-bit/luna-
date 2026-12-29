@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::shared::*;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
 /// Push one diff row inside a completed tool card: `+` / `-` lines render as
 /// clean inset tinted strips (`diff_add_bg` / `diff_del_bg`) with a bold

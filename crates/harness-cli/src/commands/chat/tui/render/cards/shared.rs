@@ -1,7 +1,7 @@
 //! cards::shared — Shared card primitives: rail motion, unfold curve, row emitters, and text budgets used by every card kind.
 
 use super::super::*;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthChar;
 
 pub(super) const COMMAND_HEADER_COLLAPSED_LINES: usize = 3;
 

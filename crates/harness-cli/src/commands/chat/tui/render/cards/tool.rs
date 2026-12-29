@@ -2,7 +2,7 @@
 
 use super::super::*;
 use super::{diff::*, process::*, shared::*, todo::*};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 /// Concise verb-driven progress label shown beside the indeterminate shimmer
 /// bar inside running tool cards before any output tail arrives.

@@ -2,7 +2,6 @@
 
 use super::super::*;
 use super::*;
-use crate::commands::chat::tui::state::ApprovalInputMode;
 use crate::commands::chat::tui::theme::accent_auto;
 
 pub(super) fn render_modal(

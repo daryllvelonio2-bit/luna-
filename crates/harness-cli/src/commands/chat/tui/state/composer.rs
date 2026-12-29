@@ -99,7 +99,7 @@ fn rgb_of(color: Color) -> (u32, u32, u32) {
     match color {
         Color::Rgb(r, g, b) => (r as u32, g as u32, b as u32),
         // Resolve theme colors through the active palette instead of a fixed RGB.
-        _ => match super::theme::palette().bg_canvas {
+        _ => match super::super::theme::palette().bg_canvas {
             Color::Rgb(r, g, b) => (r as u32, g as u32, b as u32),
             _ => NON_TRUECOLOR_FALLBACK_RGB,
         },
@@ -119,9 +119,9 @@ pub struct ComposerAttachment {
 /// Thumbnail size cap, in terminal cells. Cells are roughly twice as tall as they are wide, so
 /// twelve rows cover twenty-four image rows. The preview is decoded at this size and downsampled
 /// when the composer is narrower, which keeps small pasted screenshots legible and sharp.
-const PREVIEW_MAX_COLS: u32 = 64;
+pub(crate) const PREVIEW_MAX_COLS: u32 = 64;
 
-const PREVIEW_MAX_ROWS: u32 = 12;
+pub(crate) const PREVIEW_MAX_ROWS: u32 = 12;
 
 /// Never blow a tiny image up more than this, so a 16×16 icon stays an icon.
 const PREVIEW_MAX_UPSCALE: f64 = 4.0;
