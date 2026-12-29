@@ -86,10 +86,11 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
     };
     let mut out = Vec::new();
     let mut hits = Vec::new();
-    // Step 0 (round-1 thought) folds: it is simply absent from the expanded
-    // set. (This set used to be read as "collapsed" with inverted polarity;
-    // the live path now honours `expanded_live_thinking` like production.)
-    let collapsed_steps = HashSet::new();
+    // No live thought is explicitly expanded, and auto-hide is off below, so
+    // every settled thought renders open (header + body). There is no longer
+    // a per-step "collapsed" set: membership means expanded (the production
+    // polarity corrected in `explicitly_expanded_live_thinking_*`).
+    let expanded_steps = HashSet::new();
     let mut expanded_tools = HashSet::new();
     expanded_tools.insert(3);
 
@@ -108,7 +109,7 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
         false,
         false,
         None,
-        &collapsed_steps,
+        &expanded_steps,
         &expanded_tools,
         LiveThinkingView::Tail,
         0,
@@ -122,7 +123,8 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
     let rendered: Vec<String> = out.iter().map(line_text).collect();
     let joined = rendered.join("\n");
 
-    let pos_t1 = joined.find("▸ Thought: 1.4s (1 line)").unwrap();
+    let pos_t1 = joined.find("Thought: 1.4s").unwrap();
+    let pos_t1_body = joined.find("round 1 reasoning").unwrap();
     let pos_tool1 = joined.find("→ List .").unwrap();
     let pos_t2 = joined.find("Thought: 2.0s").unwrap();
     let pos_t2_body = joined.find("round 2 reasoning").unwrap();
@@ -132,7 +134,8 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
     let pos_t3_body = joined.find("round 3 active reasoning").unwrap();
 
     assert!(
-        pos_t1 < pos_tool1
+        pos_t1 < pos_t1_body
+            && pos_t1_body < pos_tool1
             && pos_tool1 < pos_t2
             && pos_t2 < pos_t2_body
             && pos_t2_body < pos_tool2_cmd
@@ -182,7 +185,7 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
         false,
         false,
         None,
-        &collapsed_steps,
+        &expanded_steps,
         &expanded_tools,
         LiveThinkingView::Tail,
         0,
