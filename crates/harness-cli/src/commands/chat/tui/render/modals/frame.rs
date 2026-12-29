@@ -13,16 +13,6 @@ pub(crate) struct ModalSize {
     pub max_h: u16,
 }
 
-/// The shared sizing most modals use (comfortable margins, capped growth).
-pub(crate) const STANDARD_MODAL_SIZE: ModalSize = ModalSize {
-    margin_x: 6,
-    margin_y: 4,
-    pref_min_w: 46,
-    max_w: 76,
-    pref_min_h: 10,
-    max_h: 20,
-};
-
 impl ModalSize {
     pub(crate) fn resolve(self, screen: Rect) -> (u16, u16) {
         responsive_modal_size(
