@@ -341,9 +341,11 @@ pub(super) async fn web_only(
     let interrupt_handle = stub_agent.interrupt_handle();
 
     // Inert delegate/bg handles (transitional).
-    let bg_queue = Arc::new(harness_core::tasks::BackgroundTaskQueue::new(
-        config.paths.jobs_dir.clone(),
-    ));
+    let bg_queue = Arc::new(
+        harness_core::tasks::BackgroundTaskQueue::new(config.paths.jobs_dir.clone())
+            .with_command_bans(command_bans.clone()),
+    );
+    command_bans.register_queue(&bg_queue);
     let delegate_tool = Arc::new(harness_core::tools::DelegateTaskTool::new(
         Arc::new(
             GenericProviderClient::new(

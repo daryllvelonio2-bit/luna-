@@ -410,7 +410,8 @@ pub async fn run_gateway(
                         let reg_dyn: Arc<dyn ToolRegistry> = registry.clone();
                         let bg_queue = Arc::new(
                             harness_core::tasks::BackgroundTaskQueue::new(config_c.paths.jobs_dir.clone())
-                                .with_network_policy(config_c.tools.network),
+                                .with_network_policy(config_c.tools.network)
+                                .with_command_bans(registry.command_bans()),
                         );
                         let todo_scope = harness_core::tools::TodoScope::new(config_c.paths.todos_dir.clone(), &session_id);
                         let _ = harness_core::tools::register_core_tools_shared_queue(

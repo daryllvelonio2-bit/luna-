@@ -2287,7 +2287,7 @@ pub(crate) fn render_active_turn_process(
     process_expanded: bool,
     auto_hide_thinking: bool,
     block_limit: Option<usize>,
-    collapsed_live_thinking: &std::collections::HashSet<usize>,
+    expanded_live_thinking: &std::collections::HashSet<usize>,
     expanded_live_tools: &std::collections::HashSet<usize>,
     live_thinking_view: LiveThinkingView,
     spinner_tick: usize,
@@ -2328,8 +2328,8 @@ pub(crate) fn render_active_turn_process(
         h
     };
     for (step_idx, item) in in_flight_tools.iter().enumerate() {
-        let open_thinking = process_expanded
-            || (!auto_hide_thinking && !collapsed_live_thinking.contains(&step_idx));
+        let open_thinking =
+            process_expanded || expanded_live_thinking.contains(&step_idx) || !auto_hide_thinking;
         let open_tool = process_expanded || expanded_live_tools.contains(&step_idx);
         let cacheable = item.is_thinking()
             || item.is_assistant_text()

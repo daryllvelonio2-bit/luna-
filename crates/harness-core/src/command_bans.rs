@@ -26,6 +26,10 @@ struct ActiveBan {
 pub struct CommandBans {
     state: Arc<Mutex<BanState>>,
     next_id: Arc<AtomicU64>,
+    /// Queues to notify when a ban lands, so detached/background jobs (whose
+    /// per-call guard already dropped) are killed too. Weak refs: a queue
+    /// outliving its session must not keep bans alive.
+    queues: Arc<Mutex<Vec<std::sync::Weak<crate::tasks::BackgroundTaskQueue>>>>,
 }
 
 impl CommandBans {
@@ -55,7 +59,27 @@ impl CommandBans {
         for token in to_cancel {
             token.cancel();
         }
+        // Detached/background jobs outlive their per-call guard; kill any
+        // still running on a registered queue.
+        let queues: Vec<Arc<crate::tasks::BackgroundTaskQueue>> = {
+            let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+            queues.retain(|weak| weak.upgrade().is_some());
+            queues
+                .iter()
+                .filter_map(|weak| weak.upgrade())
+                .collect()
+        };
+        for queue in &queues {
+            queue.kill_matching(pattern);
+        }
         true
+    }
+
+    /// Register a background queue so future bans kill its matching running
+    /// jobs. Weak: the queue drops out when its host drops it.
+    pub fn register_queue(&self, queue: &Arc<crate::tasks::BackgroundTaskQueue>) {
+        let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
+        queues.push(Arc::downgrade(queue));
     }
 
     /// Remove an exact pattern from the ban list. Returns `true` when it was present.

@@ -21,6 +21,32 @@ use super::super::state::{
 };
 use super::modals::close_modal_with_cancel;
 
+/// Right-click ban target for a settled transcript tool box: resolve a
+/// `ToggleTurnTools(turn_idx, group_idx)` hit to that item's shell command.
+/// `group_idx` counts only tool items (thinking/prose excluded), mirroring
+/// the settled-turn renderer.
+fn settled_tool_command(
+    turns: &[crate::commands::chat::render::TurnRecord],
+    turn_idx: usize,
+    group_idx: usize,
+) -> Option<String> {
+    turns
+        .get(turn_idx)
+        .and_then(|turn| {
+            turn.tool_items
+                .iter()
+                .filter(|item| !item.is_thinking() && !item.is_assistant_text())
+                .nth(group_idx)
+        })
+        .and_then(|item| {
+            item.arguments
+                .as_ref()
+                .and_then(|args| args.get("command"))
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+        })
+}
+
 pub async fn handle_mouse(
     env: &mut Env<'_>,
     st: &mut TuiState,
@@ -401,6 +427,16 @@ pub async fn handle_mouse(
                                 .and_then(|v| v.as_str())
                                 .map(str::to_string)
                         });
+                    if let Some(command) = command {
+                        open_ban_context_menu(env, st, command).await;
+                    }
+                } else if let Some(TranscriptClickTarget::ToggleTurnTools(
+                    turn_idx,
+                    group_idx,
+                )) = target
+                {
+                    // Settled tool boxes: same ban menu as the running card.
+                    let command = settled_tool_command(&st.turns, turn_idx, group_idx);
                     if let Some(command) = command {
                         open_ban_context_menu(env, st, command).await;
                     }
@@ -1162,4 +1198,55 @@ pub fn slice_cells(text: &str, from_col: usize, to_col: usize) -> String {
         col += width;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settled_tool_command;
+    use crate::commands::chat::render::{TurnProcessItem, TurnRecord};
+    use std::time::Duration;
+
+    fn tool_item(name: &str, args: serde_json::Value) -> TurnProcessItem {
+        TurnProcessItem {
+            tool_name: name.to_string(),
+            call_formatted: name.to_string(),
+            result_formatted: "✔ ok".to_string(),
+            diff_lines: Vec::new(),
+            output: String::new(),
+            output_dropped: 0,
+            arguments: Some(args),
+            duration_secs: None,
+            is_error: false,
+            diff_counts: None,
+        }
+    }
+
+    #[test]
+    fn settled_tool_command_skips_thinking_and_prose_groups() {
+        let turn = TurnRecord {
+            user_query: "q".to_string(),
+            reasoning: None,
+            tools: Vec::new(),
+            tool_items: vec![
+                TurnProcessItem::thinking("a thought"),
+                tool_item("read_file", serde_json::json!({ "path": "a.rs" })),
+                TurnProcessItem::assistant_text("some prose"),
+                tool_item("terminal", serde_json::json!({ "command": "cargo test" })),
+            ],
+            duration: Duration::from_secs(1),
+            reply: "r".to_string(),
+            command_output: false,
+            stats: None,
+        };
+        let turns = vec![turn];
+        // Group 0 is the read_file call: no `command` argument, so no ban.
+        assert_eq!(settled_tool_command(&turns, 0, 0), None);
+        // Group 1 is the settled terminal box: its command bans.
+        assert_eq!(
+            settled_tool_command(&turns, 0, 1).as_deref(),
+            Some("cargo test")
+        );
+        assert_eq!(settled_tool_command(&turns, 0, 2), None);
+        assert_eq!(settled_tool_command(&turns, 9, 1), None);
+    }
 }
