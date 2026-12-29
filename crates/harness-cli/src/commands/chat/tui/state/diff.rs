@@ -71,7 +71,7 @@ impl TodoDiffState {
 }
 
 /// How long a changed digit takes to roll to its new value.
-const DIFF_ROLL_MS: f64 = 640.0;
+pub(crate) const DIFF_ROLL_MS: f64 = 640.0;
 
 /// FNV-1a offset basis shared by the render-cache fingerprints below.
 pub(crate) const FNV_SEED: u64 = 0xcbf2_9ce4_8422_2325;
@@ -98,7 +98,7 @@ pub(crate) fn fnv_str(h: &mut u64, s: &str) {
 /// `0` up through `1, 2, 3, 4` before landing on `5`, and `direction = -1` rolls a deletion
 /// counter downward. The result is right-aligned to the target's width, so the row keeps its
 /// footprint while the number grows instead of shifting sideways.
-fn roll_number(from: usize, to: usize, progress: f32, direction: i8) -> String {
+pub(crate) fn roll_number(from: usize, to: usize, progress: f32, direction: i8) -> String {
     let start = from.to_string();
     let target = to.to_string();
     let width = start.len().max(target.len());

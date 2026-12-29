@@ -18,7 +18,7 @@ pub(super) fn render_modal(
             let inner = open_modal_frame(
                 frame,
                 screen,
-                st,
+                &mut st.modal_rect,
                 ModalSize {
                     margin_x: 6,
                     margin_y: 4,
@@ -106,7 +106,7 @@ pub(super) fn render_modal(
             let inner = open_modal_frame(
                 frame,
                 screen,
-                st,
+                &mut st.modal_rect,
                 ModalSize {
                     margin_x: 6,
                     margin_y: 4,
@@ -252,7 +252,7 @@ pub(super) fn render_modal(
             let inner = open_modal_frame(
                 frame,
                 screen,
-                st,
+                &mut st.modal_rect,
                 ModalSize {
                     margin_x: 6,
                     margin_y: 4,
@@ -350,7 +350,7 @@ pub(super) fn render_modal(
             let inner = open_modal_frame(
                 frame,
                 screen,
-                st,
+                &mut st.modal_rect,
                 ModalSize {
                     margin_x: 6,
                     margin_y: 4,
@@ -514,7 +514,7 @@ pub(super) fn render_modal(
             let inner = open_modal_frame(
                 frame,
                 screen,
-                st,
+                &mut st.modal_rect,
                 ModalSize {
                     margin_x: 6,
                     margin_y: 4,

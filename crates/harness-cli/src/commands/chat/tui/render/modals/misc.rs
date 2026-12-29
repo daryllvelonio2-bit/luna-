@@ -9,10 +9,10 @@ pub(super) fn render_modal(
     frame: &mut Frame,
     screen: Rect,
     st: &mut TuiState,
-    info: &FooterInfo<'_>,
+    _info: &FooterInfo<'_>,
 ) {
     st.modal_rect = None;
-    let spinner_tick = st.spinner_tick;
+    let _spinner_tick = st.spinner_tick;
     match &mut st.modal {
         ActiveModal::InputModal {
             title,
@@ -90,7 +90,7 @@ pub(super) fn render_modal(
             let inner = open_modal_frame(
                 frame,
                 screen,
-                st,
+                &mut st.modal_rect,
                 ModalSize {
                     margin_x: 6,
                     margin_y: 4,
@@ -128,7 +128,7 @@ pub(super) fn render_modal(
             let inner = open_modal_frame(
                 frame,
                 screen,
-                st,
+                &mut st.modal_rect,
                 ModalSize {
                     margin_x: 6,
                     margin_y: 4,
@@ -174,7 +174,7 @@ pub(super) fn render_modal(
             let inner = open_modal_frame(
                 frame,
                 screen,
-                st,
+                &mut st.modal_rect,
                 ModalSize {
                     margin_x: 6,
                     margin_y: 4,
@@ -497,7 +497,7 @@ pub(super) fn render_modal(
             let inner = open_modal_frame(
                 frame,
                 screen,
-                st,
+                &mut st.modal_rect,
                 ModalSize {
                     margin_x: 6,
                     margin_y: 4,

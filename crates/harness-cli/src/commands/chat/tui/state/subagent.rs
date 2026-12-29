@@ -79,5 +79,3 @@ pub struct SubagentRefreshSnapshot {
     pub items: Vec<SubagentUiEntry>,
     pub jobs: Vec<harness_core::tasks::JobSummary>,
 }
-
-pub use modals::*;

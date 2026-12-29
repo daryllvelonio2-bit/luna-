@@ -1,13 +1,12 @@
 //! modals::surfaces — Full-surface arms delegated to drawer/inspector renderers in `render::draw`.
 
 use super::super::*;
-use super::*;
 
 pub(super) fn render_modal(
     frame: &mut Frame,
     screen: Rect,
     st: &mut TuiState,
-    info: &FooterInfo<'_>,
+    _info: &FooterInfo<'_>,
 ) {
     st.modal_rect = None;
     let spinner_tick = st.spinner_tick;

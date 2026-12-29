@@ -1,8 +1,6 @@
 //! cards::status — Deterministic `luna` status lines for live thinking/tool activity (pure data + pickers).
 
-use super::*;
-#[allow(unused_imports)]
-use super::{diff::*, process::*, shared::*, status::*, thinking::*, todo::*, tool::*};
+use super::super::*;
 
 /// Seconds of turn time per status line: the idle row changes at most once
 /// per bucket, so it never flickers on the 80ms animation tick.

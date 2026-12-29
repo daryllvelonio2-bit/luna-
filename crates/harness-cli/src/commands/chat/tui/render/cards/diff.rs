@@ -1,7 +1,8 @@
 //! cards::diff — Diff card rows with add/delete tinting.
 
-use super::*;
-use super::{diff::*, process::*, shared::*, status::*, thinking::*, todo::*, tool::*};
+use super::super::*;
+use super::shared::*;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Push one diff row inside a completed tool card: `+` / `-` lines render as
 /// clean inset tinted strips (`diff_add_bg` / `diff_del_bg`) with a bold
