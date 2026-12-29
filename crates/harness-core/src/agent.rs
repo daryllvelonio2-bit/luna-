@@ -516,7 +516,13 @@ pub enum AgentEvent {
     ///
     /// A UI needs this to animate: the fold can take seconds, and without a start event the only
     /// evidence of it is the summary that appears afterwards.
-    CompactionStarted { forced: bool },
+    CompactionStarted {
+        forced: bool,
+        /// True for the silent background pass: the fold runs behind the turn,
+        /// so observers must not surface the spinner or the summary — only
+        /// keep the `compacting` queueing flag live.
+        background: bool,
+    },
     /// The fold finished, whatever came of it: `folded` is the summary that replaced the oldest
     /// turns, `error` is why a fold the user asked for did not happen. Both `None` means there was
     /// nothing to fold (or an automatic fold failed and the turn continued on the full transcript).
