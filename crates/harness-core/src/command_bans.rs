@@ -64,10 +64,7 @@ impl CommandBans {
         let queues: Vec<Arc<crate::tasks::BackgroundTaskQueue>> = {
             let mut queues = self.queues.lock().unwrap_or_else(|e| e.into_inner());
             queues.retain(|weak| weak.upgrade().is_some());
-            queues
-                .iter()
-                .filter_map(|weak| weak.upgrade())
-                .collect()
+            queues.iter().filter_map(|weak| weak.upgrade()).collect()
         };
         for queue in &queues {
             queue.kill_matching(pattern);

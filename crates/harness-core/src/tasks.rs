@@ -375,7 +375,9 @@ impl BackgroundTaskQueue {
 
     /// The ban pattern matching `command`, when this queue enforces bans.
     pub fn banned_pattern(&self, command: &str) -> Option<String> {
-        self.command_bans.as_ref().and_then(|bans| bans.matching(command))
+        self.command_bans
+            .as_ref()
+            .and_then(|bans| bans.matching(command))
     }
 
     /// Kill every running job whose command matches `pattern`. Called when a
@@ -1223,8 +1225,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let bans = Arc::new(CommandBans::new());
         bans.ban("npm install");
-        let queue =
-            BackgroundTaskQueue::new(dir.path().join("jobs")).with_command_bans(bans);
+        let queue = BackgroundTaskQueue::new(dir.path().join("jobs")).with_command_bans(bans);
         let err = queue
             .spawn("npm install left-pad", dir.path())
             .expect_err("banned command must be refused");
@@ -1245,8 +1246,12 @@ mod tests {
         );
         bans.register_queue(&queue);
 
-        let victim = queue.spawn("sleep 30 # ban-victim", Path::new(".")).expect("spawn");
-        let bystander = queue.spawn("sleep 30 # keep-running", Path::new(".")).expect("spawn");
+        let victim = queue
+            .spawn("sleep 30 # ban-victim", Path::new("."))
+            .expect("spawn");
+        let bystander = queue
+            .spawn("sleep 30 # keep-running", Path::new("."))
+            .expect("spawn");
         tokio::time::sleep(Duration::from_millis(100)).await;
 
         bans.ban("ban-victim");
@@ -1264,7 +1269,10 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        let bystander_status = queue.poll_peek(&bystander, 10).expect("poll bystander").status;
+        let bystander_status = queue
+            .poll_peek(&bystander, 10)
+            .expect("poll bystander")
+            .status;
         assert_eq!(bystander_status, "running", "unrelated job must survive");
         assert!(queue.kill(&bystander).expect("cleanup kill"));
     }

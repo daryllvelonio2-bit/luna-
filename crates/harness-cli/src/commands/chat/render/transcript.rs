@@ -1161,11 +1161,8 @@ fn push_process_turn(lines: &mut Vec<String>, turn: &TurnRecord, expanded: bool,
     let has_tools = !turn.tools.is_empty() || turn.tool_items.iter().any(|it| !it.is_thinking());
     // A lone auto-compaction checkpoint has no tools to count; it still gets
     // a Process header so its marker renders inside the turn's collapse.
-    let is_checkpoint = turn.tool_items.len() == 1
-        && turn
-            .tool_items
-            .first()
-            .is_some_and(|it| it.is_compaction());
+    let is_checkpoint =
+        turn.tool_items.len() == 1 && turn.tool_items.first().is_some_and(|it| it.is_compaction());
     if !(has_reasoning || has_tools || is_checkpoint) {
         return;
     }

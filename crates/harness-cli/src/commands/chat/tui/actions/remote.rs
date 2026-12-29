@@ -452,7 +452,8 @@ async fn apply_remote_active_snapshot(
                 .get(running_idx)
                 .copied()
                 .unwrap_or_else(std::time::Instant::now);
-            env.ui.backdate_activity(&tool.name, &tool.arguments, started);
+            env.ui
+                .backdate_activity(&tool.name, &tool.arguments, started);
             running_idx += 1;
         }
     }
