@@ -1547,7 +1547,7 @@ pub struct TuiState {
     /// Tracks the last seen todo snapshot per session so the live todo list
     /// can highlight newly added or updated items without false flashes on
     /// session switch or unrelated redraws.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub todo_diff: TodoDiffState,
 }
 

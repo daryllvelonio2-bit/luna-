@@ -4209,17 +4209,34 @@ pub(crate) fn apply_todo_call_output(
     let first = lines.first().copied().unwrap_or("");
 
     // 1. Legacy full-list output (either `action: list` or old confirmation + full render).
-    let full_rows: Vec<(u64, TodoStatus, String)> = lines
+    // A single-row `update` delta matches `[id] status text` once the `(x/y tasks completed)`
+    // suffix is stripped — never treat it as a 1-item full replacement of the whole list.
+    let is_update_delta = lines.len() == 1
+        && (item
+            .arguments
+            .as_ref()
+            .and_then(|a| a.get("action"))
+            .and_then(|v| v.as_str())
+            == Some("update")
+            || (first.ends_with(')') && first.contains("tasks completed")));
+    let full_source =
+        if lines.len() > 1 && first.ends_with(')') && first.contains("tasks completed") {
+            &lines[1..]
+        } else {
+            &lines[..]
+        };
+    let full_rows: Vec<(u64, TodoStatus, String)> = full_source
         .iter()
         .filter_map(|l| parse_todo_full_line(strip_todo_count_suffix(l)))
         .collect();
     let is_legacy_multi = lines.len() > 1 && full_rows.len() >= 2;
-    let is_pure_full_list = !full_rows.is_empty() && full_rows.len() == lines.len();
+    let is_pure_full_list =
+        !is_update_delta && !full_rows.is_empty() && full_rows.len() == full_source.len();
     if is_pure_full_list || is_legacy_multi {
         let prev_by_id: HashMap<u64, &TodoItem> =
             state.items.iter().map(|it| (it.id, it)).collect();
         let mut changed = HashSet::new();
-        let mut next_items = Vec::with_capacity(full_rows.len());
+        let mut next_items: Vec<TodoItem> = Vec::with_capacity(full_rows.len());
         for (id, status, text) in full_rows {
             let is_changed = match prev_by_id.get(&id) {
                 None => true,
@@ -4228,7 +4245,12 @@ pub(crate) fn apply_todo_call_output(
             if is_changed {
                 changed.insert(id);
             }
-            next_items.push(TodoItem { id, text, status });
+            if let Some(existing) = next_items.iter_mut().find(|it| it.id == id) {
+                existing.status = status;
+                existing.text = text;
+            } else {
+                next_items.push(TodoItem { id, text, status });
+            }
         }
         // For pure `list` calls (no mutating action), avoid highlighting every item
         // if nothing actually changed vs `state`.
