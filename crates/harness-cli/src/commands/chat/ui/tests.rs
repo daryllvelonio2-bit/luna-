@@ -164,6 +164,28 @@ fn a_new_tool_call_starts_with_an_empty_tail() {
 }
 
 #[test]
+fn backdating_an_activity_preserves_its_original_clock() {
+    let ui = ChatUi::new(true);
+    let args = serde_json::json!({"command": "sleep 90"});
+    ui.start_activity("$ sleep 90", "terminal", &args);
+    let original = ui.activity_started_at(0).expect("one activity");
+    let elapsed_before = ui.activity_elapsed_secs_for("terminal").unwrap_or(0.0);
+    assert!(
+        elapsed_before < 1.0,
+        "a fresh call reads near zero: {elapsed_before}"
+    );
+
+    // Simulate a snapshot replay recreating the row, then backdating it to the
+    // original start: the timer must resume, not restart at 0.
+    ui.stop_activity();
+    ui.start_activity("$ sleep 90", "terminal", &args);
+    ui.backdate_activity("terminal", &args, original);
+    assert_eq!(ui.activity_started_at(0), Some(original));
+    let resumed = ui.activity_elapsed_secs_for("terminal").unwrap_or(0.0);
+    assert!(resumed < 1.0, "the resumed clock continues: {resumed}");
+}
+
+#[test]
 fn a_command_capture_keeps_what_the_command_printed() {
     let ui = ChatUi::new(false);
     ui.begin_command_capture();

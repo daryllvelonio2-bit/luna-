@@ -289,6 +289,21 @@ async fn apply_remote_active_snapshot(
     st.turn_start = std::time::Instant::now() - std::time::Duration::from_millis(elapsed_ms);
 
     env.ui.clear_memory_notices();
+    // Running calls occupy positions 0..n in the live list (finished ones are
+    // replayed as completed rows, not activities), so index over only those.
+    let mut preserved_starts: Vec<std::time::Instant> = Vec::new();
+    for (running_pos, _) in snap
+        .tool_calls
+        .iter()
+        .filter(|tool| !tool.finished)
+        .enumerate()
+    {
+        preserved_starts.push(
+            env.ui
+                .activity_started_at(running_pos)
+                .unwrap_or_else(std::time::Instant::now),
+        );
+    }
     env.ui.clear_live_state();
     env.in_flight_tools
         .lock()
@@ -297,11 +312,22 @@ async fn apply_remote_active_snapshot(
     env.ui.set_turn_active(true);
 
     let obs = build_observer(env);
-    for tool in snap.tool_calls {
+    let mut running_idx = 0usize;
+    for tool in &snap.tool_calls {
         obs(AgentEvent::ToolExecuting {
             name: tool.name.clone(),
-            arguments: tool.arguments,
+            arguments: tool.arguments.clone(),
         });
+        if !tool.finished {
+            let started = preserved_starts
+                .get(running_idx)
+                .copied()
+                .unwrap_or_else(std::time::Instant::now);
+            env.ui.backdate_activity(&tool.name, &tool.arguments, started);
+            running_idx += 1;
+        }
+    }
+    for tool in snap.tool_calls {
         if tool.finished {
             obs(AgentEvent::ToolExecuted {
                 name: tool.name,

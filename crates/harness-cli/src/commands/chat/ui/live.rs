@@ -132,6 +132,38 @@ impl ChatUi {
         drop(live);
         self.notify_tui();
     }
+    /// The original start instant of the activity at `index` (snapshot order), if any.
+    /// Used by the remote-hydration path to preserve tool timers across a resync.
+    pub fn activity_started_at(&self, index: usize) -> Option<std::time::Instant> {
+        self.live
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .activities
+            .get(index)
+            .map(|a| a.started)
+    }
+    /// Re-date the oldest matching activity to `started` (earlier than now): a
+    /// snapshot replay recreates rows with a fresh clock, and a long-running call
+    /// would otherwise read 0.0s again after every resync.
+    pub fn backdate_activity(
+        &self,
+        name: &str,
+        arguments: &serde_json::Value,
+        started: std::time::Instant,
+    ) {
+        let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(act) = live
+            .activities
+            .iter_mut()
+            .find(|a| a.tool_name == name && a.arguments == *arguments)
+        {
+            if started < act.started {
+                act.started = started;
+            }
+        }
+        drop(live);
+        self.notify_tui();
+    }
     /// Elapsed seconds for the oldest in-flight call with this tool name (FIFO, matching
     /// how parallel completions are matched to their rows).
     pub fn activity_elapsed_secs_for(&self, tool_name: &str) -> Option<f32> {
