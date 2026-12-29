@@ -18,15 +18,15 @@ pub(crate) fn render_modal(
     st: &mut TuiState,
     info: &super::FooterInfo<'_>,
 ) {
-    st.modal_rect = None;
+    // Each submodule clears `modal_rect` on entry and sets it only when it
+    // renders its arm, so a non-matching earlier dispatcher must not gate
+    // later ones: dispatch by trying all four in order; the first renderer
+    // whose arm matches this modal draws it and records `modal_rect`.
+    // (Gating on `modal_rect` here swallowed SkillsList/McpList: pickers
+    // arms that set the rect late masked the match, and direct-rect arms
+    // in pickers/misc left it set for non-matching later dispatchers.)
     approval::render_modal(frame, screen, st, info);
-    if st.modal_rect.is_none() {
-        pickers::render_modal(frame, screen, st, info);
-    }
-    if st.modal_rect.is_none() {
-        misc::render_modal(frame, screen, st, info);
-    }
-    if st.modal_rect.is_none() {
-        surfaces::render_modal(frame, screen, st, info);
-    }
+    pickers::render_modal(frame, screen, st, info);
+    misc::render_modal(frame, screen, st, info);
+    surfaces::render_modal(frame, screen, st, info);
 }
