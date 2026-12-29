@@ -1149,26 +1149,6 @@ fn push_user_turn(lines: &mut Vec<String>, turn: &TurnRecord, width: usize) {
 
 /// The collapsed process header, plus the reasoning and tool log when expanded.
 fn push_process_turn(lines: &mut Vec<String>, turn: &TurnRecord, expanded: bool, width: usize) {
-    // A lone compaction checkpoint renders as its own one-line divider (body
-    // only when expanded), never as a "process" header with a tool count.
-    if turn.tool_items.len() == 1 {
-        if let Some(marker) = turn.tool_items.first().filter(|it| it.is_compaction()) {
-            if !lines.is_empty() {
-                lines.push(String::new());
-            }
-            lines.push(format!(
-                "  {} {}",
-                "⊘".dimmed(),
-                marker.call_formatted.dimmed()
-            ));
-            if expanded && !marker.output.trim().is_empty() {
-                for row in marker.output.lines() {
-                    lines.push(format!("    {}", row.dimmed()));
-                }
-            }
-            return;
-        }
-    }
     let has_reasoning = turn
         .reasoning
         .as_ref()
@@ -1179,7 +1159,14 @@ fn push_process_turn(lines: &mut Vec<String>, turn: &TurnRecord, expanded: bool,
             .iter()
             .any(|it| it.is_thinking() && !it.output.trim().is_empty());
     let has_tools = !turn.tools.is_empty() || turn.tool_items.iter().any(|it| !it.is_thinking());
-    if !(has_reasoning || has_tools) {
+    // A lone auto-compaction checkpoint has no tools to count; it still gets
+    // a Process header so its marker renders inside the turn's collapse.
+    let is_checkpoint = turn.tool_items.len() == 1
+        && turn
+            .tool_items
+            .first()
+            .is_some_and(|it| it.is_compaction());
+    if !(has_reasoning || has_tools || is_checkpoint) {
         return;
     }
 
@@ -1216,7 +1203,12 @@ fn turn_tool_names(turn: &TurnRecord) -> Vec<String> {
     } else {
         turn.tool_items
             .iter()
-            .filter(|it| !it.is_thinking() && !it.is_assistant_text() && !it.is_user_message())
+            .filter(|it| {
+                !it.is_thinking()
+                    && !it.is_assistant_text()
+                    && !it.is_user_message()
+                    && !it.is_compaction()
+            })
             .filter_map(|it| {
                 let plain = dialoguer::console::strip_ansi_codes(&it.call_formatted);
                 if plain.starts_with('⏩')
@@ -1258,6 +1250,10 @@ fn push_expanded_process(lines: &mut Vec<String>, turn: &TurnRecord, width: usiz
             if !item.output.trim().is_empty() {
                 push_rows(lines, &right_aligned_user_message(&item.output, width));
             }
+        } else if item.is_compaction() {
+            // Inside the Process block: only the marker line, never the
+            // folded summary output.
+            lines.push(format!("  {}", item.call_formatted.dimmed()));
         } else if item.is_subagent_finished() || item.is_job_finished() {
             push_rows(lines, item.call_formatted.trim());
             if !item.output.trim().is_empty() {

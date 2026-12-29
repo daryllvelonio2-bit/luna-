@@ -761,25 +761,12 @@ pub(crate) fn render_single_settled_turn_with_jobs(
     spinner_tick: Option<usize>,
 ) {
     let is_compaction = turn.user_query == "Compaction" || turn.user_query == "/compact";
-    // A replayed compaction checkpoint (lone `__compaction__` item, no query
-    // or reply) renders as one dim divider line; expanded reveals the summary.
-    if turn.tool_items.len() == 1 {
-        if let Some(marker) = turn.tool_items.first().filter(|it| it.is_compaction()) {
-            out.push(Line::from(Span::styled(
-                format!("  ⊘ {}", marker.call_formatted),
-                Style::default().fg(Color::DarkGray),
-            )));
-            if process_expanded && !marker.output.trim().is_empty() {
-                for line in marker.output.lines() {
-                    out.push(Line::from(Span::styled(
-                        format!("    {line}"),
-                        Style::default().fg(Color::DarkGray),
-                    )));
-                }
-            }
-            return;
-        }
-    }
+    // A replayed auto-compaction checkpoint is a lone `__compaction__` marker
+    // turn (empty query/reply). It renders through the normal turn path below
+    // so it lands inside the turn's Process block instead of as a stray line
+    // between turns.
+    let is_checkpoint =
+        turn.tool_items.len() == 1 && turn.tool_items.first().is_some_and(|it| it.is_compaction());
     // 1. User message card (`#1e1e20` + coral `▎` left bar). Harness-owned
     // background-completion resume turns use the compact arrow-down notice
     // instead of a user box. A compaction turn has no user card: it renders
@@ -816,6 +803,10 @@ pub(crate) fn render_single_settled_turn_with_jobs(
     let display_reply = reply_for_display(&turn.reply);
     if is_compaction {
         push_compaction_card(out, hit_targets, display_reply, width, card_inner_w);
+    } else if is_checkpoint {
+        // The checkpoint's summary lives in the marker's output; per the
+        // requested design only the marker line itself renders here.
+        let _ = display_reply;
     } else if !display_reply.trim().is_empty() {
         if !turn.reasoning.as_deref().unwrap_or("").is_empty() || !turn.tool_items.is_empty() {
             out.push(Line::default());
@@ -852,12 +843,14 @@ pub(crate) fn render_single_settled_turn_with_jobs(
     };
     let mode_str = if is_compaction {
         "Compacted"
+    } else if is_checkpoint {
+        "Context compacted"
     } else {
         meta.map(|m| m.mode.as_str()).unwrap_or(fallback_mode)
     };
     // The footer keeps the mode's coral instead of the warning yellow: the divider above is
     // muted, and a yellow "Compacted" would reintroduce the alarm the redesign removed.
-    let mode_color = if is_compaction {
+    let mode_color = if is_compaction || is_checkpoint {
         accent_coral()
     } else {
         mode_accent(mode_str)
@@ -1238,8 +1231,14 @@ pub(crate) fn render_completed_turn_process_with_jobs(
         })
         .collect();
     let has_tools = !turn.tools.is_empty() || !tool_items.is_empty();
-
-    if !has_reasoning && !has_tools {
+    // A lone compaction checkpoint has no tools to count; its Process block
+    // below exists only to hold the marker line inside the turn.
+    let is_checkpoint = turn.tool_items.len() == 1
+        && turn
+            .tool_items
+            .first()
+            .is_some_and(|it| it.is_compaction());
+    if !has_reasoning && !has_tools && !is_checkpoint {
         return;
     }
 
@@ -1431,6 +1430,15 @@ pub(crate) fn render_completed_turn_process_with_jobs(
                 out.push(Line::default());
                 thinking_idx += 1;
             }
+        } else if item.is_compaction() {
+            // Auto-compaction checkpoint inside the Process block: only the
+            // marker line renders (never the folded summary output), in the
+            // same muted style as other process rows.
+            out.push(Line::from(Span::styled(
+                format!("  {}", item.call_formatted),
+                Style::default().fg(text_muted()).bg(bg_canvas()),
+            )));
+            out.push(Line::default());
         } else if item.is_subagent_finished() || item.is_job_finished() {
             let explicitly_expanded = expanded_thinking.contains(&(turn_idx, thinking_idx));
             let limit = if explicitly_expanded {

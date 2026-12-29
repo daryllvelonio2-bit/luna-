@@ -452,6 +452,96 @@ fn compaction_turn_renders_divider_and_compacted_footer() {
 }
 
 #[test]
+fn auto_compaction_checkpoint_renders_inside_process_block() {
+    // A replayed auto-compaction checkpoint: lone marker turn, empty query
+    // and reply. It must render inside the turn's Process collapse (visible
+    // when expanded), with only the marker line — never the summary body.
+    let turn = TurnRecord {
+        user_query: String::new(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: vec![TurnProcessItem::compaction("the earlier turns, folded")],
+        duration: std::time::Duration::ZERO,
+        reply: String::new(),
+        command_output: false,
+        stats: None,
+    };
+    let mut out = Vec::new();
+    let mut hits = Vec::new();
+    let empty_set: std::collections::HashSet<(usize, usize)> = std::collections::HashSet::new();
+    let empty_turns: std::collections::HashSet<usize> = std::collections::HashSet::new();
+    render_single_settled_turn(
+        &mut out,
+        &mut hits,
+        0,
+        &turn,
+        None,
+        false,
+        true,
+        None,
+        &empty_set,
+        &empty_set,
+        &empty_turns,
+        &empty_turns,
+        "Build",
+        "gpt-4o",
+        80,
+        76,
+    );
+    let all_text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        all_text.contains("Process"),
+        "checkpoint turn keeps a Process header: {all_text}"
+    );
+    assert!(
+        all_text.contains("Context compacted ·"),
+        "footer names the checkpoint: {all_text}"
+    );
+    assert!(
+        !all_text.contains("the earlier turns, folded"),
+        "the folded summary body never renders: {all_text}"
+    );
+    assert!(
+        !all_text.contains("⊘"),
+        "no standalone marker outside the Process block: {all_text}"
+    );
+    // Expanded (Ctrl+O): the marker line joins the Process block's rows.
+    let expanded_turns: std::collections::HashSet<usize> = [0].into_iter().collect();
+    let mut expanded_out = Vec::new();
+    render_single_settled_turn(
+        &mut expanded_out,
+        &mut hits,
+        0,
+        &turn,
+        None,
+        false,
+        true,
+        None,
+        &empty_set,
+        &empty_set,
+        &expanded_turns,
+        &empty_turns,
+        "Build",
+        "gpt-4o",
+        80,
+        76,
+    );
+    let expanded_text = expanded_out
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        expanded_text.contains("⊘ Context compacted"),
+        "expanded Process shows the marker line: {expanded_text}"
+    );
+    assert!(
+        !expanded_text.contains("the earlier turns, folded"),
+        "expanded Process still hides the folded summary: {expanded_text}"
+    );
+}
+
+#[test]
 fn completed_turn_renders_interleaved_thinking_prose_and_tool_cards() {
     let turn = TurnRecord {
         user_query: "what is this repo about".to_string(),
