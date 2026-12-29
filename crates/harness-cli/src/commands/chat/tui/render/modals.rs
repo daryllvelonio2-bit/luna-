@@ -19,14 +19,28 @@ pub(crate) fn render_modal(
     info: &super::FooterInfo<'_>,
 ) {
     // Each submodule clears `modal_rect` on entry and sets it only when it
-    // renders its arm, so a non-matching earlier dispatcher must not gate
-    // later ones: dispatch by trying all four in order; the first renderer
-    // whose arm matches this modal draws it and records `modal_rect`.
-    // (Gating on `modal_rect` here swallowed SkillsList/McpList: pickers
-    // arms that set the rect late masked the match, and direct-rect arms
-    // in pickers/misc left it set for non-matching later dispatchers.)
+    // renders its arm. Dispatch must try all four in order (an earlier
+    // non-matching dispatcher must not gate later ones — gating on
+    // `modal_rect` swallowed SkillsList/McpList), but a later non-matching
+    // dispatcher clears the rect the matching one just set. Preserve it:
+    // after each call, a `Some` snapshot wins for the remainder of the frame
+    // and is restored at the end if a later dispatcher cleared it without
+    // setting its own.
+    st.modal_rect = None;
     approval::render_modal(frame, screen, st, info);
+    let rendered = st.modal_rect;
     pickers::render_modal(frame, screen, st, info);
+    if st.modal_rect.is_none() {
+        st.modal_rect = rendered;
+    }
+    let rendered = st.modal_rect.or(rendered);
     misc::render_modal(frame, screen, st, info);
+    if st.modal_rect.is_none() {
+        st.modal_rect = rendered;
+    }
+    let rendered = st.modal_rect.or(rendered);
     surfaces::render_modal(frame, screen, st, info);
+    if st.modal_rect.is_none() {
+        st.modal_rect = rendered;
+    }
 }
