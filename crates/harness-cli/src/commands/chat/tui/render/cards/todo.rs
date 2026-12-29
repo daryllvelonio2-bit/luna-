@@ -142,6 +142,11 @@ pub(crate) fn apply_todo_call_output(
     // 1. Legacy full-list output (either `action: list` or old confirmation + full render).
     // A single-row `update` delta matches `[id] status text` once the `(x/y tasks completed)`
     // suffix is stripped — never treat it as a 1-item full replacement of the whole list.
+    // A batch `updated N tasks:` reply is also a delta (header + touched rows +
+    // count line): its rows parse like a full list, so it must be excluded
+    // before the full-list branch below, or the card would shrink to just the
+    // touched rows. Handle it in the `update` delta branch (§5) instead.
+    let is_batch_update = first.starts_with("updated ") && first.contains("tasks:");
     let is_update_delta = lines.len() == 1
         && (item
             .arguments
@@ -160,9 +165,11 @@ pub(crate) fn apply_todo_call_output(
         .iter()
         .filter_map(|l| parse_todo_full_line(strip_todo_count_suffix(l)))
         .collect();
-    let is_legacy_multi = lines.len() > 1 && full_rows.len() >= 2;
-    let is_pure_full_list =
-        !is_update_delta && !full_rows.is_empty() && full_rows.len() == full_source.len();
+    let is_legacy_multi = !is_batch_update && lines.len() > 1 && full_rows.len() >= 2;
+    let is_pure_full_list = !is_batch_update
+        && !is_update_delta
+        && !full_rows.is_empty()
+        && full_rows.len() == full_source.len();
     if is_pure_full_list || is_legacy_multi {
         let prev_by_id: HashMap<u64, &TodoItem> =
             state.items.iter().map(|it| (it.id, it)).collect();
@@ -277,19 +284,35 @@ pub(crate) fn apply_todo_call_output(
         return HashSet::new();
     }
 
-    // 5. Single-row `update` delta: `[id] status text (x/y tasks completed)`.
-    if let Some((id, status, text)) = parse_todo_full_line(strip_todo_count_suffix(first)) {
-        if let Some(existing) = state.items.iter_mut().find(|it| it.id == id) {
-            existing.status = status;
-            if !text.is_empty() {
-                existing.text = text;
-            }
-        } else {
-            state.items.push(TodoItem { id, text, status });
-        }
+    // 5. `update` delta(s): one row `[id] status text (x/y tasks completed)`,
+    // or a batch: `updated N tasks:` header + one row per touched task + the
+    // trailing count line. Apply every row found, highlight all of them.
+    {
         let mut changed = HashSet::new();
-        changed.insert(id);
-        return changed;
+        let mut applied = false;
+        for line in &lines {
+            // The batch header and the trailing count line carry no row.
+            if line.starts_with("updated ") && line.contains("tasks:") {
+                continue;
+            }
+            let clean = strip_todo_count_suffix(line);
+            let Some((id, status, text)) = parse_todo_full_line(clean) else {
+                continue;
+            };
+            applied = true;
+            if let Some(existing) = state.items.iter_mut().find(|it| it.id == id) {
+                existing.status = status;
+                if !text.is_empty() {
+                    existing.text = text;
+                }
+            } else {
+                state.items.push(TodoItem { id, text, status });
+            }
+            changed.insert(id);
+        }
+        if applied {
+            return changed;
+        }
     }
 
     HashSet::new()

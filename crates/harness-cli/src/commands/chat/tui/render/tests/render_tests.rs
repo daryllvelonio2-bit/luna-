@@ -1397,6 +1397,49 @@ fn inline_todo_cards_replay_state_hide_action_add_and_color_changes() {
     assert!(legacy_text.contains("ship it"), "{legacy_text}");
     assert!(!legacy_text.contains("To-Do Tasks"), "{legacy_text}");
 
+    // 6. Batch `updated N tasks:` replies fold as a delta: the untouched row
+    // survives (the reply is not a full-list replacement) and every touched
+    // row is highlighted checked.
+    let batch_item = make_item(
+        "updated 2 tasks:\n[0] done write the parser\n[2] done ship it (2/3 tasks completed)",
+        serde_json::json!({"action": "update", "updates": [
+            {"id": 0, "status": "done"}, {"id": 2, "status": "done"}
+        ]}),
+    );
+    let batch_lines = render_card(&mut state, &batch_item, false);
+    let batch_text = batch_lines
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(batch_text.contains("write the parser"), "{batch_text}");
+    assert!(batch_text.contains("test it"), "{batch_text}");
+    assert!(batch_text.contains("ship it"), "{batch_text}");
+    assert!(!batch_text.contains("updated 2 tasks"), "{batch_text}");
+    for touched in ["write the parser", "ship it"] {
+        let row = batch_lines
+            .iter()
+            .find(|l| line_text(l).contains(touched))
+            .unwrap();
+        let span = row
+            .spans
+            .iter()
+            .find(|s| s.content.contains(touched))
+            .unwrap();
+        assert_eq!(span.style.bg, Some(bg_selection()), "{batch_text}");
+        assert_eq!(span.style.fg, Some(todo_done()), "{batch_text}");
+    }
+    let untouched = batch_lines
+        .iter()
+        .find(|l| line_text(l).contains("test it"))
+        .unwrap();
+    let untouched_span = untouched
+        .spans
+        .iter()
+        .find(|s| s.content.contains("test it"))
+        .unwrap();
+    assert_eq!(untouched_span.style.bg, Some(bg_surface()), "{batch_text}");
+
     // Header icon helper still avoids double-prefixing "✓ " for error/running headers.
     let (glyphed_prefix, glyphed_body) = format_opencode_tool_header(
         "todo_list",

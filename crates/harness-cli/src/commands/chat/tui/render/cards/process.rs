@@ -1450,6 +1450,10 @@ pub(crate) fn render_active_turn_process_inner(
                 let changed_ids = apply_todo_call_output(todo_state, item);
                 let note = todo_action_note(item);
                 let click_target = TranscriptClickTarget::ToggleLiveToolStep(step_idx);
+                // A `todo_list` step is never a running card: its output is
+                // already on disk when the step appears, so show the list
+                // itself (edited rows checked/highlighted), not the generic
+                // spinner + single-line header a still-running tool gets.
                 push_inline_todo_card(
                     out,
                     hit_targets,
