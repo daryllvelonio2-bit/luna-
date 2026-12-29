@@ -1543,6 +1543,74 @@ pub struct TuiState {
     /// Incoming `AppEvent`s from `luna web`'s `/api/ws` for the displayed session.
     pub(crate) remote_event_rx:
         Option<tokio::sync::mpsc::UnboundedReceiver<harness_app::events::AppEvent>>,
+    /// Tracks the last seen todo snapshot per session so the live todo list
+    /// can highlight newly added or updated items without false flashes on
+    /// session switch or unrelated redraws.
+    pub todo_diff: TodoDiffState,
+}
+
+/// Diff tracker comparing successive `TodoSnapshot` values for one session.
+#[derive(Debug, Clone, Default)]
+pub struct TodoDiffState {
+    pub session_id: String,
+    pub last_snapshot: Option<harness_core::tools::todo::TodoSnapshot>,
+    /// IDs added or modified (status or text changed) in the most recent update.
+    pub changed_ids: HashSet<u64>,
+    /// Previous status for items whose status changed in the most recent update.
+    pub previous_statuses: HashMap<u64, harness_core::tools::todo::TodoStatus>,
+}
+
+impl TodoDiffState {
+    /// Fold the latest snapshot for `session_id` into the diff state.
+    pub fn update(
+        &mut self,
+        session_id: &str,
+        snapshot: Option<&harness_core::tools::todo::TodoSnapshot>,
+    ) {
+        if self.session_id != session_id {
+            self.session_id = session_id.to_string();
+            self.last_snapshot = snapshot.cloned();
+            self.changed_ids.clear();
+            self.previous_statuses.clear();
+            return;
+        }
+        let Some(curr) = snapshot else {
+            self.last_snapshot = None;
+            self.changed_ids.clear();
+            self.previous_statuses.clear();
+            return;
+        };
+        if self.last_snapshot.as_ref() == Some(curr) {
+            return;
+        }
+        let mut next_changed = HashSet::new();
+        let mut next_prev_statuses = HashMap::new();
+        let prev_by_id: HashMap<u64, &harness_core::tools::todo::TodoItem> = self
+            .last_snapshot
+            .as_ref()
+            .map(|prev| prev.items.iter().map(|it| (it.id, it)).collect())
+            .unwrap_or_default();
+        for item in &curr.items {
+            match prev_by_id.get(&item.id) {
+                None => {
+                    next_changed.insert(item.id);
+                }
+                Some(prev) => {
+                    let status_changed = prev.status != item.status;
+                    let text_changed = prev.text != item.text;
+                    if status_changed || text_changed {
+                        next_changed.insert(item.id);
+                        if status_changed {
+                            next_prev_statuses.insert(item.id, prev.status);
+                        }
+                    }
+                }
+            }
+        }
+        self.changed_ids = next_changed;
+        self.previous_statuses = next_prev_statuses;
+        self.last_snapshot = Some(curr.clone());
+    }
 }
 
 /// How long a changed digit takes to roll to its new value.

@@ -1471,3 +1471,13 @@ fn a_failed_close_keeps_the_pty_mirror_on_screen() {
         "the session is still there when close fails"
     );
 }
+
+#[test]
+fn toggle_todo_collapsed_flips_snapshot_flag() {
+    let ui = ChatUi::new(true);
+    assert!(!ui.tui_snapshot(80).todo_collapsed);
+    assert!(ui.toggle_todo_collapsed());
+    assert!(ui.tui_snapshot(80).todo_collapsed);
+    assert!(!ui.toggle_todo_collapsed());
+    assert!(!ui.tui_snapshot(80).todo_collapsed);
+}

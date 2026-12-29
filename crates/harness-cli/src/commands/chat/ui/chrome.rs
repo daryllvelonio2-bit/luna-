@@ -100,6 +100,13 @@ impl ChatUi {
             .unwrap_or_else(|e| e.into_inner())
             .is_some()
     }
+    /// Flip whether the live TUI to-do list strip is folded to one line.
+    pub fn toggle_todo_collapsed(&self) -> bool {
+        let was = self.todo_collapsed.fetch_xor(true, Ordering::SeqCst);
+        let now = !was;
+        self.notify_tui();
+        now
+    }
     /// Show a delegated child above the composer.
     pub fn start_delegate_task(&self, id: &str, goal: &str) {
         let now = std::time::Instant::now();

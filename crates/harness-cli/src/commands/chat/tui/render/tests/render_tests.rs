@@ -1192,46 +1192,172 @@ fn subagent_finished_card_shows_arrow_title_and_four_line_preview() {
 }
 
 #[test]
+fn todo_theme_accessors_resolve_from_active_palette() {
+    let p = crate::commands::chat::tui::theme::palette();
+    assert_eq!(todo_done(), p.todo_done);
+    assert_eq!(todo_active(), p.todo_active);
+    assert_eq!(todo_pending(), p.todo_pending);
+    assert_eq!(
+        todo_status_color(harness_core::tools::todo::TodoStatus::Done),
+        todo_done()
+    );
+    assert_eq!(
+        todo_status_color(harness_core::tools::todo::TodoStatus::InProgress),
+        todo_active()
+    );
+    assert_eq!(
+        todo_status_color(harness_core::tools::todo::TodoStatus::Pending),
+        todo_pending()
+    );
+    assert_ne!(
+        crate::commands::chat::tui::theme::DARK_PALETTE.todo_done,
+        crate::commands::chat::tui::theme::DARK_PALETTE.todo_active
+    );
+    assert_ne!(
+        crate::commands::chat::tui::theme::DARK_PALETTE.todo_active,
+        crate::commands::chat::tui::theme::DARK_PALETTE.todo_pending
+    );
+    assert_ne!(
+        crate::commands::chat::tui::theme::LIGHT_PALETTE.todo_done,
+        crate::commands::chat::tui::theme::LIGHT_PALETTE.todo_active
+    );
+}
+
+#[test]
 fn finished_todo_update_shows_only_the_delta_line() {
-    // A settled `todo_list` call renders ONE muted delta line — never a
-    // per-call checklist card. The full list lives in the Tasks panel.
+    // A settled `todo_list` call renders ONE colored delta line — never a
+    // per-call checklist card. The live list sits above the composer.
     // Legacy outputs (confirmation line + old full render) collapse to the
     // first line.
     let output = "[1] done test it (1/3 tasks completed)\n\n\
                   [0] pending write the parser\n[1] done test it\n[2] pending ship it";
-    let item = TurnProcessItem {
+    let make_item = |out: &str, args: serde_json::Value| TurnProcessItem {
         tool_name: "todo_list".to_string(),
         call_formatted: "todo_list".to_string(),
         result_formatted: "✔ ok".to_string(),
         diff_lines: Vec::new(),
-        output: output.to_string(),
+        output: out.to_string(),
         output_dropped: 0,
-        arguments: Some(serde_json::json!({"action": "update", "id": 1, "status": "done"})),
+        arguments: Some(args),
         duration_secs: Some(0.1),
         is_error: false,
         diff_counts: None,
     };
-    let mut out = Vec::new();
-    let mut hits = Vec::new();
-    push_todo_delta_row(
-        &mut out,
-        &mut hits,
-        &TranscriptClickTarget::ToggleTurnTools(0, 0),
-        &item,
-        border_subtle(),
-        90,
-        86,
+    let render_delta = |item: &TurnProcessItem| {
+        let mut out = Vec::new();
+        let mut hits = Vec::new();
+        push_todo_delta_row(
+            &mut out,
+            &mut hits,
+            &TranscriptClickTarget::ToggleTurnTools(0, 0),
+            item,
+            border_subtle(),
+            90,
+            86,
+        );
+        out
+    };
+
+    let done_item = make_item(
+        output,
+        serde_json::json!({"action": "update", "id": 1, "status": "done"}),
     );
-    let joined = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    let done_lines = render_delta(&done_item);
+    let joined = done_lines
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
     assert!(
         joined.contains("[1] done test it (1/3 tasks completed)"),
         "{joined}"
     );
-    assert!(joined.contains("✓"), "{joined}");
-    // The old full render must NOT leak into the transcript.
+    assert!(joined.contains("✔"), "{joined}");
     assert!(!joined.contains("write the parser"), "{joined}");
     assert!(!joined.contains("ship it"), "{joined}");
     assert!(!joined.contains("To-Do Tasks"), "{joined}");
+    let done_row = done_lines
+        .iter()
+        .find(|l| line_text(l).contains("[1] done test it"))
+        .unwrap();
+    let done_span = done_row
+        .spans
+        .iter()
+        .find(|s| s.content.contains("[1] done test it"))
+        .unwrap();
+    assert_eq!(done_span.style.fg, Some(todo_done()));
+    assert!(done_span.style.add_modifier.contains(Modifier::BOLD));
+    let count_span = done_row
+        .spans
+        .iter()
+        .find(|s| s.content.contains("(1/3 tasks completed)"))
+        .unwrap();
+    assert_eq!(count_span.style.fg, Some(text_dim()));
+
+    let active_item = make_item(
+        "[2] in_progress ship it (1/3 tasks completed)",
+        serde_json::json!({"action": "update", "id": 2, "status": "in_progress"}),
+    );
+    let active_lines = render_delta(&active_item);
+    let active_span = active_lines
+        .iter()
+        .flat_map(|l| l.spans.iter())
+        .find(|s| s.content.contains("in_progress"))
+        .unwrap();
+    assert_eq!(active_span.style.fg, Some(todo_active()));
+
+    let removed_item = make_item(
+        "removed [1] (2 tasks remaining)",
+        serde_json::json!({"action": "remove", "id": 1}),
+    );
+    let removed_lines = render_delta(&removed_item);
+    let removed_span = removed_lines
+        .iter()
+        .flat_map(|l| l.spans.iter())
+        .find(|s| s.content.contains("removed [1]"))
+        .unwrap();
+    assert_eq!(removed_span.style.fg, Some(red_err()));
+
+    let added_item = make_item(
+        "added 2 tasks:\n[0] (pending): one\n[1] (pending): two",
+        serde_json::json!({"action": "add", "tasks": ["one", "two"]}),
+    );
+    let added_lines = render_delta(&added_item);
+    let added_text = added_lines
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(added_text.contains("added 2 tasks"), "{added_text}");
+    assert!(!added_text.contains("tasks:"), "{added_text}");
+    let added_span = added_lines
+        .iter()
+        .flat_map(|l| l.spans.iter())
+        .find(|s| s.content.contains("added 2 tasks"))
+        .unwrap();
+    assert_eq!(added_span.style.fg, Some(accent_plan()));
+
+    // Header icon must not double-prefix "✓ " when call text already carries a glyph
+    // or show a checkmark for add/remove actions.
+    let (glyphed_prefix, glyphed_body) = format_opencode_tool_header(
+        "todo_list",
+        Some(&serde_json::json!({"action": "update", "id": 1, "status": "done"})),
+        Some("✔ #1 test it"),
+    );
+    assert_eq!(glyphed_prefix, "");
+    assert_eq!(glyphed_body, "✔ #1 test it");
+    let (add_prefix, _) = format_opencode_tool_header(
+        "todo_list",
+        Some(&serde_json::json!({"action": "add", "text": "x"})),
+        Some("add x"),
+    );
+    assert_eq!(add_prefix, "○ ");
+    let (rm_prefix, _) = format_opencode_tool_header(
+        "todo_list",
+        Some(&serde_json::json!({"action": "remove", "id": 1})),
+        Some("remove #1"),
+    );
+    assert_eq!(rm_prefix, "✖ ");
 }
 
 #[test]
@@ -1444,6 +1570,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         web_bridge: None,
         remote_turn_active: false,
         remote_event_rx: None,
+        todo_diff: crate::commands::chat::tui::state::TodoDiffState::default(),
     };
 
     let in_flight = Vec::new();

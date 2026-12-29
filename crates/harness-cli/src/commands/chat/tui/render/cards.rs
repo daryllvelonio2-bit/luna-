@@ -3124,12 +3124,18 @@ pub(crate) fn format_opencode_tool_header(
             }
         }
         "todo_list" => {
-            // The call line already names the task (`todo::format_call`); the
-            // card body carries the full checklist with checks.
+            // `todo::format_call` already prefixes the task line with its
+            // action/status glyph (`○`, `▸`, `✔`, `✖`, `⌫`, `☰`); avoid
+            // double-prefixing a misleading `"✓ "` when that glyph is present.
             let body = fallback_call
                 .map(strip_ansi)
                 .unwrap_or_else(|| "Todos".to_string());
-            return ("✓ ", body.trim().to_string());
+            let trimmed = body.trim();
+            let already_glyphed = trimmed.starts_with(['○', '▸', '✔', '✓', '✖', '⌫', '☰']);
+            if already_glyphed {
+                return ("", trimmed.to_string());
+            }
+            return (todo_header_prefix(arguments), trimmed.to_string());
         }
         "memory_search" => {
             if let Some(q) = arg_str("query") {
@@ -3837,12 +3843,281 @@ pub(crate) fn push_completed_tool_card(
     out.push(Line::default());
 }
 
-/// Body of a settled `todo_list` call: ONE muted delta line.
+/// Maximum number of task rows shown in the live to-do list strip above the composer.
+pub(crate) const MAX_TODO_PANEL_ROWS: usize = 6;
+/// Minimum terminal height required before drawing the live to-do list strip.
+pub(crate) const MIN_HEIGHT_FOR_TODO_PANEL: u16 = 14;
+/// Minimum panel width before showing the fold shortcut hint on the header row.
+const TODO_HINT_MIN_WIDTH: usize = 52;
+
+/// Pad a styled line on `bg` so the strip background spans the full `width`.
+fn pad_todo_line(mut spans: Vec<Span<'static>>, width: usize, bg: Color) -> Line<'static> {
+    let used: usize = spans.iter().map(|s| s.content.width()).sum();
+    if width > used {
+        spans.push(Span::styled(
+            " ".repeat(width - used),
+            Style::default().bg(bg),
+        ));
+    }
+    Line::from(spans)
+}
+
+/// Build the clean, collapsible live to-do list strip rendered above the composer.
 ///
-/// The transcript must not spawn a checklist card per call — the header
-/// already names the touched task (`todo::format_call`) and the persistent
-/// Tasks panel carries the full list. Old sessions whose results still hold
-/// a full render collapse to the same first (confirmation) line.
+/// Uses `TodoStatus::glyph()` (`○`, `▸`, `✔`) with no `[ ]`/`[✓]` checklist boxes.
+/// Changed/updated items (from [`TodoDiffState`]) highlight across the row with
+/// `bg_selection()`, bold text, and their new status color.
+pub(crate) fn build_todo_panel_lines(
+    snapshot: &harness_core::tools::todo::TodoSnapshot,
+    diff: &TodoDiffState,
+    collapsed: bool,
+    width: usize,
+) -> Vec<Line<'static>> {
+    use harness_core::tools::todo::TodoStatus;
+
+    if snapshot.items.is_empty() || snapshot.is_finished() || width < 8 {
+        return Vec::new();
+    }
+
+    let (done, active, _pending) = snapshot.counts();
+    let total = snapshot.items.len();
+    let bg = bg_surface();
+
+    let mut count_label = format!("  {done}/{total}");
+    if active > 0 {
+        count_label.push_str(&format!(" · {active} active"));
+    }
+
+    let mut header_spans = vec![
+        Span::styled("│ ", Style::default().fg(accent_plan()).bg(bg)),
+        Span::styled(
+            "Todos",
+            Style::default()
+                .fg(accent_plan())
+                .bg(bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(count_label, Style::default().fg(text_muted()).bg(bg)),
+    ];
+
+    if collapsed {
+        // Keep the latest changed (or active/next pending) item visible on the folded row.
+        let focus = snapshot
+            .items
+            .iter()
+            .find(|it| diff.changed_ids.contains(&it.id))
+            .or_else(|| {
+                snapshot
+                    .items
+                    .iter()
+                    .find(|it| it.status == TodoStatus::InProgress)
+            })
+            .or_else(|| {
+                snapshot
+                    .items
+                    .iter()
+                    .find(|it| it.status == TodoStatus::Pending)
+            });
+        let hint = if width >= TODO_HINT_MIN_WIDTH {
+            "  Ctrl+Shift+O"
+        } else {
+            ""
+        };
+        let used: usize = header_spans.iter().map(|s| s.content.width()).sum();
+        let hint_w = hint.width();
+        if let Some(item) = focus {
+            let changed = diff.changed_ids.contains(&item.id);
+            let fg = todo_status_color(item.status);
+            let sep = "  · ";
+            let lead = format!("{} #{} ", item.status.glyph(), item.id);
+            let avail = width.saturating_sub(used + sep.width() + lead.width() + hint_w);
+            if avail >= 3 {
+                let mods = if changed || item.status == TodoStatus::InProgress {
+                    Modifier::BOLD
+                } else {
+                    Modifier::empty()
+                };
+                header_spans.push(Span::styled(sep, Style::default().fg(text_dim()).bg(bg)));
+                header_spans.push(Span::styled(
+                    lead,
+                    Style::default().fg(fg).bg(bg).add_modifier(mods),
+                ));
+                header_spans.push(Span::styled(
+                    truncate_str(&item.text, avail),
+                    Style::default()
+                        .fg(if changed { fg } else { text_primary() })
+                        .bg(bg)
+                        .add_modifier(mods),
+                ));
+            }
+        }
+        if !hint.is_empty() {
+            let used_now: usize = header_spans.iter().map(|s| s.content.width()).sum();
+            let gap = width.saturating_sub(used_now + hint_w);
+            if gap > 0 {
+                header_spans.push(Span::styled(" ".repeat(gap), Style::default().bg(bg)));
+            }
+            if used_now + hint_w <= width {
+                header_spans.push(Span::styled(hint, Style::default().fg(text_dim()).bg(bg)));
+            }
+        }
+        return vec![pad_todo_line(header_spans, width, bg)];
+    }
+
+    if width >= TODO_HINT_MIN_WIDTH {
+        let hint = "Ctrl+Shift+O";
+        let used: usize = header_spans.iter().map(|s| s.content.width()).sum();
+        let hint_w = hint.width();
+        if used + 2 + hint_w <= width {
+            header_spans.push(Span::styled(
+                " ".repeat(width - used - hint_w),
+                Style::default().bg(bg),
+            ));
+            header_spans.push(Span::styled(hint, Style::default().fg(text_dim()).bg(bg)));
+        }
+    }
+
+    let mut lines = vec![pad_todo_line(header_spans, width, bg)];
+
+    let anchor = snapshot
+        .items
+        .iter()
+        .position(|it| diff.changed_ids.contains(&it.id))
+        .or_else(|| {
+            snapshot
+                .items
+                .iter()
+                .position(|it| it.status == TodoStatus::InProgress)
+        })
+        .or_else(|| {
+            snapshot
+                .items
+                .iter()
+                .position(|it| it.status == TodoStatus::Pending)
+        })
+        .unwrap_or(0);
+
+    let window_len = total.min(MAX_TODO_PANEL_ROWS);
+    let window_start = anchor
+        .saturating_sub(window_len / 2)
+        .min(total.saturating_sub(window_len));
+    let window_end = window_start + window_len;
+
+    for item in &snapshot.items[window_start..window_end] {
+        let is_changed = diff.changed_ids.contains(&item.id);
+        let row_bg = if is_changed { bg_selection() } else { bg };
+        let status_fg = todo_status_color(item.status);
+        let rail_fg = if is_changed {
+            status_fg
+        } else {
+            border_subtle()
+        };
+        let text_fg = if is_changed {
+            status_fg
+        } else {
+            match item.status {
+                TodoStatus::Done => text_dim(),
+                TodoStatus::InProgress => text_primary(),
+                TodoStatus::Pending => text_muted(),
+            }
+        };
+        let mods = if is_changed || item.status == TodoStatus::InProgress {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        };
+        let prefix_rail = "│  ";
+        let prefix_glyph = format!("{} ", item.status.glyph());
+        let prefix_id = format!("#{} ", item.id);
+        let prefix_w = prefix_rail.width() + prefix_glyph.width() + prefix_id.width();
+
+        if width <= prefix_w {
+            let compact = format!("│ {} #{}", item.status.glyph(), item.id);
+            lines.push(pad_todo_line(
+                vec![Span::styled(
+                    truncate_str(&compact, width),
+                    Style::default().fg(status_fg).bg(row_bg).add_modifier(mods),
+                )],
+                width,
+                row_bg,
+            ));
+            continue;
+        }
+
+        let shown_text = truncate_str(&item.text, width - prefix_w);
+        lines.push(pad_todo_line(
+            vec![
+                Span::styled(prefix_rail, Style::default().fg(rail_fg).bg(row_bg)),
+                Span::styled(
+                    prefix_glyph,
+                    Style::default().fg(status_fg).bg(row_bg).add_modifier(mods),
+                ),
+                Span::styled(
+                    prefix_id,
+                    Style::default()
+                        .fg(if is_changed { status_fg } else { text_dim() })
+                        .bg(row_bg)
+                        .add_modifier(if is_changed {
+                            Modifier::BOLD
+                        } else {
+                            Modifier::empty()
+                        }),
+                ),
+                Span::styled(
+                    shown_text,
+                    Style::default().fg(text_fg).bg(row_bg).add_modifier(mods),
+                ),
+            ],
+            width,
+            row_bg,
+        ));
+    }
+
+    let hidden = window_start + total.saturating_sub(window_end);
+    if hidden > 0 {
+        let footer = truncate_str(&format!("… {hidden} more"), width.saturating_sub(3));
+        lines.push(pad_todo_line(
+            vec![
+                Span::styled("│  ", Style::default().fg(border_subtle()).bg(bg)),
+                Span::styled(footer, Style::default().fg(text_dim()).bg(bg)),
+            ],
+            width,
+            bg,
+        ));
+    }
+
+    lines
+}
+
+fn todo_header_prefix(arguments: Option<&serde_json::Value>) -> &'static str {
+    let action = arguments
+        .and_then(|a| a.get("action"))
+        .and_then(|a| a.as_str())
+        .unwrap_or("list");
+    match action {
+        "add" => "○ ",
+        "update" => match arguments
+            .and_then(|a| a.get("status"))
+            .and_then(|s| s.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .as_deref()
+        {
+            Some("done" | "completed" | "complete" | "finished" | "closed") => "✔ ",
+            Some("in_progress" | "in-progress" | "inprogress" | "doing" | "working") => "▸ ",
+            _ => "○ ",
+        },
+        "remove" => "✖ ",
+        "clear_done" | "clear" | "clear_all" | "reset" => "⌫ ",
+        _ => "☰ ",
+    }
+}
+
+/// Body of a settled `todo_list` call: ONE colored delta line.
+///
+/// The full live to-do list renders above the composer (`build_todo_panel_lines`);
+/// the transcript card echoes only what this call changed, colored by action
+/// and resulting status. Old sessions whose results still hold a full render
+/// collapse to the first (confirmation) line.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn push_todo_delta_row(
     out: &mut Vec<Line<'static>>,
@@ -3860,7 +4135,20 @@ pub(crate) fn push_todo_delta_row(
     // First non-empty line is the delta (`added [3] …`, `[1] done … (x/y)`,
     // `removed [1] …`). Anything after a blank line in legacy results is the
     // old full render — dropped here by design.
-    let first = output.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+    let first = output
+        .lines()
+        .find(|l| !l.trim().is_empty())
+        .unwrap_or("")
+        .trim();
+    let display = first.strip_suffix(':').unwrap_or(first);
+    let (glyph, color, bold) = todo_delta_style(display);
+    let (main_part, count_suffix) = split_todo_delta_count(display);
+    let mods = if bold {
+        Modifier::BOLD
+    } else {
+        Modifier::empty()
+    };
+
     push_card_blank_row(
         out,
         Some(hit_targets),
@@ -3868,45 +4156,77 @@ pub(crate) fn push_todo_delta_row(
         _border_color,
         width,
     );
-    // `add` replies carry `(pending):` after the id; show the row verbatim
-    // (one line, ellipsised) instead of re-styling per status.
-    let glyph = status_glyph_for_delta(first);
+
+    let budget = card_inner_w.saturating_sub(4);
+    let main_shown = truncate_str(main_part, budget);
+    let mut spans = vec![
+        Span::styled(
+            "  ".to_string(),
+            Style::default().fg(color).bg(bg_surface()),
+        ),
+        Span::styled(
+            format!("{glyph} "),
+            Style::default()
+                .fg(color)
+                .bg(bg_surface())
+                .add_modifier(mods),
+        ),
+        Span::styled(
+            main_shown.clone(),
+            Style::default()
+                .fg(color)
+                .bg(bg_surface())
+                .add_modifier(mods),
+        ),
+    ];
+    if let Some(suffix) = count_suffix {
+        let rem = budget.saturating_sub(main_shown.width());
+        if rem > 2 {
+            spans.push(Span::styled(
+                truncate_str(suffix, rem),
+                Style::default().fg(text_dim()).bg(bg_surface()),
+            ));
+        }
+    }
     push_card_row(
         out,
         Some(hit_targets),
         Some(click_target),
         _border_color,
         width,
-        vec![
-            Span::styled(
-                "  ".to_string(),
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            ),
-            Span::styled(
-                format!("{glyph} "),
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            ),
-            Span::styled(
-                truncate_str(first.trim(), card_inner_w.saturating_sub(6)),
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            ),
-        ],
+        spans,
     );
 }
 
-fn status_glyph_for_delta(line: &str) -> &'static str {
+fn todo_delta_style(line: &str) -> (&'static str, Color, bool) {
     let t = line.trim();
     if t.starts_with("added") {
-        "○"
-    } else if t.starts_with("removed") || t.starts_with("cleared") {
-        "✖"
-    } else if t.contains(" done ") || t.contains("] done") {
-        "✓"
+        ("○", accent_plan(), true)
+    } else if t.starts_with("removed") {
+        ("✖", red_err(), true)
+    } else if t.starts_with("cleared") {
+        ("⌫", red_err(), true)
+    } else if t.contains(" done ") || t.contains("] done") || t.ends_with(" done") {
+        ("✔", todo_done(), true)
     } else if t.contains(" in_progress") {
-        "▸"
+        ("▸", todo_active(), true)
+    } else if t.contains(" pending") {
+        ("○", todo_pending(), true)
     } else {
-        "○"
+        ("○", text_muted(), false)
     }
+}
+
+fn split_todo_delta_count(line: &str) -> (&str, Option<&str>) {
+    if line.ends_with(')') {
+        if let Some(idx) = line.rfind(" (") {
+            let tail = &line[idx..];
+            if tail.contains("task") {
+                return (&line[..idx], Some(tail));
+            }
+        }
+    }
+    (line, None)
 }
 
 #[allow(clippy::too_many_arguments)]

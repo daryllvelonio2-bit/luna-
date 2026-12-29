@@ -2619,3 +2619,244 @@ fn background_job_finished_resume_turn_renders_arrow_down_notice_not_user_box() 
         "raw sentinel and model boilerplate must be hidden, got:\n{joined}"
     );
 }
+
+fn make_todo_snapshot(
+    items: &[(u64, &str, harness_core::tools::todo::TodoStatus)],
+) -> harness_core::tools::todo::TodoSnapshot {
+    harness_core::tools::todo::TodoSnapshot {
+        items: items
+            .iter()
+            .map(|(id, text, status)| harness_core::tools::todo::TodoItem {
+                id: *id,
+                text: (*text).to_string(),
+                status: *status,
+            })
+            .collect(),
+    }
+}
+
+#[test]
+fn todo_diff_detects_added_and_updated_items() {
+    use harness_core::tools::todo::TodoStatus;
+    let mut diff = TodoDiffState::default();
+
+    // Initial hydration for a session must not flash existing items as changed.
+    let initial = make_todo_snapshot(&[
+        (0, "parse args", TodoStatus::Pending),
+        (1, "run tests", TodoStatus::Pending),
+    ]);
+    diff.update("s1", Some(&initial));
+    assert!(diff.changed_ids.is_empty());
+
+    // Unchanged redraw keeps state untouched.
+    diff.update("s1", Some(&initial));
+    assert!(diff.changed_ids.is_empty());
+
+    // Updating status flags only the touched id and records prior status.
+    let updated = make_todo_snapshot(&[
+        (0, "parse args", TodoStatus::Pending),
+        (1, "run tests", TodoStatus::InProgress),
+    ]);
+    diff.update("s1", Some(&updated));
+    assert_eq!(diff.changed_ids, [1].into_iter().collect());
+    assert_eq!(diff.previous_statuses.get(&1), Some(&TodoStatus::Pending));
+
+    // Unchanged redraw preserves the highlight until the next real change.
+    diff.update("s1", Some(&updated));
+    assert_eq!(diff.changed_ids, [1].into_iter().collect());
+
+    // Text update and addition highlight both ids.
+    let edited_and_added = make_todo_snapshot(&[
+        (0, "parse CLI args", TodoStatus::Pending),
+        (1, "run tests", TodoStatus::InProgress),
+        (2, "ship build", TodoStatus::Pending),
+    ]);
+    diff.update("s1", Some(&edited_and_added));
+    assert_eq!(diff.changed_ids, [0, 2].into_iter().collect());
+    assert!(diff.previous_statuses.is_empty());
+
+    // Pure removal clears stale highlights.
+    let removed = make_todo_snapshot(&[
+        (0, "parse CLI args", TodoStatus::Pending),
+        (1, "run tests", TodoStatus::InProgress),
+    ]);
+    diff.update("s1", Some(&removed));
+    assert!(diff.changed_ids.is_empty());
+}
+
+#[test]
+fn todo_diff_resets_cleanly_on_session_switch_and_none() {
+    use harness_core::tools::todo::TodoStatus;
+    let mut diff = TodoDiffState::default();
+    let s1_a = make_todo_snapshot(&[(0, "a", TodoStatus::Pending)]);
+    let s1_b = make_todo_snapshot(&[(0, "a", TodoStatus::InProgress)]);
+    diff.update("s1", Some(&s1_a));
+    diff.update("s1", Some(&s1_b));
+    assert_eq!(diff.changed_ids, [0].into_iter().collect());
+
+    // Switching sessions must not highlight the new session's existing items.
+    let s2 = make_todo_snapshot(&[(0, "other", TodoStatus::Pending)]);
+    diff.update("s2", Some(&s2));
+    assert!(diff.changed_ids.is_empty());
+    assert!(diff.previous_statuses.is_empty());
+
+    // Retiring the list clears snapshot and highlights, keeping session id so
+    // the very next task added in this same session highlights cleanly.
+    diff.update("s2", None);
+    assert!(diff.last_snapshot.is_none());
+    assert!(diff.changed_ids.is_empty());
+    let s2_new = make_todo_snapshot(&[(0, "fresh task", TodoStatus::Pending)]);
+    diff.update("s2", Some(&s2_new));
+    assert_eq!(diff.changed_ids, [0].into_iter().collect());
+}
+
+#[test]
+fn todo_panel_renders_list_without_checklist_boxes() {
+    use harness_core::tools::todo::TodoStatus;
+    let snap = make_todo_snapshot(&[
+        (0, "write parser", TodoStatus::Done),
+        (1, "add tests", TodoStatus::InProgress),
+        (2, "update docs", TodoStatus::Pending),
+    ]);
+    let mut diff = TodoDiffState::default();
+    diff.update("s1", Some(&snap));
+
+    let lines = build_todo_panel_lines(&snap, &diff, false, 80);
+    let joined = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(joined.contains("Todos"), "{joined}");
+    assert!(joined.contains("1/3"), "{joined}");
+    assert!(joined.contains("1 active"), "{joined}");
+    assert!(joined.contains("write parser"), "{joined}");
+    assert!(joined.contains("add tests"), "{joined}");
+    assert!(joined.contains("update docs"), "{joined}");
+    assert!(!joined.contains("[ ]"), "{joined}");
+    assert!(!joined.contains("[✓]"), "{joined}");
+    assert!(!joined.contains("To-Do Tasks"), "{joined}");
+}
+
+#[test]
+fn todo_panel_colors_changed_items_and_uses_status_colors() {
+    use harness_core::tools::todo::TodoStatus;
+    let before = make_todo_snapshot(&[
+        (0, "stay pending", TodoStatus::Pending),
+        (1, "start working", TodoStatus::Pending),
+        (2, "finish step", TodoStatus::InProgress),
+    ]);
+    let after = make_todo_snapshot(&[
+        (0, "stay pending", TodoStatus::Pending),
+        (1, "start working", TodoStatus::InProgress),
+        (2, "finish step", TodoStatus::Done),
+    ]);
+    let mut diff = TodoDiffState::default();
+    diff.update("s1", Some(&before));
+    diff.update("s1", Some(&after));
+
+    let lines = build_todo_panel_lines(&after, &diff, false, 80);
+    let row_for = |needle: &str| {
+        lines
+            .iter()
+            .find(|l| line_text(l).contains(needle))
+            .unwrap()
+    };
+
+    let unchanged = row_for("stay pending");
+    let unchanged_text = unchanged
+        .spans
+        .iter()
+        .find(|s| s.content.contains("stay pending"))
+        .unwrap();
+    assert_eq!(unchanged_text.style.bg, Some(bg_surface()));
+    assert!(!unchanged_text.style.add_modifier.contains(Modifier::BOLD));
+
+    let active = row_for("start working");
+    let active_text = active
+        .spans
+        .iter()
+        .find(|s| s.content.contains("start working"))
+        .unwrap();
+    assert_eq!(active_text.style.bg, Some(bg_selection()));
+    assert_eq!(active_text.style.fg, Some(todo_active()));
+    assert!(active_text.style.add_modifier.contains(Modifier::BOLD));
+
+    let done = row_for("finish step");
+    let done_text = done
+        .spans
+        .iter()
+        .find(|s| s.content.contains("finish step"))
+        .unwrap();
+    assert_eq!(done_text.style.bg, Some(bg_selection()));
+    assert_eq!(done_text.style.fg, Some(todo_done()));
+    assert!(done_text.style.add_modifier.contains(Modifier::BOLD));
+}
+
+#[test]
+fn todo_panel_windows_long_lists_around_changed_item() {
+    use harness_core::tools::todo::TodoStatus;
+    let items_before: Vec<(u64, String, TodoStatus)> = (0..20)
+        .map(|i| (i, format!("task {i}"), TodoStatus::Pending))
+        .collect();
+    let mut items_after = items_before.clone();
+    items_after[17].2 = TodoStatus::InProgress;
+    let to_snap = |v: &[(u64, String, TodoStatus)]| harness_core::tools::todo::TodoSnapshot {
+        items: v
+            .iter()
+            .map(|(id, text, status)| harness_core::tools::todo::TodoItem {
+                id: *id,
+                text: text.clone(),
+                status: *status,
+            })
+            .collect(),
+    };
+    let before = to_snap(&items_before);
+    let after = to_snap(&items_after);
+    let mut diff = TodoDiffState::default();
+    diff.update("s1", Some(&before));
+    diff.update("s1", Some(&after));
+
+    let lines = build_todo_panel_lines(&after, &diff, false, 80);
+    // Header + MAX_TODO_PANEL_ROWS + footer ("… N more")
+    assert_eq!(lines.len(), MAX_TODO_PANEL_ROWS + 2);
+    let joined = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(joined.contains("task 17"), "{joined}");
+    assert!(joined.contains("more"), "{joined}");
+}
+
+#[test]
+fn todo_panel_collapses_to_single_line() {
+    use harness_core::tools::todo::TodoStatus;
+    let snap = make_todo_snapshot(&[
+        (0, "done task", TodoStatus::Done),
+        (1, "active task", TodoStatus::InProgress),
+    ]);
+    let mut diff = TodoDiffState::default();
+    diff.update("s1", Some(&snap));
+
+    let lines = build_todo_panel_lines(&snap, &diff, true, 80);
+    assert_eq!(lines.len(), 1);
+    let text = line_text(&lines[0]);
+    assert!(text.contains("Todos"), "{text}");
+    assert!(text.contains("1/2"), "{text}");
+}
+
+#[test]
+fn todo_panel_truncates_wide_unicode_to_terminal_width() {
+    use harness_core::tools::todo::TodoStatus;
+    let snap = make_todo_snapshot(&[(
+        0,
+        "🚀 日本語のとても長いタスク説明文をここでテストします 🎉✨",
+        TodoStatus::InProgress,
+    )]);
+    let mut diff = TodoDiffState::default();
+    diff.update("s1", Some(&snap));
+
+    for width in [12usize, 24, 40] {
+        for line in build_todo_panel_lines(&snap, &diff, false, width) {
+            let w: usize = line.spans.iter().map(|s| s.content.width()).sum();
+            assert!(w <= width, "row width {w} exceeded {width}: {line:?}");
+        }
+        for line in build_todo_panel_lines(&snap, &diff, true, width) {
+            let w: usize = line.spans.iter().map(|s| s.content.width()).sum();
+            assert!(w <= width, "collapsed width {w} exceeded {width}: {line:?}");
+        }
+    }
+}

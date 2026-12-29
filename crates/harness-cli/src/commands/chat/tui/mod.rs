@@ -1350,6 +1350,7 @@ async fn init_tui_state(
         history_load_rx,
         startup_history_seed_len,
         remote_event_rx: None,
+        todo_diff: state::TodoDiffState::default(),
     };
     if let Some(saved_orch) =
         actions::load_session_orchestrator(env.config, env.session_id.as_str())
