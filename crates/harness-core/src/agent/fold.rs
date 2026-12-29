@@ -197,7 +197,10 @@ where
         // Told before the spawn, so the animation starts while the summary call is in flight rather
         // than after it has already finished.
         if let Some(ref observer) = self.observer {
-            observer(AgentEvent::CompactionStarted { forced: false });
+            observer(AgentEvent::CompactionStarted {
+                forced: false,
+                background: true,
+            });
         }
         self.spawn_fold_run(history, policy, estimate.tokens as usize);
         true
@@ -438,7 +441,10 @@ where
                 return;
             }
             if let Some(ref observer) = self.observer {
-                observer(AgentEvent::CompactionStarted { forced: false });
+                observer(AgentEvent::CompactionStarted {
+                    forced: false,
+                    background: true,
+                });
             }
             self.spawn_fold_run(&history, policy, estimate.tokens as usize);
             return;
@@ -519,7 +525,10 @@ where
                 before, ceiling
             );
             if let Some(ref observer) = self.observer {
-                observer(AgentEvent::CompactionStarted { forced: false });
+                observer(AgentEvent::CompactionStarted {
+                    forced: false,
+                    background: false,
+                });
             }
             match run_fold(
                 binding.store.as_ref(),
@@ -692,7 +701,10 @@ where
         // The observer is told before the summary call is made: the wait is seconds long and a UI
         // that only learns about it afterwards has nothing to show while the user is waiting.
         if let Some(ref observer) = self.observer {
-            observer(AgentEvent::CompactionStarted { forced });
+            observer(AgentEvent::CompactionStarted {
+                forced,
+                background: !forced,
+            });
         }
 
         let outcome = match run_fold(

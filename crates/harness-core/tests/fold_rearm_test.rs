@@ -397,13 +397,18 @@ async fn auto_compact_does_not_repeat_and_updates_context_gauge_mid_turn() {
     });
 
     let started_count = Arc::new(AtomicUsize::new(0));
+    let started_bg_count = Arc::new(AtomicUsize::new(0));
     let started_watcher = started_count.clone();
+    let started_bg_watcher = started_bg_count.clone();
     let token_updates = Arc::new(std::sync::Mutex::new(Vec::new()));
     let tokens_watcher = token_updates.clone();
 
     agent.set_observer(Arc::new(move |event| match event {
-        AgentEvent::CompactionStarted { .. } => {
+        AgentEvent::CompactionStarted { background, .. } => {
             started_watcher.fetch_add(1, Ordering::SeqCst);
+            if background {
+                started_bg_watcher.fetch_add(1, Ordering::SeqCst);
+            }
         }
         AgentEvent::ContextTokensUpdated { tokens_used, reset } => {
             tokens_watcher.lock().unwrap().push((tokens_used, reset));
@@ -425,6 +430,14 @@ async fn auto_compact_does_not_repeat_and_updates_context_gauge_mid_turn() {
         started_count.load(Ordering::SeqCst),
         1,
         "compaction must not re-trigger on subsequent tool calls within the same turn"
+    );
+    // An automatic fold the turn does not wait for is announced as background,
+    // so the UI stays silent instead of flashing the compaction row and
+    // surfacing the summary as a turn.
+    assert_eq!(
+        started_bg_count.load(Ordering::SeqCst),
+        1,
+        "an automatic background fold must be announced with background=true"
     );
 
     let summaries = count_summaries(&path);

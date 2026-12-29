@@ -162,11 +162,17 @@ impl ObserverState {
             harness_core::AgentEvent::PersistentHint { text } => {
                 self.ui.emit_above(&format!("∞ {text}"));
             }
-            harness_core::AgentEvent::CompactionStarted { forced } => {
+            harness_core::AgentEvent::CompactionStarted { forced, background } => {
                 // Keep compacting flag live for TUI animation and composer queueing.
                 self.compacting
                     .store(true, std::sync::atomic::Ordering::SeqCst);
-                self.ui.start_compaction(forced);
+                // Background (automatic) folds are silent: no spinner row, no
+                // summary turn in the transcript. Only an explicit `/compact`
+                // or an urgent preflight fold — one the turn visibly waits
+                // for — shows the compaction line.
+                if !background {
+                    self.ui.start_compaction(forced);
+                }
             }
             harness_core::AgentEvent::CompactionFinished { folded, error } => {
                 self.handle_compaction_finished(folded, error);
@@ -495,7 +501,17 @@ impl ObserverState {
             self.ui
                 .set_transient_error(Some(format!("Compaction failed: {err}")));
         } else if let Some(notice) = folded {
-            self.ui.finish_compaction_with_result(notice.clone());
+            // A background (automatic) fold still rewrites the stored
+            // transcript, so the panel must resync — but the summary text
+            // itself is not surfaced as a turn: `apply_compaction_completed`
+            // appends it whenever a result is taken, so only hand it a
+            // result when the fold was visible (explicit `/compact` or an
+            // urgent preflight the turn waited for).
+            if self.ui.is_compacting() {
+                self.ui.finish_compaction_with_result(notice.clone());
+            } else {
+                self.ui.finish_compaction();
+            }
             self.ui.defer_context_drop();
         } else {
             self.ui.finish_compaction();

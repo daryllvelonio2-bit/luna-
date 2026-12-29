@@ -288,9 +288,12 @@ fn app_event_to_agent_event(evt: &AppEvent) -> Option<AgentEvent> {
             tokens_used: *tokens_used,
             reset: *reset,
         }),
-        AppEvent::CompactionStarted { forced, .. } => {
-            Some(AgentEvent::CompactionStarted { forced: *forced })
-        }
+        AppEvent::CompactionStarted {
+            forced, background, ..
+        } => Some(AgentEvent::CompactionStarted {
+            forced: *forced,
+            background: *background,
+        }),
         AppEvent::CompactionFinished {
             session_id,
             turns,

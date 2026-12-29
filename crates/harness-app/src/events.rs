@@ -104,6 +104,8 @@ pub enum AppEvent {
     CompactionStarted {
         session_id: String,
         forced: bool,
+        #[serde(default)]
+        background: bool,
     },
     CompactionFinished {
         session_id: String,
@@ -393,9 +395,10 @@ pub fn from_agent_event(session_id: &str, event: AgentEvent) -> AppEvent {
             session_id: sid,
             text,
         },
-        AgentEvent::CompactionStarted { forced } => AppEvent::CompactionStarted {
+        AgentEvent::CompactionStarted { forced, background } => AppEvent::CompactionStarted {
             session_id: sid,
             forced,
+            background,
         },
         AgentEvent::CompactionFinished { folded, error } => AppEvent::CompactionFinished {
             session_id: sid,
