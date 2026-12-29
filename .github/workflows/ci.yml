@@ -132,6 +132,9 @@ jobs:
   release:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: write
     env:
       RUSTFLAGS: "-C link-arg=-fuse-ld=mold -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,-z,pack-relative-relocs"
     steps:
