@@ -760,6 +760,54 @@ pub(crate) fn render_single_settled_turn_with_jobs(
     active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
     spinner_tick: Option<usize>,
 ) {
+    let mut local_todo = harness_core::tools::todo::TodoSnapshot::default();
+    render_single_settled_turn_with_todo(
+        out,
+        hit_targets,
+        idx,
+        turn,
+        meta,
+        process_expanded,
+        auto_hide_thinking,
+        block_limit,
+        expanded_thinking,
+        expanded_tools,
+        expanded_turns,
+        collapsed_turns,
+        fallback_mode,
+        fallback_model,
+        width,
+        card_inner_w,
+        active_jobs,
+        spinner_tick,
+        &mut local_todo,
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_single_settled_turn_with_todo(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    idx: usize,
+    turn: &crate::commands::chat::render::TurnRecord,
+    meta: Option<&TurnMeta>,
+    process_expanded: bool,
+    auto_hide_thinking: bool,
+    block_limit: Option<usize>,
+    expanded_thinking: &std::collections::HashSet<(usize, usize)>,
+    expanded_tools: &std::collections::HashSet<(usize, usize)>,
+    expanded_turns: &std::collections::HashSet<usize>,
+    collapsed_turns: &std::collections::HashSet<usize>,
+    fallback_mode: &str,
+    fallback_model: &str,
+    width: usize,
+    card_inner_w: usize,
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+    spinner_tick: Option<usize>,
+    todo_state: &mut harness_core::tools::todo::TodoSnapshot,
+    todo_collapsed: bool,
+) {
     let is_compaction = turn.user_query == "Compaction" || turn.user_query == "/compact";
     // A replayed auto-compaction checkpoint is a lone `__compaction__` marker
     // turn (empty query/reply). It renders through the normal turn path below
@@ -780,7 +828,7 @@ pub(crate) fn render_single_settled_turn_with_jobs(
     }
 
     // 2 & 3. Chronological reasoning, prose, & OpenCode tool cards (clickable, or Ctrl+O to toggle all)
-    render_completed_turn_process_with_jobs(
+    render_completed_turn_process_with_todo(
         out,
         hit_targets,
         idx,
@@ -796,6 +844,8 @@ pub(crate) fn render_single_settled_turn_with_jobs(
         card_inner_w,
         active_jobs,
         spinner_tick,
+        todo_state,
+        todo_collapsed,
     );
 
     // 4. Assistant reply (markdown, or verbatim for slash command output). A compaction
@@ -1005,6 +1055,7 @@ fn any_turn_has_active_bg_job(
     })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn ensure_settled_transcript_with_jobs(
     st: &mut TuiState,
     info: &FooterInfo<'_>,
@@ -1012,6 +1063,26 @@ pub(crate) fn ensure_settled_transcript_with_jobs(
     card_inner_w: usize,
     active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
     spinner_tick: usize,
+) {
+    ensure_settled_transcript_with_jobs_and_todo(
+        st,
+        info,
+        width,
+        card_inner_w,
+        active_jobs,
+        spinner_tick,
+        false,
+    );
+}
+
+pub(crate) fn ensure_settled_transcript_with_jobs_and_todo(
+    st: &mut TuiState,
+    info: &FooterInfo<'_>,
+    width: usize,
+    card_inner_w: usize,
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+    spinner_tick: usize,
+    todo_collapsed: bool,
 ) {
     let has_active_bg_jobs = any_turn_has_active_bg_job(&st.turns, active_jobs);
     let cache_valid = st.settled_cache.session_id == info.session_id
@@ -1026,6 +1097,7 @@ pub(crate) fn ensure_settled_transcript_with_jobs(
         && st.settled_cache.expanded_tools == st.expanded_tools
         && st.settled_cache.expanded_turns == st.expanded_turns
         && st.settled_cache.collapsed_turns == st.collapsed_turns
+        && st.settled_cache.todo_collapsed == todo_collapsed
         && !has_active_bg_jobs
         && !st.settled_cache.has_active_bg_jobs;
 
@@ -1048,6 +1120,7 @@ pub(crate) fn ensure_settled_transcript_with_jobs(
         st.settled_cache.expanded_tools = st.expanded_tools.clone();
         st.settled_cache.expanded_turns = st.expanded_turns.clone();
         st.settled_cache.collapsed_turns = st.collapsed_turns.clone();
+        st.settled_cache.todo_collapsed = todo_collapsed;
         st.settled_cache.has_active_bg_jobs = has_active_bg_jobs;
         st.settled_cache.lines.clear();
         st.settled_cache.hit_targets.clear();
@@ -1058,6 +1131,7 @@ pub(crate) fn ensure_settled_transcript_with_jobs(
 
     let fallback_mode = st.mode.label().to_string();
     let fallback_model = info.model.to_string();
+    let mut todo_state = fold_todo_snapshot_through_turns(&st.turns[..start_idx]);
 
     for idx in start_idx..st.turns.len() {
         st.settled_cache
@@ -1065,7 +1139,7 @@ pub(crate) fn ensure_settled_transcript_with_jobs(
             .push(st.settled_cache.lines.len());
         let turn = &st.turns[idx];
         let meta = st.turn_meta.get(idx).cloned();
-        render_single_settled_turn_with_jobs(
+        render_single_settled_turn_with_todo(
             &mut st.settled_cache.lines,
             &mut st.settled_cache.hit_targets,
             idx,
@@ -1084,6 +1158,8 @@ pub(crate) fn ensure_settled_transcript_with_jobs(
             card_inner_w,
             active_jobs,
             Some(spinner_tick),
+            &mut todo_state,
+            todo_collapsed,
         );
     }
     st.settled_cache.turns_len = st.turns.len();
@@ -1133,7 +1209,8 @@ pub(crate) fn build_active_and_notice_lines(
             active_lines.push(Line::default());
         }
 
-        render_active_turn_process(
+        let mut initial_todo = fold_todo_snapshot_through_turns(&st.turns);
+        render_active_turn_process_inner(
             &mut active_lines,
             &mut active_hit_targets,
             &mut st.live_content_cache,
@@ -1153,6 +1230,8 @@ pub(crate) fn build_active_and_notice_lines(
             card_inner_w,
             pty_pane_open,
             st.scroll_from_bottom > 0,
+            &mut initial_todo,
+            snap.todo_collapsed,
         );
         active_lines.push(Line::default());
     }
@@ -1196,6 +1275,7 @@ pub(crate) fn render_completed_turn_process(
     );
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_completed_turn_process_with_jobs(
     out: &mut Vec<Line<'static>>,
@@ -1213,6 +1293,48 @@ pub(crate) fn render_completed_turn_process_with_jobs(
     card_inner_w: usize,
     active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
     spinner_tick: Option<usize>,
+) {
+    let mut local_todo = harness_core::tools::todo::TodoSnapshot::default();
+    render_completed_turn_process_with_todo(
+        out,
+        hit_targets,
+        turn_idx,
+        turn,
+        process_expanded,
+        auto_hide_thinking,
+        block_limit,
+        expanded_thinking,
+        expanded_tools,
+        expanded_turns,
+        collapsed_turns,
+        width,
+        card_inner_w,
+        active_jobs,
+        spinner_tick,
+        &mut local_todo,
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_completed_turn_process_with_todo(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    turn_idx: usize,
+    turn: &crate::commands::chat::render::TurnRecord,
+    process_expanded: bool,
+    auto_hide_thinking: bool,
+    block_limit: Option<usize>,
+    expanded_thinking: &std::collections::HashSet<(usize, usize)>,
+    expanded_tools: &std::collections::HashSet<(usize, usize)>,
+    expanded_turns: &std::collections::HashSet<usize>,
+    collapsed_turns: &std::collections::HashSet<usize>,
+    width: usize,
+    card_inner_w: usize,
+    active_jobs: &[crate::commands::chat::ui::ActiveBackgroundJob],
+    spinner_tick: Option<usize>,
+    todo_state: &mut harness_core::tools::todo::TodoSnapshot,
+    todo_collapsed: bool,
 ) {
     let has_reasoning = turn
         .reasoning
@@ -1248,6 +1370,15 @@ pub(crate) fn render_completed_turn_process_with_jobs(
     } else {
         expanded_turns.contains(&turn_idx)
     };
+    if !is_turn_expanded {
+        // Still advance the replayed todo state across collapsed turns so
+        // later expanded turns see the true list.
+        for item in &turn.tool_items {
+            if item.tool_name == "todo_list" && !item.is_error {
+                let _ = apply_todo_call_output(todo_state, item);
+            }
+        }
+    }
 
     let tool_names: Vec<String> = if !turn.tools.is_empty() {
         turn.tools.iter().map(|t| t.name.clone()).collect()
@@ -1485,6 +1616,20 @@ pub(crate) fn render_completed_turn_process_with_jobs(
                     spinner_tick.unwrap_or(0),
                     width,
                     card_inner_w,
+                );
+            } else if item.tool_name == "todo_list" && !item.is_error {
+                let changed_ids = apply_todo_call_output(todo_state, item);
+                let note = todo_action_note(item);
+                push_inline_todo_card(
+                    out,
+                    hit_targets,
+                    &click_target,
+                    todo_state,
+                    &changed_ids,
+                    note.as_ref().map(|(s, c)| (s.as_str(), *c)),
+                    todo_collapsed && !open,
+                    open,
+                    width,
                 );
             } else {
                 push_completed_tool_card(
@@ -2294,6 +2439,56 @@ pub(crate) fn render_active_turn_process(
     pty_pane_open: bool,
     scrolled_up: bool,
 ) {
+    let mut local_todo = harness_core::tools::todo::TodoSnapshot::default();
+    render_active_turn_process_inner(
+        out,
+        hit_targets,
+        live_content_cache,
+        live_reasoning_cache,
+        active_item_cache,
+        snap,
+        in_flight_tools,
+        process_expanded,
+        auto_hide_thinking,
+        block_limit,
+        expanded_live_thinking,
+        expanded_live_tools,
+        live_thinking_view,
+        spinner_tick,
+        turn_secs,
+        width,
+        card_inner_w,
+        pty_pane_open,
+        scrolled_up,
+        &mut local_todo,
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_active_turn_process_inner(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    live_content_cache: &mut crate::commands::chat::tui::state::LiveContentCache,
+    live_reasoning_cache: &mut crate::commands::chat::tui::state::LiveReasoningCache,
+    active_item_cache: &mut Vec<crate::commands::chat::tui::state::ActiveTurnItemCache>,
+    snap: &TuiLiveSnapshot,
+    in_flight_tools: &[crate::commands::chat::render::TurnProcessItem],
+    process_expanded: bool,
+    auto_hide_thinking: bool,
+    block_limit: Option<usize>,
+    expanded_live_thinking: &std::collections::HashSet<usize>,
+    expanded_live_tools: &std::collections::HashSet<usize>,
+    live_thinking_view: LiveThinkingView,
+    spinner_tick: usize,
+    turn_secs: f32,
+    width: usize,
+    card_inner_w: usize,
+    pty_pane_open: bool,
+    scrolled_up: bool,
+    todo_state: &mut harness_core::tools::todo::TodoSnapshot,
+    todo_collapsed: bool,
+) {
     // A tool call is "active" while the live activity card is on screen or a recorded step has
     // not produced a result yet. That is exactly the moment the preceding thinking block should
     // fold away, so the working view stays on the tool.
@@ -2357,6 +2552,34 @@ pub(crate) fn render_active_turn_process(
                     spinner_tick,
                     width,
                     card_inner_w,
+                );
+                continue;
+            }
+            if item.tool_name == "todo_list" && !item.is_error {
+                // If earlier `add` calls were compacted away, seed missing tasks
+                // from the live snapshot before applying this call's delta.
+                let trimmed_out = item.output.trim();
+                let is_additive_or_clear = trimmed_out.starts_with("added")
+                    || trimmed_out.starts_with("cleared all")
+                    || trimmed_out == "[todo list is empty]";
+                if todo_state.items.is_empty() && !is_additive_or_clear {
+                    if let Some(ref live) = snap.todo_snapshot {
+                        *todo_state = live.clone();
+                    }
+                }
+                let changed_ids = apply_todo_call_output(todo_state, item);
+                let note = todo_action_note(item);
+                let click_target = TranscriptClickTarget::ToggleLiveToolStep(step_idx);
+                push_inline_todo_card(
+                    out,
+                    hit_targets,
+                    &click_target,
+                    todo_state,
+                    &changed_ids,
+                    note.as_ref().map(|(s, c)| (s.as_str(), *c)),
+                    todo_collapsed && !open_tool,
+                    open_tool,
+                    width,
                 );
                 continue;
             }
@@ -3537,6 +3760,24 @@ pub(crate) fn push_completed_tool_card(
         return;
     }
 
+    if item.tool_name == "todo_list" && !item.is_error {
+        let mut local_todo = harness_core::tools::todo::TodoSnapshot::default();
+        let changed_ids = apply_todo_call_output(&mut local_todo, item);
+        let note = todo_action_note(item);
+        push_inline_todo_card(
+            out,
+            hit_targets,
+            &click_target,
+            &local_todo,
+            &changed_ids,
+            note.as_ref().map(|(s, c)| (s.as_str(), *c)),
+            false,
+            open,
+            width,
+        );
+        return;
+    }
+
     let border_color = if item.is_error {
         red_err()
     } else if crate::commands::chat::tui::theme::active_variant()
@@ -3715,18 +3956,6 @@ pub(crate) fn push_completed_tool_card(
                 )],
             );
         }
-    } else if item.tool_name == "todo_list" && !item.is_error {
-        // One-line delta row only: the header already names the touched
-        // task; the full checklist lives in the persistent Tasks panel.
-        push_todo_delta_row(
-            out,
-            hit_targets,
-            &click_target,
-            item,
-            border_color,
-            width,
-            card_inner_w,
-        );
     } else if is_background_subagent_spawn_card(item) {
         push_subagent_background_card_body(
             out,
@@ -3848,14 +4077,12 @@ pub(crate) fn push_completed_tool_card(
     out.push(Line::default());
 }
 
-/// Maximum number of task rows shown in the live to-do list strip above the composer.
+/// Maximum number of task rows shown in a folded inline to-do card.
 pub(crate) const MAX_TODO_PANEL_ROWS: usize = 6;
-/// Minimum terminal height required before drawing the live to-do list strip.
-pub(crate) const MIN_HEIGHT_FOR_TODO_PANEL: u16 = 14;
-/// Minimum panel width before showing the fold shortcut hint on the header row.
+/// Minimum card width before showing the fold/expand hint on the header row.
 const TODO_HINT_MIN_WIDTH: usize = 52;
 
-/// Pad a styled line on `bg` so the strip background spans the full `width`.
+/// Pad a styled line on `bg` so the card surface spans the full `width`.
 fn pad_todo_line(mut spans: Vec<Span<'static>>, width: usize, bg: Color) -> Line<'static> {
     let used: usize = spans.iter().map(|s| s.content.width()).sum();
     if width > used {
@@ -3867,20 +4094,304 @@ fn pad_todo_line(mut spans: Vec<Span<'static>>, width: usize, bg: Color) -> Line
     Line::from(spans)
 }
 
-/// Build the clean, collapsible live to-do list strip rendered above the composer.
-///
-/// Uses `TodoStatus::glyph()` (`○`, `▸`, `✔`) with no `[ ]`/`[✓]` checklist boxes.
-/// Changed/updated items (from [`TodoDiffState`]) highlight across the row with
-/// `bg_selection()`, bold text, and their new status color.
-pub(crate) fn build_todo_panel_lines(
+fn parse_todo_status_word(word: &str) -> Option<harness_core::tools::todo::TodoStatus> {
+    use harness_core::tools::todo::TodoStatus;
+    match word.trim().to_ascii_lowercase().as_str() {
+        "pending" | "todo" | "open" => Some(TodoStatus::Pending),
+        "in_progress" | "in-progress" | "inprogress" | "doing" | "working" => {
+            Some(TodoStatus::InProgress)
+        }
+        "done" | "completed" | "complete" | "finished" | "closed" => Some(TodoStatus::Done),
+        _ => None,
+    }
+}
+
+/// Parse a core full-list row: `[id] status text`.
+fn parse_todo_full_line(
+    line: &str,
+) -> Option<(u64, harness_core::tools::todo::TodoStatus, String)> {
+    let t = line.trim();
+    let rest = t.strip_prefix('[')?;
+    let (id_str, rest) = rest.split_once(']')?;
+    let id = id_str.trim().parse::<u64>().ok()?;
+    let rest = rest.trim_start();
+    let (status_word, text) = match rest.split_once(char::is_whitespace) {
+        Some((w, txt)) => (w, txt.trim()),
+        None => (rest, ""),
+    };
+    let status = parse_todo_status_word(status_word)?;
+    Some((id, status, text.to_string()))
+}
+
+/// Parse an `add` reply row: `[id] (pending): text` (or `added [id] (pending): text`).
+fn parse_todo_added_line(
+    line: &str,
+) -> Option<(u64, harness_core::tools::todo::TodoStatus, String)> {
+    let t = line.trim();
+    let t = t.strip_prefix("added ").unwrap_or(t).trim();
+    let rest = t.strip_prefix('[')?;
+    let (id_str, rest) = rest.split_once(']')?;
+    let id = id_str.trim().parse::<u64>().ok()?;
+    let rest = rest.trim_start();
+    let (status, text) = if let Some(after_paren) = rest.strip_prefix('(') {
+        let (status_word, after) = after_paren.split_once(')')?;
+        let status = parse_todo_status_word(status_word)?;
+        let text = after.trim_start().strip_prefix(':').unwrap_or(after).trim();
+        (status, text)
+    } else {
+        return None;
+    };
+    Some((id, status, text.to_string()))
+}
+
+/// Strip a trailing ` (x/y tasks completed)` or ` (n tasks remaining)` suffix.
+fn strip_todo_count_suffix(line: &str) -> &str {
+    if line.ends_with(')') {
+        if let Some(idx) = line.rfind(" (") {
+            let tail = &line[idx..];
+            if tail.contains("task") {
+                return line[..idx].trim_end();
+            }
+        }
+    }
+    line.trim()
+}
+
+/// Collect task IDs removed by a `remove` call from arguments or reply text.
+fn removed_ids_from_call(
+    item: &crate::commands::chat::render::TurnProcessItem,
+    first_line: &str,
+) -> Vec<u64> {
+    let mut ids = Vec::new();
+    if let Some(args) = item.arguments.as_ref() {
+        if let Some(arr) = args.get("ids").and_then(|v| v.as_array()) {
+            for v in arr {
+                if let Some(id) = v.as_u64() {
+                    ids.push(id);
+                }
+            }
+        } else if let Some(id) = args.get("id").and_then(|v| v.as_u64()) {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        if let Some(rest) = first_line.strip_prefix("removed [") {
+            if let Some((id_str, _)) = rest.split_once(']') {
+                if let Ok(id) = id_str.trim().parse::<u64>() {
+                    ids.push(id);
+                }
+            }
+        }
+    }
+    ids
+}
+
+/// Apply one settled `todo_list` call onto `state` and return the IDs added or
+/// modified by that call so the inline card highlights exactly what changed.
+pub(crate) fn apply_todo_call_output(
+    state: &mut harness_core::tools::todo::TodoSnapshot,
+    item: &crate::commands::chat::render::TurnProcessItem,
+) -> std::collections::HashSet<u64> {
+    use harness_core::tools::todo::{TodoItem, TodoStatus};
+    use std::collections::{HashMap, HashSet};
+
+    let output = item.output.trim();
+    if output.is_empty() {
+        return HashSet::new();
+    }
+    if output == "[todo list is empty]" {
+        state.items.clear();
+        return HashSet::new();
+    }
+
+    let lines: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let first = lines.first().copied().unwrap_or("");
+
+    // 1. Legacy full-list output (either `action: list` or old confirmation + full render).
+    let full_rows: Vec<(u64, TodoStatus, String)> = lines
+        .iter()
+        .filter_map(|l| parse_todo_full_line(strip_todo_count_suffix(l)))
+        .collect();
+    let is_legacy_multi = lines.len() > 1 && full_rows.len() >= 2;
+    let is_pure_full_list = !full_rows.is_empty() && full_rows.len() == lines.len();
+    if is_pure_full_list || is_legacy_multi {
+        let prev_by_id: HashMap<u64, &TodoItem> =
+            state.items.iter().map(|it| (it.id, it)).collect();
+        let mut changed = HashSet::new();
+        let mut next_items = Vec::with_capacity(full_rows.len());
+        for (id, status, text) in full_rows {
+            let is_changed = match prev_by_id.get(&id) {
+                None => true,
+                Some(prev) => prev.status != status || prev.text != text,
+            };
+            if is_changed {
+                changed.insert(id);
+            }
+            next_items.push(TodoItem { id, text, status });
+        }
+        // For pure `list` calls (no mutating action), avoid highlighting every item
+        // if nothing actually changed vs `state`.
+        if is_pure_full_list
+            && prev_by_id.is_empty()
+            && item.arguments.as_ref().is_some_and(|a| {
+                a.get("action").and_then(|v| v.as_str()).unwrap_or("list") == "list"
+            })
+        {
+            changed.clear();
+        }
+        state.items = next_items;
+        return changed;
+    }
+
+    // 2. `add` delta: mirror `TodoListTool::add_tasks` (drops already-done items).
+    if first.starts_with("added") {
+        if !state.items.is_empty() && state.items.iter().all(|it| it.status == TodoStatus::Done) {
+            state.items.clear();
+        } else {
+            state.items.retain(|it| it.status != TodoStatus::Done);
+        }
+        let mut changed = HashSet::new();
+        let parsed: Vec<(u64, TodoStatus, String)> = lines
+            .iter()
+            .filter_map(|l| parse_todo_added_line(l))
+            .collect();
+        if !parsed.is_empty() {
+            for (id, status, text) in parsed {
+                if let Some(existing) = state.items.iter_mut().find(|it| it.id == id) {
+                    existing.status = status;
+                    existing.text = text;
+                } else {
+                    state.items.push(TodoItem { id, text, status });
+                }
+                changed.insert(id);
+            }
+            return changed;
+        }
+        // Fallback when only argument texts are available.
+        let mut next_id = state.items.iter().map(|it| it.id + 1).max().unwrap_or(0);
+        if let Some(args) = item.arguments.as_ref() {
+            let texts: Vec<String> = args
+                .get("tasks")
+                .or_else(|| args.get("items"))
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(str::trim).filter(|s| !s.is_empty()))
+                        .map(str::to_string)
+                        .collect()
+                })
+                .or_else(|| {
+                    args.get("text").and_then(|v| v.as_str()).map(|t| {
+                        t.lines()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                            .collect()
+                    })
+                })
+                .unwrap_or_default();
+            for text in texts {
+                let id = next_id;
+                next_id += 1;
+                state.items.push(TodoItem {
+                    id,
+                    text,
+                    status: TodoStatus::Pending,
+                });
+                changed.insert(id);
+            }
+        }
+        return changed;
+    }
+
+    // 3. `remove` delta.
+    if first.starts_with("removed") {
+        let ids = removed_ids_from_call(item, first);
+        if !ids.is_empty() {
+            state.items.retain(|it| !ids.contains(&it.id));
+        }
+        return HashSet::new();
+    }
+
+    // 4. `cleared ...` delta.
+    if first.starts_with("cleared all") {
+        state.items.clear();
+        return HashSet::new();
+    }
+    if first.starts_with("cleared") {
+        state.items.retain(|it| it.status != TodoStatus::Done);
+        return HashSet::new();
+    }
+
+    // 5. Single-row `update` delta: `[id] status text (x/y tasks completed)`.
+    if let Some((id, status, text)) = parse_todo_full_line(strip_todo_count_suffix(first)) {
+        if let Some(existing) = state.items.iter_mut().find(|it| it.id == id) {
+            existing.status = status;
+            if !text.is_empty() {
+                existing.text = text;
+            }
+        } else {
+            state.items.push(TodoItem { id, text, status });
+        }
+        let mut changed = HashSet::new();
+        changed.insert(id);
+        return changed;
+    }
+
+    HashSet::new()
+}
+
+/// Replay `todo_list` calls across `turns` to seed the next turn's snapshot.
+pub(crate) fn fold_todo_snapshot_through_turns(
+    turns: &[crate::commands::chat::render::TurnRecord],
+) -> harness_core::tools::todo::TodoSnapshot {
+    let mut state = harness_core::tools::todo::TodoSnapshot::default();
+    for turn in turns {
+        for item in &turn.tool_items {
+            if item.tool_name == "todo_list" && !item.is_error {
+                let _ = apply_todo_call_output(&mut state, item);
+            }
+        }
+    }
+    state
+}
+
+/// Optional concise header tag for removal/clear events (never an `action add` dump).
+fn todo_action_note(
+    item: &crate::commands::chat::render::TurnProcessItem,
+) -> Option<(String, Color)> {
+    let first = item.output.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let clean = strip_todo_count_suffix(first);
+    if clean.starts_with("removed") {
+        Some((clean.to_string(), red_err()))
+    } else if clean.starts_with("cleared") {
+        Some((clean.to_string(), red_err()))
+    } else if clean == "[todo list is empty]" {
+        Some(("empty".to_string(), text_dim()))
+    } else {
+        None
+    }
+}
+
+/// Build the clean, collapsible to-do list lines shared by inline conversation cards
+/// and unit tests. Uses `TodoStatus::glyph()` (`○`, `▸`, `✔`) with no `[ ]`/`[✓]` boxes.
+/// Changed/updated/added items highlight with `bg_selection()`, bold, and status color.
+pub(crate) fn build_todo_card_lines(
     snapshot: &harness_core::tools::todo::TodoSnapshot,
-    diff: &TodoDiffState,
+    changed_ids: &std::collections::HashSet<u64>,
     collapsed: bool,
+    open: bool,
+    show_when_empty: bool,
+    note: Option<(&str, Color)>,
     width: usize,
 ) -> Vec<Line<'static>> {
     use harness_core::tools::todo::TodoStatus;
 
-    if snapshot.items.is_empty() || snapshot.is_finished() || width < 8 {
+    if width < 8 || (snapshot.items.is_empty() && !show_when_empty) {
         return Vec::new();
     }
 
@@ -3921,12 +4432,28 @@ pub(crate) fn build_todo_panel_lines(
         ));
     }
 
+    if let Some((tag, tag_color)) = note {
+        let used_now: usize = header_spans.iter().map(|s| s.content.width()).sum();
+        let sep = " · ";
+        let rem = width.saturating_sub(used_now + sep.width());
+        if rem >= 3 {
+            header_spans.push(Span::styled(sep, Style::default().fg(text_dim()).bg(bg)));
+            header_spans.push(Span::styled(
+                truncate_str(tag, rem),
+                Style::default().fg(tag_color).bg(bg),
+            ));
+        }
+    }
+
+    if snapshot.items.is_empty() {
+        return vec![pad_todo_line(header_spans, width, bg)];
+    }
+
     if collapsed {
-        // Keep the latest changed (or active/next pending) item visible on the folded row.
         let focus = snapshot
             .items
             .iter()
-            .find(|it| diff.changed_ids.contains(&it.id))
+            .find(|it| changed_ids.contains(&it.id))
             .or_else(|| {
                 snapshot
                     .items
@@ -3938,20 +4465,15 @@ pub(crate) fn build_todo_panel_lines(
                     .items
                     .iter()
                     .find(|it| it.status == TodoStatus::Pending)
-            });
-        let hint = if width >= TODO_HINT_MIN_WIDTH {
-            "  Ctrl+Shift+O"
-        } else {
-            ""
-        };
+            })
+            .or_else(|| snapshot.items.last());
         let used: usize = header_spans.iter().map(|s| s.content.width()).sum();
-        let hint_w = hint.width();
         if let Some(item) = focus {
-            let changed = diff.changed_ids.contains(&item.id);
+            let changed = changed_ids.contains(&item.id);
             let fg = todo_status_color(item.status);
             let sep = "  · ";
             let lead = format!("{} #{} ", item.status.glyph(), item.id);
-            let avail = width.saturating_sub(used + sep.width() + lead.width() + hint_w);
+            let avail = width.saturating_sub(used + sep.width() + lead.width());
             if avail >= 3 {
                 let mods = if changed || item.status == TodoStatus::InProgress {
                     Modifier::BOLD
@@ -3972,21 +4494,17 @@ pub(crate) fn build_todo_panel_lines(
                 ));
             }
         }
-        if !hint.is_empty() {
-            let used_now: usize = header_spans.iter().map(|s| s.content.width()).sum();
-            let gap = width.saturating_sub(used_now + hint_w);
-            if gap > 0 {
-                header_spans.push(Span::styled(" ".repeat(gap), Style::default().bg(bg)));
-            }
-            if used_now + hint_w <= width {
-                header_spans.push(Span::styled(hint, Style::default().fg(text_dim()).bg(bg)));
-            }
-        }
         return vec![pad_todo_line(header_spans, width, bg)];
     }
 
-    if width >= TODO_HINT_MIN_WIDTH {
-        let hint = "Ctrl+Shift+O";
+    let window_len = if open {
+        total
+    } else {
+        total.min(MAX_TODO_PANEL_ROWS)
+    };
+    let clipped = total > window_len;
+    if (clipped || open && total > MAX_TODO_PANEL_ROWS) && width >= TODO_HINT_MIN_WIDTH {
+        let hint = if open { "fold" } else { "expand" };
         let used: usize = header_spans.iter().map(|s| s.content.width()).sum();
         let hint_w = hint.width();
         if used + 2 + hint_w <= width {
@@ -4003,7 +4521,7 @@ pub(crate) fn build_todo_panel_lines(
     let anchor = snapshot
         .items
         .iter()
-        .position(|it| diff.changed_ids.contains(&it.id))
+        .position(|it| changed_ids.contains(&it.id))
         .or_else(|| {
             snapshot
                 .items
@@ -4018,14 +4536,17 @@ pub(crate) fn build_todo_panel_lines(
         })
         .unwrap_or(0);
 
-    let window_len = total.min(MAX_TODO_PANEL_ROWS);
-    let window_start = anchor
-        .saturating_sub(window_len / 2)
-        .min(total.saturating_sub(window_len));
+    let window_start = if open {
+        0
+    } else {
+        anchor
+            .saturating_sub(window_len / 2)
+            .min(total.saturating_sub(window_len))
+    };
     let window_end = window_start + window_len;
 
     for item in &snapshot.items[window_start..window_end] {
-        let is_changed = diff.changed_ids.contains(&item.id);
+        let is_changed = changed_ids.contains(&item.id);
         let row_bg = if is_changed { bg_selection() } else { bg };
         let status_fg = todo_status_color(item.status);
         let rail_fg = if is_changed {
@@ -4110,6 +4631,49 @@ pub(crate) fn build_todo_panel_lines(
     lines
 }
 
+/// Emit an inline to-do list card straight into the conversation transcript
+/// (no sticky panel, no `action: add` / `todo_list` header row).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_inline_todo_card(
+    out: &mut Vec<Line<'static>>,
+    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
+    click_target: &TranscriptClickTarget,
+    snapshot: &harness_core::tools::todo::TodoSnapshot,
+    changed_ids: &std::collections::HashSet<u64>,
+    note: Option<(&str, Color)>,
+    collapsed: bool,
+    open: bool,
+    width: usize,
+) {
+    let lines = build_todo_card_lines(snapshot, changed_ids, collapsed, open, true, note, width);
+    let start = out.len();
+    out.extend(lines);
+    let count = out.len() - start;
+    push_hit_rows(hit_targets, start, count, click_target);
+    out.push(Line::default());
+}
+
+#[cfg(test)]
+pub(crate) fn build_todo_panel_lines(
+    snapshot: &harness_core::tools::todo::TodoSnapshot,
+    diff: &TodoDiffState,
+    collapsed: bool,
+    width: usize,
+) -> Vec<Line<'static>> {
+    if snapshot.is_finished() {
+        return Vec::new();
+    }
+    build_todo_card_lines(
+        snapshot,
+        &diff.changed_ids,
+        collapsed,
+        false,
+        false,
+        None,
+        width,
+    )
+}
+
 fn todo_header_prefix(arguments: Option<&serde_json::Value>) -> &'static str {
     let action = arguments
         .and_then(|a| a.get("action"))
@@ -4131,123 +4695,6 @@ fn todo_header_prefix(arguments: Option<&serde_json::Value>) -> &'static str {
         "clear_done" | "clear" | "clear_all" | "reset" => "⌫ ",
         _ => "☰ ",
     }
-}
-
-/// Body of a settled `todo_list` call: ONE colored delta line.
-///
-/// The full live to-do list renders above the composer (`build_todo_panel_lines`);
-/// the transcript card echoes only what this call changed, colored by action
-/// and resulting status. Old sessions whose results still hold a full render
-/// collapse to the first (confirmation) line.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn push_todo_delta_row(
-    out: &mut Vec<Line<'static>>,
-    hit_targets: &mut Vec<(usize, TranscriptClickTarget)>,
-    click_target: &TranscriptClickTarget,
-    item: &crate::commands::chat::render::TurnProcessItem,
-    _border_color: Color,
-    width: usize,
-    card_inner_w: usize,
-) {
-    let output = item.output.trim();
-    if output.is_empty() || output == "[todo list is empty]" {
-        return;
-    }
-    // First non-empty line is the delta (`added [3] …`, `[1] done … (x/y)`,
-    // `removed [1] …`). Anything after a blank line in legacy results is the
-    // old full render — dropped here by design.
-    let first = output
-        .lines()
-        .find(|l| !l.trim().is_empty())
-        .unwrap_or("")
-        .trim();
-    let display = first.strip_suffix(':').unwrap_or(first);
-    let (glyph, color, bold) = todo_delta_style(display);
-    let (main_part, count_suffix) = split_todo_delta_count(display);
-    let mods = if bold {
-        Modifier::BOLD
-    } else {
-        Modifier::empty()
-    };
-
-    push_card_blank_row(
-        out,
-        Some(hit_targets),
-        Some(click_target),
-        _border_color,
-        width,
-    );
-
-    let budget = card_inner_w.saturating_sub(4);
-    let main_shown = truncate_str(main_part, budget);
-    let mut spans = vec![
-        Span::styled(
-            "  ".to_string(),
-            Style::default().fg(color).bg(bg_surface()),
-        ),
-        Span::styled(
-            format!("{glyph} "),
-            Style::default()
-                .fg(color)
-                .bg(bg_surface())
-                .add_modifier(mods),
-        ),
-        Span::styled(
-            main_shown.clone(),
-            Style::default()
-                .fg(color)
-                .bg(bg_surface())
-                .add_modifier(mods),
-        ),
-    ];
-    if let Some(suffix) = count_suffix {
-        let rem = budget.saturating_sub(main_shown.width());
-        if rem > 2 {
-            spans.push(Span::styled(
-                truncate_str(suffix, rem),
-                Style::default().fg(text_dim()).bg(bg_surface()),
-            ));
-        }
-    }
-    push_card_row(
-        out,
-        Some(hit_targets),
-        Some(click_target),
-        _border_color,
-        width,
-        spans,
-    );
-}
-
-fn todo_delta_style(line: &str) -> (&'static str, Color, bool) {
-    let t = line.trim();
-    if t.starts_with("added") {
-        ("○", accent_plan(), true)
-    } else if t.starts_with("removed") {
-        ("✖", red_err(), true)
-    } else if t.starts_with("cleared") {
-        ("⌫", red_err(), true)
-    } else if t.contains(" done ") || t.contains("] done") || t.ends_with(" done") {
-        ("✔", todo_done(), true)
-    } else if t.contains(" in_progress") {
-        ("▸", todo_active(), true)
-    } else if t.contains(" pending") {
-        ("○", todo_pending(), true)
-    } else {
-        ("○", text_muted(), false)
-    }
-}
-
-fn split_todo_delta_count(line: &str) -> (&str, Option<&str>) {
-    if line.ends_with(')') {
-        if let Some(idx) = line.rfind(" (") {
-            let tail = &line[idx..];
-            if tail.contains("task") {
-                return (&line[..idx], Some(tail));
-            }
-        }
-    }
-    (line, None)
 }
 
 #[allow(clippy::too_many_arguments)]

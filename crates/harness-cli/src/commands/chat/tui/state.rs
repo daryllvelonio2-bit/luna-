@@ -1054,6 +1054,7 @@ pub struct SettledTranscriptCache {
     pub expanded_tools: HashSet<(usize, usize)>,
     pub expanded_turns: HashSet<usize>,
     pub collapsed_turns: HashSet<usize>,
+    pub todo_collapsed: bool,
     pub lines: Vec<Line<'static>>,
     pub hit_targets: Vec<(usize, TranscriptClickTarget)>,
     /// Line index where each cached turn's rendering starts, one per turn in `turns_len`

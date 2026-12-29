@@ -19,11 +19,13 @@ use super::markdown::{
     clean_terminal_text, parse_terminal_line, render_markdown, render_markdown_with_code,
     render_verbatim, strip_ansi, wrap_plain_text, wrap_spans,
 };
+#[cfg(test)]
+use crate::commands::chat::tui::state::TodoDiffState;
 use crate::commands::chat::tui::state::{
     fnv_mix, fnv_str, ActiveModal, ComposerHitBox, HintHitBox, HoverHitBox, ImagePreview,
     LiveThinkingView, ModelPickerItem, PaletteAction, PaletteItem, ProviderPickerItem,
-    SubagentUiEntry, TabHitBox, TabHitTarget, TodoDiffState, TranscriptClickTarget,
-    TranscriptHitBox, TuiState, TurnMeta, FNV_SEED,
+    SubagentUiEntry, TabHitBox, TabHitTarget, TranscriptClickTarget, TranscriptHitBox, TuiState,
+    TurnMeta, FNV_SEED,
 };
 use crate::commands::chat::tui::theme::{
     accent_auto, accent_coral, accent_plan, bg_approval, bg_approval_selected, bg_canvas, bg_code,
@@ -31,9 +33,11 @@ use crate::commands::chat::tui::theme::{
     diff_del_bg, friendly_model_name, friendly_provider_name, green_ok, humanize_tokens,
     job_accent, logo_gray, mode_accent, note_accent, picker_selected_bg, picker_selected_fg,
     picker_sweep_color, red_err, reply_accent, scanner_color, steer_accent, subagent_accent,
-    text_dim, text_muted, text_primary, thinking_accent, todo_active, todo_done, todo_pending,
-    todo_status_color, yellow_warn, LUNA_LOGO_LEFT, LUNA_LOGO_RIGHT,
+    text_dim, text_muted, text_primary, thinking_accent, todo_status_color, yellow_warn,
+    LUNA_LOGO_LEFT, LUNA_LOGO_RIGHT,
 };
+#[cfg(test)]
+use crate::commands::chat::tui::theme::{todo_active, todo_done, todo_pending};
 use ratatui::style::Color;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1120,29 +1124,15 @@ pub(crate) fn render_conversation(
     let extra_footer = u16::from(has_antigravity_footer(snap));
     let card_h = input_rows + 3 + preview_h + u16::from(preview_h > 0) + extra_footer;
 
-    // Refresh per-session todo diff tracking before rendering the live todo list strip.
-    st.todo_diff
-        .update(info.session_id, snap.todo_snapshot.as_ref());
-    let todo_lines = if area.height >= MIN_HEIGHT_FOR_TODO_PANEL {
-        snap.todo_snapshot
-            .as_ref()
-            .map(|s| {
-                build_todo_panel_lines(s, &st.todo_diff, snap.todo_collapsed, content_w as usize)
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let todo_h = todo_lines.len() as u16;
-
     // Optional chrome strips above composer (delegate, memory notices, queue, compaction, error).
+    // Todos render inline inside the conversation as clean cards (never sticky above the composer).
     // Capped: an uncapped chrome grows with whatever is running and leaves the transcript at its
     // floor, which reads as the transcript having been swallowed. The child's own call rows are not
     // chrome — they are drawn in the transcript — so they are no longer counted into this cap.
     let chrome_lines = build_chrome_lines(st, snap, info.in_flight_tools, content_w as usize);
     let chrome_h = chrome_lines.len().min(MAX_CHROME_ROWS) as u16;
 
-    let bottom_total = todo_h + chrome_h + card_h + 1; // +1 for bottom status hint row
+    let bottom_total = chrome_h + card_h + 1; // +1 for bottom status hint row
     let transcript_h = area.height.saturating_sub(bottom_total + 1).max(3);
 
     let transcript_rect = Rect {
@@ -1185,7 +1175,8 @@ pub(crate) fn render_conversation(
                 || st.settled_cache.expanded_thinking != st.expanded_thinking
                 || st.settled_cache.expanded_tools != st.expanded_tools
                 || st.settled_cache.expanded_turns != st.expanded_turns
-                || st.settled_cache.collapsed_turns != st.collapsed_turns =>
+                || st.settled_cache.collapsed_turns != st.collapsed_turns
+                || st.settled_cache.todo_collapsed != snap.todo_collapsed =>
         {
             let starts = &st.settled_cache.turn_starts;
             match starts.partition_point(|&s| s <= top) {
@@ -1195,13 +1186,14 @@ pub(crate) fn render_conversation(
         }
         _ => None,
     };
-    ensure_settled_transcript_with_jobs(
+    ensure_settled_transcript_with_jobs_and_todo(
         st,
         info,
         content_w as usize,
         card_inner_w,
         &snap.active_background_jobs,
         st.spinner_tick,
+        snap.todo_collapsed,
     );
     if let Some((turn_idx, offset_in_turn)) = anchor_turn_pos {
         if let Some(&new_start) = st.settled_cache.turn_starts.get(turn_idx) {
@@ -1491,19 +1483,6 @@ pub(crate) fn render_conversation(
     }
 
     let mut cur_y = transcript_rect.y + transcript_rect.height;
-
-    if todo_h > 0 {
-        frame.render_widget(
-            Paragraph::new(todo_lines),
-            Rect {
-                x: content_x,
-                y: cur_y,
-                width: content_w,
-                height: todo_h,
-            },
-        );
-        cur_y += todo_h;
-    }
 
     if chrome_h > 0 {
         let take_from = chrome_lines.len().saturating_sub(chrome_h as usize);
