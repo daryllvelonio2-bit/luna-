@@ -3435,7 +3435,12 @@ pub(crate) fn parse_backgrounded_job_id(
         return None;
     }
     let v: serde_json::Value = serde_json::from_str(trimmed).ok()?;
-    if v.get("backgrounded").and_then(|b| b.as_bool()) != Some(true) {
+    if v.get("is_daemon").and_then(|b| b.as_bool()) == Some(true) {
+        return None;
+    }
+    let is_bg = v.get("backgrounded").and_then(|b| b.as_bool()) == Some(true)
+        || v.get("status").and_then(|s| s.as_str()) == Some("running");
+    if !is_bg {
         return None;
     }
     v.get("job_id").and_then(|s| s.as_str()).map(str::to_string)

@@ -493,9 +493,11 @@ pub(crate) async fn hydrate_remote_active_turn(env: &Env<'_>, st: &mut TuiState)
         if let Some(tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
             env.ui.sync_remote_delegate_tasks(&tasks);
         }
+        refresh_background_job_count(env).await;
         return;
     };
     apply_remote_active_snapshot(env, st, snap).await;
+    refresh_background_job_count(env).await;
 }
 
 /// Resync transcript, active-turn state, and tab busy flags after switching back
@@ -525,53 +527,78 @@ pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) 
     } else if let Some(tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
         env.ui.sync_remote_delegate_tasks(&tasks);
     }
+    refresh_background_job_count(env).await;
     refresh_tabs(env, st).await;
+}
+
+/// Whether a completed tool call may have spawned, detached, or stopped a
+/// background shell job (so the footer should re-sync immediately).
+pub(crate) fn output_may_change_background_jobs(tool_name: &str, output: &str) -> bool {
+    if tool_name == "process" {
+        return true;
+    }
+    matches!(tool_name, "terminal" | "shell" | "bash")
+        && (output.contains("\"job_id\"") || output.contains("\"backgrounded\""))
+}
+
+/// Apply a fetched daemon job summary list into `env.ui`'s active shell jobs.
+/// Only non-daemon shell jobs count — PTY terminal panes have their own chrome.
+pub(crate) async fn sync_active_background_jobs_from_summaries(
+    env: &Env<'_>,
+    jobs: Vec<harness_core::tasks::JobSummary>,
+) {
+    let mut active = Vec::new();
+    for j in jobs
+        .into_iter()
+        .filter(|j| !j.is_daemon && is_job_active_status(&j.status))
+    {
+        let mut tail_lines = Vec::new();
+        if active.len() < 3 {
+            if let Some(ref bridge) = env.web_bridge {
+                if let Ok(polled) = bridge.poll_job(env.session_id.as_str(), &j.id, 7).await {
+                    let tail_str = polled
+                        .get("output_tail")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
+                    tail_lines = tail_str
+                        .lines()
+                        .map(|l| l.trim_end().to_string())
+                        .filter(|l| !l.trim().is_empty())
+                        .collect();
+                    if tail_lines.len() > 7 {
+                        tail_lines.drain(..tail_lines.len() - 7);
+                    }
+                }
+            }
+        }
+        active.push(crate::commands::chat::ui::ActiveBackgroundJob {
+            id: j.id,
+            elapsed_secs: j.elapsed_secs,
+            tail_lines,
+        });
+    }
+    env.ui.set_active_background_jobs(active);
 }
 
 /// Refresh the footer's running-background-jobs count: daemon jobs when
 /// attached (web-only execution host), the local queue otherwise. Only
 /// non-daemon shell jobs count — PTY terminal panes have their own chrome.
+///
+/// When attached to `luna web`, a transient `None` from `fetch_job_summaries`
+/// preserves the last known count instead of clobbering it with the empty
+/// local queue.
 pub(crate) async fn refresh_background_job_count(env: &Env<'_>) {
-    let active_jobs = match &env.web_bridge {
-        Some(bridge) => match bridge.fetch_job_summaries(env.session_id.as_str()).await {
-            Some(jobs) => {
-                let mut active = Vec::new();
-                for j in jobs
-                    .into_iter()
-                    .filter(|j| !j.is_daemon && is_job_active_status(&j.status))
-                {
-                    let mut tail_lines = Vec::new();
-                    if active.len() < 3 {
-                        if let Ok(polled) = bridge.poll_job(env.session_id.as_str(), &j.id, 7).await
-                        {
-                            let tail_str = polled
-                                .get("output_tail")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            tail_lines = tail_str
-                                .lines()
-                                .map(|l| l.trim_end().to_string())
-                                .filter(|l| !l.trim().is_empty())
-                                .collect();
-                            if tail_lines.len() > 7 {
-                                tail_lines.drain(..tail_lines.len() - 7);
-                            }
-                        }
-                    }
-                    active.push(crate::commands::chat::ui::ActiveBackgroundJob {
-                        id: j.id,
-                        elapsed_secs: j.elapsed_secs,
-                        tail_lines,
-                    });
-                }
-                env.ui.set_active_background_jobs(active);
-                return;
+    match &env.web_bridge {
+        Some(bridge) => {
+            if let Some(jobs) = bridge.fetch_job_summaries(env.session_id.as_str()).await {
+                sync_active_background_jobs_from_summaries(env, jobs).await;
             }
-            None => env.bg_queue.list_active_shell_count(),
-        },
-        None => env.bg_queue.list_active_shell_count(),
-    };
-    env.ui.set_background_job_count(active_jobs);
+        }
+        None => {
+            env.ui
+                .set_background_job_count(env.bg_queue.list_active_shell_count());
+        }
+    }
 }
 
 fn is_job_active_status(status: &str) -> bool {
@@ -801,6 +828,9 @@ pub(crate) async fn watchdog_sweep(env: &Env<'_>, st: &mut TuiState) {
                 st.watchdog_known_jobs.insert(job.id.clone());
             }
         }
+        // Reuse the fetched summaries so the footer count stays accurate even
+        // when the periodic refresh timer raced a busy turn.
+        sync_active_background_jobs_from_summaries(env, jobs).await;
     }
     if let Some(records) = bridge.fetch_session_tasks(sid).await {
         for rec in &records {
@@ -1287,6 +1317,12 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
         }
     }
 
+    let refresh_bg_after_tool = matches!(
+        &evt,
+        AppEvent::ToolExecuted { name, output, .. }
+            if output_may_change_background_jobs(name, output)
+    );
+
     match evt {
         AppEvent::TurnStarted { query, .. } => {
             if !st.remote_turn_active {
@@ -1382,6 +1418,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             // `refresh_tabs_after_settle`): the settled transcript must not
             // wait on the all-sessions listing.
             refresh_tabs_after_settle(env, st);
+            refresh_background_job_count(env).await;
             // The queue drains in `apply_settle_replay`, once the replayed
             // transcript is folded in and the settle gate drops.
         }
@@ -1511,8 +1548,10 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 }
             }
             // Seed the watchdog set so the periodic sweep does not re-pend
-            // a completion the event already handled.
+            // a completion the event already handled, and drop the job from
+            // the footer count right away.
             st.watchdog_known_jobs.remove(&job_id);
+            env.ui.remove_active_background_job(&job_id);
             // Wake the session even if the turn that spawned the job has
             // already ended: store the completion the way the classic REPL
             // does (`tick::job`) and pend a reacting turn, drained by the
@@ -1586,6 +1625,10 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 .get_or_insert_with(|| (env.session_id.clone(), std::time::Instant::now()));
         }
         _ => {}
+    }
+
+    if refresh_bg_after_tool {
+        refresh_background_job_count(env).await;
     }
 }
 
@@ -1923,5 +1966,26 @@ mod snapshot_merge_tests {
         )];
         let merged = merge_preserved_steps_with_snapshot_tools(Vec::new(), &snapshot);
         assert!(merged.is_empty());
+    }
+
+    #[test]
+    fn output_may_change_background_jobs_matches_spawn_detach_and_process() {
+        assert!(output_may_change_background_jobs(
+            "terminal",
+            r#"{"job_id":"job_1","status":"running","is_daemon":false}"#
+        ));
+        assert!(output_may_change_background_jobs(
+            "shell",
+            r#"{"job_id":"job_2","backgrounded":true,"status":"running"}"#
+        ));
+        assert!(output_may_change_background_jobs("process", "killed job_1"));
+        assert!(!output_may_change_background_jobs(
+            "terminal",
+            "hello world"
+        ));
+        assert!(!output_may_change_background_jobs(
+            "read_file",
+            r#"{"job_id":"job_1"}"#
+        ));
     }
 }

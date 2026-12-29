@@ -50,6 +50,30 @@ impl ChatUi {
         }
     }
 
+    /// Drop one finished background shell job immediately (e.g. on
+    /// `AppEvent::JobCompleted`) so the footer count updates without waiting
+    /// for the next daemon poll. Ignores unknown IDs so duplicate completion
+    /// events cannot undercount sibling jobs.
+    pub fn remove_active_background_job(&self, job_id: &str) {
+        let removed_and_len = {
+            let mut guard = self
+                .active_background_jobs
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let before = guard.len();
+            guard.retain(|j| j.id != job_id);
+            if guard.len() != before {
+                Some(guard.len())
+            } else {
+                None
+            }
+        };
+        if let Some(new_len) = removed_and_len {
+            self.background_jobs.store(new_len, Ordering::SeqCst);
+            self.notify_tui();
+        }
+    }
+
     /// The rows the todo panel is drawn from.
     ///
     /// Todos are conversation entries now (`todo_list` tool cards), not a

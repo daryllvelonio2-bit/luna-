@@ -2860,3 +2860,40 @@ fn todo_panel_truncates_wide_unicode_to_terminal_width() {
         }
     }
 }
+
+#[test]
+fn parse_backgrounded_job_id_handles_background_true_and_skips_daemons() {
+    let make = |out: &str| TurnProcessItem {
+        tool_name: "terminal".to_string(),
+        call_formatted: "terminal".to_string(),
+        result_formatted: String::new(),
+        diff_lines: Vec::new(),
+        output: out.to_string(),
+        output_dropped: 0,
+        arguments: None,
+        duration_secs: None,
+        is_error: false,
+        diff_counts: None,
+    };
+
+    assert_eq!(
+        parse_backgrounded_job_id(&make(r#"{"job_id":"job_a","backgrounded":true}"#)),
+        Some("job_a".to_string())
+    );
+    assert_eq!(
+        parse_backgrounded_job_id(&make(
+            r#"{"job_id":"job_b","status":"running","is_daemon":false}"#
+        )),
+        Some("job_b".to_string())
+    );
+    assert_eq!(
+        parse_backgrounded_job_id(&make(
+            r#"{"job_id":"job_d","status":"running","is_daemon":true}"#
+        )),
+        None
+    );
+    assert_eq!(
+        parse_backgrounded_job_id(&make(r#"{"job_id":"job_c","status":"completed"}"#)),
+        None
+    );
+}
