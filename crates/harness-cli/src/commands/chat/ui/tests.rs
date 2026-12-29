@@ -1481,3 +1481,37 @@ fn toggle_todo_collapsed_flips_snapshot_flag() {
     assert!(!ui.toggle_todo_collapsed());
     assert!(!ui.tui_snapshot(80).todo_collapsed);
 }
+
+#[test]
+fn remove_active_background_job_updates_count_without_undercounting() {
+    let ui = ChatUi::new(true);
+    ui.set_active_background_jobs(vec![
+        ActiveBackgroundJob {
+            id: "job_1".to_string(),
+            elapsed_secs: 1,
+            tail_lines: Vec::new(),
+        },
+        ActiveBackgroundJob {
+            id: "job_2".to_string(),
+            elapsed_secs: 2,
+            tail_lines: Vec::new(),
+        },
+    ]);
+    assert_eq!(ui.tui_snapshot(80).background_job_count, 2);
+
+    // Duplicate or unknown job id must not decrement sibling jobs.
+    ui.remove_active_background_job("job_unknown");
+    assert_eq!(ui.tui_snapshot(80).background_job_count, 2);
+
+    ui.remove_active_background_job("job_1");
+    assert_eq!(ui.tui_snapshot(80).background_job_count, 1);
+    assert_eq!(ui.tui_snapshot(80).active_background_jobs[0].id, "job_2");
+
+    // Removing the same job again is a no-op.
+    ui.remove_active_background_job("job_1");
+    assert_eq!(ui.tui_snapshot(80).background_job_count, 1);
+
+    ui.remove_active_background_job("job_2");
+    assert_eq!(ui.tui_snapshot(80).background_job_count, 0);
+    assert!(ui.tui_snapshot(80).active_background_jobs.is_empty());
+}

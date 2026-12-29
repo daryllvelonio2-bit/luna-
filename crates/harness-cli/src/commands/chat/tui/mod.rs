@@ -38,8 +38,21 @@ const IDLE_QUOTA_CLOCK_INTERVAL: Duration = Duration::from_secs(15);
 const BYPASS_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 /// Background-job poll cadence while at least one non-daemon shell job is running.
 const BG_JOBS_REFRESH_ACTIVE_INTERVAL: Duration = Duration::from_secs(2);
+/// Background-job poll cadence while a turn is active with no tracked job yet
+/// (catches `background: true` / `wait_ms_before_async` spawns without waiting for idle).
+const BG_JOBS_REFRESH_TURN_INTERVAL: Duration = Duration::from_secs(3);
 /// Background-job poll cadence while no background shell job is active (safety net alongside WS).
 const BG_JOBS_REFRESH_IDLE_INTERVAL: Duration = Duration::from_secs(15);
+
+fn bg_jobs_poll_interval(has_jobs: bool, turn_active: bool) -> Duration {
+    if has_jobs {
+        BG_JOBS_REFRESH_ACTIVE_INTERVAL
+    } else if turn_active {
+        BG_JOBS_REFRESH_TURN_INTERVAL
+    } else {
+        BG_JOBS_REFRESH_IDLE_INTERVAL
+    }
+}
 
 use crossterm::event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -575,6 +588,18 @@ pub(in crate::commands::chat) async fn run(
             if let Some(wake_at) = st.work_wake_at {
                 consider(wake_at);
             }
+            // Background-job refresh deadline: wake on schedule even at true
+            // idle (no quota readout, no sweep) so the footer shell count never
+            // lags behind daemon ground truth.
+            {
+                let bg_interval =
+                    bg_jobs_poll_interval(snap.background_job_count > 0, st.is_turn_active());
+                let next_bg = match last_bg_jobs_refresh {
+                    Some(t) => t + bg_interval,
+                    None => std::time::Instant::now(),
+                };
+                consider(next_bg);
+            }
             // Watchdog sweep deadline: wake at true idle once per sweep
             // interval so missed job/delegate completions are re-polled
             // from daemon ground truth (the idle arm below runs the sweep
@@ -682,6 +707,12 @@ pub(in crate::commands::chat) async fn run(
                 {
                     last_worker_sync = Some(std::time::Instant::now());
                     actions::sync_worker_turns(&env, &mut st).await;
+                }
+                let bg_interval =
+                    bg_jobs_poll_interval(snap.background_job_count > 0, st.is_turn_active());
+                if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= bg_interval) {
+                    last_bg_jobs_refresh = Some(std::time::Instant::now());
+                    actions::refresh_background_job_count(&env).await;
                 }
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
@@ -936,6 +967,12 @@ pub(in crate::commands::chat) async fn run(
                         actions::refresh_job_inspector(&env, &mut st).await;
                     }
                 }
+                let bg_interval =
+                    bg_jobs_poll_interval(snap.background_job_count > 0, st.is_turn_active());
+                if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= bg_interval) {
+                    last_bg_jobs_refresh = Some(now);
+                    actions::refresh_background_job_count(&env).await;
+                }
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
                 }
@@ -985,11 +1022,8 @@ pub(in crate::commands::chat) async fn run(
                         Some(env.session_id.clone()),
                     ));
                 }
-                let bg_jobs_interval = if snap.background_job_count > 0 {
-                    BG_JOBS_REFRESH_ACTIVE_INTERVAL
-                } else {
-                    BG_JOBS_REFRESH_IDLE_INTERVAL
-                };
+                let bg_jobs_interval =
+                    bg_jobs_poll_interval(snap.background_job_count > 0, st.is_turn_active());
                 if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= bg_jobs_interval) {
                     last_bg_jobs_refresh = Some(now);
                     actions::refresh_background_job_count(&env).await;
