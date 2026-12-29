@@ -214,10 +214,9 @@ fn replayed_history_turns_render_no_stats_footer() {
     }
 }
 
-/// A display replay keeps folded turns visible and stands the compaction
-/// checkpoint between the folded block and the live turns: the marker becomes
-/// its own turn carrying one `__compaction__` item, so every renderer (classic
-/// lines, TUI cards, viewer) shows the same divider without a tool count.
+/// A replayed compaction checkpoint (lone `__compaction__` item, no query
+/// or reply) renders inside its own turn's Process block: the marker line
+/// only, never the folded summary body, and no standalone divider.
 #[test]
 fn replayed_compaction_checkpoint_renders_as_marker_turn() {
     use harness_core::Message;
@@ -273,18 +272,43 @@ fn replayed_compaction_checkpoint_renders_as_marker_turn() {
     assert_eq!(turns[1].tool_items[0].output, "the earlier turns, folded");
     assert_eq!(turns[2].user_query, "live question");
 
+    // Collapsed: the marker sits inside the checkpoint turn's Process
+    // header, never as a standalone line between turns.
     let rendered = render_turn_lines(&turns, false, 100)
         .into_iter()
         .map(|l| plain(&l))
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        rendered.contains("⊘ Context compacted"),
-        "collapsed classic render shows the marker: {rendered}"
+        rendered.contains("Process"),
+        "the checkpoint turn still gets a Process header: {rendered}"
+    );
+    assert!(
+        !rendered.contains("⊘"),
+        "no standalone marker glyph outside the Process block: {rendered}"
+    );
+    assert!(
+        !rendered.contains("the earlier turns, folded"),
+        "the folded summary body never renders: {rendered}"
     );
     assert!(
         rendered.contains("folded question") && rendered.contains("live answer"),
         "both sides of the fold stay visible: {rendered}"
+    );
+
+    // Expanded: the marker line appears inside the Process block.
+    let expanded = render_turn_lines(&turns, true, 100)
+        .into_iter()
+        .map(|l| plain(&l))
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        expanded.contains("⊘ Context compacted"),
+        "expanded render shows the marker inside Process: {expanded}"
+    );
+    assert!(
+        !expanded.contains("the earlier turns, folded"),
+        "expanded render still hides the folded summary: {expanded}"
     );
 }
 
