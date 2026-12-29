@@ -136,8 +136,7 @@ pub(super) fn render_modal(
             let desired_h = (desired_inner_h as u16).saturating_add(2);
             let h = desired_h.clamp(10.min(max_h), max_h);
             let rect = centered_rect(screen, max_w, h);
-            st.modal_rect = Some(rect);
-            let inner = draw_approval_frame(frame, rect, hint);
+            let inner = open_approval_modal(frame, &mut st.modal_rect, rect, hint);
 
             let inner_w = inner.width as usize;
             let inner_h = inner.height as usize;
