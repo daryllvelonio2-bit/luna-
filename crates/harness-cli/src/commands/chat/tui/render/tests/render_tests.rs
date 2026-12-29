@@ -1224,16 +1224,10 @@ fn todo_theme_accessors_resolve_from_active_palette() {
 }
 
 #[test]
-fn finished_todo_update_shows_only_the_delta_line() {
-    // A settled `todo_list` call renders ONE colored delta line — never a
-    // per-call checklist card. The live list sits above the composer.
-    // Legacy outputs (confirmation line + old full render) collapse to the
-    // first line.
-    let output = "[1] done test it (1/3 tasks completed)\n\n\
-                  [0] pending write the parser\n[1] done test it\n[2] pending ship it";
+fn inline_todo_cards_replay_state_hide_action_add_and_color_changes() {
     let make_item = |out: &str, args: serde_json::Value| TurnProcessItem {
         tool_name: "todo_list".to_string(),
-        call_formatted: "todo_list".to_string(),
+        call_formatted: "○ write the parser (+1 more)".to_string(),
         result_formatted: "✔ ok".to_string(),
         diff_lines: Vec::new(),
         output: out.to_string(),
@@ -1243,102 +1237,167 @@ fn finished_todo_update_shows_only_the_delta_line() {
         is_error: false,
         diff_counts: None,
     };
-    let render_delta = |item: &TurnProcessItem| {
+
+    let mut state = harness_core::tools::todo::TodoSnapshot::default();
+    let render_card = |state: &mut harness_core::tools::todo::TodoSnapshot,
+                       item: &TurnProcessItem,
+                       open: bool| {
+        let changed = apply_todo_call_output(state, item);
+        let note = todo_action_note(item);
         let mut out = Vec::new();
         let mut hits = Vec::new();
-        push_todo_delta_row(
+        push_inline_todo_card(
             &mut out,
             &mut hits,
             &TranscriptClickTarget::ToggleTurnTools(0, 0),
-            item,
-            border_subtle(),
-            90,
-            86,
+            state,
+            &changed,
+            note.as_ref().map(|(s, c)| (s.as_str(), *c)),
+            false,
+            open,
+            80,
         );
         out
     };
 
-    let done_item = make_item(
-        output,
-        serde_json::json!({"action": "update", "id": 1, "status": "done"}),
+    // 1. `add` spawns the clean card directly — no "added N tasks:" or "action" line.
+    let add_item = make_item(
+        "added 3 tasks:\n[0] (pending): write the parser\n[1] (pending): test it\n[2] (pending): ship it",
+        serde_json::json!({"action": "add", "tasks": ["write the parser", "test it", "ship it"]}),
     );
-    let done_lines = render_delta(&done_item);
-    let joined = done_lines
+    let add_lines = render_card(&mut state, &add_item, false);
+    let add_text = add_lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(
-        joined.contains("[1] done test it (1/3 tasks completed)"),
-        "{joined}"
+    assert!(add_text.contains("Todos"), "{add_text}");
+    assert!(add_text.contains("0/3"), "{add_text}");
+    assert!(add_text.contains("write the parser"), "{add_text}");
+    assert!(add_text.contains("test it"), "{add_text}");
+    assert!(add_text.contains("ship it"), "{add_text}");
+    assert!(!add_text.contains("added 3 tasks"), "{add_text}");
+    assert!(!add_text.contains("[ ]"), "{add_text}");
+
+    // 2. `update` keeps the full list and highlights only the changed item in its status color.
+    let active_item = make_item(
+        "[1] in_progress test it (0/3 tasks completed)",
+        serde_json::json!({"action": "update", "id": 1, "status": "in_progress"}),
     );
-    assert!(joined.contains("✔"), "{joined}");
-    assert!(!joined.contains("write the parser"), "{joined}");
-    assert!(!joined.contains("ship it"), "{joined}");
-    assert!(!joined.contains("To-Do Tasks"), "{joined}");
+    let active_lines = render_card(&mut state, &active_item, false);
+    let active_row = active_lines
+        .iter()
+        .find(|l| line_text(l).contains("test it"))
+        .unwrap();
+    let active_span = active_row
+        .spans
+        .iter()
+        .find(|s| s.content.contains("test it"))
+        .unwrap();
+    assert_eq!(active_span.style.fg, Some(todo_active()));
+    assert_eq!(active_span.style.bg, Some(bg_selection()));
+    assert!(active_span.style.add_modifier.contains(Modifier::BOLD));
+
+    let unchanged_row = active_lines
+        .iter()
+        .find(|l| line_text(l).contains("write the parser"))
+        .unwrap();
+    let unchanged_span = unchanged_row
+        .spans
+        .iter()
+        .find(|s| s.content.contains("write the parser"))
+        .unwrap();
+    assert_eq!(unchanged_span.style.bg, Some(bg_surface()));
+    assert!(!unchanged_span.style.add_modifier.contains(Modifier::BOLD));
+
+    // 3. Completing the final tasks still renders the completed card inline (never vanishes).
+    let _ = render_card(
+        &mut state,
+        &make_item(
+            "[0] done write the parser (1/3 tasks completed)",
+            serde_json::json!({"action": "update", "id": 0, "status": "done"}),
+        ),
+        false,
+    );
+    let _ = render_card(
+        &mut state,
+        &make_item(
+            "[1] done test it (2/3 tasks completed)",
+            serde_json::json!({"action": "update", "id": 1, "status": "done"}),
+        ),
+        false,
+    );
+    let done_lines = render_card(
+        &mut state,
+        &make_item(
+            "[2] done ship it (3/3 tasks completed)",
+            serde_json::json!({"action": "update", "id": 2, "status": "done"}),
+        ),
+        false,
+    );
+    let done_text = done_lines
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(done_text.contains("3/3"), "{done_text}");
     let done_row = done_lines
         .iter()
-        .find(|l| line_text(l).contains("[1] done test it"))
+        .find(|l| line_text(l).contains("ship it"))
         .unwrap();
     let done_span = done_row
         .spans
         .iter()
-        .find(|s| s.content.contains("[1] done test it"))
+        .find(|s| s.content.contains("ship it"))
         .unwrap();
     assert_eq!(done_span.style.fg, Some(todo_done()));
-    assert!(done_span.style.add_modifier.contains(Modifier::BOLD));
-    let count_span = done_row
-        .spans
-        .iter()
-        .find(|s| s.content.contains("(1/3 tasks completed)"))
-        .unwrap();
-    assert_eq!(count_span.style.fg, Some(text_dim()));
+    assert_eq!(done_span.style.bg, Some(bg_selection()));
 
-    let active_item = make_item(
-        "[2] in_progress ship it (1/3 tasks completed)",
-        serde_json::json!({"action": "update", "id": 2, "status": "in_progress"}),
+    // 4. `remove` drops the task and annotates the header in `red_err()`.
+    let rm_lines = render_card(
+        &mut state,
+        &make_item(
+            "removed [1] (2 tasks remaining)",
+            serde_json::json!({"action": "remove", "id": 1}),
+        ),
+        false,
     );
-    let active_lines = render_delta(&active_item);
-    let active_span = active_lines
-        .iter()
-        .flat_map(|l| l.spans.iter())
-        .find(|s| s.content.contains("in_progress"))
-        .unwrap();
-    assert_eq!(active_span.style.fg, Some(todo_active()));
-
-    let removed_item = make_item(
-        "removed [1] (2 tasks remaining)",
-        serde_json::json!({"action": "remove", "id": 1}),
-    );
-    let removed_lines = render_delta(&removed_item);
-    let removed_span = removed_lines
-        .iter()
-        .flat_map(|l| l.spans.iter())
-        .find(|s| s.content.contains("removed [1]"))
-        .unwrap();
-    assert_eq!(removed_span.style.fg, Some(red_err()));
-
-    let added_item = make_item(
-        "added 2 tasks:\n[0] (pending): one\n[1] (pending): two",
-        serde_json::json!({"action": "add", "tasks": ["one", "two"]}),
-    );
-    let added_lines = render_delta(&added_item);
-    let added_text = added_lines
+    let rm_text = rm_lines
         .iter()
         .map(line_text)
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(added_text.contains("added 2 tasks"), "{added_text}");
-    assert!(!added_text.contains("tasks:"), "{added_text}");
-    let added_span = added_lines
+    assert!(rm_text.contains("removed [1]"), "{rm_text}");
+    assert!(!rm_text.contains("test it"), "{rm_text}");
+    let rm_tag = rm_lines[0]
+        .spans
         .iter()
-        .flat_map(|l| l.spans.iter())
-        .find(|s| s.content.contains("added 2 tasks"))
+        .find(|s| s.content.contains("removed [1]"))
         .unwrap();
-    assert_eq!(added_span.style.fg, Some(accent_plan()));
+    assert_eq!(rm_tag.style.fg, Some(red_err()));
 
-    // Header icon must not double-prefix "✓ " when call text already carries a glyph
-    // or show a checkmark for add/remove actions.
+    // 5. Legacy full-list output replays cleanly and highlights only changed rows.
+    let mut legacy_state = harness_core::tools::todo::TodoSnapshot::default();
+    let legacy_lines = render_card(
+        &mut legacy_state,
+        &make_item(
+            "[1] done test it (1/3 tasks completed)\n\n\
+             [0] pending write the parser\n[1] done test it\n[2] pending ship it",
+            serde_json::json!({"action": "update", "id": 1, "status": "done"}),
+        ),
+        false,
+    );
+    let legacy_text = legacy_lines
+        .iter()
+        .map(line_text)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(legacy_text.contains("1/3"), "{legacy_text}");
+    assert!(legacy_text.contains("write the parser"), "{legacy_text}");
+    assert!(legacy_text.contains("ship it"), "{legacy_text}");
+    assert!(!legacy_text.contains("To-Do Tasks"), "{legacy_text}");
+
+    // Header icon helper still avoids double-prefixing "✓ " for error/running headers.
     let (glyphed_prefix, glyphed_body) = format_opencode_tool_header(
         "todo_list",
         Some(&serde_json::json!({"action": "update", "id": 1, "status": "done"})),
