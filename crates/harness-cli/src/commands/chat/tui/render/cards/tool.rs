@@ -4,6 +4,43 @@ use super::super::*;
 use super::{diff::*, process::*, shared::*, todo::*};
 use unicode_width::UnicodeWidthStr;
 
+/// Ids a still-running `todo_list` call is about to touch, from its arguments:
+/// the `updates` batch, the single `id`, or the `ids` bulk-remove list. Used
+/// to check/highlight the edited rows on the running card before the result
+/// lands; an `add` names no existing rows, so nothing is highlighted.
+pub(super) fn changed_ids_preview(
+    snapshot: &harness_core::tools::todo::TodoSnapshot,
+    arguments: Option<&serde_json::Value>,
+) -> std::collections::HashSet<u64> {
+    let mut changed = std::collections::HashSet::new();
+    let Some(args) = arguments else {
+        return changed;
+    };
+    if let Some(arr) = args.get("updates").and_then(|v| v.as_array()) {
+        for entry in arr {
+            if let Some(id) = entry.get("id").and_then(|v| v.as_u64()) {
+                if snapshot.items.iter().any(|it| it.id == id) {
+                    changed.insert(id);
+                }
+            }
+        }
+    } else if let Some(id) = args.get("id").and_then(|v| v.as_u64()) {
+        if snapshot.items.iter().any(|it| it.id == id) {
+            changed.insert(id);
+        }
+    }
+    if let Some(arr) = args.get("ids").and_then(|v| v.as_array()) {
+        for v in arr {
+            if let Some(id) = v.as_u64() {
+                if snapshot.items.iter().any(|it| it.id == id) {
+                    changed.insert(id);
+                }
+            }
+        }
+    }
+    changed
+}
+
 /// Concise verb-driven progress label shown beside the indeterminate shimmer
 /// bar inside running tool cards before any output tail arrives.
 pub(super) fn running_tool_progress_label(tool_name: &str) -> &'static str {
@@ -962,6 +999,42 @@ pub(crate) fn push_running_tool_card(
     width: usize,
     card_inner_w: usize,
 ) {
+    // A running `todo_list` call is a file write the model already knows the
+    // result of: show the list it is about to change (from the live snapshot
+    // the observer already mirrors) instead of the generic spinner +
+    // single-line "updating tasks…" card. The edited rows are checked once
+    // the call lands (`apply_todo_call_output`); while it runs they read as
+    // the current list. The caller only reaches here with a snapshot when
+    // one exists; a first `add` on an empty list falls through to the
+    // generic card (there is nothing to show yet). The snapshot rides in
+    // `detail` as a serialized `TodoSnapshot` JSON (see
+    // `TodoSnapshot::to_render_json`); absence keeps the generic card.
+    if tool_name == "todo_list" {
+        if let Some(snapshot) =
+            detail.and_then(|d| harness_core::tools::todo::TodoSnapshot::from_render_json(d))
+        {
+            if !snapshot.items.is_empty() {
+                let changed = changed_ids_preview(&snapshot, arguments);
+                let target = click_target
+                    .clone()
+                    .unwrap_or(TranscriptClickTarget::ToggleLiveToolStep(usize::MAX));
+                push_inline_todo_card(
+                    out,
+                    hit_targets,
+                    &target,
+                    &snapshot,
+                    &changed,
+                    None,
+                    // `collapsed=false`: the point of the card is the rows;
+                    // the fold toggle (`open`) still windows to 6 rows.
+                    false,
+                    open,
+                    width,
+                );
+                return;
+            }
+        }
+    }
     let spinner = crate::commands::chat::tui::appearance::spinner_frame(spinner_tick);
     let is_subagent = matches!(tool_name, "delegate_task" | "subagent");
     let is_file_edit = matches!(

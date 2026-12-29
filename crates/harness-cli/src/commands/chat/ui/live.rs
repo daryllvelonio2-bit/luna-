@@ -120,11 +120,26 @@ impl ChatUi {
     pub fn start_activity(&self, call: &str, name: &str, arguments: &serde_json::Value) {
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.tool_output_expanded = false;
+        // A running `todo_list` rides its current list in `detail` so the
+        // renderer can show the list (edited rows checked) instead of the
+        // generic spinner card. The snapshot lives on `self`, not in `live`,
+        // so read it after the lock guard is scoped — see below.
+        let todo_detail = if name == "todo_list" {
+            let snap = self
+                .todo_snapshot
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            snap.filter(|s| !s.items.is_empty())
+                .map(|s| s.to_render_json())
+        } else {
+            None
+        };
         live.activities.push(Activity {
             call: call.to_string(),
             tool_name: name.to_string(),
             arguments: arguments.clone(),
-            detail: tool_activity_detail(name, arguments),
+            detail: todo_detail.or_else(|| tool_activity_detail(name, arguments)),
             started: std::time::Instant::now(),
             frame: 0,
             output: super::tail::ToolTail::default(),

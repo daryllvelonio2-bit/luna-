@@ -200,6 +200,22 @@ pub fn read_snapshot(path: &Path) -> TodoSnapshot {
     TodoSnapshot { items: file.items }
 }
 
+impl TodoSnapshot {
+    /// Serialize for the renderer's running-card detail channel (see
+    /// `push_running_tool_card`): the in-flight `todo_list` step shows the
+    /// current list instead of the generic spinner card. `None`-able by
+    /// design — a caller with no snapshot passes `None` and renders the
+    /// generic card.
+    pub fn to_render_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
+    }
+
+    /// Parse a [`Self::to_render_json`] payload; anything else is `None`.
+    pub fn from_render_json(raw: &str) -> Option<Self> {
+        serde_json::from_str(raw).ok()
+    }
+}
+
 /// The todo block injected into the model context on every turn and tool-loop
 /// round, and handed to the compaction summariser as authoritative state.
 ///
@@ -318,7 +334,7 @@ impl Tool for TodoListTool {
     }
 
     fn description(&self) -> &str {
-        "Maintain this conversation's todo task list for major, complex multi-phase tasks that span extensive turns. Do NOT use for simple, standard, or direct tasks. Actions: 'list' (no args), 'add' (text or tasks), 'update' (id + optional text/status), 'remove' (id or ids array for bulk delete), 'clear_done', 'clear' (delete all tasks; aliases: 'clear_all', 'reset')."
+        "Maintain this conversation's todo task list for major, complex multi-phase tasks that span extensive turns. Do NOT use for simple, standard, or direct tasks. Actions: 'list' (no args), 'add' (text or tasks), 'update' (id + optional text/status, or 'updates' array of {id, status?, text?} to mark 3+ tasks done in one call), 'remove' (id or ids array for bulk delete), 'clear_done', 'clear' (delete all tasks; aliases: 'clear_all', 'reset')."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -331,6 +347,19 @@ impl Tool for TodoListTool {
                     "description": "Operation to perform (default: list). Use 'clear' (or 'clear_all' / 'reset') to delete all tasks at once."
                 },
                 "id": { "type": "integer", "description": "Task id for 'update' or single 'remove'" },
+                "updates": {
+                    "type": "array",
+                    "description": "For batch 'update': [{id, status?, text?}, ...] — mark several tasks done/in_progress in one call instead of one turn per task",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "id": { "type": "integer" },
+                            "status": { "type": "string", "enum": ["pending", "in_progress", "done"] },
+                            "text": { "type": "string" }
+                        },
+                        "required": ["id"]
+                    }
+                },
                 "ids": {
                     "type": "array",
                     "items": { "type": "integer" },
@@ -375,10 +404,16 @@ impl Tool for TodoListTool {
                         .map(|t| format!("add \"{}\"", t))
                 }
             }
-            "update" => Some(format!(
-                "update #{}",
-                args.get("id").and_then(|i| i.as_u64()).unwrap_or(0)
-            )),
+            "update" => {
+                if let Some(updates) = args.get("updates").and_then(|u| u.as_array()) {
+                    Some(format!("update {} tasks", updates.len()))
+                } else {
+                    Some(format!(
+                        "update #{}",
+                        args.get("id").and_then(|i| i.as_u64()).unwrap_or(0)
+                    ))
+                }
+            }
             "remove" => {
                 if let Some(ids) = args.get("ids").and_then(|v| v.as_array()) {
                     Some(format!("remove {} tasks", ids.len()))
@@ -565,33 +600,30 @@ impl TodoListTool {
         Ok(ActionOutcome::Reply(out))
     }
 
-    /// `action: update` — change one task's text and/or status.
+    /// `action: update` — change one task's text and/or status, or many at once via
+    /// `updates: [{id, status?, text?}, ...]` (3+ marks in a single call, one turn).
     fn update_task(
         &self,
         call_id: &str,
         args: &serde_json::Value,
         file: &mut TodoFile,
     ) -> Result<ActionOutcome, HarnessError> {
-        let Some(id) = args.get("id").and_then(|i| i.as_u64()) else {
-            return Ok(ActionOutcome::ToolError(ToolResult::error(
-                call_id,
-                "'update' requires 'id'".to_string(),
-            )));
+        // An unknown status anywhere in the named rows fails the whole call
+        // before anything is touched: a half-applied batch would leave the
+        // model unsure which rows moved.
+        let named_statuses: Vec<&str> = match args.get("updates").and_then(|v| v.as_array()) {
+            Some(arr) => arr
+                .iter()
+                .filter_map(|e| e.get("status").and_then(|s| s.as_str()))
+                .collect(),
+            None => args
+                .get("status")
+                .and_then(|s| s.as_str())
+                .into_iter()
+                .collect(),
         };
-        let Some(item) = file.items.iter_mut().find(|item| item.id == id) else {
-            return Ok(ActionOutcome::ToolError(ToolResult::error(
-                call_id,
-                format!("no task with id {}", id),
-            )));
-        };
-        if let Some(text) = args.get("text").and_then(|t| t.as_str()) {
-            let text = text.trim();
-            if !text.is_empty() {
-                item.text = text.to_string();
-            }
-        }
-        if let Some(status) = args.get("status").and_then(|s| s.as_str()) {
-            let Some(status) = TodoStatus::parse(status) else {
+        for status in named_statuses {
+            if TodoStatus::parse(status).is_none() {
                 return Ok(ActionOutcome::ToolError(ToolResult::error(
                     call_id,
                     format!(
@@ -599,22 +631,75 @@ impl TodoListTool {
                         status
                     ),
                 )));
-            };
-            item.status = status;
+            }
         }
-        let rendered = format!("[{}] {} {}", item.id, item.status.as_str(), item.text);
+        let rows = collect_update_rows(args);
+        if rows.is_empty() {
+            return Ok(ActionOutcome::ToolError(ToolResult::error(
+                call_id,
+                "'update' requires 'id' or a non-empty 'updates' array".to_string(),
+            )));
+        }
+        // Every named id must exist before any row moves (same all-or-nothing
+        // rule as the status check): 3 missing ids in one bad call must not
+        // leave 2 silently applied behind the model's back.
+        let mut missing = Vec::new();
+        for row in &rows {
+            if !file.items.iter().any(|item| item.id == row.id) && !missing.contains(&row.id) {
+                missing.push(row.id);
+            }
+        }
+        if !missing.is_empty() {
+            return Ok(ActionOutcome::ToolError(ToolResult::error(
+                call_id,
+                if missing.len() == 1 {
+                    format!("no task with id {}", missing[0])
+                } else {
+                    format!("no tasks found for ids {:?}", missing)
+                },
+            )));
+        }
+        let mut rendered_rows = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let item = file
+                .items
+                .iter_mut()
+                .find(|item| item.id == row.id)
+                .expect("existence verified above");
+            if let Some(text) = &row.text {
+                item.text = text.clone();
+            }
+            if let Some(status) = row.status {
+                item.status = status;
+            }
+            rendered_rows.push(format!(
+                "[{}] {} {}",
+                item.id,
+                item.status.as_str(),
+                item.text
+            ));
+        }
         self.store(file)?;
         let done = file
             .items
             .iter()
             .filter(|i| i.status == TodoStatus::Done)
             .count();
-        // Delta only: just the touched row + progress counts. Returning the
+        // Delta only: just the touched rows + progress counts. Returning the
         // full checklist here made a 139-item list cost ~4.5k tokens per
         // update (19 marks ≈ 85k persisted). Hosts render the single
         // persistent Tasks panel; `action: list` returns the full list.
+        let body = if rendered_rows.len() == 1 {
+            rendered_rows[0].clone()
+        } else {
+            format!(
+                "updated {} tasks:\n{}",
+                rendered_rows.len(),
+                rendered_rows.join("\n")
+            )
+        };
         Ok(ActionOutcome::Reply(format!(
-            "{rendered} ({}/{} tasks completed)",
+            "{body} ({}/{} tasks completed)",
             done,
             file.items.len()
         )))
@@ -625,6 +710,55 @@ impl TodoListTool {
 enum ActionOutcome {
     Reply(String),
     ToolError(ToolResult),
+}
+
+/// One `action: update` row a batch call names, as it lands in the file: the
+/// id plus the status/text the call applies (`None` keeps the stored value).
+#[derive(Debug, Clone, PartialEq)]
+struct BatchUpdateRow {
+    id: u64,
+    status: Option<TodoStatus>,
+    text: Option<String>,
+}
+
+/// The `action: update` rows a call names: the `updates` array of
+/// `{id, status?, text?}` objects when present, else the single `id`/`status`/
+/// `text` triple. Empty when the call names no task at all.
+fn collect_update_rows(args: &serde_json::Value) -> Vec<BatchUpdateRow> {
+    let mut rows = Vec::new();
+    if let Some(arr) = args.get("updates").and_then(|v| v.as_array()) {
+        for entry in arr {
+            let Some(id) = entry.get("id").and_then(|v| v.as_u64()) else {
+                continue;
+            };
+            let status = entry
+                .get("status")
+                .and_then(|s| s.as_str())
+                .and_then(TodoStatus::parse);
+            let text = entry
+                .get("text")
+                .and_then(|t| t.as_str())
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string);
+            rows.push(BatchUpdateRow { id, status, text });
+        }
+        return rows;
+    }
+    if let Some(id) = args.get("id").and_then(|v| v.as_u64()) {
+        let status = args
+            .get("status")
+            .and_then(|s| s.as_str())
+            .and_then(TodoStatus::parse);
+        let text = args
+            .get("text")
+            .and_then(|t| t.as_str())
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
+        rows.push(BatchUpdateRow { id, status, text });
+    }
+    rows
 }
 
 /// The unique task ids a `remove` call names: `ids` array when present, else single `id`.
@@ -859,6 +993,88 @@ mod tests {
             "{}",
             r_reset.content
         );
+    }
+
+    /// Batch `update` marks many tasks in one call — the turn-saving path the
+    /// model uses instead of one `update` per task. A bad id or status
+    /// anywhere fails the whole batch before any row moves.
+    #[tokio::test]
+    async fn batch_update_marks_many_tasks_in_one_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = tool(&dir, "s1");
+        run(
+            &t,
+            json!({"action": "add", "tasks": ["one", "two", "three", "four"]}),
+        )
+        .await;
+
+        let r = run(
+            &t,
+            json!({"action": "update", "updates": [
+                {"id": 0, "status": "done"},
+                {"id": 1, "status": "done"},
+                {"id": 2, "status": "in_progress"}
+            ]}),
+        )
+        .await;
+        assert!(!r.is_error, "{}", r.content);
+        assert!(r.content.contains("updated 3 tasks:"), "{}", r.content);
+        assert!(r.content.contains("[0] done one"), "{}", r.content);
+        assert!(r.content.contains("[1] done two"), "{}", r.content);
+        assert!(r.content.contains("[2] in_progress three"), "{}", r.content);
+        assert!(r.content.contains("(2/4 tasks completed)"), "{}", r.content);
+        // Delta only: the untouched row is not re-rendered into the reply.
+        assert!(!r.content.contains("[3] pending four"), "{}", r.content);
+
+        let list = run(&t, json!({"action": "list"})).await;
+        assert!(list.content.contains("[0] done one"));
+        assert!(list.content.contains("[1] done two"));
+        assert!(list.content.contains("[2] in_progress three"));
+        assert!(list.content.contains("[3] pending four"));
+
+        // A missing id fails the whole batch: nothing moves.
+        let r = run(
+            &t,
+            json!({"action": "update", "updates": [
+                {"id": 3, "status": "done"},
+                {"id": 99, "status": "done"}
+            ]}),
+        )
+        .await;
+        assert!(r.is_error, "{}", r.content);
+        let list = run(&t, json!({"action": "list"})).await;
+        assert!(
+            list.content.contains("[3] pending four"),
+            "{}",
+            list.content
+        );
+
+        // An unknown status anywhere fails the whole batch too.
+        let r = run(
+            &t,
+            json!({"action": "update", "updates": [
+                {"id": 3, "status": "done"},
+                {"id": 2, "status": "bogus"}
+            ]}),
+        )
+        .await;
+        assert!(r.is_error, "{}", r.content);
+        let list = run(&t, json!({"action": "list"})).await;
+        assert!(
+            list.content.contains("[3] pending four"),
+            "{}",
+            list.content
+        );
+        assert!(
+            list.content.contains("[2] in_progress three"),
+            "{}",
+            list.content
+        );
+
+        // The schema advertises the batch form.
+        let params = t.parameters();
+        assert!(params["properties"].get("updates").is_some());
+        assert!(t.description().contains("updates"));
     }
 
     #[test]
