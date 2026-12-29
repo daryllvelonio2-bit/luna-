@@ -41,8 +41,8 @@ pub fn all_palette_items() -> Vec<PaletteItem> {
             action: PaletteAction::ToggleProcessDetails,
         },
         PaletteItem {
-            title: "Toggle todo panel".into(),
-            shortcut: "ctrl+t".into(),
+            title: "Toggle todo list".into(),
+            shortcut: "ctrl+shift+o".into(),
             category: "View".into(),
             action: PaletteAction::ToggleTodoPanel,
         },

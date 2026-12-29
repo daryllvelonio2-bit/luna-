@@ -174,11 +174,11 @@ pub async fn handle_key(
         return Ok(Flow::Continue);
     }
 
-    // Ctrl+Shift+O toggles the todo panel (classic parity). Must come
+    // Ctrl+Shift+O folds/unfolds the live todo list strip. Must come
     // before plain Ctrl+O: on terminals without kitty enhancement both
     // collapse to Char('o')+CONTROL and this arm simply never fires.
     if is_ctrl_shift_o(&key) {
-        // Todos are conversation cards now; nothing to fold.
+        env.ui.toggle_todo_collapsed();
         return Ok(Flow::Continue);
     }
 

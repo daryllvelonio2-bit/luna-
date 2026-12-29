@@ -24,11 +24,12 @@ impl<'a> SlashContext<'a> {
     }
 
     pub(super) async fn cmd_todo(&mut self) -> Result<SlashOutcome, HarnessError> {
-        // Todos live in the conversation as tool cards now; there is no panel
-        // to fold. Say so instead of silently flipping a dead flag.
         todo::refresh_panel(self.ui, self.todo_scope);
-        self.ui
-            .emit_above("Todos appear as cards in the conversation when the agent updates them.");
+        let collapsed = self.ui.toggle_todo_collapsed();
+        if !self.ui.is_tui_mode() {
+            let state = if collapsed { "folded" } else { "expanded" };
+            self.ui.emit_above(&format!("Todo list {state}."));
+        }
         Ok(SlashOutcome::Continue)
     }
 

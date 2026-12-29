@@ -258,7 +258,7 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
     },
     SlashCommand {
         name: "/todo",
-        details: "Fold or unfold the todo list (Ctrl+T)",
+        details: "Fold or unfold the todo list (Ctrl+Shift+O)",
     },
     SlashCommand {
         name: "/ban",

@@ -183,6 +183,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         web_bridge: None,
         remote_turn_active: false,
         remote_event_rx: None,
+        todo_diff: crate::commands::chat::tui::state::TodoDiffState::default(),
     }
 }
 
