@@ -1011,7 +1011,7 @@ pub(crate) fn push_running_tool_card(
     // `TodoSnapshot::to_render_json`); absence keeps the generic card.
     if tool_name == "todo_list" {
         if let Some(snapshot) =
-            detail.and_then(|d| harness_core::tools::todo::TodoSnapshot::from_render_json(d))
+            detail.and_then(harness_core::tools::todo::TodoSnapshot::from_render_json)
         {
             if !snapshot.items.is_empty() {
                 let changed = changed_ids_preview(&snapshot, arguments);

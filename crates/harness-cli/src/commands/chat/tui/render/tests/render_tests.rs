@@ -1399,14 +1399,24 @@ fn inline_todo_cards_replay_state_hide_action_add_and_color_changes() {
 
     // 6. Batch `updated N tasks:` replies fold as a delta: the untouched row
     // survives (the reply is not a full-list replacement) and every touched
-    // row is highlighted checked.
+    // row is highlighted checked. Fresh state: step 4 already removed #1 from
+    // `state`, so this needs its own 3-item snapshot.
+    let mut batch_state = harness_core::tools::todo::TodoSnapshot::default();
+    let _ = render_card(
+        &mut batch_state,
+        &make_item(
+            "added 3 tasks:\n[0] (pending): write the parser\n[1] (pending): test it\n[2] (pending): ship it",
+            serde_json::json!({"action": "add", "tasks": ["write the parser", "test it", "ship it"]}),
+        ),
+        false,
+    );
     let batch_item = make_item(
         "updated 2 tasks:\n[0] done write the parser\n[2] done ship it (2/3 tasks completed)",
         serde_json::json!({"action": "update", "updates": [
             {"id": 0, "status": "done"}, {"id": 2, "status": "done"}
         ]}),
     );
-    let batch_lines = render_card(&mut state, &batch_item, false);
+    let batch_lines = render_card(&mut batch_state, &batch_item, false);
     let batch_text = batch_lines
         .iter()
         .map(line_text)
