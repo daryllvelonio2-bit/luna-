@@ -86,8 +86,10 @@ fn active_turn_renders_new_thinking_after_completed_tools() {
     };
     let mut out = Vec::new();
     let mut hits = Vec::new();
-    let mut collapsed_steps = HashSet::new();
-    collapsed_steps.insert(0);
+    // Step 0 (round-1 thought) folds: it is simply absent from the expanded
+    // set. (This set used to be read as "collapsed" with inverted polarity;
+    // the live path now honours `expanded_live_thinking` like production.)
+    let collapsed_steps = HashSet::new();
     let mut expanded_tools = HashSet::new();
     expanded_tools.insert(3);
 

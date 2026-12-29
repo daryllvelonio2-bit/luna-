@@ -1233,11 +1233,8 @@ pub(crate) fn render_completed_turn_process_with_jobs(
     let has_tools = !turn.tools.is_empty() || !tool_items.is_empty();
     // A lone compaction checkpoint has no tools to count; its Process block
     // below exists only to hold the marker line inside the turn.
-    let is_checkpoint = turn.tool_items.len() == 1
-        && turn
-            .tool_items
-            .first()
-            .is_some_and(|it| it.is_compaction());
+    let is_checkpoint =
+        turn.tool_items.len() == 1 && turn.tool_items.first().is_some_and(|it| it.is_compaction());
     if !has_reasoning && !has_tools && !is_checkpoint {
         return;
     }

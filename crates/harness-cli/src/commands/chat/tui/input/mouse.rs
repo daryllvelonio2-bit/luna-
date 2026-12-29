@@ -430,10 +430,8 @@ pub async fn handle_mouse(
                     if let Some(command) = command {
                         open_ban_context_menu(env, st, command).await;
                     }
-                } else if let Some(TranscriptClickTarget::ToggleTurnTools(
-                    turn_idx,
-                    group_idx,
-                )) = target
+                } else if let Some(TranscriptClickTarget::ToggleTurnTools(turn_idx, group_idx)) =
+                    target
                 {
                     // Settled tool boxes: same ban menu as the running card.
                     let command = settled_tool_command(&st.turns, turn_idx, group_idx);
