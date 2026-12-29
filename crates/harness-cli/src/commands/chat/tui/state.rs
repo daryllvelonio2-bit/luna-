@@ -1547,10 +1547,12 @@ pub struct TuiState {
     /// Tracks the last seen todo snapshot per session so the live todo list
     /// can highlight newly added or updated items without false flashes on
     /// session switch or unrelated redraws.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub todo_diff: TodoDiffState,
 }
 
 /// Diff tracker comparing successive `TodoSnapshot` values for one session.
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Default)]
 pub struct TodoDiffState {
     pub session_id: String,
@@ -1561,6 +1563,7 @@ pub struct TodoDiffState {
     pub previous_statuses: HashMap<u64, harness_core::tools::todo::TodoStatus>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl TodoDiffState {
     /// Fold the latest snapshot for `session_id` into the diff state.
     pub fn update(

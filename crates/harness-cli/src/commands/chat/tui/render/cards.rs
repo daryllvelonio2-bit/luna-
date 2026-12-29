@@ -2417,6 +2417,7 @@ pub(crate) fn luna_thinking_line(
     pick(LUNA_GENERIC_LINES)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_active_turn_process(
     out: &mut Vec<Line<'static>>,
@@ -4133,14 +4134,10 @@ fn parse_todo_added_line(
     let (id_str, rest) = rest.split_once(']')?;
     let id = id_str.trim().parse::<u64>().ok()?;
     let rest = rest.trim_start();
-    let (status, text) = if let Some(after_paren) = rest.strip_prefix('(') {
-        let (status_word, after) = after_paren.split_once(')')?;
-        let status = parse_todo_status_word(status_word)?;
-        let text = after.trim_start().strip_prefix(':').unwrap_or(after).trim();
-        (status, text)
-    } else {
-        return None;
-    };
+    let after_paren = rest.strip_prefix('(')?;
+    let (status_word, after) = after_paren.split_once(')')?;
+    let status = parse_todo_status_word(status_word)?;
+    let text = after.trim_start().strip_prefix(':').unwrap_or(after).trim();
     Some((id, status, text.to_string()))
 }
 
@@ -4361,14 +4358,12 @@ pub(crate) fn fold_todo_snapshot_through_turns(
 }
 
 /// Optional concise header tag for removal/clear events (never an `action add` dump).
-fn todo_action_note(
+pub(crate) fn todo_action_note(
     item: &crate::commands::chat::render::TurnProcessItem,
 ) -> Option<(String, Color)> {
     let first = item.output.lines().map(str::trim).find(|l| !l.is_empty())?;
     let clean = strip_todo_count_suffix(first);
-    if clean.starts_with("removed") {
-        Some((clean.to_string(), red_err()))
-    } else if clean.starts_with("cleared") {
+    if clean.starts_with("removed") || clean.starts_with("cleared") {
         Some((clean.to_string(), red_err()))
     } else if clean == "[todo list is empty]" {
         Some(("empty".to_string(), text_dim()))
