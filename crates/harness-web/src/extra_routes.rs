@@ -108,6 +108,7 @@ pub fn extra_router() -> Router<Arc<WebState>> {
             get(list_checkpoints),
         )
         .route("/api/sessions/{session_id}/rewind", post(rewind_checkpoint))
+        .route("/api/sessions/{session_id}/file", get(read_session_file))
         // Goal loop, subagents, background jobs, workers
         .route("/api/sessions/{session_id}/goal", post(manage_goal))
         .route("/api/sessions/{session_id}/tasks", get(list_tasks))
@@ -3034,4 +3035,224 @@ async fn delete_profile(
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     }
     Ok(StatusCode::OK)
+}
+
+const MAX_WORKSPACE_FILE_BYTES: usize = 512 * 1024;
+
+#[derive(Deserialize)]
+struct SessionFileQuery {
+    path: String,
+}
+
+#[derive(Serialize)]
+struct SessionFileResponse {
+    path: String,
+    display_path: String,
+    content: String,
+    language: String,
+    truncated: bool,
+    bytes: u64,
+}
+
+fn language_for_path(path: &std::path::Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .as_deref()
+    {
+        Some("rs") => "rust",
+        Some("ts") => "ts",
+        Some("tsx") => "tsx",
+        Some("js" | "mjs" | "cjs") => "js",
+        Some("jsx") => "jsx",
+        Some("css" | "scss") => "css",
+        Some("json") => "json",
+        Some("md" | "mdx") => "markdown",
+        Some("html" | "htm") => "html",
+        Some("py") => "python",
+        Some("yaml" | "yml") => "yaml",
+        Some("toml") => "toml",
+        Some("sh") => "bash",
+        Some("ps1") => "powershell",
+        Some("go") => "go",
+        Some("sql") => "sql",
+        _ => "text",
+    }
+}
+
+async fn read_session_file(
+    State(state): State<Arc<WebState>>,
+    Path(_session_id): Path<String>,
+    Query(query): Query<SessionFileQuery>,
+) -> Result<Json<SessionFileResponse>, (StatusCode, String)> {
+    let workspace_root = state.config.read().await.paths.workspace_root.clone();
+    let resolved = harness_core::tools::fs::resolve_path(&workspace_root, &query.path)
+        .map_err(|e| (StatusCode::FORBIDDEN, e))?;
+    if !resolved.is_file() {
+        return Err((
+            StatusCode::NOT_FOUND,
+            format!("File not found: {}", query.path),
+        ));
+    }
+    let meta = std::fs::metadata(&resolved)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let total_bytes = meta.len();
+
+    use std::io::Read as _;
+    let mut file = std::fs::File::open(&resolved)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let mut buf = Vec::with_capacity((total_bytes as usize).min(MAX_WORKSPACE_FILE_BYTES + 1));
+    file.by_ref()
+        .take((MAX_WORKSPACE_FILE_BYTES + 1) as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let truncated = buf.len() > MAX_WORKSPACE_FILE_BYTES;
+    if truncated {
+        buf.truncate(MAX_WORKSPACE_FILE_BYTES);
+    }
+    // Reject obvious binary files.
+    let probe = &buf[..buf.len().min(8192)];
+    if probe.contains(&0) {
+        return Err((
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "Binary file cannot be previewed as text.".to_string(),
+        ));
+    }
+    let content = if truncated {
+        // Trim any incomplete trailing UTF-8 sequence caused by the byte cap.
+        match std::str::from_utf8(&buf) {
+            Ok(s) => s.to_string(),
+            Err(e) => String::from_utf8_lossy(&buf[..e.valid_up_to()]).into_owned(),
+        }
+    } else {
+        String::from_utf8(buf).map_err(|_| {
+            (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                "File is not valid UTF-8 text.".to_string(),
+            )
+        })?
+    };
+
+    let display_path = resolved
+        .strip_prefix(&workspace_root)
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| resolved.to_string_lossy().replace('\\', "/"));
+
+    Ok(Json(SessionFileResponse {
+        path: resolved.to_string_lossy().into_owned(),
+        display_path,
+        content,
+        language: language_for_path(&resolved).to_string(),
+        truncated,
+        bytes: total_bytes,
+    }))
+}
+
+#[cfg(test)]
+mod file_route_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn session_file_route_reads_text_blocks_escape_and_rejects_binary() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let data_dir = tmp.path().join("luna");
+        let ws_dir = tmp.path().join("ws");
+        std::fs::create_dir_all(&data_dir).expect("mkdir data");
+        std::fs::create_dir_all(&ws_dir).expect("mkdir ws");
+        std::fs::write(ws_dir.join("README.md"), "# Hello\nWorld\n").expect("write md");
+        std::fs::write(ws_dir.join("bin.dat"), [0u8, 1, 2, 3]).expect("write bin");
+        let big = "a".repeat(MAX_WORKSPACE_FILE_BYTES + 128);
+        std::fs::write(ws_dir.join("big.txt"), big).expect("write big");
+
+        let outside = tmp.path().join("secret.txt");
+        std::fs::write(&outside, "nope").expect("write outside");
+
+        let mut cfg = harness_core::Config::default();
+        cfg.paths.workspace_root = ws_dir.clone();
+        cfg.paths.sessions_db = data_dir.join("sessions.db");
+        cfg.paths.credentials = data_dir.join("credentials.json");
+        cfg.paths.models_cache = data_dir.join("models_cache.json");
+        cfg.paths.skills_dir = data_dir.join("skills");
+        cfg.paths.todos_dir = data_dir.join("todos");
+
+        let state = WebState::new(
+            cfg,
+            "127.0.0.1".to_string(),
+            Vec::new(),
+            Some("tok".into()),
+            false,
+        )
+        .await
+        .expect("state");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let router = crate::routes::create_router(state.clone());
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        let base = format!("http://{addr}");
+
+        // Unauthenticated -> 401
+        let anon = reqwest::Client::new();
+        let unauth = anon
+            .get(format!("{base}/api/sessions/s1/file?path=README.md"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let token = state.auth.exchange_launch_token("tok").unwrap();
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(
+            reqwest::header::COOKIE,
+            format!("luna_session={token}").parse().unwrap(),
+        );
+        let client = reqwest::Client::builder()
+            .default_headers(headers)
+            .build()
+            .unwrap();
+
+        // Valid markdown file
+        let ok = client
+            .get(format!("{base}/api/sessions/s1/file?path=README.md"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = ok.json().await.unwrap();
+        assert_eq!(body["language"], "markdown");
+        assert_eq!(body["display_path"], "README.md");
+        assert_eq!(body["truncated"], false);
+        assert!(body["content"].as_str().unwrap().contains("# Hello"));
+
+        // Path traversal blocked
+        let esc = client
+            .get(format!("{base}/api/sessions/s1/file?path=../secret.txt"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(esc.status(), reqwest::StatusCode::FORBIDDEN);
+
+        // Binary rejected
+        let bin = client
+            .get(format!("{base}/api/sessions/s1/file?path=bin.dat"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bin.status(), reqwest::StatusCode::UNSUPPORTED_MEDIA_TYPE);
+
+        // Large file truncated cleanly
+        let trunc = client
+            .get(format!("{base}/api/sessions/s1/file?path=big.txt"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(trunc.status(), reqwest::StatusCode::OK);
+        let tbody: serde_json::Value = trunc.json().await.unwrap();
+        assert_eq!(tbody["truncated"], true);
+
+        srv.abort();
+    }
 }
