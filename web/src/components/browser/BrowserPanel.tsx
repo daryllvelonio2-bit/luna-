@@ -85,9 +85,20 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [pendingCapture, setPendingCapture] = useState<BrowserCapturePayload | null>(null);
   const [captureNote, setCaptureNote] = useState('');
   const [livePoll, setLivePoll] = useState(false);
+  const [wsConnected, setWsConnected] = useState(false);
+  const [wsHasFrame, setWsHasFrame] = useState(false);
+  const [streamFps, setStreamFps] = useState<number>(0);
 
   // Drag state for Capture Region and Visual Edit Move.
   const canvasRef = useRef<HTMLDivElement>(null);
+  const streamCanvasRef = useRef<HTMLCanvasElement>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const wsLiveRef = useRef(false);
+  wsLiveRef.current = wsConnected && wsHasFrame;
+  const lastMoveSentRef = useRef(0);
+  const fpsCounterRef = useRef({ frames: 0, since: Date.now() });
+  const decodingRef = useRef(false);
+  const pendingJpegRef = useRef<ArrayBuffer | null>(null);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const dragStartedInSelectedRef = useRef(false);
   const [regionBox, setRegionBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
@@ -154,12 +165,140 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     };
   }, [sessionId, applyFrame]);
 
+  // Direct CDP WebSocket live stream (raw binary JPEG frames -> <canvas> via createImageBitmap,
+  // zero React re-renders per frame, zero OS subprocesses for clicks/scrolls/typing).
+  useEffect(() => {
+    if (!isOpen) {
+      setWsConnected(false);
+      setWsHasFrame(false);
+      setStreamFps(0);
+      return;
+    }
+    let closed = false;
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${proto}//${window.location.host}/api/sessions/${encodeURIComponent(sessionId)}/browser/stream`;
+    const ws = new WebSocket(wsUrl);
+    ws.binaryType = 'arraybuffer';
+    wsRef.current = ws;
+    fpsCounterRef.current = { frames: 0, since: Date.now() };
+
+    const paintBuffer = (buf: ArrayBuffer) => {
+      if (closed) return;
+      if (decodingRef.current) {
+        // Drop intermediate stale frame instead of building decode backlog.
+        pendingJpegRef.current = buf;
+        return;
+      }
+      decodingRef.current = true;
+      const blob = new Blob([buf], { type: 'image/jpeg' });
+      createImageBitmap(blob)
+        .then((bmp) => {
+          const cv = streamCanvasRef.current;
+          if (!closed && cv) {
+            if (cv.width !== bmp.width || cv.height !== bmp.height) {
+              cv.width = bmp.width;
+              cv.height = bmp.height;
+            }
+            const ctx = cv.getContext('2d');
+            if (ctx) {
+              ctx.drawImage(bmp, 0, 0);
+            }
+            setWsHasFrame((prev) => (prev ? prev : true));
+            const counter = fpsCounterRef.current;
+            counter.frames += 1;
+            const elapsed = Date.now() - counter.since;
+            if (elapsed >= 1000) {
+              setStreamFps(Math.round((counter.frames * 1000) / elapsed));
+              counter.frames = 0;
+              counter.since = Date.now();
+            }
+          }
+          bmp.close();
+        })
+        .catch(() => {})
+        .finally(() => {
+          decodingRef.current = false;
+          const queued = pendingJpegRef.current;
+          if (queued && !closed) {
+            pendingJpegRef.current = null;
+            paintBuffer(queued);
+          }
+        });
+    };
+
+    ws.onmessage = (ev) => {
+      if (ev.data instanceof ArrayBuffer) {
+        paintBuffer(ev.data);
+        return;
+      }
+      if (typeof ev.data === 'string') {
+        try {
+          const msg = JSON.parse(ev.data) as {
+            type?: string;
+            connected?: boolean;
+            url?: string;
+            title?: string;
+          };
+          if (msg.type === 'status') {
+            setWsConnected(Boolean(msg.connected));
+            if (msg.url) {
+              setCurrentUrl(msg.url);
+              setUrlInput(msg.url);
+            }
+            if (msg.title) setPageTitle(msg.title);
+          } else if (msg.type === 'meta' && msg.url) {
+            setCurrentUrl(msg.url);
+            setUrlInput(msg.url);
+          }
+        } catch {
+          // ignore malformed control frame
+        }
+      }
+    };
+    ws.onclose = () => {
+      if (wsRef.current === ws) wsRef.current = null;
+      if (!closed) {
+        setWsConnected(false);
+        setWsHasFrame(false);
+        setStreamFps(0);
+      }
+    };
+    ws.onerror = () => {
+      if (!closed) setWsConnected(false);
+    };
+
+    return () => {
+      closed = true;
+      pendingJpegRef.current = null;
+      if (wsRef.current === ws) wsRef.current = null;
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+    };
+  }, [isOpen, sessionId]);
+
+  const sendWs = useCallback((msg: Record<string, unknown>): boolean => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    try {
+      ws.send(JSON.stringify(msg));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
   // Low-cost revision sync: poll only the in-memory `/state` endpoint (zero Chrome
   // eval or screenshot subprocesses). Fetch a frame screenshot only when `revision`
   // actually changed (e.g. Luna's `browser` tool acted on the tab), or every 5s when
   // the user explicitly enables `Live` mode for continuous HMR preview.
   useEffect(() => {
     if (!isOpen) return;
+    // When the live CDP WebSocket stream is connected in browse mode, Chromium
+    // pushes every paint automatically — no polling screenshots needed.
+    if (wsConnected && mode === 'browse' && !livePoll) return;
     const intervalMs = livePoll ? 5000 : 2500;
     const timer = window.setInterval(() => {
       if (
@@ -211,7 +350,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         });
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isOpen, livePoll, applyFrame]);
+  }, [isOpen, livePoll, wsConnected, mode, applyFrame]);
 
   const confirmDiscardChanges = (actionLabel: string): boolean => {
     if (changes.length === 0) return true;
@@ -361,6 +500,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     if (!preset) return;
     setViewport({ width: preset.width, height: preset.height });
     if (!isOpen) return;
+    if (sendWs({ kind: 'resize', width: preset.width, height: preset.height })) {
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -432,8 +574,17 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!dragStartRef.current) return;
     const pt = toViewportCoords(e);
+    if (!dragStartRef.current) {
+      if (mode === 'browse' && wsLiveRef.current) {
+        const now = performance.now();
+        if (now - lastMoveSentRef.current >= 16) {
+          lastMoveSentRef.current = now;
+          sendWs({ kind: 'move', x: pt.x, y: pt.y });
+        }
+      }
+      return;
+    }
     const start = dragStartRef.current;
     if (mode === 'capture-region') {
       setRegionBox({
@@ -534,15 +685,21 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       return;
     }
 
-    // Browse mode: enqueue click so rapid clicks never drop.
+    // Browse mode: instant zero-subprocess CDP click when streaming, HTTP queue fallback otherwise.
     canvasRef.current?.focus();
     setError(null);
+    if (wsLiveRef.current && sendWs({ kind: 'click', x: pt.x, y: pt.y, button: 'left' })) {
+      return;
+    }
     enqueueInteraction({ kind: 'click', x: pt.x, y: pt.y });
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
     if (!isOpen || mode !== 'browse') return;
     const pt = toViewportCoords(e);
+    if (wsLiveRef.current && sendWs({ kind: 'wheel', x: pt.x, y: pt.y, dx: e.deltaX, dy: e.deltaY })) {
+      return;
+    }
     enqueueInteraction({ kind: 'wheel', x: pt.x, y: pt.y, dx: e.deltaX, dy: e.deltaY });
   };
 
@@ -552,9 +709,11 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     const special = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete'];
     if (special.includes(e.key)) {
       e.preventDefault();
+      if (wsLiveRef.current && sendWs({ kind: 'press', key: e.key })) return;
       enqueueInteraction({ kind: 'press', key: e.key });
     } else if (e.key.length === 1) {
       e.preventDefault();
+      if (wsLiveRef.current && sendWs({ kind: 'type', text: e.key })) return;
       enqueueInteraction({ kind: 'type', text: e.key });
     }
   };
@@ -826,12 +985,27 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
               onWheel={handleWheel}
               onKeyDown={handleKeyDown}
             >
-              <img
-                src={frameImg}
-                alt={pageTitle || currentUrl || 'Browser preview'}
-                className="browser-frame-img"
-                draggable={false}
+              <canvas
+                ref={streamCanvasRef}
+                className="browser-frame-canvas"
+                style={{
+                  display: mode === 'browse' && wsHasFrame ? 'block' : 'none',
+                }}
               />
+              {!(mode === 'browse' && wsHasFrame) && (
+                <img
+                  src={frameImg}
+                  alt={pageTitle || currentUrl || 'Browser preview'}
+                  className="browser-frame-img"
+                  draggable={false}
+                />
+              )}
+              {mode === 'browse' && wsConnected && (
+                <div className="browser-live-badge" title="Direct CDP WebSocket screencast (zero-subprocess input)">
+                  <span className="browser-live-dot" />
+                  <span>LIVE{streamFps > 0 ? ` · ${streamFps} fps` : ''}</span>
+                </div>
+              )}
               {regionStyle && <div className="browser-selection-rect" style={regionStyle} />}
               {dragGhostStyle && <div className="browser-drag-ghost" style={dragGhostStyle} />}
             </div>
