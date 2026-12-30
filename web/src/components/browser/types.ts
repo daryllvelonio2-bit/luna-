@@ -49,6 +49,8 @@ export interface BrowserVisualChange {
   after?: Record<string, unknown>;
 }
 
+export type BrowserEngine = 'native' | 'cdp';
+
 export interface BrowserStatePayload {
   available: boolean;
   open: boolean;
@@ -58,6 +60,24 @@ export interface BrowserStatePayload {
   allow_public: boolean;
   changes_count: number;
   revision: number;
+  proxy_origin?: string | null;
+  bridge_token?: string | null;
+  is_local?: boolean;
+}
+
+export interface BrowserProxyOpenPayload {
+  available: boolean;
+  open: boolean;
+  url: string;
+  title: string;
+  viewport: BrowserViewport;
+  allow_public: boolean;
+  changes_count: number;
+  revision: number;
+  proxy_origin: string;
+  iframe_url: string;
+  bridge_token: string;
+  is_local: boolean;
 }
 
 export interface BrowserFramePayload {
@@ -74,7 +94,7 @@ export interface BrowserFramePayload {
 }
 
 export interface BrowserCapturePayload {
-  image: string;
+  image: string | null;
   rect: BrowserRect;
   element: BrowserElementInfo | null;
   url: string;
@@ -83,7 +103,7 @@ export interface BrowserCapturePayload {
 }
 
 export interface BrowserApplyPayload {
-  image: string;
+  image: string | null;
   url: string;
   title: string;
   changes: BrowserVisualChange[];

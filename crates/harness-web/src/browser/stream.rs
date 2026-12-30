@@ -1,12 +1,13 @@
 //! Zero-subprocess live browser streaming via Chromium DevTools Protocol (CDP).
 //!
-//! Proxies `Page.startScreencast` JPEG frames directly over an authenticated Axum
-//! WebSocket as raw binary payloads (~40-80 KB per frame vs ~1.5 MB PNG subprocess
-//! screenshots) and forwards mouse, wheel, keyboard, and viewport resize events
-//! straight through CDP `Input.*` in under 10 ms.
+//! Used as the fallback preview engine (e.g. public HTTPS sites or manual CDP mode).
+//! Splits CDP frame reading from client input forwarding and passes frames through a
+//! latest-frame-only `watch` channel so lagging clients drop stale frames instead of
+//! accumulating input latency.
 
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::extract::ws::{Message as WsMessage, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, State};
 use axum::response::Response;
@@ -14,6 +15,7 @@ use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::json;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::tungstenite::Message as TungMsg;
 
 use super::{
@@ -21,6 +23,18 @@ use super::{
     DEFAULT_VIEWPORT_WIDTH, MAX_VIEWPORT_HEIGHT, MAX_VIEWPORT_WIDTH, MIN_VIEWPORT_DIM,
 };
 use crate::state::WebState;
+
+/// Default JPEG quality for CDP screencast frames (balances crispness vs decode speed).
+const DEFAULT_STREAM_QUALITY: u8 = 68;
+/// Bounds for client-requested JPEG quality.
+const MIN_STREAM_QUALITY: u8 = 30;
+const MAX_STREAM_QUALITY: u8 = 92;
+/// Bounded queue depth for outbound CDP commands from input/ack tasks.
+const CDP_CMD_QUEUE_CAPACITY: usize = 64;
+/// Distinct CDP request-id ranges for acks, user input, and shutdown cleanup.
+const ACK_ID_BASE: u64 = 10_000;
+const INPUT_ID_BASE: u64 = 100_000;
+const STOP_CMD_ID: u64 = 999_999;
 
 #[derive(Deserialize)]
 struct CdpTarget {
@@ -32,6 +46,32 @@ struct CdpTarget {
     title: String,
     #[serde(rename = "webSocketDebuggerUrl", default)]
     ws_url: String,
+}
+
+#[derive(Deserialize)]
+struct CdpEventEnvelope {
+    #[serde(default)]
+    method: Option<String>,
+    #[serde(default)]
+    params: Option<CdpEventParams>,
+}
+
+#[derive(Deserialize)]
+struct CdpEventParams {
+    #[serde(rename = "sessionId", default)]
+    session_id: i64,
+    #[serde(default)]
+    data: Option<String>,
+    #[serde(default)]
+    frame: Option<CdpFrameMeta>,
+}
+
+#[derive(Deserialize)]
+struct CdpFrameMeta {
+    #[serde(rename = "parentId", default)]
+    parent_id: Option<String>,
+    #[serde(default)]
+    url: String,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +87,10 @@ struct ClientMsg {
     dy: f64,
     #[serde(default)]
     button: Option<String>,
+    #[serde(rename = "clickCount", default)]
+    click_count: Option<u32>,
+    #[serde(default)]
+    modifiers: u32,
     #[serde(default)]
     text: Option<String>,
     #[serde(default)]
@@ -55,6 +99,8 @@ struct ClientMsg {
     width: Option<u32>,
     #[serde(default)]
     height: Option<u32>,
+    #[serde(default)]
+    quality: Option<u8>,
 }
 
 /// Resolve the active page target's `webSocketDebuggerUrl` from Chromium's `/json/list`.
@@ -137,13 +183,13 @@ fn key_meta(key: &str) -> (u32, &'static str, Option<&'static str>) {
     }
 }
 
-fn start_screencast_cmd(id: u64, width: u32, height: u32) -> TungMsg {
+fn start_screencast_cmd(id: u64, width: u32, height: u32, quality: u8) -> TungMsg {
     let payload = json!({
         "id": id,
         "method": "Page.startScreencast",
         "params": {
             "format": "jpeg",
-            "quality": 74,
+            "quality": quality.clamp(MIN_STREAM_QUALITY, MAX_STREAM_QUALITY),
             "maxWidth": width.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_WIDTH),
             "maxHeight": height.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_HEIGHT),
             "everyNthFrame": 1,
@@ -152,23 +198,9 @@ fn start_screencast_cmd(id: u64, width: u32, height: u32) -> TungMsg {
     TungMsg::Text(payload.to_string().into())
 }
 
-async fn send_cdp(
-    tx: &mut futures_util::stream::SplitSink<
-        tokio_tungstenite::WebSocketStream<
-            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
-        >,
-        TungMsg,
-    >,
-    next_id: &mut u64,
-    method: &str,
-    params: serde_json::Value,
-) -> Result<(), String> {
-    let id = *next_id;
-    *next_id = next_id.wrapping_add(1);
+fn cdp_cmd(id: u64, method: &str, params: serde_json::Value) -> TungMsg {
     let msg = json!({ "id": id, "method": method, "params": params });
-    tx.send(TungMsg::Text(msg.to_string().into()))
-        .await
-        .map_err(|e| format!("CDP send failed: {e}"))
+    TungMsg::Text(msg.to_string().into())
 }
 
 /// WebSocket upgrade handler: `GET /api/sessions/{session_id}/browser/stream`.
@@ -251,7 +283,6 @@ async fn handle_stream(state: Arc<WebState>, session_id: String, client_ws: WebS
     };
 
     let (mut cdp_tx, mut cdp_rx) = cdp_stream.split();
-    let mut next_id: u64 = 1;
     let vw = if cached.viewport_width >= MIN_VIEWPORT_DIM {
         cached.viewport_width
     } else {
@@ -262,10 +293,6 @@ async fn handle_stream(state: Arc<WebState>, session_id: String, client_ws: WebS
     } else {
         DEFAULT_VIEWPORT_HEIGHT
     };
-
-    let _ = send_cdp(&mut cdp_tx, &mut next_id, "Page.enable", json!({})).await;
-    let _ = cdp_tx.send(start_screencast_cmd(next_id, vw, vh)).await;
-    next_id = next_id.wrapping_add(1);
 
     let _ = client_tx
         .send(WsMessage::Text(
@@ -282,169 +309,267 @@ async fn handle_stream(state: Arc<WebState>, session_id: String, client_ws: WebS
         ))
         .await;
 
-    loop {
-        tokio::select! {
-            cdp_frame = cdp_rx.next() => {
-                let Some(Ok(frame)) = cdp_frame else { break; };
-                let TungMsg::Text(text) = frame else { continue; };
-                let Ok(msg) = serde_json::from_str::<serde_json::Value>(text.as_str()) else { continue; };
-                match msg.get("method").and_then(|v| v.as_str()) {
-                    Some("Page.screencastFrame") => {
-                        let Some(params) = msg.get("params") else { continue; };
-                        let ack_id = params.get("sessionId").and_then(|v| v.as_i64()).unwrap_or(0);
-                        // Acknowledge immediately so Chromium keeps pumping frames at max FPS.
-                        let _ = send_cdp(
-                            &mut cdp_tx,
-                            &mut next_id,
-                            "Page.screencastFrameAck",
-                            json!({ "sessionId": ack_id }),
-                        ).await;
-                        if let Some(b64) = params.get("data").and_then(|v| v.as_str()) {
-                            if let Ok(jpeg) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                                if client_tx.send(WsMessage::Binary(jpeg.into())).await.is_err() {
-                                    break;
-                                }
-                            }
+    let (cdp_cmd_tx, mut cdp_cmd_rx) = mpsc::channel::<TungMsg>(CDP_CMD_QUEUE_CAPACITY);
+    let (frame_tx, mut frame_rx) = watch::channel::<Option<Bytes>>(None);
+    let (meta_tx, mut meta_rx) = mpsc::channel::<String>(16);
+
+    // Seed initial CDP commands.
+    let _ = cdp_cmd_tx.send(cdp_cmd(1, "Page.enable", json!({}))).await;
+    let _ = cdp_cmd_tx
+        .send(start_screencast_cmd(2, vw, vh, DEFAULT_STREAM_QUALITY))
+        .await;
+
+    // Dedicated CDP writer task: never waits on JPEG decode or client WS backpressure.
+    let cdp_writer = tokio::spawn(async move {
+        while let Some(msg) = cdp_cmd_rx.recv().await {
+            if cdp_tx.send(msg).await.is_err() {
+                break;
+            }
+        }
+        let _ = cdp_tx
+            .send(cdp_cmd(STOP_CMD_ID, "Page.stopScreencast", json!({})))
+            .await;
+        let _ = cdp_tx.close().await;
+    });
+
+    // Dedicated CDP reader task: typed deserialization + immediate ack + latest-frame drop queue.
+    let reader_cmd_tx = cdp_cmd_tx.clone();
+    let reader_state = state.clone();
+    let reader_sid = session_id.clone();
+    let cdp_reader = tokio::spawn(async move {
+        let mut ack_seq: u64 = ACK_ID_BASE;
+        while let Some(Ok(frame)) = cdp_rx.next().await {
+            let TungMsg::Text(text) = frame else {
+                continue;
+            };
+            let Ok(env) = serde_json::from_str::<CdpEventEnvelope>(text.as_str()) else {
+                continue;
+            };
+            let Some(params) = env.params else {
+                continue;
+            };
+            match env.method.as_deref() {
+                Some("Page.screencastFrame") => {
+                    ack_seq = ack_seq.wrapping_add(1);
+                    let _ = reader_cmd_tx.try_send(cdp_cmd(
+                        ack_seq,
+                        "Page.screencastFrameAck",
+                        json!({ "sessionId": params.session_id }),
+                    ));
+                    if let Some(b64) = params.data {
+                        if let Ok(jpeg) = base64::engine::general_purpose::STANDARD.decode(b64) {
+                            let _ = frame_tx.send(Some(Bytes::from(jpeg)));
                         }
                     }
-                    Some("Page.frameNavigated") => {
-                        // Only report top-level navigations (no parentId).
-                        let is_top = msg.pointer("/params/frame/parentId").is_none();
-                        if is_top {
-                            let nav_url = msg
-                                .pointer("/params/frame/url")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("")
-                                .to_string();
-                            if !nav_url.is_empty() {
-                                state.browser.update_state(&session_id, |s| {
+                }
+                Some("Page.frameNavigated") => {
+                    if let Some(meta) = params.frame {
+                        if meta.parent_id.is_none() && !meta.url.is_empty() {
+                            let nav_url = meta.url;
+                            reader_state
+                                .browser
+                                .update_state(&reader_sid, |s| {
                                     s.url = nav_url.clone();
                                     s.open = true;
-                                }).await;
-                                let _ = client_tx.send(WsMessage::Text(
-                                    json!({ "type": "meta", "url": nav_url }).to_string().into()
-                                )).await;
-                            }
+                                })
+                                .await;
+                            let _ = meta_tx
+                                .try_send(json!({ "type": "meta", "url": nav_url }).to_string());
                         }
                     }
-                    _ => {}
                 }
+                _ => {}
             }
-            client_frame = client_rx.next() => {
-                let Some(Ok(frame)) = client_frame else { break; };
-                match frame {
-                    WsMessage::Close(_) => break,
-                    WsMessage::Text(text) => {
-                        let Ok(cmd) = serde_json::from_str::<ClientMsg>(text.as_str()) else { continue; };
-                        match cmd.kind.as_str() {
-                            "move" => {
-                                let _ = send_cdp(&mut cdp_tx, &mut next_id, "Input.dispatchMouseEvent", json!({
-                                    "type": "mouseMoved",
-                                    "x": cmd.x,
-                                    "y": cmd.y,
-                                })).await;
-                            }
-                            "mousedown" => {
-                                let _ = send_cdp(&mut cdp_tx, &mut next_id, "Input.dispatchMouseEvent", json!({
-                                    "type": "mousePressed",
-                                    "x": cmd.x,
-                                    "y": cmd.y,
-                                    "button": cdp_button(cmd.button.as_deref()),
-                                    "clickCount": 1,
-                                })).await;
-                            }
-                            "mouseup" => {
-                                let _ = send_cdp(&mut cdp_tx, &mut next_id, "Input.dispatchMouseEvent", json!({
-                                    "type": "mouseReleased",
-                                    "x": cmd.x,
-                                    "y": cmd.y,
-                                    "button": cdp_button(cmd.button.as_deref()),
-                                    "clickCount": 1,
-                                })).await;
-                            }
-                            "click" => {
-                                let btn = cdp_button(cmd.button.as_deref());
-                                let _ = send_cdp(&mut cdp_tx, &mut next_id, "Input.dispatchMouseEvent", json!({
-                                    "type": "mousePressed",
-                                    "x": cmd.x,
-                                    "y": cmd.y,
-                                    "button": btn,
-                                    "clickCount": 1,
-                                })).await;
-                                let _ = send_cdp(&mut cdp_tx, &mut next_id, "Input.dispatchMouseEvent", json!({
-                                    "type": "mouseReleased",
-                                    "x": cmd.x,
-                                    "y": cmd.y,
-                                    "button": btn,
-                                    "clickCount": 1,
-                                })).await;
-                            }
-                            "wheel" => {
-                                let _ = send_cdp(&mut cdp_tx, &mut next_id, "Input.dispatchMouseEvent", json!({
-                                    "type": "mouseWheel",
-                                    "x": cmd.x,
-                                    "y": cmd.y,
-                                    "deltaX": cmd.dx,
-                                    "deltaY": cmd.dy,
-                                })).await;
-                            }
-                            "type" => {
-                                if let Some(t) = cmd.text.filter(|s| !s.is_empty()) {
-                                    let _ = send_cdp(&mut cdp_tx, &mut next_id, "Input.insertText", json!({
-                                        "text": t,
-                                    })).await;
-                                }
-                            }
-                            "press" => {
-                                if let Some(k) = cmd.key {
-                                    let (code, code_name, text_val) = key_meta(&k);
-                                    let mut down = json!({
-                                        "type": if text_val.is_some() { "keyDown" } else { "rawKeyDown" },
-                                        "key": k,
-                                    });
-                                    let mut up = json!({ "type": "keyUp", "key": k });
-                                    if code != 0 {
-                                        down["windowsVirtualKeyCode"] = json!(code);
-                                        down["nativeVirtualKeyCode"] = json!(code);
-                                        down["code"] = json!(code_name);
-                                        up["windowsVirtualKeyCode"] = json!(code);
-                                        up["nativeVirtualKeyCode"] = json!(code);
-                                        up["code"] = json!(code_name);
-                                    }
-                                    if let Some(txt) = text_val {
-                                        down["text"] = json!(txt);
-                                        down["unmodifiedText"] = json!(txt);
-                                    }
-                                    let _ = send_cdp(&mut cdp_tx, &mut next_id, "Input.dispatchKeyEvent", down).await;
-                                    let _ = send_cdp(&mut cdp_tx, &mut next_id, "Input.dispatchKeyEvent", up).await;
-                                }
-                            }
-                            "resize" => {
-                                let rw = cmd.width.unwrap_or(vw).clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_WIDTH);
-                                let rh = cmd.height.unwrap_or(vh).clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_HEIGHT);
-                                let _ = send_cdp(&mut cdp_tx, &mut next_id, "Emulation.setDeviceMetricsOverride", json!({
-                                    "width": rw,
-                                    "height": rh,
-                                    "deviceScaleFactor": 1,
-                                    "mobile": rw <= 480,
-                                })).await;
-                                let _ = send_cdp(&mut cdp_tx, &mut next_id, "Page.stopScreencast", json!({})).await;
-                                let _ = cdp_tx.send(start_screencast_cmd(next_id, rw, rh)).await;
-                                next_id = next_id.wrapping_add(1);
-                                state.browser.update_state(&session_id, |s| {
-                                    s.viewport_width = rw;
-                                    s.viewport_height = rh;
-                                }).await;
-                            }
-                            _ => {}
+        }
+    });
+
+    // Dedicated client writer task: always delivers the freshest available JPEG frame.
+    let client_writer = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                changed = frame_rx.changed() => {
+                    if changed.is_err() { break; }
+                    let maybe_buf = frame_rx.borrow_and_update().clone();
+                    if let Some(buf) = maybe_buf {
+                        if client_tx.send(WsMessage::Binary(buf)).await.is_err() {
+                            break;
                         }
                     }
-                    _ => {}
+                }
+                maybe_meta = meta_rx.recv() => {
+                    let Some(meta) = maybe_meta else { break; };
+                    if client_tx.send(WsMessage::Text(meta.into())).await.is_err() {
+                        break;
+                    }
                 }
             }
         }
+    });
+
+    // Input forwarder runs independently on its own task loop so frames never delay clicks/scroll.
+    let mut next_id: u64 = INPUT_ID_BASE;
+    let mut send_input = |method: &str, params: serde_json::Value| {
+        next_id = next_id.wrapping_add(1);
+        let _ = cdp_cmd_tx.try_send(cdp_cmd(next_id, method, params));
+    };
+
+    while let Some(Ok(frame)) = client_rx.next().await {
+        match frame {
+            WsMessage::Close(_) => break,
+            WsMessage::Text(text) => {
+                let Ok(cmd) = serde_json::from_str::<ClientMsg>(text.as_str()) else {
+                    continue;
+                };
+                match cmd.kind.as_str() {
+                    "move" => {
+                        send_input(
+                            "Input.dispatchMouseEvent",
+                            json!({
+                                "type": "mouseMoved",
+                                "x": cmd.x,
+                                "y": cmd.y,
+                                "modifiers": cmd.modifiers,
+                            }),
+                        );
+                    }
+                    "mousedown" => {
+                        send_input(
+                            "Input.dispatchMouseEvent",
+                            json!({
+                                "type": "mousePressed",
+                                "x": cmd.x,
+                                "y": cmd.y,
+                                "button": cdp_button(cmd.button.as_deref()),
+                                "clickCount": cmd.click_count.unwrap_or(1),
+                                "modifiers": cmd.modifiers,
+                            }),
+                        );
+                    }
+                    "mouseup" => {
+                        send_input(
+                            "Input.dispatchMouseEvent",
+                            json!({
+                                "type": "mouseReleased",
+                                "x": cmd.x,
+                                "y": cmd.y,
+                                "button": cdp_button(cmd.button.as_deref()),
+                                "clickCount": cmd.click_count.unwrap_or(1),
+                                "modifiers": cmd.modifiers,
+                            }),
+                        );
+                    }
+                    "click" => {
+                        let btn = cdp_button(cmd.button.as_deref());
+                        let count = cmd.click_count.unwrap_or(1);
+                        send_input(
+                            "Input.dispatchMouseEvent",
+                            json!({
+                                "type": "mousePressed",
+                                "x": cmd.x,
+                                "y": cmd.y,
+                                "button": btn,
+                                "clickCount": count,
+                                "modifiers": cmd.modifiers,
+                            }),
+                        );
+                        send_input(
+                            "Input.dispatchMouseEvent",
+                            json!({
+                                "type": "mouseReleased",
+                                "x": cmd.x,
+                                "y": cmd.y,
+                                "button": btn,
+                                "clickCount": count,
+                                "modifiers": cmd.modifiers,
+                            }),
+                        );
+                    }
+                    "wheel" => {
+                        send_input(
+                            "Input.dispatchMouseEvent",
+                            json!({
+                                "type": "mouseWheel",
+                                "x": cmd.x,
+                                "y": cmd.y,
+                                "deltaX": cmd.dx,
+                                "deltaY": cmd.dy,
+                                "modifiers": cmd.modifiers,
+                            }),
+                        );
+                    }
+                    "type" => {
+                        if let Some(t) = cmd.text.filter(|s| !s.is_empty()) {
+                            send_input("Input.insertText", json!({ "text": t }));
+                        }
+                    }
+                    "press" => {
+                        if let Some(k) = cmd.key {
+                            let (code, code_name, text_val) = key_meta(&k);
+                            let mut down = json!({
+                                "type": if text_val.is_some() { "keyDown" } else { "rawKeyDown" },
+                                "key": k,
+                                "modifiers": cmd.modifiers,
+                            });
+                            let mut up = json!({
+                                "type": "keyUp",
+                                "key": k,
+                                "modifiers": cmd.modifiers,
+                            });
+                            if code != 0 {
+                                down["windowsVirtualKeyCode"] = json!(code);
+                                down["nativeVirtualKeyCode"] = json!(code);
+                                down["code"] = json!(code_name);
+                                up["windowsVirtualKeyCode"] = json!(code);
+                                up["nativeVirtualKeyCode"] = json!(code);
+                                up["code"] = json!(code_name);
+                            }
+                            if let Some(txt) = text_val {
+                                down["text"] = json!(txt);
+                                down["unmodifiedText"] = json!(txt);
+                            }
+                            send_input("Input.dispatchKeyEvent", down);
+                            send_input("Input.dispatchKeyEvent", up);
+                        }
+                    }
+                    "resize" => {
+                        let rw = cmd
+                            .width
+                            .unwrap_or(vw)
+                            .clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_WIDTH);
+                        let rh = cmd
+                            .height
+                            .unwrap_or(vh)
+                            .clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_HEIGHT);
+                        let quality = cmd.quality.unwrap_or(DEFAULT_STREAM_QUALITY);
+                        send_input(
+                            "Emulation.setDeviceMetricsOverride",
+                            json!({
+                                "width": rw,
+                                "height": rh,
+                                "deviceScaleFactor": 1,
+                                "mobile": rw <= 480,
+                            }),
+                        );
+                        send_input("Page.stopScreencast", json!({}));
+                        next_id = next_id.wrapping_add(1);
+                        let _ = cdp_cmd_tx.try_send(start_screencast_cmd(next_id, rw, rh, quality));
+                        state
+                            .browser
+                            .update_state(&session_id, |s| {
+                                s.viewport_width = rw;
+                                s.viewport_height = rh;
+                            })
+                            .await;
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
     }
 
-    let _ = send_cdp(&mut cdp_tx, &mut next_id, "Page.stopScreencast", json!({})).await;
-    let _ = cdp_tx.close().await;
+    drop(cdp_cmd_tx);
+    cdp_reader.abort();
+    client_writer.abort();
+    let _ = cdp_writer.await;
 }
