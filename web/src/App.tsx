@@ -28,6 +28,7 @@ import type {
 } from './types';
 import { Sidebar } from './components/Sidebar';
 import { ChatView, parseTodoLines, type TodoLine } from './components/ChatView';
+import type { SidePanelDoc, SidePanelTab } from './components/SidePanel';
 import { UpdateAvailableModal } from './components/UpdateAvailableModal';
 const AutomationsView = lazy(() =>
   import('./components/AutomationsView').then((m) => ({ default: m.AutomationsView })),
@@ -317,9 +318,48 @@ export const App: React.FC = () => {
   const [schedules, setSchedules] = useState<ScheduleTask[]>([]);
   const [plugins, setPlugins] = useState<PluginSummary[]>([]);
   const [activeChatPluginId, setActiveChatPluginId] = useState<string | null>(null);
-  const [pluginPanelOpen, setPluginPanelOpen] = useState(false);
-  const [browserPanelOpen, setBrowserPanelOpen] = useState(false);
-  const [browserWide, setBrowserWide] = useState(false);
+  const [sidePanelOpen, setSidePanelOpen] = useState(false);
+  const [sidePanelTab, setSidePanelTab] = useState<SidePanelTab>('browser');
+  const [sidePanelWide, setSidePanelWide] = useState(false);
+  const [sidePanelWidth, setSidePanelWidth] = useState<number | null>(() => {
+    try {
+      const n = Number(localStorage.getItem('luna.sidePanelWidth.v1'));
+      return Number.isFinite(n) && n >= 320 ? n : null;
+    } catch {
+      return null;
+    }
+  });
+  const [sidePanelDocs, setSidePanelDocs] = useState<SidePanelDoc[]>([]);
+  const [activeSideDocId, setActiveSideDocId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSidePanelDocs([]);
+    setActiveSideDocId(null);
+  }, [activeSessionId]);
+
+  const openSideDoc = useCallback((doc: SidePanelDoc) => {
+    setSidePanelDocs((prev) => (prev.some((d) => d.id === doc.id) ? prev : [...prev, doc]));
+    setActiveSideDocId(doc.id);
+    setSidePanelOpen(true);
+  }, []);
+
+  const closeSideDoc = useCallback((id: string) => {
+    setSidePanelDocs((prev) => {
+      const next = prev.filter((d) => d.id !== id);
+      setActiveSideDocId((cur) => (cur === id ? (next[next.length - 1]?.id ?? null) : cur));
+      return next;
+    });
+  }, []);
+
+  const setPluginPanelOpen = useCallback((open: boolean) => {
+    if (open) {
+      setSidePanelTab('plugin');
+      setActiveSideDocId(null);
+      setSidePanelOpen(true);
+    } else {
+      setSidePanelOpen(false);
+    }
+  }, []);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
@@ -2360,24 +2400,30 @@ export const App: React.FC = () => {
             skills={skills}
             pluginCommands={pluginCommands}
             activePlugin={activeChatPlugin}
-            pluginPanelOpen={pluginPanelOpen}
-            onTogglePluginPanel={() =>
-              setPluginPanelOpen((v) => {
-                const next = !v;
-                if (next) setBrowserPanelOpen(false);
-                return next;
-              })
-            }
-            browserPanelOpen={browserPanelOpen}
-            onToggleBrowserPanel={() =>
-              setBrowserPanelOpen((v) => {
-                const next = !v;
-                if (next) setPluginPanelOpen(false);
-                return next;
-              })
-            }
-            browserWide={browserWide}
-            onToggleBrowserWide={() => setBrowserWide((v) => !v)}
+            sidePanelOpen={sidePanelOpen}
+            onToggleSidePanel={() => setSidePanelOpen((v) => !v)}
+            sidePanelTab={sidePanelTab}
+            onSelectSidePanelTab={setSidePanelTab}
+            sidePanelWide={sidePanelWide}
+            onToggleSidePanelWide={() => setSidePanelWide((v) => !v)}
+            sidePanelWidth={sidePanelWidth}
+            onResizeSidePanel={(w) => {
+              setSidePanelWidth(w);
+              try {
+                localStorage.setItem('luna.sidePanelWidth.v1', String(Math.round(w)));
+              } catch {
+                // ignore quota
+              }
+            }}
+            sidePanelDocs={sidePanelDocs}
+            activeSideDocId={activeSideDocId}
+            onOpenSideDoc={openSideDoc}
+            onSelectSideDoc={setActiveSideDocId}
+            onCloseSideDoc={closeSideDoc}
+            onArtifactsChange={setArtifacts}
+            latestTodos={latestTodos}
+            onGoalChange={setGoal}
+            onError={showError}
             onPluginUpdated={handlePluginUpdated}
             onEditPluginWithLuna={handleEditPluginWithLuna}
             onNotify={pushNotice}
@@ -2407,7 +2453,23 @@ export const App: React.FC = () => {
               setIsModelPickerOpen(true);
             }}
             onOpenWorkspacePicker={() => setIsWorkspacePickerOpen(true)}
-            onOpenDrawer={setActiveDrawer}
+            onOpenDrawer={(tab) => {
+              if (tab === 'tasks') {
+                setSidePanelTab('tasks');
+                setActiveSideDocId(null);
+                setSidePanelOpen(true);
+              } else if (tab === 'checkpoints') {
+                setSidePanelTab('changes');
+                setActiveSideDocId(null);
+                setSidePanelOpen(true);
+              } else if (tab === 'artifacts') {
+                setSidePanelTab('artifacts');
+                setActiveSideDocId(null);
+                setSidePanelOpen(true);
+              } else {
+                setActiveDrawer(tab);
+              }
+            }}
             onRenameSession={(name) =>
               activeSessionId && handleRenameSession(activeSessionId, name)
             }

@@ -70,7 +70,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     const [editingName, setEditingName] = useState('');
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     const [filter, setFilter] = useState('');
-    const [chip, setChip] = useState<'all' | 'pinned' | 'auto'>('all');
+    const [searchOpen, setSearchOpen] = useState(false);
     const [expandedStacks, setExpandedStacks] = useState<Record<string, boolean>>({});
     const [pinnedIds, setPinnedIds] = useState<Record<string, boolean>>(() => {
       try {
@@ -110,12 +110,10 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
       return sessions.filter((s) => {
         const sid = s.record.id;
         const label = (s.record.name || s.record.title || sid).toLowerCase();
-        if (chip === 'pinned' && !pinnedIds[sid]) return false;
-        if (chip === 'auto' && !label.includes('⚡') && !label.includes('watch')) return false;
         if (q && !label.includes(q)) return false;
         return true;
       });
-    }, [sessions, filter, chip, pinnedIds]);
+    }, [sessions, filter]);
 
     // Collapse repeated automation/worker runs (e.g. 20x "⚡ shiina-session-wa...")
     // into clean expandable stacks so real chats never get buried.
@@ -309,7 +307,17 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
             <button
               type="button"
               className="icon-btn"
-              onClick={() => filterInputRef.current?.focus()}
+              onClick={() => {
+                setSearchOpen((open) => {
+                  const next = !open;
+                  if (next) {
+                    window.requestAnimationFrame(() => filterInputRef.current?.focus());
+                  } else {
+                    setFilter('');
+                  }
+                  return next;
+                });
+              }}
               title="Search conversations"
               aria-label="Search conversations"
             >
@@ -413,35 +421,28 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
 
         <div className="sidebar-conversations">
           <div className="sidebar-group-label">Conversations</div>
-          <div className="sidebar-search-wrap">
-            <MessageSquare size={13} className="sidebar-search-icon" />
-            <input
-              ref={filterInputRef}
-              type="text"
-              className="sidebar-search-input"
-              placeholder="Filter chats..."
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-          </div>
-          <div className="sidebar-filter-chips">
-            {(
-              [
-                ['all', 'All'],
-                ['pinned', 'Pinned'],
-                ['auto', 'Auto'],
-              ] as const
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                className={`sidebar-chip ${chip === id ? 'active' : ''}`}
-                onClick={() => setChip(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
+          {searchOpen && (
+            <div className="sidebar-search-wrap" style={{ marginBottom: 6 }}>
+              <Search size={12} className="sidebar-search-icon" />
+              <input
+                ref={filterInputRef}
+                type="text"
+                className="sidebar-search-input"
+                placeholder="Search..."
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setFilter('');
+                    setSearchOpen(false);
+                  }
+                }}
+                onBlur={() => {
+                  if (!filter.trim()) setSearchOpen(false);
+                }}
+              />
+            </div>
+          )}
           <div className="session-list">
             {visibleSessions.map((entry) => {
               const renderSessionRow = (item: GuiSessionItem, nested = false) => {
