@@ -244,6 +244,56 @@ fn stream_accumulator_merges_fragments_and_separates_colliding_calls() {
     assert_eq!(calls[1].arguments, json!({ "path": "Cargo.toml" }));
 }
 
+/// APmix (Hy4.1 Flash Free) streams the header chunk with the real name, then
+/// repeats `name:""` on every argument fragment (probed live 2026-12-30). The
+/// empty fragments must leave the assembled name intact — overwriting it is
+/// what surfaced downstream as `Tool '' not found in registry`.
+#[test]
+fn stream_accumulator_ignores_empty_name_and_id_fragments() {
+    let mut acc = StreamAccumulator::default();
+    acc.merge_call_delta(
+        0,
+        Some("chatcmpl-tool-1".to_string()),
+        Some("read_file".to_string()),
+        Some("".to_string()),
+        None,
+    );
+    acc.merge_call_delta(
+        0,
+        None,
+        Some(String::new()),
+        Some("{\"id\": \"rust-agent-harness\"}".to_string()),
+        None,
+    );
+    acc.merge_call_delta(0, Some(String::new()), Some(String::new()), Some("}".to_string()), None);
+    // Second call at index 1, same empty-name fragment shape.
+    acc.merge_call_delta(
+        1,
+        Some("chatcmpl-tool-2".to_string()),
+        Some("list_files".to_string()),
+        Some("".to_string()),
+        None,
+    );
+    acc.merge_call_delta(
+        1,
+        None,
+        Some(String::new()),
+        Some("{\"depth\": 2}".to_string()),
+        None,
+    );
+
+    let calls = acc
+        .assemble_tool_calls("test")
+        .expect("empty fragments must not erase the call names");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].id, "chatcmpl-tool-1");
+    assert_eq!(calls[0].name, "read_file");
+    assert_eq!(calls[0].arguments, json!({ "id": "rust-agent-harness" }));
+    assert_eq!(calls[1].id, "chatcmpl-tool-2");
+    assert_eq!(calls[1].name, "list_files");
+    assert_eq!(calls[1].arguments, json!({ "depth": 2 }));
+}
+
 #[test]
 fn skill_activation_unlocks_desktop_and_profile_tools_only_when_loaded_pinned_or_invoked() {
     use crate::agent::AgentConfig;
