@@ -387,7 +387,13 @@ impl HookRunner {
         command.arg(shell_flag());
         // `cmd /C` parses its own way; a hook command must reach it verbatim.
         #[cfg(windows)]
-        command.raw_arg(&spec.command);
+        {
+            // Hooks run inside the detached `luna web` daemon (no console); without this
+            // flag each hook spawn pops a visible console window on Windows.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.raw_arg(&spec.command);
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
         #[cfg(not(windows))]
         command.arg(&spec.command);
         let mut child = command

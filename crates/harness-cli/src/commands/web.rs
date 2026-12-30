@@ -197,6 +197,16 @@ pub(crate) fn write_state_public(
     )
 }
 
+/// A Windows helper command that never allocates a console window.
+#[cfg(windows)]
+fn hidden_command(program: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
+}
+
 fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -215,7 +225,7 @@ fn is_pid_alive(pid: u32) -> bool {
     #[cfg(not(unix))]
     {
         // Windows: no signal-0 probe, so ask the task list whether the pid is there.
-        let Ok(output) = std::process::Command::new("tasklist")
+        let Ok(output) = hidden_command("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
         else {
@@ -258,7 +268,7 @@ pub(crate) fn pid_is_luna_web(pid: u32) -> bool {
     }
     #[cfg(windows)]
     {
-        let Ok(output) = Command::new("tasklist")
+        let Ok(output) = hidden_command("tasklist")
             .args(["/FI", &format!("PID eq {pid}"), "/NH"])
             .output()
         else {
@@ -300,7 +310,7 @@ pub(crate) fn stop_pid(pid: u32) -> bool {
     {
         // Windows: no SIGTERM/SIGKILL pair, so `/F` is the force stop and there is nothing
         // gentler that still ends a detached `luna web`.
-        std::process::Command::new("taskkill")
+        hidden_command("taskkill")
             .args(["/PID", &pid.to_string(), "/F"])
             .output()
             .map(|out| out.status.success())

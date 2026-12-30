@@ -298,11 +298,16 @@ fn is_benign_exit(cmd: &str, code: i32) -> bool {
 pub(crate) fn shell_command(command: &str) -> tokio::process::Command {
     #[cfg(windows)]
     {
+        // Win32 creation flag: never allocate a console window for this child. Agent
+        // commands run inside the detached `luna web` daemon (no console), so without
+        // this every tool command would pop a visible terminal window.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut cmd = tokio::process::Command::new("cmd");
         cmd.arg("/C");
         // `cmd` has its own quoting rules; pass the command line through verbatim rather than
         // letting `CommandLineToArgvW` quoting mangle `&`, `|`, `<`, `>` or embedded quotes.
         cmd.raw_arg(command);
+        cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
     }
     #[cfg(not(windows))]
@@ -337,11 +342,15 @@ pub(crate) fn kill_process_group(leader: Option<u32>) {
     if let Some(pid) = leader {
         // Windows has no process-group signal. `taskkill /T` walks the parent/child tree, which
         // reaches the compiler or test binary the shell started; `/F` is required because a
-        // console process has no local equivalent of SIGKILL.
+        // console process has no local equivalent of SIGKILL. Suppress the helper's console
+        // window when the caller itself runs detached.
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let _ = std::process::Command::new("taskkill")
             .args(["/T", "/F", "/PID", &pid.to_string()])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
             .status();
     }
 }

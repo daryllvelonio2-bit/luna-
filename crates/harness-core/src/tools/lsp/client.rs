@@ -76,16 +76,21 @@ impl LspClient {
     ) -> Result<Arc<Self>, HarnessError> {
         #[cfg(windows)]
         let mut cmd = {
+            // Language servers run inside the detached `luna web` daemon (no console);
+            // without this flag each server spawn pops a visible console window.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             let is_script = Path::new(command).extension().is_some_and(|ext| {
                 ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat")
             });
-            if is_script {
+            let mut cmd = if is_script {
                 let mut cmd = Command::new("cmd");
                 cmd.arg("/C").arg(command);
                 cmd
             } else {
                 Command::new(command)
-            }
+            };
+            cmd.creation_flags(CREATE_NO_WINDOW);
+            cmd
         };
         #[cfg(not(windows))]
         let mut cmd = Command::new(command);

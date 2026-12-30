@@ -46,6 +46,13 @@ async fn git_status_cached(ws: &Path) -> Option<(String, usize)> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
+    // The web daemon runs detached without a console; without this flag every cached
+    // `git status` refresh pops a visible console window on Windows.
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     let parsed = match tokio::time::timeout(GIT_STATUS_TIMEOUT, cmd.output()).await {
         Ok(Ok(out)) if out.status.success() => {
             let text = String::from_utf8_lossy(&out.stdout);
