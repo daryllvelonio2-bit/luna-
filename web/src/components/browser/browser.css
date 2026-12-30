@@ -224,6 +224,63 @@
   position: relative;
 }
 
+.browser-stage.fit-mode {
+  padding: 0;
+  overflow: hidden;
+}
+
+.browser-iframe-wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  background: #fff;
+  overflow: hidden;
+}
+
+.browser-iframe-wrap.preset-frame {
+  flex-shrink: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  box-shadow: var(--shadow-elevated);
+}
+
+.browser-iframe {
+  width: 100%;
+  height: 100%;
+  border: none;
+  display: block;
+  background: #fff;
+}
+
+.browser-engine-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.browser-engine-chip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.browser-engine-chip.native {
+  color: var(--success);
+  border-color: var(--success);
+  background: var(--success-bg);
+}
+
 .browser-canvas-wrap {
   position: relative;
   display: inline-block;
@@ -257,7 +314,7 @@
   gap: 5px;
   padding: 2px 8px;
   border-radius: 999px;
-  background: rgba(15, 16, 18, 0.72);
+  background: rgba(15, 16, 18, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.14);
   color: #4ade80;
   font-family: var(--font-mono);
@@ -265,7 +322,6 @@
   font-weight: 600;
   letter-spacing: 0.02em;
   pointer-events: none;
-  backdrop-filter: blur(6px);
 }
 
 .browser-live-dot {
@@ -448,6 +504,234 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.browser-float-comment {
+  position: absolute;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-elevated);
+}
+
+.browser-float-comment-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.browser-float-thumb {
+  width: 24px;
+  height: 24px;
+  object-fit: cover;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  flex-shrink: 0;
+}
+
+.browser-float-thumb-fallback {
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.browser-float-sel {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.browser-float-comment-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.browser-floating-dock {
+  position: absolute;
+  bottom: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  pointer-events: none;
+}
+
+.browser-floating-hint {
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-elevated);
+  color: var(--text-secondary);
+  font-size: 11px;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.browser-floating-popover {
+  width: 280px;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.browser-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.browser-floating-pill {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-elevated);
+  pointer-events: auto;
+  max-width: 100%;
+}
+
+.browser-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.browser-pill-sel {
+  max-width: 190px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  padding: 0 4px;
+}
+
+.browser-pill-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-subtle);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.browser-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.browser-pill-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.browser-pill-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.browser-pill-btn:disabled {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.browser-pill-comment {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 260px;
+}
+
+.browser-pill-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  color: var(--text-primary);
+  font-size: 12px;
+  outline: none;
+}
+
+.browser-pill-input:focus {
+  border-color: var(--accent);
+}
+
+.browser-pill-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 7px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.browser-pill-send:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.browser-pill-send:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .browser-inspector-sel {

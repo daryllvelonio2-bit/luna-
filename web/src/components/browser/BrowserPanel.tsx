@@ -15,6 +15,7 @@ import {
   RotateCw,
   Send,
   X,
+  Zap,
 } from 'lucide-react';
 import { api } from '../../api';
 import { BrowserInspector } from './BrowserInspector';
@@ -22,15 +23,17 @@ import type {
   BrowserCapturePayload,
   BrowserEditRequest,
   BrowserElementInfo,
+  BrowserEngine,
   BrowserFramePayload,
   BrowserMode,
   BrowserPendingAttachment,
-  BrowserVisualChange,
   BrowserViewport,
+  BrowserVisualChange,
 } from './types';
 import './browser.css';
 
-const VIEWPORT_PRESETS: Array<{ label: string; width: number; height: number }> = [
+const VIEWPORT_PRESETS: Array<{ label: string; width: number; height: number; fit?: boolean }> = [
+  { label: 'Fit', width: 0, height: 0, fit: true },
   { label: '1280×800', width: 1280, height: 800 },
   { label: '1024×680', width: 1024, height: 680 },
   { label: '768×1024', width: 768, height: 1024 },
@@ -41,8 +44,70 @@ const DEV_SERVER_PRESETS = [
   'http://localhost:5173',
   'http://localhost:3000',
   'http://localhost:8080',
-  'http://localhost:3080',
+  'http://127.0.0.1:8082',
 ];
+
+const MOD_ALT = 1;
+const MOD_CTRL = 2;
+const MOD_META = 4;
+const MOD_SHIFT = 8;
+
+function eventModifiers(e: { altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }): number {
+  return (
+    (e.altKey ? MOD_ALT : 0) |
+    (e.ctrlKey ? MOD_CTRL : 0) |
+    (e.metaKey ? MOD_META : 0) |
+    (e.shiftKey ? MOD_SHIFT : 0)
+  );
+}
+
+function isLocalLikeUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return true;
+  const normalized = trimmed.includes('://') ? trimmed : `http://${trimmed}`;
+  try {
+    const u = new URL(normalized);
+    const host = u.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
+    if (host === '127.0.0.1' || host === '::1') return true;
+    if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function formatBridgeCaptureMarkdown(
+  mode: 'element' | 'region',
+  url: string,
+  title: string,
+  rect: { x: number; y: number; width: number; height: number },
+  element: BrowserElementInfo | null,
+): string {
+  const lines: string[] = [
+    `[UI Capture — ${mode}]`,
+    `Page: ${title} (${url})`,
+    `Region: x=${Math.round(rect.x)}, y=${Math.round(rect.y)}, w=${Math.round(rect.width)}, h=${Math.round(rect.height)}`,
+  ];
+  if (element) {
+    if (element.selector) lines.push(`Selector: \`${element.selector}\``);
+    if (element.dom_path) lines.push(`Path: \`${element.dom_path}\``);
+    if (element.classes?.length) lines.push(`Classes: ${element.classes.slice(0, 16).join(' ')}`);
+    if (element.role) lines.push(`Role: ${element.role}`);
+    if (element.aria_label) lines.push(`Aria-label: "${element.aria_label}"`);
+    if (element.src) lines.push(`Src: ${element.src}`);
+    if (element.href) lines.push(`Href: ${element.href}`);
+    if (element.text) lines.push(`Text: "${element.text}"`);
+    const styleEntries = Object.entries(element.styles ?? {}).slice(0, 18).sort(([a], [b]) => a.localeCompare(b));
+    if (styleEntries.length) {
+      lines.push(`Computed styles: ${styleEntries.map(([k, v]) => `${k}: ${v}`).join('; ')}`);
+    }
+    if (element.outer_html) {
+      lines.push(`HTML:\n\`\`\`html\n${element.outer_html}\n\`\`\``);
+    }
+  }
+  return lines.join('\n');
+}
 
 interface BrowserPanelProps {
   sessionId: string;
@@ -62,6 +127,23 @@ type QueuedInteraction =
   | { kind: 'press'; key: string }
   | { kind: 'type'; text: string };
 
+interface BridgeSnapshotMsg {
+  __lunaBridge: true;
+  token: string;
+  type: 'ready' | 'meta' | 'snapshot' | 'captured' | 'error';
+  url?: string;
+  title?: string;
+  scrollX?: number;
+  scrollY?: number;
+  viewport?: BrowserViewport;
+  element?: BrowserElementInfo | null;
+  changes?: BrowserVisualChange[];
+  changes_count?: number;
+  mode?: 'element' | 'region';
+  rect?: { x: number; y: number; width: number; height: number };
+  message?: string;
+}
+
 export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   sessionId,
   wide,
@@ -75,14 +157,21 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 }) => {
   const [available, setAvailable] = useState(true);
   const [isOpen, setIsOpen] = useState(false);
+  const [engine, setEngine] = useState<BrowserEngine>('native');
   const [urlInput, setUrlInput] = useState('http://localhost:5173');
   const [currentUrl, setCurrentUrl] = useState('');
   const [pageTitle, setPageTitle] = useState('');
   const [allowPublic, setAllowPublic] = useState(false);
+  const [viewportPreset, setViewportPreset] = useState<string>('Fit');
   const [viewport, setViewport] = useState<BrowserViewport>({ width: 1280, height: 800 });
+  const [iframeUrl, setIframeUrl] = useState<string | null>(null);
+  const [proxyOrigin, setProxyOrigin] = useState<string | null>(null);
+  const [bridgeToken, setBridgeToken] = useState<string | null>(null);
+  const [iframeNavKey, setIframeNavKey] = useState(0);
   const [frameImg, setFrameImg] = useState<string | null>(null);
   const [mode, setMode] = useState<BrowserMode>('browse');
   const [busy, setBusy] = useState(false);
+  const [capturePendingShot, setCapturePendingShot] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [selectedEl, setSelectedEl] = useState<BrowserElementInfo | null>(null);
   const [changes, setChanges] = useState<BrowserVisualChange[]>([]);
@@ -93,13 +182,30 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [wsHasFrame, setWsHasFrame] = useState(false);
   const [streamFps, setStreamFps] = useState<number>(0);
 
-  // Drag state for Capture Region and Visual Edit Move.
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const streamCanvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasCtxRef = useRef<CanvasRenderingContext2D | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const wsLiveRef = useRef(false);
   wsLiveRef.current = wsConnected && wsHasFrame;
-  const lastMoveSentRef = useRef(0);
+  const scrollPosRef = useRef({ x: 0, y: 0 });
+  const bridgeTokenRef = useRef<string | null>(null);
+  bridgeTokenRef.current = bridgeToken;
+  const proxyOriginRef = useRef<string | null>(null);
+  proxyOriginRef.current = proxyOrigin;
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+
+  // CDP rAF coalescing refs.
+  const pendingMoveRef = useRef<{ x: number; y: number; modifiers: number } | null>(null);
+  const moveRafRef = useRef(0);
+  const pendingWheelRef = useRef<{ x: number; y: number; dx: number; dy: number; modifiers: number } | null>(null);
+  const wheelRafRef = useRef(0);
+  const cdpPressedRef = useRef(false);
   const fpsCounterRef = useRef({ frames: 0, since: Date.now() });
   const decodingRef = useRef(false);
   const pendingJpegRef = useRef<ArrayBuffer | null>(null);
@@ -108,15 +214,25 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [regionBox, setRegionBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [dragDelta, setDragDelta] = useState<{ dx: number; dy: number } | null>(null);
 
-  // Serialized FIFO interaction queue so rapid typing/clicking never drops input.
+  // Serialized FIFO HTTP interaction queue fallback (when CDP WS is unavailable).
   const interactionQueueRef = useRef<QueuedInteraction[]>([]);
   const drainingRef = useRef(false);
   const busyRef = useRef(false);
   busyRef.current = busy;
   const refreshingRef = useRef(false);
   const lastRevisionRef = useRef<number>(0);
-  const sessionIdRef = useRef(sessionId);
-  sessionIdRef.current = sessionId;
+
+  const postToBridge = useCallback((type: string, extra?: Record<string, unknown>) => {
+    const win = iframeRef.current?.contentWindow;
+    const tok = bridgeTokenRef.current;
+    if (!win || !tok) return false;
+    try {
+      win.postMessage({ __lunaBridge: true, token: tok, type, ...extra }, '*');
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
 
   const applyFrame = useCallback((payload: BrowserFramePayload) => {
     setFrameImg(payload.image);
@@ -133,12 +249,19 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   }, []);
 
+  // Hydrate initial session state when switching chats.
   useEffect(() => {
     let cancelled = false;
     setError(null);
     setPendingCapture(null);
+    setIframeUrl(null);
+    setProxyOrigin(null);
+    setBridgeToken(null);
+    setSelectedEl(null);
+    setChanges([]);
     interactionQueueRef.current = [];
     drainingRef.current = false;
+
     api
       .browserState(sessionId)
       .then((st) => {
@@ -148,18 +271,39 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         setAllowPublic(st.allow_public);
         setViewport(st.viewport);
         lastRevisionRef.current = st.revision ?? 0;
-        if (st.url) {
-          setCurrentUrl(st.url);
-          setUrlInput(st.url);
-          setPageTitle(st.title);
-          return api.browserFrame(sessionId).then((frame) => {
-            if (!cancelled) applyFrame(frame);
+        if (!st.url) {
+          setFrameImg(null);
+          return;
+        }
+        setCurrentUrl(st.url);
+        setUrlInput(st.url);
+        setPageTitle(st.title);
+        if (st.proxy_origin && st.bridge_token) {
+          try {
+            const u = new URL(st.url);
+            setEngine('native');
+            setProxyOrigin(st.proxy_origin);
+            setBridgeToken(st.bridge_token);
+            setIframeUrl(`${st.proxy_origin}${u.pathname}${u.search}${u.hash}`);
+            return;
+          } catch {
+            // Fall through to CDP if URL fails to parse.
+          }
+        }
+        if (st.is_local) {
+          return api.browserProxyOpen(sessionId, st.url, st.allow_public).then((px) => {
+            if (cancelled) return;
+            setEngine('native');
+            setProxyOrigin(px.proxy_origin);
+            setBridgeToken(px.bridge_token);
+            setIframeUrl(px.iframe_url);
+            lastRevisionRef.current = px.revision;
           });
         }
-        setFrameImg(null);
-        setSelectedEl(null);
-        setChanges([]);
-        return undefined;
+        setEngine('cdp');
+        return api.browserFrame(sessionId).then((frame) => {
+          if (!cancelled) applyFrame(frame);
+        });
       })
       .catch((e) => {
         if (!cancelled) setError(e instanceof Error ? e.message : String(e));
@@ -169,13 +313,130 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     };
   }, [sessionId, applyFrame]);
 
-  // Direct CDP WebSocket live stream (raw binary JPEG frames -> <canvas> via createImageBitmap,
-  // zero React re-renders per frame, zero OS subprocesses for clicks/scrolls/typing).
+  // Listen to authenticated postMessage events from the injected native-iframe bridge.
   useEffect(() => {
-    if (!isOpen || paused) {
+    if (engine !== 'native') return;
+    const onMessage = (ev: MessageEvent) => {
+      const msg = ev.data as BridgeSnapshotMsg | null;
+      const tok = bridgeTokenRef.current;
+      if (!msg || msg.__lunaBridge !== true || !tok || msg.token !== tok) return;
+      if (proxyOriginRef.current && ev.origin !== proxyOriginRef.current) return;
+      if (typeof msg.scrollX === 'number' || typeof msg.scrollY === 'number') {
+        scrollPosRef.current = { x: msg.scrollX ?? 0, y: msg.scrollY ?? 0 };
+      }
+      if (msg.viewport) setViewport(msg.viewport);
+      if (msg.type === 'ready') {
+        if (msg.url) {
+          setCurrentUrl(msg.url);
+          setUrlInput(msg.url);
+        }
+        if (typeof msg.title === 'string') setPageTitle(msg.title);
+        setSelectedEl(msg.element ?? null);
+        setChanges(msg.changes ?? []);
+        postToBridge('setMode', { mode: modeRef.current });
+        return;
+      }
+      if (msg.type === 'meta') {
+        if (msg.url) {
+          setCurrentUrl(msg.url);
+          setUrlInput(msg.url);
+        }
+        if (typeof msg.title === 'string') setPageTitle(msg.title);
+        void api.browserProxyMeta(sessionIdRef.current, {
+          url: msg.url,
+          title: msg.title,
+          changes_count: msg.changes_count,
+          viewport_width: msg.viewport?.width,
+          viewport_height: msg.viewport?.height,
+        });
+        return;
+      }
+      if (msg.type === 'snapshot') {
+        if (msg.url) {
+          setCurrentUrl(msg.url);
+          setUrlInput(msg.url);
+        }
+        if (typeof msg.title === 'string') setPageTitle(msg.title);
+        setSelectedEl(msg.element ?? null);
+        setChanges(msg.changes ?? []);
+        void api.browserProxyMeta(sessionIdRef.current, {
+          url: msg.url,
+          title: msg.title,
+          changes_count: msg.changes?.length ?? 0,
+        });
+        return;
+      }
+      if (msg.type === 'captured' && msg.rect) {
+        const capMode: 'element' | 'region' = msg.mode === 'region' ? 'region' : 'element';
+        const capUrl = msg.url || currentUrl;
+        const capTitle = msg.title || pageTitle;
+        const capEl = msg.element ?? null;
+        const capRect = msg.rect;
+        const immediateMd = formatBridgeCaptureMarkdown(capMode, capUrl, capTitle, capRect, capEl);
+        setPendingCapture({
+          image: null,
+          rect: capRect,
+          element: capEl,
+          url: capUrl,
+          title: capTitle,
+          context_markdown: immediateMd,
+        });
+        setCaptureNote('');
+        setCapturePendingShot(true);
+        const sid = sessionIdRef.current;
+        void api
+          .browserCapture(sid, {
+            mode: capMode,
+            x: capRect.x,
+            y: capRect.y,
+            width: capRect.width,
+            height: capRect.height,
+            element: capEl,
+            url: capUrl,
+            title: capTitle,
+            viewport_width: msg.viewport?.width,
+            viewport_height: msg.viewport?.height,
+            scroll_x: msg.scrollX ?? 0,
+            scroll_y: msg.scrollY ?? 0,
+          })
+          .then((res) => {
+            if (sessionIdRef.current !== sid) return;
+            setPendingCapture((prev) =>
+              prev && prev.rect.x === capRect.x && prev.rect.y === capRect.y
+                ? { ...prev, image: res.image, context_markdown: res.context_markdown }
+                : prev,
+            );
+          })
+          .catch(() => {
+            // Keep rich live DOM capture context even if headless screenshot fails.
+          })
+          .finally(() => {
+            setCapturePendingShot(false);
+          });
+        return;
+      }
+      if (msg.type === 'error' && msg.message) {
+        setError(msg.message);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [engine, currentUrl, pageTitle, postToBridge]);
+
+  // Sync mode changes straight to the live iframe bridge (< 1 ms).
+  useEffect(() => {
+    if (engine === 'native' && isOpen && bridgeToken) {
+      postToBridge('setMode', { mode });
+    }
+  }, [engine, isOpen, bridgeToken, mode, postToBridge]);
+
+  // Direct CDP WebSocket live stream (fallback engine for public sites or manual CDP mode).
+  useEffect(() => {
+    if (engine !== 'cdp' || !isOpen || paused) {
       setWsConnected(false);
       setWsHasFrame(false);
       setStreamFps(0);
+      canvasCtxRef.current = null;
       return;
     }
     let closed = false;
@@ -189,7 +450,6 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     const paintBuffer = (buf: ArrayBuffer) => {
       if (closed) return;
       if (decodingRef.current) {
-        // Drop intermediate stale frame instead of building decode backlog.
         pendingJpegRef.current = buf;
         return;
       }
@@ -202,8 +462,11 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             if (cv.width !== bmp.width || cv.height !== bmp.height) {
               cv.width = bmp.width;
               cv.height = bmp.height;
+              canvasCtxRef.current = cv.getContext('2d', { alpha: false, desynchronized: true });
             }
-            const ctx = cv.getContext('2d');
+            const ctx =
+              canvasCtxRef.current ??
+              (canvasCtxRef.current = cv.getContext('2d', { alpha: false, desynchronized: true }));
             if (ctx) {
               ctx.drawImage(bmp, 0, 0);
             }
@@ -274,6 +537,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     return () => {
       closed = true;
       pendingJpegRef.current = null;
+      if (moveRafRef.current) cancelAnimationFrame(moveRafRef.current);
+      if (wheelRafRef.current) cancelAnimationFrame(wheelRafRef.current);
       if (wsRef.current === ws) wsRef.current = null;
       try {
         ws.close();
@@ -281,7 +546,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         // ignore
       }
     };
-  }, [isOpen, paused, sessionId]);
+  }, [engine, isOpen, paused, sessionId]);
 
   const sendWs = useCallback((msg: Record<string, unknown>): boolean => {
     const ws = wsRef.current;
@@ -294,14 +559,69 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   }, []);
 
-  // Low-cost revision sync: poll only the in-memory `/state` endpoint (zero Chrome
-  // eval or screenshot subprocesses). Fetch a frame screenshot only when `revision`
-  // actually changed (e.g. Luna's `browser` tool acted on the tab), or every 5s when
-  // the user explicitly enables `Live` mode for continuous HMR preview.
+  // Match CDP screencast resolution to actual pane size when using `Fit` preset.
   useEffect(() => {
-    if (!isOpen || paused) return;
-    // When the live CDP WebSocket stream is connected in browse mode, Chromium
-    // pushes every paint automatically — no polling screenshots needed.
+    if (engine !== 'cdp' || !wsConnected || viewportPreset !== 'Fit') return;
+    const node = stageRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    let timer = 0;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (!rect) return;
+      const w = Math.max(320, Math.min(2560, Math.round(rect.width - 24)));
+      const h = Math.max(320, Math.min(1800, Math.round(rect.height - 24)));
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        setViewport({ width: w, height: h });
+        sendWs({ kind: 'resize', width: w, height: h, quality: 68 });
+      }, 180);
+    });
+    ro.observe(node);
+    return () => {
+      window.clearTimeout(timer);
+      ro.disconnect();
+    };
+  }, [engine, wsConnected, viewportPreset, sendWs]);
+
+  // Non-passive wheel listener in CDP mode so scrolling never fights `.browser-stage`.
+  useEffect(() => {
+    if (engine !== 'cdp' || !isOpen || mode !== 'browse') return;
+    const el = canvasRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) return;
+      const x = Math.max(0, Math.min(viewport.width, ((e.clientX - rect.left) / rect.width) * viewport.width));
+      const y = Math.max(0, Math.min(viewport.height, ((e.clientY - rect.top) / rect.height) * viewport.height));
+      if (wsLiveRef.current) {
+        const cur = pendingWheelRef.current;
+        pendingWheelRef.current = {
+          x,
+          y,
+          dx: (cur?.dx ?? 0) + e.deltaX,
+          dy: (cur?.dy ?? 0) + e.deltaY,
+          modifiers: eventModifiers(e),
+        };
+        if (!wheelRafRef.current) {
+          wheelRafRef.current = requestAnimationFrame(() => {
+            wheelRafRef.current = 0;
+            const w = pendingWheelRef.current;
+            pendingWheelRef.current = null;
+            if (w) sendWs({ kind: 'wheel', ...w });
+          });
+        }
+        return;
+      }
+      enqueueInteraction({ kind: 'wheel', x, y, dx: e.deltaX, dy: e.deltaY });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [engine, isOpen, mode, viewport.width, viewport.height, sendWs]);
+
+  // Low-cost revision sync (CDP mode only; native iframe uses real HMR natively).
+  useEffect(() => {
+    if (engine !== 'cdp' || !isOpen || paused) return;
     if (wsConnected && mode === 'browse' && !livePoll) return;
     const intervalMs = livePoll ? 5000 : 2500;
     const timer = window.setInterval(() => {
@@ -324,13 +644,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             }
           })
         : api.browserState(sid).then((st) => {
-            if (
-              sessionIdRef.current !== sid ||
-              drainingRef.current ||
-              busyRef.current
-            ) {
-              return;
-            }
+            if (sessionIdRef.current !== sid || drainingRef.current || busyRef.current) return;
             if (!st.open) {
               setIsOpen(false);
               setFrameImg(null);
@@ -345,16 +659,12 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
               });
             }
           });
-      task
-        .catch(() => {
-          // Transient poll failures are ignored; explicit user actions surface errors.
-        })
-        .finally(() => {
-          refreshingRef.current = false;
-        });
+      task.catch(() => {}).finally(() => {
+        refreshingRef.current = false;
+      });
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isOpen, paused, livePoll, wsConnected, mode, applyFrame]);
+  }, [engine, isOpen, paused, livePoll, wsConnected, mode, applyFrame]);
 
   const confirmDiscardChanges = (actionLabel: string): boolean => {
     if (changes.length === 0) return true;
@@ -427,17 +737,32 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     };
   };
 
-  const handleOpenUrl = async (targetUrl?: string) => {
-    const raw = (targetUrl ?? urlInput).trim();
-    if (!raw) return;
-    if (isOpen && !confirmDiscardChanges('Navigating to another URL')) return;
+  const openWithEngine = async (targetUrl: string, chosenEngine: BrowserEngine) => {
     setBusy(true);
     setError(null);
     setPendingCapture(null);
+    setSelectedEl(null);
+    setChanges([]);
     interactionQueueRef.current = [];
     try {
-      const frame = await api.browserOpen(sessionId, raw, allowPublic);
-      applyFrame(frame);
+      if (chosenEngine === 'native') {
+        const px = await api.browserProxyOpen(sessionId, targetUrl, allowPublic);
+        setEngine('native');
+        setProxyOrigin(px.proxy_origin);
+        setBridgeToken(px.bridge_token);
+        setIframeUrl(px.iframe_url);
+        setIframeNavKey((k) => k + 1);
+        setCurrentUrl(px.url);
+        setUrlInput(px.url);
+        setIsOpen(true);
+        setAllowPublic(px.allow_public);
+        lastRevisionRef.current = px.revision;
+      } else {
+        setEngine('cdp');
+        setIframeUrl(null);
+        const frame = await api.browserOpen(sessionId, targetUrl, allowPublic);
+        applyFrame(frame);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -445,9 +770,32 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   };
 
+  const handleOpenUrl = async (targetUrl?: string) => {
+    const raw = (targetUrl ?? urlInput).trim();
+    if (!raw) return;
+    if (isOpen && !confirmDiscardChanges('Navigating to another URL')) return;
+    const preferred: BrowserEngine = isLocalLikeUrl(raw) ? 'native' : 'cdp';
+    await openWithEngine(raw, preferred);
+  };
+
+  const handleToggleEngine = async () => {
+    const next: BrowserEngine = engine === 'native' ? 'cdp' : 'native';
+    if (!isOpen || !currentUrl) {
+      setEngine(next);
+      return;
+    }
+    if (!confirmDiscardChanges(`Switching to ${next === 'native' ? 'Native 60fps' : 'CDP'}`)) return;
+    await openWithEngine(currentUrl, next);
+  };
+
   const handleNav = async (action: 'back' | 'forward' | 'reload') => {
     const label = action === 'reload' ? 'Reloading' : action === 'back' ? 'Going back' : 'Going forward';
     if (!confirmDiscardChanges(label)) return;
+    if (engine === 'native' && postToBridge('nav', { action })) {
+      setSelectedEl(null);
+      setChanges([]);
+      return;
+    }
     setBusy(true);
     setError(null);
     interactionQueueRef.current = [];
@@ -469,6 +817,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     try {
       await api.browserClose(sessionId);
       setIsOpen(false);
+      setIframeUrl(null);
+      setProxyOrigin(null);
+      setBridgeToken(null);
       setFrameImg(null);
       setCurrentUrl('');
       setPageTitle('');
@@ -492,6 +843,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         // Still close the UI panel even if daemon cleanup already exited.
       }
       setIsOpen(false);
+      setIframeUrl(null);
+      setProxyOrigin(null);
+      setBridgeToken(null);
       setFrameImg(null);
       setSelectedEl(null);
       setChanges([]);
@@ -502,9 +856,20 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const handleViewportChange = async (value: string) => {
     const preset = VIEWPORT_PRESETS.find((p) => p.label === value);
     if (!preset) return;
+    setViewportPreset(preset.label);
+    if (preset.fit) {
+      if (engine === 'cdp' && stageRef.current && wsConnected) {
+        const rect = stageRef.current.getBoundingClientRect();
+        const w = Math.max(320, Math.min(2560, Math.round(rect.width - 24)));
+        const h = Math.max(320, Math.min(1800, Math.round(rect.height - 24)));
+        setViewport({ width: w, height: h });
+        sendWs({ kind: 'resize', width: w, height: h, quality: 68 });
+      }
+      return;
+    }
     setViewport({ width: preset.width, height: preset.height });
-    if (!isOpen) return;
-    if (sendWs({ kind: 'resize', width: preset.width, height: preset.height })) {
+    if (!isOpen || engine === 'native') return;
+    if (sendWs({ kind: 'resize', width: preset.width, height: preset.height, quality: 68 })) {
       return;
     }
     setBusy(true);
@@ -520,6 +885,10 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   const handleEdit = async (req: BrowserEditRequest) => {
+    // Instant 60fps live DOM edit via bridge in native mode (zero HTTP subprocesses).
+    if (engine === 'native' && postToBridge('edit', { payload: req })) {
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
@@ -536,14 +905,26 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     setBusy(true);
     setError(null);
     try {
-      const res = await api.browserEditorApply(sessionId, note);
+      const inline =
+        engine === 'native'
+          ? {
+              url: currentUrl,
+              title: pageTitle,
+              changes,
+              viewport_width: viewport.width,
+              viewport_height: viewport.height,
+              scroll_x: scrollPosRef.current.x,
+              scroll_y: scrollPosRef.current.y,
+            }
+          : undefined;
+      const res = await api.browserEditorApply(sessionId, note, inline);
       if (sendNow && onSendCapture) {
-        onSendCapture(res.context_markdown, [res.image]);
+        onSendCapture(res.context_markdown, res.image ? [res.image] : []);
         onNotify?.(`Sent ${res.changes.length} visual edit(s) to Luna.`, 'info');
       } else {
         onAttachCapture({
           id: `browser-apply-${Date.now()}`,
-          image: res.image,
+          image: res.image ?? '',
           contextMarkdown: res.context_markdown,
         });
         onNotify?.(`Attached ${res.changes.length} visual edit(s) to composer.`, 'info');
@@ -556,7 +937,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isOpen || e.button !== 0) return;
+    if (!isOpen || engine !== 'cdp' || e.button !== 0) return;
     const pt = toViewportCoords(e);
     if (mode === 'capture-region' || mode === 'edit') {
       if (busy) return;
@@ -574,17 +955,35 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         dragStartedInSelectedRef.current = inSelected;
         setDragDelta({ dx: 0, dy: 0 });
       }
+      return;
+    }
+    canvasRef.current?.focus();
+    cdpPressedRef.current = true;
+    if (wsLiveRef.current) {
+      sendWs({
+        kind: 'mousedown',
+        x: pt.x,
+        y: pt.y,
+        button: 'left',
+        clickCount: e.detail || 1,
+        modifiers: eventModifiers(e),
+      });
     }
   };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (engine !== 'cdp') return;
     const pt = toViewportCoords(e);
     if (!dragStartRef.current) {
       if (mode === 'browse' && wsLiveRef.current) {
-        const now = performance.now();
-        if (now - lastMoveSentRef.current >= 16) {
-          lastMoveSentRef.current = now;
-          sendWs({ kind: 'move', x: pt.x, y: pt.y });
+        pendingMoveRef.current = { x: pt.x, y: pt.y, modifiers: eventModifiers(e) };
+        if (!moveRafRef.current) {
+          moveRafRef.current = requestAnimationFrame(() => {
+            moveRafRef.current = 0;
+            const m = pendingMoveRef.current;
+            pendingMoveRef.current = null;
+            if (m) sendWs({ kind: 'move', ...m });
+          });
         }
       }
       return;
@@ -603,7 +1002,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   const handleMouseUp = async (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isOpen || e.button !== 0) return;
+    if (!isOpen || engine !== 'cdp' || e.button !== 0) return;
     const pt = toViewportCoords(e);
     const start = dragStartRef.current;
     dragStartRef.current = null;
@@ -646,8 +1045,6 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       setError(null);
       try {
         if (Math.abs(dx) >= 4 || Math.abs(dy) >= 4) {
-          // Always select the element under drag start so dragging a different
-          // element never moves a previously selected one.
           const selectedFrame = await api.browserEditorSelect(sessionId, start.x, start.y);
           const targetSelector = selectedFrame.element?.selector;
           const frame = await api.browserEditorEdit(sessionId, {
@@ -689,36 +1086,39 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       return;
     }
 
-    // Browse mode: instant zero-subprocess CDP click when streaming, HTTP queue fallback otherwise.
-    canvasRef.current?.focus();
     setError(null);
-    if (wsLiveRef.current && sendWs({ kind: 'click', x: pt.x, y: pt.y, button: 'left' })) {
+    if (wsLiveRef.current && cdpPressedRef.current) {
+      cdpPressedRef.current = false;
+      sendWs({
+        kind: 'mouseup',
+        x: pt.x,
+        y: pt.y,
+        button: 'left',
+        clickCount: e.detail || 1,
+        modifiers: eventModifiers(e),
+      });
       return;
     }
     enqueueInteraction({ kind: 'click', x: pt.x, y: pt.y });
   };
 
-  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!isOpen || mode !== 'browse') return;
-    const pt = toViewportCoords(e);
-    if (wsLiveRef.current && sendWs({ kind: 'wheel', x: pt.x, y: pt.y, dx: e.deltaX, dy: e.deltaY })) {
-      return;
-    }
-    enqueueInteraction({ kind: 'wheel', x: pt.x, y: pt.y, dx: e.deltaX, dy: e.deltaY });
-  };
-
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!isOpen || mode !== 'browse') return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!isOpen || engine !== 'cdp' || mode !== 'browse') return;
+    const modifiers = eventModifiers(e);
     const special = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete'];
     if (special.includes(e.key)) {
       e.preventDefault();
-      if (wsLiveRef.current && sendWs({ kind: 'press', key: e.key })) return;
+      if (wsLiveRef.current && sendWs({ kind: 'press', key: e.key, modifiers })) return;
       enqueueInteraction({ kind: 'press', key: e.key });
-    } else if (e.key.length === 1) {
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
       e.preventDefault();
       if (wsLiveRef.current && sendWs({ kind: 'type', text: e.key })) return;
       enqueueInteraction({ kind: 'type', text: e.key });
+    } else if (e.key.length === 1 && (e.ctrlKey || e.metaKey || e.altKey)) {
+      if (wsLiveRef.current) {
+        e.preventDefault();
+        sendWs({ kind: 'press', key: e.key, modifiers });
+      }
     }
   };
 
@@ -728,13 +1128,14 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     const ctx = note
       ? `${pendingCapture.context_markdown}\nNote: ${note}`
       : pendingCapture.context_markdown;
+    const imgs = pendingCapture.image ? [pendingCapture.image] : [];
     if (sendNow && onSendCapture) {
-      onSendCapture(ctx, [pendingCapture.image]);
+      onSendCapture(ctx, imgs);
       onNotify?.('Sent captured UI to Luna.', 'info');
     } else {
       onAttachCapture({
         id: `browser-cap-${Date.now()}`,
-        image: pendingCapture.image,
+        image: pendingCapture.image ?? '',
         contextMarkdown: ctx,
       });
       onNotify?.('Captured UI attached to composer.', 'info');
@@ -743,9 +1144,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     setCaptureNote('');
   };
 
-  const activePresetLabel =
-    VIEWPORT_PRESETS.find((p) => p.width === viewport.width && p.height === viewport.height)
-      ?.label ?? `${viewport.width}×${viewport.height}`;
+  const activePreset = VIEWPORT_PRESETS.find((p) => p.label === viewportPreset) ?? VIEWPORT_PRESETS[0];
+  const isFit = Boolean(activePreset.fit);
 
   const regionStyle: React.CSSProperties | undefined = regionBox
     ? (() => {
@@ -761,7 +1161,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     : undefined;
 
   const dragGhostStyle: React.CSSProperties | undefined =
-    mode === 'edit' && dragDelta && selectedEl && dragStartedInSelectedRef.current
+    engine === 'cdp' && mode === 'edit' && dragDelta && selectedEl && dragStartedInSelectedRef.current
       ? (() => {
           const tl = toCssCoords(
             selectedEl.rect.x + dragDelta.dx,
@@ -779,6 +1179,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           };
         })()
       : undefined;
+
+  const showNativeIframe = engine === 'native' && isOpen && Boolean(iframeUrl);
+  const showEmpty = !showNativeIframe && !frameImg;
 
   return (
     <div className="browser-panel">
@@ -830,7 +1233,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
         <select
           className="browser-viewport-select"
-          value={activePresetLabel}
+          value={viewportPreset}
           onChange={(e) => void handleViewportChange(e.target.value)}
           title="Viewport size"
         >
@@ -906,31 +1309,46 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             className={`browser-mode-btn ${mode === 'edit' ? 'active' : ''}`}
             disabled={!isOpen}
             onClick={() => setMode('edit')}
-            title="Select, drag, resize, reorder, tweak spacing, or edit text"
+            title="Select, drag, resize, reorder, tweak spacing, or edit text at 60fps"
           >
             <Move size={12} /> Edit{changes.length > 0 ? ` (${changes.length})` : ''}
           </button>
         </div>
 
         <div className="browser-mode-group">
-          <label
-            className="browser-public-toggle"
-            title="Continuously poll screenshots every 5s for HMR changes (off by default; Luna tool updates always sync cheaply)"
+          <button
+            type="button"
+            className={`browser-engine-chip ${engine === 'native' ? 'native' : ''}`}
+            onClick={() => void handleToggleEngine()}
+            title={
+              engine === 'native'
+                ? 'Native 60–144fps iframe preview (click to switch to headless CDP stream)'
+                : 'Headless CDP stream fallback (click to switch to native 60fps iframe)'
+            }
           >
-            <input
-              type="checkbox"
-              checked={livePoll}
-              onChange={(e) => setLivePoll(e.target.checked)}
-            />
-            Live (5s)
-          </label>
+            <Zap size={10} />
+            {engine === 'native' ? '60fps' : 'CDP'}
+          </button>
+          {engine === 'cdp' && (
+            <label
+              className="browser-public-toggle"
+              title="Continuously poll screenshots every 5s in CDP mode"
+            >
+              <input
+                type="checkbox"
+                checked={livePoll}
+                onChange={(e) => setLivePoll(e.target.checked)}
+              />
+              Live (5s)
+            </label>
+          )}
           <label className="browser-public-toggle" title="Allow opening public non-local URLs">
             <input
               type="checkbox"
               checked={allowPublic}
               onChange={(e) => setAllowPublic(e.target.checked)}
             />
-            Public sites
+            Public
           </label>
         </div>
       </div>
@@ -950,22 +1368,22 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       )}
 
       <div className="browser-body">
-        {!available ? (
+        {!available && engine === 'cdp' ? (
           <div className="browser-empty">
             <Globe size={28} />
             <div className="browser-empty-title">agent-browser CLI not found</div>
             <div className="browser-empty-sub">
-              Install it globally with <code>npm i -g agent-browser</code> or set{' '}
-              <code>LUNA_AGENT_BROWSER</code>, then reopen the Browser panel.
+              Local dev servers still run at native 60fps without it. For public sites or raster
+              screenshots, install <code>npm i -g agent-browser</code>.
             </div>
           </div>
-        ) : !frameImg ? (
+        ) : showEmpty ? (
           <div className="browser-empty">
             <Globe size={28} />
             <div className="browser-empty-title">Built-in Browser & Visual Editor</div>
             <div className="browser-empty-sub">
-              Open your running app beside chat to click around, capture any element or region,
-              or visually drag and adjust elements for Luna to implement in code.
+              Local apps open in a native 60fps live frame with instant HMR, drag-to-edit, and
+              one-click element capture right beside chat.
             </div>
             <div className="browser-presets">
               {DEV_SERVER_PRESETS.map((preset) => (
@@ -981,8 +1399,33 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
               ))}
             </div>
           </div>
+        ) : showNativeIframe ? (
+          <div ref={stageRef} className={`browser-stage ${isFit ? 'fit-mode' : ''}`}>
+            <div
+              className={`browser-iframe-wrap ${isFit ? '' : 'preset-frame'}`}
+              style={
+                isFit
+                  ? undefined
+                  : { width: activePreset.width, height: activePreset.height }
+              }
+            >
+              <iframe
+                ref={iframeRef}
+                key={`${proxyOrigin ?? ''}-${iframeNavKey}`}
+                src={iframeUrl!}
+                title={pageTitle || currentUrl || 'Live Browser Preview'}
+                className="browser-iframe"
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
+              />
+            </div>
+            {busy && (
+              <div className="browser-loading-pill">
+                <LoaderCircle size={12} className="browser-spin" /> Working…
+              </div>
+            )}
+          </div>
         ) : (
-          <div className="browser-stage">
+          <div ref={stageRef} className="browser-stage">
             <div
               ref={canvasRef}
               className={`browser-canvas-wrap mode-${mode}`}
@@ -990,7 +1433,6 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
               onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}
               onMouseUp={(e) => void handleMouseUp(e)}
-              onWheel={handleWheel}
               onKeyDown={handleKeyDown}
             >
               <canvas
@@ -1000,7 +1442,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                   display: mode === 'browse' && wsHasFrame ? 'block' : 'none',
                 }}
               />
-              {!(mode === 'browse' && wsHasFrame) && (
+              {!(mode === 'browse' && wsHasFrame) && frameImg && (
                 <img
                   src={frameImg}
                   alt={pageTitle || currentUrl || 'Browser preview'}
@@ -1009,9 +1451,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                 />
               )}
               {mode === 'browse' && wsConnected && (
-                <div className="browser-live-badge" title="Direct CDP WebSocket screencast (zero-subprocess input)">
+                <div className="browser-live-badge" title="CDP WebSocket screencast fallback">
                   <span className="browser-live-dot" />
-                  <span>LIVE{streamFps > 0 ? ` · ${streamFps} fps` : ''}</span>
+                  <span>CDP{streamFps > 0 ? ` · ${streamFps} fps` : ''}</span>
                 </div>
               )}
               {regionStyle && <div className="browser-selection-rect" style={regionStyle} />}
@@ -1025,57 +1467,109 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           </div>
         )}
 
-        {pendingCapture && (
-          <div className="browser-capture-card">
-            <img
-              src={pendingCapture.image}
-              alt="Captured UI"
-              className="browser-capture-thumb"
-            />
-            <div className="browser-capture-meta">
-              <div className="browser-capture-title">
-                {pendingCapture.element?.selector ||
-                  `Region ${Math.round(pendingCapture.rect.width)}×${Math.round(pendingCapture.rect.height)}`}
-              </div>
-              <input
-                className="browser-note-input"
-                value={captureNote}
-                onChange={(e) => setCaptureNote(e.target.value)}
-                placeholder="What should Luna change? (e.g. make this bigger)"
-                onKeyDown={(e) => e.key === 'Enter' && submitPendingCapture(false)}
-                autoFocus
-              />
-              <div className="browser-capture-actions">
-                <button
-                  type="button"
-                  className="browser-mode-btn"
-                  onClick={() => submitPendingCapture(false)}
-                >
-                  <Paperclip size={12} /> Attach
-                </button>
-                {onSendCapture && (
-                  <button
-                    type="button"
-                    className="browser-mode-btn primary"
-                    onClick={() => submitPendingCapture(true)}
-                  >
-                    <Send size={12} /> Send now
-                  </button>
+        {pendingCapture && (() => {
+          const stageRect = stageRef.current?.getBoundingClientRect();
+          const boxW = 276;
+          const boxH = 92;
+          let left = 12;
+          let top = 12;
+          if (stageRect) {
+            const targetRect =
+              engine === 'native' && isFit
+                ? pendingCapture.rect
+                : (() => {
+                    const tl = toCssCoords(pendingCapture.rect.x, pendingCapture.rect.y);
+                    const br = toCssCoords(
+                      pendingCapture.rect.x + pendingCapture.rect.width,
+                      pendingCapture.rect.y + pendingCapture.rect.height,
+                    );
+                    return {
+                      x: tl.left + 12,
+                      y: tl.top + 12,
+                      width: br.left - tl.left,
+                      height: br.top - tl.top,
+                    };
+                  })();
+            const preferRight = targetRect.x + targetRect.width + 10 + boxW <= stageRect.width - 8;
+            left = preferRight
+              ? targetRect.x + targetRect.width + 10
+              : Math.max(8, Math.min(stageRect.width - boxW - 8, targetRect.x));
+            top = Math.max(8, Math.min(stageRect.height - boxH - 8, targetRect.y));
+          }
+          return (
+            <div
+              className="browser-float-comment"
+              style={{ left, top, width: boxW }}
+            >
+              <div className="browser-float-comment-head">
+                {pendingCapture.image ? (
+                  <img
+                    src={pendingCapture.image}
+                    alt="Captured"
+                    className="browser-float-thumb"
+                  />
+                ) : (
+                  <span className="browser-float-thumb-fallback">
+                    {capturePendingShot ? (
+                      <LoaderCircle size={12} className="browser-spin" />
+                    ) : (
+                      'UI'
+                    )}
+                  </span>
                 )}
+                <span className="browser-float-sel">
+                  {pendingCapture.element?.selector ||
+                    `${Math.round(pendingCapture.rect.width)}×${Math.round(pendingCapture.rect.height)}`}
+                </span>
                 <button
                   type="button"
-                  className="browser-mode-btn"
+                  className="browser-pill-btn"
                   onClick={() => {
                     setPendingCapture(null);
                     setCaptureNote('');
                   }}
+                  title="Cancel"
                 >
-                  Cancel
+                  <X size={12} />
+                </button>
+              </div>
+              <div className="browser-float-comment-row">
+                <input
+                  className="browser-pill-input"
+                  value={captureNote}
+                  onChange={(e) => setCaptureNote(e.target.value)}
+                  placeholder="Tell Luna what to change…"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      submitPendingCapture(Boolean(onSendCapture));
+                    } else if (e.key === 'Escape') {
+                      setPendingCapture(null);
+                      setCaptureNote('');
+                    }
+                  }}
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="browser-pill-btn"
+                  onClick={() => submitPendingCapture(false)}
+                  title="Attach to composer without sending"
+                >
+                  <Paperclip size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="browser-pill-send"
+                  onClick={() => submitPendingCapture(Boolean(onSendCapture))}
+                  title="Send to Luna now (Enter)"
+                >
+                  <Send size={11} />
                 </button>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {mode === 'edit' && isOpen && (
           <BrowserInspector

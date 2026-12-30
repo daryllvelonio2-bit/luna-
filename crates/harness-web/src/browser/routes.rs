@@ -26,6 +26,14 @@ pub fn browser_router() -> Router<Arc<WebState>> {
             "/api/sessions/{session_id}/browser/open",
             post(browser_open),
         )
+        .route(
+            "/api/sessions/{session_id}/browser/proxy/open",
+            post(browser_proxy_open),
+        )
+        .route(
+            "/api/sessions/{session_id}/browser/proxy/meta",
+            post(browser_proxy_meta),
+        )
         .route("/api/sessions/{session_id}/browser/nav", post(browser_nav))
         .route(
             "/api/sessions/{session_id}/browser/viewport",
@@ -153,6 +161,10 @@ async fn browser_state(
 ) -> Json<serde_json::Value> {
     let bin = resolve_agent_browser_bin();
     let cached = state.browser.get_state(&session_id).await;
+    let is_local = url::Url::parse(&cached.url)
+        .ok()
+        .and_then(|u| u.host_str().map(super::is_local_or_private_host))
+        .unwrap_or(false);
     Json(serde_json::json!({
         "available": bin.is_some(),
         "open": cached.open,
@@ -162,6 +174,102 @@ async fn browser_state(
         "allow_public": cached.allow_public,
         "changes_count": cached.changes_count,
         "revision": cached.revision,
+        "proxy_origin": cached.proxy_origin,
+        "bridge_token": cached.bridge_token,
+        "is_local": is_local,
+    }))
+}
+
+async fn browser_proxy_open(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<OpenReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let current = state.browser.get_state(&session_id).await;
+    let allow_public = req.allow_public.unwrap_or(current.allow_public);
+    let url =
+        validate_browser_url(&req.url, allow_public).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let parsed = url::Url::parse(&url).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
+    let is_local = parsed
+        .host_str()
+        .is_some_and(super::is_local_or_private_host);
+    let info = state
+        .browser
+        .ensure_proxy(&session_id, parsed)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
+    let updated = state
+        .browser
+        .update_state(&session_id, |s| {
+            s.open = true;
+            s.url = url.clone();
+            s.allow_public = allow_public;
+            s.proxy_origin = Some(info.proxy_origin.clone());
+            s.bridge_token = Some(info.bridge_token.clone());
+            s.revision = s.revision.wrapping_add(1);
+        })
+        .await;
+    Ok(Json(serde_json::json!({
+        "available": resolve_agent_browser_bin().is_some(),
+        "open": true,
+        "url": updated.url,
+        "title": updated.title,
+        "viewport": { "width": updated.viewport_width, "height": updated.viewport_height },
+        "allow_public": updated.allow_public,
+        "changes_count": updated.changes_count,
+        "revision": updated.revision,
+        "proxy_origin": info.proxy_origin,
+        "iframe_url": info.iframe_url,
+        "bridge_token": info.bridge_token,
+        "is_local": is_local,
+    })))
+}
+
+#[derive(Deserialize)]
+struct ProxyMetaReq {
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    changes_count: Option<usize>,
+    #[serde(default)]
+    viewport_width: Option<u32>,
+    #[serde(default)]
+    viewport_height: Option<u32>,
+}
+
+async fn browser_proxy_meta(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<ProxyMetaReq>,
+) -> Json<serde_json::Value> {
+    let updated = state
+        .browser
+        .update_state(&session_id, |s| {
+            if let Some(u) = req.url.filter(|u| !u.is_empty()) {
+                s.url = u;
+                s.open = true;
+            }
+            if let Some(t) = req.title {
+                s.title = t;
+            }
+            if let Some(c) = req.changes_count {
+                s.changes_count = c;
+            }
+            if let Some(w) = req.viewport_width.filter(|w| *w >= MIN_VIEWPORT_DIM) {
+                s.viewport_width = w.min(MAX_VIEWPORT_WIDTH);
+            }
+            if let Some(h) = req.viewport_height.filter(|h| *h >= MIN_VIEWPORT_DIM) {
+                s.viewport_height = h.min(MAX_VIEWPORT_HEIGHT);
+            }
+        })
+        .await;
+    Json(serde_json::json!({
+        "ok": true,
+        "url": updated.url,
+        "title": updated.title,
+        "changes_count": updated.changes_count,
     }))
 }
 
@@ -402,6 +510,141 @@ struct CaptureReq {
     height: Option<f64>,
     #[serde(default)]
     note: Option<String>,
+    /// Optional live DOM descriptor supplied directly by the native 60fps iframe bridge.
+    #[serde(default)]
+    element: Option<serde_json::Value>,
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    viewport_width: Option<u32>,
+    #[serde(default)]
+    viewport_height: Option<u32>,
+    #[serde(default)]
+    scroll_x: Option<f64>,
+    #[serde(default)]
+    scroll_y: Option<f64>,
+}
+
+struct HeadlessShotReq<'a> {
+    url: &'a str,
+    viewport_w: u32,
+    viewport_h: u32,
+    scroll_x: f64,
+    scroll_y: f64,
+    replay_changes: Option<&'a [serde_json::Value]>,
+}
+
+async fn best_effort_headless_png(
+    state: &Arc<WebState>,
+    session_id: &str,
+    shot: HeadlessShotReq<'_>,
+) -> Option<Vec<u8>> {
+    let bin = resolve_agent_browser_bin()?;
+    let b_session = browser_session_name(session_id);
+    let lock = state.browser.session_lock(session_id).await;
+    let _guard = lock.lock().await;
+    let vw = shot.viewport_w.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_WIDTH);
+    let vh = shot.viewport_h.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_HEIGHT);
+    let _ = run_agent_browser(
+        &bin,
+        &b_session,
+        &["set", "viewport", &vw.to_string(), &vh.to_string()],
+        None,
+    )
+    .await;
+    if !shot.url.is_empty() {
+        let current = eval_json(&bin, &b_session, "location.href")
+            .await
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default();
+        if current != shot.url
+            && run_agent_browser(&bin, &b_session, &["open", shot.url], None)
+                .await
+                .is_err()
+        {
+            return None;
+        }
+    }
+    let scroll_js = format!(
+        "window.scrollTo({:.0}, {:.0}); true;",
+        shot.scroll_x, shot.scroll_y
+    );
+    let _ = eval_json(&bin, &b_session, &scroll_js).await;
+    if let Some(changes) = shot.replay_changes {
+        for ch in changes {
+            let kind = ch.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let selector = ch.get("selector").and_then(|v| v.as_str()).unwrap_or("");
+            let after = ch.get("after");
+            let payload = match (kind, after) {
+                ("move", Some(a)) => serde_json::json!({
+                    "action": "move",
+                    "selector": selector,
+                    "dx": a.get("dx").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    "dy": a.get("dy").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                }),
+                ("resize", Some(a)) => serde_json::json!({
+                    "action": "resize",
+                    "selector": selector,
+                    "width": a.get("width").and_then(|v| v.as_str()).and_then(|s| s.trim_end_matches("px").parse::<f64>().ok()),
+                    "height": a.get("height").and_then(|v| v.as_str()).and_then(|s| s.trim_end_matches("px").parse::<f64>().ok()),
+                }),
+                ("text", Some(a)) => serde_json::json!({
+                    "action": "text",
+                    "selector": selector,
+                    "text": a.get("text").and_then(|v| v.as_str()).unwrap_or(""),
+                }),
+                ("reorder", Some(a)) => {
+                    let from = ch
+                        .get("before")
+                        .and_then(|b| b.get("sibling_index"))
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    let to = a.get("sibling_index").and_then(|v| v.as_i64()).unwrap_or(0);
+                    let step = if to < from { -1 } else { 1 };
+                    let count = (to - from).abs();
+                    for _ in 0..count {
+                        let p = serde_json::json!({
+                            "action": "reorder",
+                            "selector": selector,
+                            "delta": step,
+                        });
+                        if let Ok(json_str) = serde_json::to_string(&p) {
+                            let _ = eval_json(&bin, &b_session, &scripts::apply_edit_js(&json_str))
+                                .await;
+                        }
+                    }
+                    continue;
+                }
+                ("visibility", _) => serde_json::json!({
+                    "action": "toggle_hide",
+                    "selector": selector,
+                }),
+                ("style", Some(a)) => {
+                    if let Some((prop, val)) = a.as_object().and_then(|m| m.iter().next()) {
+                        serde_json::json!({
+                            "action": "style",
+                            "selector": selector,
+                            "prop": prop,
+                            "value": val.as_str().unwrap_or(""),
+                        })
+                    } else {
+                        continue;
+                    }
+                }
+                _ => continue,
+            };
+            if let Ok(json_str) = serde_json::to_string(&payload) {
+                let _ = eval_json(&bin, &b_session, &scripts::apply_edit_js(&json_str)).await;
+            }
+        }
+    }
+    let _ = eval_json(&bin, &b_session, scripts::HIDE_OVERLAY_JS).await;
+    let png = screenshot_png_bytes(&bin, &b_session).await.ok();
+    let _ = eval_json(&bin, &b_session, scripts::SHOW_OVERLAY_JS).await;
+    png
 }
 
 async fn browser_capture(
@@ -417,6 +660,63 @@ async fn browser_capture(
                 req.mode
             ),
         ));
+    }
+
+    // Fast path for the native 60fps iframe bridge: caller already has the live DOM descriptor.
+    if req.element.is_some() || req.url.is_some() {
+        let cached = state.browser.get_state(&session_id).await;
+        let url = req.url.unwrap_or(cached.url);
+        let title = req.title.unwrap_or(cached.title);
+        let rw = req.width.unwrap_or(120.0).max(1.0);
+        let rh = req.height.unwrap_or(60.0).max(1.0);
+        let rect = req
+            .element
+            .as_ref()
+            .filter(|_| req.mode == "element")
+            .and_then(|el| el.get("rect").cloned())
+            .unwrap_or_else(
+                || serde_json::json!({ "x": req.x, "y": req.y, "width": rw, "height": rh }),
+            );
+        let context_markdown = format_capture_context(
+            &req.mode,
+            &url,
+            &title,
+            &rect,
+            req.element.as_ref(),
+            req.note.as_deref(),
+        );
+        let image = if let Some(full_png) = best_effort_headless_png(
+            &state,
+            &session_id,
+            HeadlessShotReq {
+                url: &url,
+                viewport_w: req.viewport_width.unwrap_or(cached.viewport_width),
+                viewport_h: req.viewport_height.unwrap_or(cached.viewport_height),
+                scroll_x: req.scroll_x.unwrap_or(0.0),
+                scroll_y: req.scroll_y.unwrap_or(0.0),
+                replay_changes: None,
+            },
+        )
+        .await
+        {
+            let rx = rect.get("x").and_then(|v| v.as_f64()).unwrap_or(req.x);
+            let ry = rect.get("y").and_then(|v| v.as_f64()).unwrap_or(req.y);
+            let cw = rect.get("width").and_then(|v| v.as_f64()).unwrap_or(rw);
+            let ch = rect.get("height").and_then(|v| v.as_f64()).unwrap_or(rh);
+            crop_png(&full_png, rx, ry, cw, ch, req.mode == "element")
+                .ok()
+                .map(|b| png_data_url(&b))
+        } else {
+            None
+        };
+        return Ok(Json(serde_json::json!({
+            "image": image,
+            "rect": rect,
+            "element": req.element,
+            "url": url,
+            "title": title,
+            "context_markdown": context_markdown,
+        })));
     }
     let bin = require_bin()?;
     let b_session = browser_session_name(&session_id);
@@ -567,6 +867,21 @@ async fn browser_editor_edit(
 struct ApplyReq {
     #[serde(default)]
     note: Option<String>,
+    /// Optional inline snapshot fields from the native 60fps iframe bridge.
+    #[serde(default)]
+    url: Option<String>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    changes: Option<Vec<serde_json::Value>>,
+    #[serde(default)]
+    viewport_width: Option<u32>,
+    #[serde(default)]
+    viewport_height: Option<u32>,
+    #[serde(default)]
+    scroll_x: Option<f64>,
+    #[serde(default)]
+    scroll_y: Option<f64>,
 }
 
 async fn browser_editor_apply(
@@ -574,6 +889,40 @@ async fn browser_editor_apply(
     Path(session_id): Path<String>,
     Json(req): Json<ApplyReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if let Some(changes) = req.changes {
+        if changes.is_empty() {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                "No pending visual edits to apply.".to_string(),
+            ));
+        }
+        let cached = state.browser.get_state(&session_id).await;
+        let url = req.url.unwrap_or(cached.url);
+        let title = req.title.unwrap_or(cached.title);
+        let context_markdown =
+            format_visual_changes_context(&url, &title, &changes, req.note.as_deref());
+        let image = best_effort_headless_png(
+            &state,
+            &session_id,
+            HeadlessShotReq {
+                url: &url,
+                viewport_w: req.viewport_width.unwrap_or(cached.viewport_width),
+                viewport_h: req.viewport_height.unwrap_or(cached.viewport_height),
+                scroll_x: req.scroll_x.unwrap_or(0.0),
+                scroll_y: req.scroll_y.unwrap_or(0.0),
+                replay_changes: Some(&changes),
+            },
+        )
+        .await
+        .map(|b| png_data_url(&b));
+        return Ok(Json(serde_json::json!({
+            "image": image,
+            "url": url,
+            "title": title,
+            "changes": changes,
+            "context_markdown": context_markdown,
+        })));
+    }
     let bin = require_bin()?;
     let b_session = browser_session_name(&session_id);
     let lock = state.browser.session_lock(&session_id).await;
