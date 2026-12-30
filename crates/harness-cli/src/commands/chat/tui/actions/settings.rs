@@ -655,34 +655,3 @@ pub(crate) fn worker_label_from_context(context: Option<&str>) -> Option<String>
         .filter(|name| !name.is_empty())
         .map(|name| format!("worker:{name}"))
 }
-
-pub(crate) async fn sync_delegate_wiring(env: &Env<'_>, _st: &mut TuiState) {
-    // Web-only: delegate wiring/notifications live on the daemon runtime.
-    // The client only resyncs its UI task list from the tasks endpoint.
-    match &env.web_bridge {
-        Some(bridge) => {
-            if let Some(tasks) = bridge.fetch_session_tasks(env.session_id.as_str()).await {
-                for rec in &tasks {
-                    use harness_core::tools::delegate::SubagentStatus;
-                    let label = match worker_label_from_context(rec.context.as_deref()) {
-                        Some(worker) => {
-                            let name = worker.strip_prefix("worker:").unwrap_or(&worker);
-                            format!("[{name}] {}", rec.goal)
-                        }
-                        None => rec.goal.clone(),
-                    };
-                    if matches!(rec.status, SubagentStatus::Running) {
-                        env.ui.start_delegate_task(&rec.id, &label);
-                    } else {
-                        env.ui.finish_delegate_task(&rec.id);
-                    }
-                }
-            }
-        }
-        None => {
-            env.ui.set_transient_error(Some(
-                "luna web daemon is not connected; subagent list unavailable".into(),
-            ));
-        }
-    }
-}

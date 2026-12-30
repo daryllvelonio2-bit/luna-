@@ -687,8 +687,7 @@ fn prepared_action(
 
 /// Refresh the delegate-task list for the (newly) current session on a
 /// background task instead of awaiting the daemon HTTP fetch on the event
-/// loop. Same `ChatUi` mutations as `sync_delegate_wiring` (settings.rs);
-/// only the awaiting moves off-loop.
+/// loop.
 fn spawn_delegate_sync(env: &Env<'_>) {
     let Some(bridge) = env.web_bridge.clone() else {
         env.ui.set_transient_error(Some(
