@@ -1,0 +1,774 @@
+/* ========================================================================== */
+/* Antigravity App UI Theme & Conversation System for Luna Web                */
+/* Pure calm obsidian dark surface, bare-text activity timeline, zero noise.  */
+/* ========================================================================== */
+
+:root {
+  color-scheme: dark;
+  --bg-canvas: #0f1012;
+  --bg-sidebar: #141517;
+  --bg-elevated: #1e1f23;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-active: rgba(255, 255, 255, 0.085);
+  --bg-code: #15161a;
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --text-primary: #eceef1;
+  --text-secondary: #a2a5ad;
+  --text-muted: #767982;
+  --accent: #e4e6eb;
+  --accent-hover: #ffffff;
+  --accent-soft: rgba(255, 255, 255, 0.09);
+  --bg-gradient-canvas: #0f1012;
+  --composer-surface: #1b1c20;
+  --starter-surface: rgba(255, 255, 255, 0.025);
+  --starter-surface-hover: rgba(255, 255, 255, 0.055);
+  --ag-diff-add: #4ade80;
+  --ag-diff-del: #f87171;
+  --ag-pill-bg: #25272d;
+  --ag-send-bg: #eceef1;
+  --ag-send-fg: #0f1012;
+  --shadow-elevated: 0 10px 30px rgba(0, 0, 0, 0.42);
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+[data-theme='light'] {
+  color-scheme: light;
+  --bg-canvas: #ffffff;
+  --bg-sidebar: #f5f6f8;
+  --bg-elevated: #f1f2f5;
+  --bg-hover: rgba(15, 23, 42, 0.05);
+  --bg-active: rgba(15, 23, 42, 0.08);
+  --bg-code: #f4f5f8;
+  --border-subtle: rgba(15, 23, 42, 0.08);
+  --border-strong: rgba(15, 23, 42, 0.14);
+  --text-primary: #14161a;
+  --text-secondary: #4e535d;
+  --text-muted: #767b86;
+  --accent: #14161a;
+  --accent-hover: #000000;
+  --accent-soft: rgba(15, 23, 42, 0.07);
+  --bg-gradient-canvas: #ffffff;
+  --composer-surface: #f7f8fa;
+  --starter-surface: #f5f6f8;
+  --starter-surface-hover: #ecedf1;
+  --ag-diff-add: #15803d;
+  --ag-diff-del: #dc2626;
+  --ag-pill-bg: #ffffff;
+  --ag-send-bg: #14161a;
+  --ag-send-fg: #ffffff;
+  --shadow-elevated: 0 8px 24px rgba(15, 23, 42, 0.08);
+}
+
+/* Kill the heavy neon purple/indigo aurora wallpaper by default. */
+.main-content,
+[data-theme='light'] .main-content {
+  background: var(--bg-canvas);
+}
+
+.main-content::before,
+[data-theme='light'] .main-content::before {
+  display: none;
+  animation: none;
+}
+
+/* Only show subtle ambient gradient when the user explicitly selects Colourful. */
+[data-variant='colourful'] .main-content::before {
+  display: block;
+  opacity: 0.45;
+  animation: luna-aurora-drift 22s ease-in-out infinite alternate;
+}
+
+/* Calm comfortable reading measure matching Antigravity. */
+[data-content-width='focused'] { --reading-width: 720px; }
+[data-content-width='balanced'] { --reading-width: 820px; }
+[data-content-width='wide'] { --reading-width: min(92%, 1040px); }
+[data-content-width='full'] { --reading-width: 100%; }
+
+/* Sidebar: pure matte rail, quiet active session row. */
+.sidebar {
+  background-color: var(--bg-sidebar);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.sidebar .new-chat-btn {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  font-weight: 500;
+}
+
+.sidebar .new-chat-btn:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+}
+
+.sidebar .session-item {
+  border-radius: 8px;
+  padding: 7px 10px;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.sidebar .session-item:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.sidebar .session-item.active {
+  background: var(--bg-active);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+/* Top header: flat seamless surface matching canvas. */
+.chat-header {
+  height: 46px;
+  min-height: 46px;
+  background-color: var(--bg-canvas);
+  border-bottom: 1px solid var(--border-subtle);
+  padding: 0 16px;
+}
+
+.chat-header-title-btn {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.header-chip-btn,
+.header-action-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  border-radius: 7px;
+  height: 28px;
+  font-size: 12px;
+  box-shadow: none;
+}
+
+.header-chip-btn:hover,
+.header-action-btn:hover {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.header-chip-btn.active,
+.header-action-btn.active {
+  background: var(--bg-active);
+  border-color: var(--border-subtle);
+  color: var(--text-primary);
+}
+
+/* Message stream spacing matching Antigravity. */
+.messages-area {
+  padding: 28px clamp(16px, 3vw, 40px) 24px;
+}
+
+.messages-column {
+  max-width: var(--reading-width);
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+/* User bubble: clean rounded dark card, right-aligned. */
+.turn-user {
+  display: flex;
+  justify-content: flex-end;
+  animation: none;
+}
+
+.user-bubble {
+  max-width: min(76%, 640px);
+  padding: 13px 18px;
+  border-radius: 16px;
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  font-size: 14px;
+  line-height: 1.58;
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.2);
+}
+
+[data-theme='light'] .user-bubble {
+  box-shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
+}
+
+.user-bubble.is-pending {
+  border-style: dashed;
+  border-color: var(--border-strong);
+  background-color: var(--bg-elevated);
+  opacity: 0.85;
+}
+
+/* Assistant turn: calm borderless prose directly on canvas. */
+.turn-assistant {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: none;
+}
+
+.assistant-prose {
+  font-size: 14.5px;
+  line-height: 1.66;
+  color: var(--text-primary);
+}
+
+/* Remove distracting right-edge minimap ticks (replaced by ↑ / ↓ buttons). */
+.chat-minimap-rail {
+  display: none !important;
+}
+
+/* Centered floating circular scroll navigation buttons (↑ top / ↓ bottom). */
+.ag-scroll-fab {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background-color: var(--bg-elevated);
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  z-index: 9;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms ease, opacity 140ms ease;
+}
+
+.ag-scroll-fab:hover {
+  background-color: var(--ag-pill-bg);
+  color: var(--text-primary);
+  transform: translateX(-50%) scale(1.06);
+}
+
+.ag-scroll-fab-top {
+  top: 14px;
+}
+
+.ag-scroll-fab-bottom {
+  bottom: 128px;
+}
+
+/* ========================================================================== */
+/* Two-tier Antigravity bare-text activity timeline                           */
+/* Zero boxes, zero pill borders, zero blue header bar, zero vertical rail.   */
+/* ========================================================================== */
+
+.activity-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ag-worked-btn,
+.activity-summary-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
+  border: none !important;
+  border-radius: 6px;
+  background: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  font-weight: 400;
+  letter-spacing: -0.005em;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.ag-worked-btn:hover,
+.activity-summary-btn:hover {
+  background: transparent !important;
+  color: var(--text-primary);
+}
+
+.ag-worked-btn.is-live,
+.activity-summary-btn.is-live {
+  background: transparent !important;
+  background-image: none !important;
+  box-shadow: none !important;
+  color: var(--text-secondary);
+}
+
+.ag-worked-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    var(--text-muted) 0%,
+    var(--text-primary) 50%,
+    var(--text-muted) 100%
+  );
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  color: transparent;
+  animation: thinking-shimmer 2s linear infinite;
+}
+
+.ag-inline-chev {
+  color: var(--text-muted);
+  opacity: 0.72;
+  flex-shrink: 0;
+  transition: transform 140ms ease, opacity 140ms ease;
+}
+
+.ag-worked-btn:hover .ag-inline-chev,
+.ag-group-btn:hover .ag-inline-chev,
+.ag-step-row:hover .ag-inline-chev {
+  opacity: 1;
+}
+
+.ag-group-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-left: 14px;
+  margin-top: 2px;
+}
+
+.ag-group-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13.5px;
+  font-weight: 400;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.ag-group-btn:hover {
+  color: var(--text-primary);
+}
+
+.activity-trace.ag-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding-left: 14px;
+  margin-left: 0;
+  border-left: none !important;
+  max-height: none;
+  overflow: visible;
+  animation: luna-expand-fade 160ms ease both;
+}
+
+/* Individual bare-text timeline step row. */
+.ag-step-wrap {
+  display: flex;
+  flex-direction: column;
+  position: relative;
+}
+
+.ag-step-row {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 28px;
+  padding: 3px 8px 3px 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  line-height: 1.4;
+  text-align: left;
+  cursor: pointer;
+  transition: color 120ms ease;
+}
+
+.ag-step-row:hover {
+  color: var(--text-primary);
+}
+
+.ag-step-verb {
+  color: var(--text-muted);
+  font-weight: 400;
+  flex-shrink: 0;
+}
+
+.ag-step-row:hover .ag-step-verb {
+  color: var(--text-secondary);
+}
+
+.ag-step-target {
+  color: var(--text-secondary);
+  font-weight: 400;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.ag-step-row:hover .ag-step-target {
+  color: var(--text-primary);
+}
+
+.ag-step-file {
+  color: var(--text-primary);
+  font-weight: 500;
+  font-size: 13.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ag-step-err {
+  font-size: 11.5px;
+  color: var(--ag-diff-del);
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.ag-step-live {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  animation: pulse 1.4s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+/* Diff counts inline on Edited rows (+52 -22). */
+.ag-diff-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  flex-shrink: 0;
+}
+
+.ag-diff-add {
+  color: var(--ag-diff-add);
+}
+
+.ag-diff-del {
+  color: var(--ag-diff-del);
+}
+
+/* Floating "Open Diff" pill shown on hover over Edited rows. */
+.ag-open-diff-pill {
+  position: absolute;
+  left: 96px;
+  top: 50%;
+  transform: translateY(-50%) scale(0.96);
+  opacity: 0;
+  pointer-events: none;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background-color: var(--ag-pill-bg);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
+  transition: opacity 130ms ease, transform 130ms ease;
+  z-index: 4;
+}
+
+.ag-step-row.has-diff:hover .ag-open-diff-pill,
+.ag-step-row.has-diff:focus-visible .ag-open-diff-pill {
+  opacity: 1;
+  transform: translateY(-50%) scale(1);
+}
+
+/* Crisp colored file-type badges. */
+.ag-file-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: -0.04em;
+  line-height: 1;
+  flex-shrink: 0;
+  user-select: none;
+}
+
+.ag-file-badge.ext-rs { color: #e86f3f; font-size: 11px; }
+.ag-file-badge.ext-ts { color: #3b82f6; font-size: 9.5px; }
+.ag-file-badge.ext-tsx { color: #38bdf8; font-size: 12px; }
+.ag-file-badge.ext-js { color: #eab308; font-size: 9.5px; }
+.ag-file-badge.ext-css { color: #a78bfa; font-size: 10.5px; }
+.ag-file-badge.ext-json { color: #f59e0b; font-size: 9.5px; }
+.ag-file-badge.ext-md { color: #94a3b8; font-size: 8.5px; }
+.ag-file-badge.ext-html { color: #f97316; font-size: 8.5px; }
+.ag-file-badge.ext-py { color: #60a5fa; font-size: 9px; }
+.ag-file-badge.ext-yaml { color: #f472b6; font-size: 9.5px; }
+.ag-file-badge.ext-sh { color: #4ade80; font-size: 9.5px; }
+.ag-file-badge.ext-go { color: #22d3ee; font-size: 8.5px; }
+.ag-file-badge.ext-other { color: var(--text-muted); }
+
+/* Kill pill background on legacy reasoning toggle too. */
+.thinking-block {
+  gap: 4px;
+}
+
+.thinking-toggle {
+  padding: 2px 4px 2px 0;
+  background: transparent !important;
+  border: none !important;
+  box-shadow: none !important;
+  color: var(--text-muted);
+  font-size: 13.5px;
+  font-weight: 400;
+}
+
+.thinking-toggle:hover {
+  background: transparent !important;
+  color: var(--text-primary);
+}
+
+.thinking-icon {
+  display: none;
+}
+
+.thinking-body {
+  padding: 6px 0 6px 14px;
+  margin-left: 2px;
+  border-left: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.58;
+}
+
+/* Tool step drawer: subtle matte card directly under the row. */
+.tool-step-drawer {
+  margin: 4px 0 8px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+}
+
+/* Minimal calm thinking indicator (before first step arrives). */
+.thinking-indicator {
+  padding: 4px 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  border: none !important;
+}
+
+.thinking-orb {
+  width: 7px;
+  height: 7px;
+  background-color: var(--text-secondary);
+  box-shadow: none;
+}
+
+.thinking-word {
+  font-size: 13.5px;
+  font-weight: 400;
+}
+
+.thinking-dots span {
+  background-color: var(--text-muted);
+}
+
+/* Kill loud wave border sheen in default Antigravity mode. */
+.luna-wave-active::after {
+  display: none !important;
+}
+
+[data-variant='colourful'] .luna-wave-active::after {
+  display: block !important;
+}
+
+/* Subtler turn footer & actions so responses breathe. */
+.msg-footer-enhanced {
+  opacity: 0.55;
+  transition: opacity 140ms ease;
+}
+
+.turn-assistant:hover .msg-footer-enhanced {
+  opacity: 0.9;
+}
+
+.msg-stats-btn {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.turn-actions {
+  opacity: 0.35;
+  transition: opacity 150ms ease;
+  gap: 2px;
+}
+
+.turn-assistant:hover .turn-actions,
+.turn-actions:focus-within {
+  opacity: 1;
+}
+
+.turn-action-btn {
+  border-radius: 6px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.turn-action-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+/* ========================================================================== */
+/* Composer: flat calm matte input box, crisp monochrome send button.         */
+/* ========================================================================== */
+
+.composer-region {
+  padding: 6px clamp(16px, 3vw, 40px) 18px;
+  padding-bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+}
+
+.composer-shell {
+  max-width: var(--reading-width);
+  background-color: var(--composer-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  padding: 12px 14px 9px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.28);
+}
+
+.composer-shell:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.34);
+}
+
+[data-theme='light'] .composer-shell {
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.06);
+}
+
+[data-theme='light'] .composer-shell:focus-within {
+  border-color: var(--border-strong);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.09);
+}
+
+.composer-tool-btn-active {
+  color: var(--text-primary);
+  background-color: var(--bg-active);
+}
+
+.composer-ghost-pill {
+  color: var(--text-muted);
+  border-color: transparent;
+}
+
+.composer-ghost-pill:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.composer-model-pill-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-secondary);
+  border-radius: 8px;
+}
+
+.composer-model-pill-btn:hover {
+  background: var(--bg-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+
+.send-circle {
+  background-color: var(--ag-send-bg);
+  color: var(--ag-send-fg);
+  border: none;
+  box-shadow: none;
+}
+
+.send-circle:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+  box-shadow: none;
+  transform: scale(1.04);
+}
+
+.send-circle:disabled {
+  background-color: var(--bg-active);
+  color: var(--text-muted);
+  opacity: 0.5;
+}
+
+.send-circle-stop {
+  background-color: var(--text-primary);
+  color: var(--bg-canvas);
+  animation: none;
+}
+
+.send-circle-stop:hover {
+  opacity: 0.9;
+}
+
+/* Remove harsh glowing orb from subagent cards while staying crystal clear. */
+.subagent-card {
+  background-color: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+/* Clean compaction divider matching bare-text style. */
+.compaction-summary-row {
+  background: transparent;
+  border: none;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+
+.compaction-summary-row:hover {
+  color: var(--text-primary);
+}
+
+/* Clean code blocks. */
+.md-code-block {
+  background-color: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+}
+
+@media (max-width: 768px) {
+  .ag-scroll-fab-bottom {
+    bottom: 118px;
+  }
+  .ag-open-diff-pill {
+    display: none;
+  }
+  .user-bubble {
+    max-width: 88%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ag-worked-shimmer,
+  .ag-step-live {
+    animation: none;
+    -webkit-text-fill-color: var(--text-secondary);
+    color: var(--text-secondary);
+  }
+}
