@@ -690,6 +690,36 @@ pub const ANSI_REVERSE_VIDEO_ON: &str = "\x1b[7m";
 /// [`ANSI_REVERSE_VIDEO_ON`] counterpart.
 pub const ANSI_REVERSE_VIDEO_OFF: &str = "\x1b[27m";
 
+/// OSC 111 resets the terminal emulator's default background color back to the
+/// user's profile setting (paired with [`osc_set_background`]).
+pub const OSC_RESET_BACKGROUND: &str = "\x1b]111\x1b\\";
+
+/// Format an OSC 11 sequence setting the terminal's default background color
+/// to `color` so outer padding, fractional-cell edges, and gutters match
+/// `bg_canvas` instead of exposing the terminal profile's gray default.
+/// Returns `None` for non-RGB colors (`Color::Reset` keeps the terminal's own background).
+pub(crate) fn osc_set_background(color: Color) -> Option<String> {
+    match color {
+        Color::Rgb(r, g, b) => Some(format!("\x1b]11;#{r:02x}{g:02x}{b:02x}\x1b\\")),
+        _ => None,
+    }
+}
+
+/// Return the OSC sequence needed to transition the terminal's default
+/// background from `previous` to `current`, or `None` when already in sync.
+/// Switching from an RGB canvas back to `Color::Reset` (e.g. `Transparent` or
+/// `NO_COLOR`) emits [`OSC_RESET_BACKGROUND`] so the profile background returns.
+pub(crate) fn terminal_bg_sync_sequence(previous: Option<Color>, current: Color) -> Option<String> {
+    if previous == Some(current) {
+        return None;
+    }
+    match current {
+        Color::Rgb(..) => osc_set_background(current),
+        _ if matches!(previous, Some(Color::Rgb(..))) => Some(OSC_RESET_BACKGROUND.to_string()),
+        _ => None,
+    }
+}
+
 #[inline]
 pub fn scanner_color(dist: usize) -> Color {
     let p = palette();
@@ -886,5 +916,40 @@ mod tests {
         assert!(luma(dark.bg_canvas) < luma(dark.text_primary));
         assert!(luma(light.bg_canvas) > luma(light.text_primary));
         assert_eq!(ThemeMode::default(), ThemeMode::Dark);
+    }
+
+    #[test]
+    fn osc_background_sync_tracks_transitions_and_resets_cleanly() {
+        let dark_bg = DARK_PALETTE.bg_canvas;
+        let light_bg = LIGHT_PALETTE.bg_canvas;
+
+        // First enter on RGB theme emits OSC 11 matching the exact canvas hex.
+        assert_eq!(
+            osc_set_background(dark_bg).as_deref(),
+            Some("\x1b]11;#050507\x1b\\")
+        );
+        assert_eq!(
+            terminal_bg_sync_sequence(None, dark_bg).as_deref(),
+            Some("\x1b]11;#050507\x1b\\")
+        );
+        // Repeating the same color emits nothing (no per-frame escape churn).
+        assert_eq!(terminal_bg_sync_sequence(Some(dark_bg), dark_bg), None);
+        // Switching themes updates the terminal background to the new RGB value.
+        assert_eq!(
+            terminal_bg_sync_sequence(Some(dark_bg), light_bg).as_deref(),
+            Some("\x1b]11;#fcfcfe\x1b\\")
+        );
+        // Switching from RGB to Reset (Transparent / MONO) restores profile default via OSC 111.
+        assert_eq!(
+            terminal_bg_sync_sequence(Some(light_bg), Color::Reset).as_deref(),
+            Some(OSC_RESET_BACKGROUND)
+        );
+        // Staying on Reset never emits OSC 11 or OSC 111.
+        assert_eq!(osc_set_background(Color::Reset), None);
+        assert_eq!(terminal_bg_sync_sequence(None, Color::Reset), None);
+        assert_eq!(
+            terminal_bg_sync_sequence(Some(Color::Reset), Color::Reset),
+            None
+        );
     }
 }
