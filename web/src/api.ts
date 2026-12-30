@@ -38,8 +38,11 @@ import type {
   BrowserApplyPayload,
   BrowserCapturePayload,
   BrowserEditRequest,
+  BrowserElementInfo,
   BrowserFramePayload,
+  BrowserProxyOpenPayload,
   BrowserStatePayload,
+  BrowserVisualChange,
 } from './components/browser/types';
 
 /** Thrown when `POST /send` is gated: `auto` needs a decision model + priority instructions. */
@@ -1178,6 +1181,39 @@ class ApiClient {
     );
   }
 
+  public async browserProxyOpen(
+    sessionId: string,
+    url: string,
+    allowPublic?: boolean
+  ): Promise<BrowserProxyOpenPayload> {
+    return this.request<BrowserProxyOpenPayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/proxy/open`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ url, allow_public: allowPublic }),
+      }
+    );
+  }
+
+  public async browserProxyMeta(
+    sessionId: string,
+    meta: {
+      url?: string;
+      title?: string;
+      changes_count?: number;
+      viewport_width?: number;
+      viewport_height?: number;
+    }
+  ): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/proxy/meta`,
+      {
+        method: 'POST',
+        body: JSON.stringify(meta),
+      }
+    );
+  }
+
   public async browserOpen(
     sessionId: string,
     url: string,
@@ -1255,6 +1291,13 @@ class ApiClient {
       width?: number;
       height?: number;
       note?: string;
+      element?: BrowserElementInfo | null;
+      url?: string;
+      title?: string;
+      viewport_width?: number;
+      viewport_height?: number;
+      scroll_x?: number;
+      scroll_y?: number;
     }
   ): Promise<BrowserCapturePayload> {
     return this.request<BrowserCapturePayload>(
@@ -1295,13 +1338,25 @@ class ApiClient {
 
   public async browserEditorApply(
     sessionId: string,
-    note?: string
+    note?: string,
+    inline?: {
+      url?: string;
+      title?: string;
+      changes?: BrowserVisualChange[];
+      viewport_width?: number;
+      viewport_height?: number;
+      scroll_x?: number;
+      scroll_y?: number;
+    }
   ): Promise<BrowserApplyPayload> {
     return this.request<BrowserApplyPayload>(
       `/api/sessions/${encodeURIComponent(sessionId)}/browser/editor/apply`,
       {
         method: 'POST',
-        body: JSON.stringify({ note: note || undefined }),
+        body: JSON.stringify({
+          note: note || undefined,
+          ...inline,
+        }),
       }
     );
   }

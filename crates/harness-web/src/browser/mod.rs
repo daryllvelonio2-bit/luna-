@@ -5,6 +5,8 @@
 //! run headless with `CREATE_NO_WINDOW` on Windows, and validate target URLs
 //! against loopback/private-network defaults (public URLs require explicit opt-in).
 
+pub mod bridge;
+pub mod proxy;
 pub mod routes;
 pub mod scripts;
 pub mod stream;
@@ -50,6 +52,10 @@ pub struct BrowserSessionState {
     pub allow_public: bool,
     pub changes_count: usize,
     pub revision: u64,
+    #[serde(default)]
+    pub proxy_origin: Option<String>,
+    #[serde(default)]
+    pub bridge_token: Option<String>,
 }
 
 impl Default for BrowserSessionState {
@@ -63,16 +69,21 @@ impl Default for BrowserSessionState {
             allow_public: allow_public_by_env(),
             changes_count: 0,
             revision: 0,
+            proxy_origin: None,
+            bridge_token: None,
         }
     }
 }
 
-/// Process-wide coordinator mapping Luna session IDs to isolated `agent-browser` sessions.
+/// Process-wide coordinator mapping Luna session IDs to isolated `agent-browser` sessions
+/// and loopback reverse-proxy listeners for native 60 FPS iframe previews.
 #[derive(Default)]
 pub struct BrowserManager {
     sessions: Mutex<HashMap<String, BrowserSessionState>>,
     /// Per-session locks so clicks/captures/screenshots on the same tab serialize cleanly.
     locks: Mutex<HashMap<String, std::sync::Arc<Mutex<()>>>>,
+    /// Per-session loopback reverse proxies for native iframe mode.
+    proxies: Mutex<HashMap<String, proxy::ProxySession>>,
 }
 
 impl BrowserManager {
@@ -110,20 +121,46 @@ impl BrowserManager {
     pub async fn remove_state(&self, session_id: &str) {
         self.sessions.lock().await.remove(session_id);
         self.locks.lock().await.remove(session_id);
+        if let Some(proxy) = self.proxies.lock().await.remove(session_id) {
+            proxy.shutdown();
+        }
+    }
+
+    /// Ensure a loopback reverse proxy exists for `session_id` and point it at `target_url`.
+    pub async fn ensure_proxy(
+        &self,
+        session_id: &str,
+        target_url: Url,
+    ) -> Result<proxy::ProxyInfo, String> {
+        let mut guard = self.proxies.lock().await;
+        if let Some(existing) = guard.get(session_id) {
+            existing.set_target(target_url.clone()).await;
+            return Ok(existing.info_for(&target_url));
+        }
+        let session = proxy::spawn_proxy_session(target_url.clone()).await?;
+        let info = session.info_for(&target_url);
+        guard.insert(session_id.to_string(), session);
+        Ok(info)
     }
 
     pub async fn session_ids(&self) -> Vec<String> {
-        self.sessions.lock().await.keys().cloned().collect()
+        let mut ids: Vec<String> = self.sessions.lock().await.keys().cloned().collect();
+        for pid in self.proxies.lock().await.keys() {
+            if !ids.contains(pid) {
+                ids.push(pid.clone());
+            }
+        }
+        ids
     }
 }
 
-/// Close one session's controlled browser daemon (if any) and drop its cached state.
+/// Close one session's controlled browser daemon and loopback preview proxy, and drop its state.
 pub async fn close_session(manager: &BrowserManager, session_id: &str) {
+    manager.remove_state(session_id).await;
     if let Some(bin) = resolve_agent_browser_bin() {
         let b_session = browser_session_name(session_id);
         let _ = run_agent_browser(&bin, &b_session, &["close"], None).await;
     }
-    manager.remove_state(session_id).await;
 }
 
 /// Close every tracked controlled browser session (used on graceful server shutdown).
