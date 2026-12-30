@@ -224,16 +224,22 @@ fn tool_call_delta(call: &serde_json::Value, position: usize) -> StreamEvent {
         .and_then(|i| i.as_u64())
         .map(|i| i as usize)
         .unwrap_or(position);
+    // APmix (Hy4.1 Flash Free) repeats the header chunk with `name:""` on every
+    // argument fragment (probed live 2026-12-30). An empty name/id therefore
+    // means "no change", never an overwrite — normalize it to `None` here so
+    // no accumulator can clobber the real name with "".
     StreamEvent::ToolCallDelta {
         index,
         id: call
             .get("id")
             .and_then(|i| i.as_str())
+            .filter(|s| !s.is_empty())
             .map(|s| s.to_string()),
         name: call
             .get("function")
             .and_then(|f| f.get("name"))
             .and_then(|n| n.as_str())
+            .filter(|s| !s.is_empty())
             .map(|s| s.to_string()),
         arguments_delta: call
             .get("function")

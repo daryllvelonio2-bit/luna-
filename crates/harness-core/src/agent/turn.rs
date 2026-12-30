@@ -351,10 +351,10 @@ impl StreamAccumulator {
                 &mut self.calls[last_idx].1
             }
         };
-        if let Some(id) = id {
+        if let Some(id) = id.filter(|s| !s.is_empty()) {
             slot.id = id;
         }
-        if let Some(name) = name {
+        if let Some(name) = name.filter(|s| !s.is_empty()) {
             slot.name = name;
         }
         if let Some(signature) = signature {

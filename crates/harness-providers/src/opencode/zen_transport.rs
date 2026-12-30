@@ -486,10 +486,10 @@ pub async fn collect_stream_to_message(
                     });
                 }
                 let entry = &mut calls[index];
-                if let Some(id) = id {
+                if let Some(id) = id.filter(|s| !s.is_empty()) {
                     entry.id = id;
                 }
-                if let Some(name) = name {
+                if let Some(name) = name.filter(|s| !s.is_empty()) {
                     entry.name = name;
                 }
                 if let Some(args) = arguments_delta {

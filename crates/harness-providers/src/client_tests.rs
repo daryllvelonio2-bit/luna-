@@ -304,6 +304,47 @@ fn a_cache_read_is_read_from_either_usage_shape() {
     assert_eq!(silent.cached_tokens, 0);
 }
 
+/// APmix (Hy4.1 Flash Free) sends the real tool name once, then `name:""` on
+/// every argument fragment (probed live 2026-12-30). The empty fragments must
+/// become `None` so the accumulator keeps the name instead of erasing it.
+#[test]
+fn an_empty_tool_name_fragment_becomes_none_not_an_overwrite() {
+    fn tool_event(chunk: &serde_json::Value) -> (Option<String>, Option<String>, Option<String>) {
+        delta_events(chunk)
+            .into_iter()
+            .filter_map(|event| match event {
+                Ok(StreamEvent::ToolCallDelta {
+                    id,
+                    name,
+                    arguments_delta,
+                    ..
+                }) => Some((id, name, arguments_delta)),
+                _ => None,
+            })
+            .next()
+            .expect("a tool-call delta")
+    }
+
+    let header = tool_event(&json!({
+        "choices": [{"delta": {"tool_calls": [{
+            "id": "chatcmpl-tool-1", "type": "function", "index": 0,
+            "function": {"name": "read_file", "arguments": ""}
+        }]}}]
+    }));
+    assert_eq!(header.0.as_deref(), Some("chatcmpl-tool-1"));
+    assert_eq!(header.1.as_deref(), Some("read_file"));
+
+    let fragment = tool_event(&json!({
+        "choices": [{"delta": {"tool_calls": [{
+            "index": 0,
+            "function": {"name": "", "arguments": "{\"id\": \"rust-agent-harness\"}"}
+        }]}}]
+    }));
+    assert_eq!(fragment.0, None, "no id on a fragment stays None");
+    assert_eq!(fragment.1, None, "an empty name must not overwrite the header name");
+    assert_eq!(fragment.2.as_deref(), Some("{\"id\": \"rust-agent-harness\"}"));
+}
+
 #[test]
 fn the_client_reports_the_capabilities_of_its_resolved_model() {
     let mut client = client_for("openai", "https://api.openai.com/v1");
