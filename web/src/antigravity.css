@@ -122,6 +122,41 @@
   font-weight: 500;
 }
 
+.sidebar-folder {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sidebar-folder-toggle {
+  justify-content: flex-start;
+}
+
+.sidebar-folder-label {
+  flex: 1;
+  text-align: left;
+}
+
+.sidebar-folder-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 14px;
+  margin-left: 9px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.sidebar-folder-item {
+  font-size: 12.5px;
+  padding: 5px 8px;
+  justify-content: flex-start;
+  gap: 8px;
+}
+
+.sidebar-folder-item .session-agent-plus {
+  margin-left: auto;
+}
+
 /* Top header: ultra-slim minimal bar, zero button clutter. */
 .chat-header {
   height: 40px;
