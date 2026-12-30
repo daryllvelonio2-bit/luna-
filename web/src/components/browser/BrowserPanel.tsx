@@ -1467,73 +1467,109 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           </div>
         )}
 
-        {pendingCapture && (
-          <div className="browser-capture-card">
-            {pendingCapture.image ? (
-              <img
-                src={pendingCapture.image}
-                alt="Captured UI"
-                className="browser-capture-thumb"
-              />
-            ) : (
-              <div
-                className="browser-capture-thumb"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  height: 60,
-                  color: 'var(--text-muted)',
-                  fontSize: 10,
-                }}
-              >
-                {capturePendingShot ? <LoaderCircle size={16} className="browser-spin" /> : 'DOM'}
-              </div>
-            )}
-            <div className="browser-capture-meta">
-              <div className="browser-capture-title">
-                {pendingCapture.element?.selector ||
-                  `Region ${Math.round(pendingCapture.rect.width)}×${Math.round(pendingCapture.rect.height)}`}
-              </div>
-              <input
-                className="browser-note-input"
-                value={captureNote}
-                onChange={(e) => setCaptureNote(e.target.value)}
-                placeholder="What should Luna change? (e.g. make this bigger)"
-                onKeyDown={(e) => e.key === 'Enter' && submitPendingCapture(false)}
-                autoFocus
-              />
-              <div className="browser-capture-actions">
-                <button
-                  type="button"
-                  className="browser-mode-btn"
-                  onClick={() => submitPendingCapture(false)}
-                >
-                  <Paperclip size={12} /> Attach
-                </button>
-                {onSendCapture && (
-                  <button
-                    type="button"
-                    className="browser-mode-btn primary"
-                    onClick={() => submitPendingCapture(true)}
-                  >
-                    <Send size={12} /> Send now
-                  </button>
+        {pendingCapture && (() => {
+          const stageRect = stageRef.current?.getBoundingClientRect();
+          const boxW = 276;
+          const boxH = 92;
+          let left = 12;
+          let top = 12;
+          if (stageRect) {
+            const targetRect =
+              engine === 'native' && isFit
+                ? pendingCapture.rect
+                : (() => {
+                    const tl = toCssCoords(pendingCapture.rect.x, pendingCapture.rect.y);
+                    const br = toCssCoords(
+                      pendingCapture.rect.x + pendingCapture.rect.width,
+                      pendingCapture.rect.y + pendingCapture.rect.height,
+                    );
+                    return {
+                      x: tl.left + 12,
+                      y: tl.top + 12,
+                      width: br.left - tl.left,
+                      height: br.top - tl.top,
+                    };
+                  })();
+            const preferRight = targetRect.x + targetRect.width + 10 + boxW <= stageRect.width - 8;
+            left = preferRight
+              ? targetRect.x + targetRect.width + 10
+              : Math.max(8, Math.min(stageRect.width - boxW - 8, targetRect.x));
+            top = Math.max(8, Math.min(stageRect.height - boxH - 8, targetRect.y));
+          }
+          return (
+            <div
+              className="browser-float-comment"
+              style={{ left, top, width: boxW }}
+            >
+              <div className="browser-float-comment-head">
+                {pendingCapture.image ? (
+                  <img
+                    src={pendingCapture.image}
+                    alt="Captured"
+                    className="browser-float-thumb"
+                  />
+                ) : (
+                  <span className="browser-float-thumb-fallback">
+                    {capturePendingShot ? (
+                      <LoaderCircle size={12} className="browser-spin" />
+                    ) : (
+                      'UI'
+                    )}
+                  </span>
                 )}
+                <span className="browser-float-sel">
+                  {pendingCapture.element?.selector ||
+                    `${Math.round(pendingCapture.rect.width)}×${Math.round(pendingCapture.rect.height)}`}
+                </span>
                 <button
                   type="button"
-                  className="browser-mode-btn"
+                  className="browser-pill-btn"
                   onClick={() => {
                     setPendingCapture(null);
                     setCaptureNote('');
                   }}
+                  title="Cancel"
                 >
-                  Cancel
+                  <X size={12} />
+                </button>
+              </div>
+              <div className="browser-float-comment-row">
+                <input
+                  className="browser-pill-input"
+                  value={captureNote}
+                  onChange={(e) => setCaptureNote(e.target.value)}
+                  placeholder="Tell Luna what to change…"
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      submitPendingCapture(Boolean(onSendCapture));
+                    } else if (e.key === 'Escape') {
+                      setPendingCapture(null);
+                      setCaptureNote('');
+                    }
+                  }}
+                  autoFocus
+                />
+                <button
+                  type="button"
+                  className="browser-pill-btn"
+                  onClick={() => submitPendingCapture(false)}
+                  title="Attach to composer without sending"
+                >
+                  <Paperclip size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="browser-pill-send"
+                  onClick={() => submitPendingCapture(Boolean(onSendCapture))}
+                  title="Send to Luna now (Enter)"
+                >
+                  <Send size={11} />
                 </button>
               </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {mode === 'edit' && isOpen && (
           <BrowserInspector
