@@ -497,3 +497,213 @@ async fn e2e_real_agent_browser_flow() {
     let _ = run_agent_browser(&bin, &b_session, &["close"], None).await;
     srv.abort();
 }
+
+#[test]
+fn bridge_injection_places_script_before_body_end_and_escapes_tokens() {
+    let script = bridge::build_bridge_script(
+        "http://127.0.0.1:8082",
+        "http://127.0.0.1:54321",
+        "tok\"123",
+    );
+    assert!(script.contains("data-luna-bridge=\"1\""));
+    assert!(script.contains("\"tok\\\"123\""));
+
+    let html = "<html><head><title>App</title></head><body><h1>Hi</h1></BODY></html>";
+    let injected = bridge::inject_bridge_into_html(html, &script);
+    let script_idx = injected.find("data-luna-bridge").expect("script injected");
+    let body_end_idx = injected
+        .to_ascii_lowercase()
+        .find("</body>")
+        .expect("body end");
+    assert!(script_idx < body_end_idx);
+
+    let fragment = "<div>no body</div>";
+    assert!(bridge::inject_bridge_into_html(fragment, &script).ends_with(&script));
+}
+
+#[test]
+fn proxy_header_rewrites_keep_redirects_and_cookies_inside_loopback() {
+    let upstream = url::Url::parse("http://127.0.0.1:8082/app").unwrap();
+    assert_eq!(
+        proxy::rewrite_location_header(
+            "http://127.0.0.1:8082/login?next=/home",
+            &upstream,
+            "http://127.0.0.1:54321"
+        ),
+        "http://127.0.0.1:54321/login?next=/home"
+    );
+    assert_eq!(
+        proxy::rewrite_location_header(
+            "http://localhost:8082/dashboard",
+            &upstream,
+            "http://127.0.0.1:54321"
+        ),
+        "http://127.0.0.1:54321/dashboard"
+    );
+    assert_eq!(
+        proxy::rewrite_location_header(
+            "https://example.com/oauth",
+            &upstream,
+            "http://127.0.0.1:54321"
+        ),
+        "https://example.com/oauth"
+    );
+
+    assert_eq!(
+        proxy::rewrite_set_cookie_header(
+            "sid=abc; Path=/; Domain=127.0.0.1; Secure; HttpOnly; SameSite=None"
+        ),
+        "sid=abc; Path=/; HttpOnly; SameSite=Lax"
+    );
+}
+
+#[tokio::test]
+async fn proxy_strips_frame_blockers_injects_bridge_and_shuts_down_cleanly() {
+    use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+    use axum::response::IntoResponse;
+
+    let app = axum::Router::new()
+        .route(
+            "/",
+            axum::routing::get(|| async {
+                let mut headers = HeaderMap::new();
+                headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
+                headers.insert(
+                    "content-security-policy",
+                    HeaderValue::from_static("frame-ancestors 'none'"),
+                );
+                headers.insert(
+                    header::SET_COOKIE,
+                    HeaderValue::from_static("app_sid=xyz; Path=/; Secure; HttpOnly"),
+                );
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("text/html; charset=utf-8"),
+                );
+                (
+                    StatusCode::OK,
+                    headers,
+                    "<html><body><h1>Hello Live</h1></body></html>",
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/go",
+            axum::routing::get(|| async {
+                (
+                    StatusCode::FOUND,
+                    [(header::LOCATION, "http://127.0.0.1:9/dest")],
+                    "",
+                )
+                    .into_response()
+            }),
+        );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = listener.local_addr().unwrap();
+    let up_srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let (_tmp, state) = test_web_state().await;
+    let upstream_url = format!("http://{up_addr}/");
+    let info = state
+        .browser
+        .ensure_proxy("sess-proxy", url::Url::parse(&upstream_url).unwrap())
+        .await
+        .expect("ensure_proxy");
+
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let resp = client
+        .get(&info.iframe_url)
+        .send()
+        .await
+        .expect("proxy GET");
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert!(resp.headers().get("x-frame-options").is_none());
+    assert!(resp.headers().get("content-security-policy").is_none());
+    let set_cookie = resp
+        .headers()
+        .get("set-cookie")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    assert!(set_cookie.contains("app_sid=xyz"));
+    assert!(!set_cookie.to_ascii_lowercase().contains("secure"));
+    let body = resp.text().await.expect("html body");
+    assert!(body.contains("<h1>Hello Live</h1>"));
+    assert!(body.contains("data-luna-bridge=\"1\""));
+    assert!(body.contains(&info.bridge_token));
+
+    // Closing the session tears down the proxy cleanly.
+    close_session(&state.browser, "sess-proxy").await;
+    assert!(state.browser.session_ids().await.is_empty());
+    up_srv.abort();
+}
+
+#[tokio::test]
+async fn browser_proxy_open_and_inline_capture_routes_work_over_auth() {
+    let (_tmp, state) = test_web_state().await;
+    let cookie_tok = state.auth.exchange_launch_token("tok").unwrap();
+    let cookie_hdr = format!("luna_session={cookie_tok}");
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = crate::routes::create_router(state.clone());
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::new();
+    let open_res = client
+        .post(format!("http://{addr}/api/sessions/s1/browser/proxy/open"))
+        .header("cookie", &cookie_hdr)
+        .json(&serde_json::json!({ "url": "http://127.0.0.1:5173/" }))
+        .send()
+        .await
+        .expect("proxy open");
+    assert_eq!(open_res.status(), reqwest::StatusCode::OK);
+    let open_json: serde_json::Value = open_res.json().await.expect("json");
+    assert_eq!(open_json["open"], true);
+    assert_eq!(open_json["is_local"], true);
+    assert!(open_json["proxy_origin"]
+        .as_str()
+        .is_some_and(|s| s.starts_with("http://127.0.0.1:")));
+    assert!(open_json["bridge_token"]
+        .as_str()
+        .is_some_and(|s| s.len() >= 16));
+
+    // Inline capture returns rich markdown immediately even without headless Chrome.
+    let cap_res = client
+        .post(format!("http://{addr}/api/sessions/s1/browser/capture"))
+        .header("cookie", &cookie_hdr)
+        .json(&serde_json::json!({
+            "mode": "element",
+            "x": 10.0,
+            "y": 20.0,
+            "url": "http://127.0.0.1:5173/",
+            "title": "Dev App",
+            "element": {
+                "selector": "button.save",
+                "dom_path": "main > button.save",
+                "classes": ["save"],
+                "text": "Save",
+                "rect": { "x": 10, "y": 20, "width": 80, "height": 32 },
+                "outer_html": "<button class=\"save\">Save</button>"
+            }
+        }))
+        .send()
+        .await
+        .expect("inline capture");
+    assert_eq!(cap_res.status(), reqwest::StatusCode::OK);
+    let cap_json: serde_json::Value = cap_res.json().await.expect("json");
+    assert!(cap_json["context_markdown"]
+        .as_str()
+        .is_some_and(|s| s.contains("button.save") && s.contains("<button class=\"save\">")));
+
+    close_session(&state.browser, "s1").await;
+    srv.abort();
+}
