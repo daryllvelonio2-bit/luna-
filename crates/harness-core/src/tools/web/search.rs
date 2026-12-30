@@ -208,6 +208,13 @@ impl WebSearchTool {
     ) -> Result<Vec<SearchHit>, WebError> {
         let mut cmd = tokio::process::Command::new(bin);
         cmd.args(["web", "search", query, "--limit", &limit.to_string()]);
+        // Search helpers run inside the detached `luna web` daemon (no console);
+        // suppress a visible console window on Windows.
+        #[cfg(windows)]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
         let timeout = self.policy.timeout();
         let output = tokio::select! {
             _ = cancel.cancelled() => return Err(WebError::Cancelled),

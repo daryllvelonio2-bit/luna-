@@ -9,16 +9,28 @@ use tokio::process::Command;
 pub(super) fn opencode_command(bin: &Path) -> Command {
     #[cfg(windows)]
     {
+        // Win32 creation flag: never allocate a console window for this child. The
+        // `luna web` daemon runs detached (no console), so a console-subsystem child
+        // such as opencode-cli.exe would otherwise get its own visible terminal window
+        // on every spawn.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let is_script = bin
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"));
-        if is_script {
+        let mut cmd = if is_script {
             let mut cmd = Command::new("cmd");
             cmd.arg("/C").arg(bin);
-            return cmd;
-        }
+            cmd
+        } else {
+            Command::new(bin)
+        };
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd
     }
-    Command::new(bin)
+    #[cfg(not(windows))]
+    {
+        Command::new(bin)
+    }
 }
 
 /// The first candidate that exists on disk.

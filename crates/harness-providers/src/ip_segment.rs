@@ -201,13 +201,19 @@ async fn run_adb_bounded(
     args: &[&str],
     timeout: Duration,
 ) -> Result<std::process::Output, String> {
-    let child = tokio::process::Command::new(adb)
-        .args(args)
+    let mut cmd = tokio::process::Command::new(adb);
+    cmd.args(args)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|e| format!("spawn adb: {e}"))?;
+        .kill_on_drop(true);
+    // adb runs inside the detached `luna web` daemon (no console); suppress a
+    // visible console window on Windows.
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let child = cmd.spawn().map_err(|e| format!("spawn adb: {e}"))?;
     match tokio::time::timeout(timeout, child.wait_with_output()).await {
         Ok(Ok(out)) => Ok(out),
         Ok(Err(e)) => Err(format!("adb io error: {e}")),
