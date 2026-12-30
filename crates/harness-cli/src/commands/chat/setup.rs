@@ -474,7 +474,7 @@ pub(super) async fn web_only(
 /// Load the installed skills for the TUI's local command surface.
 ///
 /// Mirrors what the daemon loads for `skill_view`/`skills_list`: global skills, workspace
-/// `.harness/skills`, the built-ins, and the scheduler/plugin/profile skills. The TUI does not
+/// `.harness/skills`, the built-ins, and the scheduler/plugin skills. The TUI does not
 /// execute tools itself in web-only mode, but `/skills` and `/<skill>` dispatch read this list.
 fn load_skills(config: &Config) -> Option<Arc<Vec<harness_plugins::Skill>>> {
     let mut all_skills = Vec::new();
@@ -501,12 +501,6 @@ fn load_skills(config: &Config) -> Option<Arc<Vec<harness_plugins::Skill>>> {
         .any(|s| harness_plugins::names_match(&s.name, harness_plugins::PLUGIN_SKILL_NAME))
     {
         all_skills.push(harness_plugins::plugin_skill());
-    }
-    if !all_skills
-        .iter()
-        .any(|s| harness_plugins::names_match(&s.name, "profile"))
-    {
-        all_skills.push(crate::commands::profile::profile_skill());
     }
     (!all_skills.is_empty()).then(|| Arc::new(all_skills))
 }
