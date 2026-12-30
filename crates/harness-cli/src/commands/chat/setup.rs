@@ -396,6 +396,9 @@ pub(super) async fn web_only(
             session.record_pinned_skills.join(", ")
         ))
     };
+    // The local skill list feeds the `/skills` popup, pinning, and `<skill>` slash dispatch.
+    // The daemon loads its own copy for `skill_view`/`skills_list`; the TUI needs this one.
+    let skills_arc = load_skills(&config);
     let feature_toggles = FeatureToggles::from_config(&config);
     let (remote_event_tx, remote_event_rx) = mpsc::unbounded_channel();
     let remote_notifier = ui.tui_notifier();
@@ -437,7 +440,7 @@ pub(super) async fn web_only(
         compact_provider: session.compact_provider,
         compact_model: session.compact_model,
         feature_toggles,
-        skills_arc: None,
+        skills_arc,
         skills_readout,
         bg_queue,
         delegate_tool,
@@ -466,4 +469,44 @@ pub(super) async fn web_only(
         web_bridge: Some(web_bridge),
         remote_event_rx: Some(remote_event_rx),
     })
+}
+
+/// Load the installed skills for the TUI's local command surface.
+///
+/// Mirrors what the daemon loads for `skill_view`/`skills_list`: global skills, workspace
+/// `.harness/skills`, the built-ins, and the scheduler/plugin/profile skills. The TUI does not
+/// execute tools itself in web-only mode, but `/skills` and `/<skill>` dispatch read this list.
+fn load_skills(config: &Config) -> Option<Arc<Vec<harness_plugins::Skill>>> {
+    let mut all_skills = Vec::new();
+    let _ = std::fs::create_dir_all(&config.paths.skills_dir);
+    if let Ok(skills) = harness_plugins::SkillLoader::load_skills_from_dir(&config.paths.skills_dir)
+    {
+        all_skills.extend(skills);
+    }
+    let workspace_skills = config.paths.workspace_root.join(".harness/skills");
+    if workspace_skills.exists() {
+        if let Ok(skills) = harness_plugins::SkillLoader::load_skills_from_dir(&workspace_skills) {
+            all_skills.extend(skills);
+        }
+    }
+    all_skills.extend(crate::commands::desktop::builtin_skills());
+    if !all_skills
+        .iter()
+        .any(|s| harness_plugins::names_match(&s.name, harness_scheduler::AUTOMATION_SKILL_NAME))
+    {
+        all_skills.push(harness_scheduler::automation_skill());
+    }
+    if !all_skills
+        .iter()
+        .any(|s| harness_plugins::names_match(&s.name, harness_plugins::PLUGIN_SKILL_NAME))
+    {
+        all_skills.push(harness_plugins::plugin_skill());
+    }
+    if !all_skills
+        .iter()
+        .any(|s| harness_plugins::names_match(&s.name, "profile"))
+    {
+        all_skills.push(crate::commands::profile::profile_skill());
+    }
+    (!all_skills.is_empty()).then(|| Arc::new(all_skills))
 }
