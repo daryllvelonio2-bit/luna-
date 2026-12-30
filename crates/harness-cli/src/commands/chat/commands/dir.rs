@@ -313,8 +313,7 @@ async fn apply_workspace_change(
     )
     .with_extra_roots(extra)
     .with_network_policy(config.tools.network)
-    .with_prefix(config.tools.terminal_prefix.clone())
-    .with_rtk_rewrite(config.tools.rtk_rewrite);
+    .with_prefix(config.tools.terminal_prefix.clone());
     agent_guard.registry().register(Arc::new(term)).await?;
 
     // Reload skills: global skills + workspace skills (.harness/skills)

@@ -499,8 +499,8 @@ pub fn is_read_only_call(tool: &str, arguments: &serde_json::Value, target: Opti
     if !is_terminal_like_tool(tool) {
         return false;
     }
-    // The tool may have rewritten the command (`rtk` prefix) before preview;
-    // judge the target when present, else the raw argument command(s).
+    // Judge the target when present — it is the command string the tool will run —
+    // else the raw argument command(s).
     let has_command_arg = command_strings(arguments)
         .iter()
         .any(|command| is_read_only_command(command));

@@ -482,7 +482,6 @@ fn format_array_row(obj: &serde_json::Map<String, Value>) -> String {
         let cmd = obj
             .get("command")
             .and_then(Value::as_str)
-            .map(strip_rtk_prefix)
             .map(|c| format!(" · {}", clip(c, 70)))
             .unwrap_or_default();
         return format!("• {job_id} · {status}{cmd}");
@@ -569,11 +568,6 @@ fn is_model_instruction(text: &str) -> bool {
         || lower.contains("use process(action=")
         || lower.contains("use delegate_task(action=")
         || lower.contains("output already delivered once")
-}
-
-fn strip_rtk_prefix(cmd: &str) -> &str {
-    let trimmed = cmd.trim();
-    trimmed.strip_prefix("rtk ").unwrap_or(trimmed)
 }
 
 fn first_scalar(obj: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
@@ -689,9 +683,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn formats_background_job_json_without_model_instructions_or_rtk_command() {
+    fn formats_background_job_json_without_model_instructions() {
         let raw = r#"{
-            "command": "rtk gh run watch 52080657002 --exit-status --interval 30; echo \"WATCH_EXIT:$?\"",
+            "command": "gh run watch 52080657002 --exit-status --interval 30; echo \"WATCH_EXIT:$?\"",
             "is_daemon": false,
             "job_id": "job_00001f",
             "message": "Task running in background. Use process(action='wait'|'poll'|'send_input'|'kill', job_id='job_00001f') or end your turn to be notified on completion.",
@@ -699,7 +693,6 @@ mod tests {
         }"#;
         let out = format_human_output(Some("terminal"), raw).unwrap();
         assert_eq!(out, "Running in background · job_00001f");
-        assert!(!out.contains("rtk "));
         assert!(!out.contains("Use process("));
     }
 
@@ -737,7 +730,7 @@ mod tests {
 
     #[test]
     fn strips_model_boilerplate_in_compact_objects() {
-        let raw = r#"{"status":"ok","message":"Done. End your turn to be notified.","command":"rtk ls","note":"Output already delivered once"}"#;
+        let raw = r#"{"status":"ok","message":"Done. End your turn to be notified.","command":"ls","note":"Output already delivered once"}"#;
         let out = format_human_output(Some("process"), raw).unwrap();
         assert_eq!(out, "status: ok");
     }
