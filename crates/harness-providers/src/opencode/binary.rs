@@ -79,10 +79,53 @@ fn opencode_binary_in_windows_env() -> Option<PathBuf> {
     {
         return Some(cand);
     }
-    std::env::var("APPDATA")
+    if let Some(cand) = std::env::var("APPDATA")
         .ok()
         .map(|app_data| PathBuf::from(app_data).join("npm/opencode.cmd"))
         .filter(|cand| cand.is_file())
+    {
+        return Some(cand);
+    }
+    #[cfg(windows)]
+    if let Some(cand) = opencode_binary_in_desktop() {
+        return Some(cand);
+    }
+    None
+}
+
+/// OpenCode Desktop bundles the same CLI, but only the GUI exe is on PATH —
+/// the CLI ships as `opencode-cli.exe` beside it, so a desktop-only install
+/// (no standalone CLI) is invisible to every other candidate here.
+#[cfg(windows)]
+fn opencode_binary_in_desktop() -> Option<PathBuf> {
+    // Stable resources path, updated in place by the desktop installer.
+    if let Some(cand) = std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|local_app| {
+            PathBuf::from(local_app).join("Programs/ai.opencode.desktop/resources/opencode-cli.exe")
+        })
+        .filter(|cand| cand.is_file())
+    {
+        return Some(cand);
+    }
+    // Versioned sidecar cache (`cli/<version>-<arch>/opencode-cli.exe`):
+    // the most recently modified install wins.
+    let cli_dir = PathBuf::from(std::env::var("APPDATA").ok()?).join("ai.opencode.desktop/cli");
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir(&cli_dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path().join("opencode-cli.exe"))
+        .filter(|cand| cand.is_file())
+        .collect();
+    candidates.sort_by(|a, b| {
+        let modified = |path: &Path| {
+            std::fs::metadata(path)
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH)
+        };
+        modified(b).cmp(&modified(a))
+    });
+    candidates.into_iter().next()
 }
 
 /// Every directory on PATH.
