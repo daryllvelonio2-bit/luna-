@@ -341,8 +341,14 @@ fn an_empty_tool_name_fragment_becomes_none_not_an_overwrite() {
         }]}}]
     }));
     assert_eq!(fragment.0, None, "no id on a fragment stays None");
-    assert_eq!(fragment.1, None, "an empty name must not overwrite the header name");
-    assert_eq!(fragment.2.as_deref(), Some("{\"id\": \"rust-agent-harness\"}"));
+    assert_eq!(
+        fragment.1, None,
+        "an empty name must not overwrite the header name"
+    );
+    assert_eq!(
+        fragment.2.as_deref(),
+        Some("{\"id\": \"rust-agent-harness\"}")
+    );
 }
 
 #[test]
