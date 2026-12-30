@@ -930,7 +930,7 @@ fn run_terminal_under(config_lines: &str, command: &str, name: &str) -> serde_js
 #[test]
 fn tools_network_deny_is_enforced_in_the_child_process() {
     let result = run_terminal_under(
-        "  network: deny\n  read_max_chars: 100_000\n",
+        "  network: deny\n  read_max_chars: 100000\n",
         &probe_command(),
         "network-deny",
     );
@@ -950,7 +950,11 @@ fn tools_network_deny_is_enforced_in_the_child_process() {
 fn tools_network_defaults_to_allow() {
     // No `network:` key at all: the kernel's own answer (ECONNREFUSED on a closed local port), not
     // a sandbox denial. That is what "the default changed nothing" has to mean.
-    let result = run_terminal_under("  read_max_chars: 100_000\n", &probe_command(), "network-allow");
+    let result = run_terminal_under(
+        "  read_max_chars: 100000\n",
+        &probe_command(),
+        "network-allow",
+    );
     let body = result["output"].as_str().unwrap_or_default();
     assert!(
         body.lines().any(|line| line.trim() == "UNIX:OK"),
