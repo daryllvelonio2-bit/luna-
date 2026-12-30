@@ -241,9 +241,20 @@ pub(crate) fn build_chrome_lines(
     // offset from the composer — the transcript + chrome heights sum to a
     // constant — so appends above it never move it, and the `MAX_CHROME_ROWS`
     // tail-slice keeps it visible even when other notices crowd the strip.
-    // Shown only in the idle gaps of a turn: no reasoning, no streaming
-    // content, and no running tool call (those render in the transcript).
-    if st.is_turn_active()
+    // Shown only while stopping (canceling) or in the idle gaps of a turn: no
+    // reasoning, no streaming content, and no running tool call (those render
+    // in the transcript).
+    let stopping = is_turn_stopping(st, snap);
+    if st.is_turn_active() && stopping {
+        let spinner = crate::commands::chat::tui::appearance::spinner_frame(st.spinner_tick);
+        lines.push(Line::from(vec![
+            Span::styled("  │ ", Style::default().fg(yellow_warn()).bg(bg_canvas())),
+            Span::styled(
+                format!("{spinner} Stopping…"),
+                Style::default().fg(yellow_warn()).bg(bg_canvas()),
+            ),
+        ]));
+    } else if st.is_turn_active()
         && snap.content.trim().is_empty()
         && snap.reasoning.trim().is_empty()
         && snap.activity_call.is_none()
@@ -265,6 +276,15 @@ pub(crate) fn build_chrome_lines(
         ]));
     }
     lines
+}
+
+/// Whether the displayed turn has a local cancel in flight waiting on daemon settle.
+pub(crate) fn is_turn_stopping(st: &TuiState, snap: &TuiLiveSnapshot) -> bool {
+    snap.turn_stopping
+        || st
+            .settle_replay
+            .as_ref()
+            .is_some_and(|pending| pending.settle_after_cancel)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -779,6 +799,7 @@ pub(crate) fn build_active_and_notice_lines(
         }
 
         let mut initial_todo = fold_todo_snapshot_through_turns(&st.turns);
+        let turn_stopping = is_turn_stopping(st, snap);
         render_active_turn_process_inner(
             &mut active_lines,
             &mut active_hit_targets,
@@ -801,6 +822,7 @@ pub(crate) fn build_active_and_notice_lines(
             st.scroll_from_bottom > 0,
             &mut initial_todo,
             snap.todo_collapsed,
+            turn_stopping,
         );
         active_lines.push(Line::default());
     }
@@ -1342,6 +1364,7 @@ pub(crate) fn render_active_turn_process(
         scrolled_up,
         &mut local_todo,
         false,
+        snap.turn_stopping,
     );
 }
 
@@ -1368,6 +1391,7 @@ pub(crate) fn render_active_turn_process_inner(
     scrolled_up: bool,
     todo_state: &mut harness_core::tools::todo::TodoSnapshot,
     todo_collapsed: bool,
+    turn_stopping: bool,
 ) {
     // A tool call is "active" while the live activity card is on screen or a recorded step has
     // not produced a result yet. That is exactly the moment the preceding thinking block should
@@ -1683,7 +1707,10 @@ pub(crate) fn render_active_turn_process_inner(
                     card_inner_w,
                 );
                 running_cards_rendered += 1;
-            } else if snap.running_tools.is_empty() && snap.activity_call.is_none() {
+            } else if snap.running_tools.is_empty()
+                && snap.activity_call.is_none()
+                && !turn_stopping
+            {
                 let click_target =
                     subagent_click_target(&item.tool_name, item.arguments.as_ref(), &item.output)
                         .or(Some(TranscriptClickTarget::ToggleLiveToolStep(step_idx)));

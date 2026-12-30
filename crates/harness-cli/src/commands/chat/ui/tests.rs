@@ -972,6 +972,24 @@ fn the_hint_says_what_luna_is_doing() {
     assert!(strip(&ui.prompt_row_drawn("").0).contains("inactive"));
 }
 
+#[test]
+fn turn_stopping_flag_tracks_cancel_and_resets_cleanly() {
+    let ui = ChatUi::new(true);
+    assert!(!ui.turn_stopping());
+    ui.set_turn_active(true);
+    ui.set_turn_active(false);
+    ui.set_turn_stopping(true);
+    assert!(ui.turn_stopping());
+    assert!(ui.tui_snapshot(80).turn_stopping);
+
+    ui.set_turn_active(true);
+    assert!(!ui.turn_stopping(), "new turn clears stopping");
+
+    ui.set_turn_stopping(true);
+    ui.clear_live_state();
+    assert!(!ui.turn_stopping(), "clear_live_state clears stopping");
+}
+
 /// The hint shares the prompt row, so it must never push the row past the terminal width: a
 /// wrapped prompt row desyncs every cursor move the in-place repaint makes.
 #[test]

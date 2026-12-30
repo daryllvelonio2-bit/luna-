@@ -345,10 +345,22 @@ impl ChatUi {
     pub fn set_turn_active(&self, active: bool) {
         self.turn_active.store(active, Ordering::SeqCst);
         if active {
+            self.turn_stopping.store(false, Ordering::SeqCst);
             // The first turn brings the transcript, which scrolls the mark away. Settle the
             // shower before that happens.
             self.stop_landing();
         }
+    }
+    /// Mark that a local cancel was requested and we are waiting for the daemon turn to settle.
+    pub fn set_turn_stopping(&self, stopping: bool) {
+        if self.turn_stopping.swap(stopping, Ordering::SeqCst) != stopping {
+            self.notify_tui();
+        }
+    }
+    /// Whether a local cancel was requested and settle is still pending.
+    #[allow(dead_code)]
+    pub fn turn_stopping(&self) -> bool {
+        self.turn_stopping.load(Ordering::SeqCst)
     }
     /// Whether a turn is in flight, as far as the composer's hint is concerned.
     pub fn turn_active(&self) -> bool {

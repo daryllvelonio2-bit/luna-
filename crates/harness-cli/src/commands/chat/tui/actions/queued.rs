@@ -68,6 +68,7 @@ async fn interrupt_held_message(env: &mut Env<'_>, st: &mut TuiState, key: HeldM
     if was_remote {
         env.ui.stop_activity();
         env.ui.set_turn_active(false);
+        env.ui.set_turn_stopping(true);
         super::cancel_remote_turn(env, st);
     }
     env.interrupt_handle.cancel_call();

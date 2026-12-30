@@ -1582,7 +1582,6 @@ impl WebBridge {
             .ok_or_else(|| "create session response missing id".to_string())
     }
 
-    #[allow(dead_code)] // test-only / unused in prod clippy --all-targets
     pub async fn delete_session(&self, session_id: &str) -> Result<(), String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/sessions/{session_id}");

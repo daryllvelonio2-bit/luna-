@@ -1269,10 +1269,136 @@ pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<
     )?;
 
     park_or_discard_current_session(env, st).await;
+    install_fresh_session(
+        env,
+        st,
+        &new_id,
+        new_lock,
+        new_toggles,
+        &provider,
+        &model,
+        ctx_max,
+    );
+    Ok(())
+}
+
+/// Permanently delete the current session (both in SQLite and in `luna web`'s
+/// in-memory caches) and immediately switch into a fresh session with the
+/// WebBridge, session lock, and all per-session TUI state rebound.
+///
+/// Going through `execute_slash_command` -> `handle_delete_command` previously
+/// mutated `*env.session_id` without calling `bridge.set_session(&new_id)`, so
+/// `WebBridge::spawn_ws_listener` silently dropped every WebSocket event for
+/// the new session and left the TUI stuck at "thinking" while the daemon made
+/// progress in the background.
+pub async fn delete_current_session(
+    env: &mut Env<'_>,
+    st: &mut TuiState,
+) -> Result<(), HarnessError> {
+    let bridge = env.web_bridge.clone().ok_or_else(|| {
+        HarnessError::ConfigurationError(
+            "luna web daemon is not connected - cannot delete/create a session".to_string(),
+        )
+    })?;
+    let old_id = env.session_id.clone();
+    let old_name = env
+        .store
+        .get(&old_id)
+        .await
+        .map(|s| s.name)
+        .unwrap_or_default();
+
+    // Create the replacement before deleting the old row so a failed create
+    // leaves the user on an intact session.
+    let new_id = bridge.create_session().await.map_err(|e| {
+        HarnessError::ConfigurationError(format!("create session via luna web failed: {e}"))
+    })?;
+    let provider = env.current_provider.clone();
+    let model = env.current_model.clone();
+    let _ = env.store.set_model(&new_id, &provider, &model).await;
+    let ctx_max = context_window(env.config, env.discovery.as_ref(), &provider, &model);
+
+    let saved_toggles = env.feature_toggles.snapshot();
+    env.feature_toggles.sync_from_config(env.config);
+    let new_toggles = env.feature_toggles.snapshot();
+    env.feature_toggles.restore(saved_toggles);
+
+    let new_lock = crate::commands::chat::tui::session_lock::TuiSessionLock::acquire(
+        &crate::commands::web::runtime_dir(env.config),
+        &new_id,
+    )?;
+
+    // Stop any running turn on the session being deleted so it stops consuming
+    // tokens before the daemon drops its handle.
+    let had_active_turn = st.remote_turn_active || st.active_turn.is_some();
+    st.current_cancel.cancel();
+    if had_active_turn {
+        super::cancel_remote_turn(env, st);
+    }
+
+    bridge.delete_session(&old_id).await.map_err(|e| {
+        HarnessError::ConfigurationError(format!("delete session via luna web failed: {e}"))
+    })?;
+
+    st.background_sessions.remove(&old_id);
+    st.orphan_pending_modals.remove(&old_id);
+    st.tabs.retain(|t| t.id != old_id);
+    st.modal = ActiveModal::None;
+    st.pending_modals.clear();
+    st.queue.clear();
+    st.deferred_commands.clear();
+    st.decision_gate = None;
+    st.active_goal = None;
+    st.active_work = None;
+    st.work_wake_at = None;
+    st.pending_job_turn = None;
+    st.pending_delegate_turn = None;
+    st.last_watchdog_sweep = None;
+    st.watchdog_known_jobs.clear();
+    st.watchdog_known_subs.clear();
+    st.active_orchestrator = None;
+    st.phase = super::orchestrator::Phase::Planner;
+    st.handoff_streak = 0;
+
+    install_fresh_session(
+        env,
+        st,
+        &new_id,
+        new_lock,
+        new_toggles,
+        &provider,
+        &model,
+        ctx_max,
+    );
+
+    let desc = if old_name.is_empty() {
+        old_id
+    } else {
+        format!("'{old_name}' ({old_id})")
+    };
+    env.ui.set_transient_error(Some(format!(
+        "Deleted session {desc} — started fresh session {new_id}"
+    )));
+    Ok(())
+}
+
+/// Bind a newly created session into `env`, `web_bridge`, and `TuiState` after
+/// the outgoing session has already been parked or deleted.
+#[allow(clippy::too_many_arguments)]
+fn install_fresh_session(
+    env: &mut Env<'_>,
+    st: &mut TuiState,
+    new_id: &str,
+    new_lock: crate::commands::chat::tui::session_lock::TuiSessionLock,
+    new_toggles: (bool, bool, bool, bool),
+    provider: &str,
+    model: &str,
+    ctx_max: u32,
+) {
     reset_session_env_slots(env);
     env.feature_toggles.restore(new_toggles);
 
-    *env.session_id = new_id.clone();
+    *env.session_id = new_id.to_string();
     st.session_lock = Some(new_lock);
     st.remote_turn_active = false;
     st.active_turn = None;
@@ -1280,18 +1406,21 @@ pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<
     st.current_cancel = CancellationToken::new();
     st.current_query.clear();
     if let Some(ref bridge) = env.web_bridge {
-        bridge.set_session(&new_id);
+        bridge.set_session(new_id);
     }
 
-    env.todo_scope.set_session(&new_id);
+    env.todo_scope.set_session(new_id);
     env.ui.set_todo_panel(None);
     apply_agent_mode(env, st, st.mode);
     sync_approval_level_remote(env, st);
-    sync_delegate_wiring(env, st).await;
+    spawn_delegate_sync(env);
 
     st.turns.clear();
     st.turn_meta.clear();
     st.settled_cache.clear();
+    st.live_content_cache = Default::default();
+    st.live_reasoning_cache = Default::default();
+    st.active_item_cache.clear();
     st.expanded_thinking.clear();
     st.expanded_tools.clear();
     st.expanded_turns.clear();
@@ -1309,17 +1438,17 @@ pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<
     st.memory_project_filter = None;
     st.reset_diff_counter();
 
-    env.ui.set_status(&model, 0, ctx_max);
+    env.ui.set_status(model, 0, ctx_max);
     env.ui.set_session_name("");
     env.ui.clear_live_state();
     env.ui.clear_transient_error();
     st.promote_pending_modal();
     {
         let ui_bg = env.ui.clone();
-        let prov_bg = provider;
-        let mod_bg = model;
+        let prov_bg = provider.to_string();
+        let mod_bg = model.to_string();
         let cred_bg = env.cred_manager.clone();
-        let sid_bg = new_id.clone();
+        let sid_bg = new_id.to_string();
         tokio::spawn(async move {
             refresh_antigravity_status_if_needed(
                 &ui_bg,
@@ -1331,8 +1460,7 @@ pub async fn create_new_session(env: &mut Env<'_>, st: &mut TuiState) -> Result<
             .await;
         });
     }
-    refresh_tabs(env, st).await;
-    Ok(())
+    spawn_tabs_refresh(env, st);
 }
 
 pub async fn open_session_picker(env: &Env<'_>, st: &mut TuiState) {
