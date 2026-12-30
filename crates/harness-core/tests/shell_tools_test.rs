@@ -1026,10 +1026,7 @@ tools:
   terminal_prefix: ~/bin/run-with
 "#;
     let cfg: Config = serde_yaml::from_str(yaml).unwrap();
-    assert_eq!(
-        cfg.tools.terminal_prefix.as_deref(),
-        Some("~/bin/run-with")
-    );
+    assert_eq!(cfg.tools.terminal_prefix.as_deref(), Some("~/bin/run-with"));
 }
 
 #[tokio::test]
