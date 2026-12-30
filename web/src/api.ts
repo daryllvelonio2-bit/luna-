@@ -1314,6 +1314,22 @@ class ApiClient {
       }
     );
   }
+
+  public async readWorkspaceFile(
+    sessionId: string,
+    path: string
+  ): Promise<{
+    path: string;
+    display_path: string;
+    content: string;
+    language: string;
+    truncated: boolean;
+    bytes: number;
+  }> {
+    return this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`
+    );
+  }
 }
 
 export const api = new ApiClient();
