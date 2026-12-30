@@ -1529,35 +1529,111 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                         );
                       }
 
+                      if (isEdit && rawPath) {
+                        const oldStr = argsString(tc.arguments, 'old_string', 'oldString', 'oldText', 'Target', 'target') ?? '';
+                        const newStr = argsString(tc.arguments, 'new_string', 'newString', 'newText', 'Replacement', 'replacement') ?? '';
+                        const hasDiff = Boolean(oldStr || newStr);
+                        const openFile = () => {
+                          if (onOpenSideDoc) {
+                            onOpenSideDoc({
+                              id: `file:${rawPath}`,
+                              kind: 'file',
+                              title: baseName(rawPath),
+                              path: rawPath,
+                            });
+                          } else {
+                            onToggleTool(tc.id);
+                          }
+                        };
+                        const openDiff = () => {
+                          if (onOpenSideDoc && hasDiff) {
+                            onOpenSideDoc({
+                              id: `diff:${tc.id}`,
+                              kind: 'diff',
+                              title: `Diff · ${baseName(rawPath)}`,
+                              path: rawPath,
+                              oldStr,
+                              newStr,
+                              output: tc.output,
+                              isError: tc.isError,
+                            });
+                          } else {
+                            onToggleTool(tc.id);
+                          }
+                        };
+                        return (
+                          <div key={tc.id} className="ag-step-wrap">
+                            <div className="ag-step-row-split">
+                              <span className="ag-step-verb">Edited</span>
+                              <button
+                                type="button"
+                                className="ag-file-link"
+                                onClick={openFile}
+                                title={`Open ${rawPath}`}
+                              >
+                                <FileBadge path={rawPath} />
+                                <span className="ag-step-file">{baseName(rawPath)}</span>
+                              </button>
+                              {editStats && (editStats.added > 0 || editStats.removed > 0) && (
+                                <button
+                                  type="button"
+                                  className="ag-diff-btn tabular-nums"
+                                  onClick={openDiff}
+                                  title="Open diff"
+                                >
+                                  <span className="ag-diff-add">+{editStats.added}</span>
+                                  <span className="ag-diff-del">-{editStats.removed}</span>
+                                </button>
+                              )}
+                              {isActiveRunning ? (
+                                <span className="ag-step-live">Running…</span>
+                              ) : tc.isError ? (
+                                <span className="ag-step-err" title={errorLine}>Failed</span>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      }
+
+                      if (isRead && rawPath) {
+                        return (
+                          <div key={tc.id} className="ag-step-wrap">
+                            <div className="ag-step-row-split">
+                              <span className="ag-step-verb">Read</span>
+                              <button
+                                type="button"
+                                className="ag-file-link"
+                                onClick={() => {
+                                  if (onOpenSideDoc) {
+                                    onOpenSideDoc({
+                                      id: `file:${rawPath}`,
+                                      kind: 'file',
+                                      title: baseName(rawPath),
+                                      path: rawPath,
+                                    });
+                                  } else {
+                                    onToggleTool(tc.id);
+                                  }
+                                }}
+                                title={`Open ${rawPath}`}
+                              >
+                                <FileBadge path={rawPath} />
+                                <span className="ag-step-file">{baseName(rawPath)}</span>
+                              </button>
+                              {isActiveRunning ? (
+                                <span className="ag-step-live">Running…</span>
+                              ) : tc.isError ? (
+                                <span className="ag-step-err" title={errorLine}>Failed</span>
+                              ) : null}
+                            </div>
+                          </div>
+                        );
+                      }
+
                       // Antigravity bare-text row label by tool family
                       const renderRowLabel = () => {
                         if (todoLabel) {
                           return <span className="ag-step-target">{todoLabel}</span>;
-                        }
-                        if (isEdit && rawPath) {
-                          return (
-                            <>
-                              <span className="ag-step-verb">Edited</span>
-                              <FileBadge path={rawPath} />
-                              <span className="ag-step-file" title={rawPath}>{baseName(rawPath)}</span>
-                              {editStats && (editStats.added > 0 || editStats.removed > 0) && (
-                                <span className="ag-diff-stats tabular-nums">
-                                  <span className="ag-diff-add">+{editStats.added}</span>
-                                  <span className="ag-diff-del">-{editStats.removed}</span>
-                                </span>
-                              )}
-                              <span className="ag-open-diff-pill" aria-hidden="true">Open Diff</span>
-                            </>
-                          );
-                        }
-                        if (isRead && rawPath) {
-                          return (
-                            <>
-                              <span className="ag-step-verb">Read</span>
-                              <FileBadge path={rawPath} />
-                              <span className="ag-step-file" title={rawPath}>{baseName(rawPath)}</span>
-                            </>
-                          );
                         }
                         if (isCmd) {
                           const cmdText = summarizeCommandLabel(rawPath || 'command');
@@ -1612,44 +1688,9 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                         <div key={tc.id} className="ag-step-wrap">
                           <button
                             type="button"
-                            className={`ag-step-row ${isEdit && rawPath ? 'has-diff' : ''}`}
+                            className="ag-step-row"
                             aria-expanded={open}
-                            onClick={() => {
-                              if (isRead && rawPath && onOpenSideDoc) {
-                                onOpenSideDoc({
-                                  id: `file:${rawPath}`,
-                                  kind: 'file',
-                                  title: baseName(rawPath),
-                                  path: rawPath,
-                                });
-                                return;
-                              }
-                              if (isEdit && rawPath && onOpenSideDoc) {
-                                const oldStr = argsString(tc.arguments, 'old_string', 'oldString', 'oldText', 'Target', 'target') ?? '';
-                                const newStr = argsString(tc.arguments, 'new_string', 'newString', 'newText', 'Replacement', 'replacement') ?? '';
-                                if (oldStr || newStr) {
-                                  onOpenSideDoc({
-                                    id: `diff:${tc.id}`,
-                                    kind: 'diff',
-                                    title: baseName(rawPath),
-                                    path: rawPath,
-                                    oldStr,
-                                    newStr,
-                                    output: tc.output,
-                                    isError: tc.isError,
-                                  });
-                                  return;
-                                }
-                                onOpenSideDoc({
-                                  id: `file:${rawPath}`,
-                                  kind: 'file',
-                                  title: baseName(rawPath),
-                                  path: rawPath,
-                                });
-                                return;
-                              }
-                              onToggleTool(tc.id);
-                            }}
+                            onClick={() => onToggleTool(tc.id)}
                           >
                             {renderRowLabel()}
                             {isActiveRunning ? (
@@ -1659,9 +1700,9 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                             ) : null}
                             {open ? (
                               <ChevronDown size={12} className="ag-inline-chev" />
-                            ) : !isEdit ? (
+                            ) : (
                               <ChevronRight size={12} className="ag-inline-chev" />
-                            ) : null}
+                            )}
                           </button>
 
                       {open && (
