@@ -7,6 +7,7 @@
 
 pub mod routes;
 pub mod scripts;
+pub mod stream;
 pub mod tool;
 
 use std::collections::HashMap;
@@ -329,6 +330,26 @@ pub async fn run_agent_browser(
         return Err(format!("agent-browser {:?} failed: {detail}", args));
     }
     Ok(String::from_utf8_lossy(&output.stdout).to_string())
+}
+
+/// Query the running session's Chrome DevTools Protocol WebSocket URL.
+pub async fn get_cdp_url(bin: &str, session_name: &str) -> Result<String, String> {
+    let raw = run_agent_browser(bin, session_name, &["get", "cdp-url", "--json"], None).await?;
+    let parsed: serde_json::Value = serde_json::from_str(raw.trim())
+        .map_err(|e| format!("failed to parse cdp-url JSON: {e}"))?;
+    if let Some(err) = parsed
+        .get("error")
+        .and_then(|v| v.as_str())
+        .filter(|e| !e.is_empty())
+    {
+        return Err(err.to_string());
+    }
+    parsed
+        .pointer("/data/cdpUrl")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .ok_or_else(|| "agent-browser did not return a cdpUrl".to_string())
 }
 
 /// Evaluate JavaScript via `--stdin --json` and return the decoded `data.result` value.
