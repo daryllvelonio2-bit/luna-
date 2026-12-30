@@ -259,11 +259,15 @@ async fn run_skill_command(
 
     #[cfg(windows)]
     let mut cmd = {
+        // Skill commands run inside the detached `luna web` daemon (no console);
+        // without this flag each call pops a visible console window.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut cmd = tokio::process::Command::new("cmd");
         cmd.arg("/C");
         // `cmd /C` does not follow CommandLineToArgvW quoting; pass the skill command
         // through exactly as written, pipes and all.
         cmd.raw_arg(&cmd_str);
+        cmd.creation_flags(CREATE_NO_WINDOW);
         cmd
     };
     #[cfg(not(windows))]

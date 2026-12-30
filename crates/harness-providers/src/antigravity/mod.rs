@@ -126,7 +126,17 @@ fn arch() -> &'static str {
 
 /// The version `agy --version` prints, or `None` when the binary is absent or unusable.
 fn installed_client_version() -> Option<String> {
-    let output = Command::new("agy").arg("--version").output().ok()?;
+    let mut cmd = Command::new("agy");
+    cmd.arg("--version");
+    // Provider probes run inside the detached `luna web` daemon (no console);
+    // suppress a visible console window on Windows.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
     if !output.status.success() {
         return None;
     }

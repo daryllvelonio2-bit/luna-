@@ -47,13 +47,21 @@ fn run_process_bounded(
     use std::io::Read;
     #[cfg(unix)]
     use std::os::unix::process::CommandExt;
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
     use std::process::{Command, Stdio};
+    // Plugin helpers run inside the detached `luna web` daemon (no console);
+    // suppress a visible console window on Windows.
+    #[cfg(windows)]
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let mut command = Command::new(cmd);
     command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
     if !cwd.trim().is_empty() {
         command.current_dir(cwd);
     }
@@ -112,6 +120,7 @@ fn run_process_bounded(
                         .args(["/T", "/F", "/PID", &child_pid.to_string()])
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
+                        .creation_flags(CREATE_NO_WINDOW)
                         .status();
                 }
                 let _ = child.kill();
