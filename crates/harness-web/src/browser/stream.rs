@@ -183,19 +183,14 @@ fn key_meta(key: &str) -> (u32, &'static str, Option<&'static str>) {
     }
 }
 
-fn start_screencast_cmd(id: u64, width: u32, height: u32, quality: u8) -> TungMsg {
-    let payload = json!({
-        "id": id,
-        "method": "Page.startScreencast",
-        "params": {
-            "format": "jpeg",
-            "quality": quality.clamp(MIN_STREAM_QUALITY, MAX_STREAM_QUALITY),
-            "maxWidth": width.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_WIDTH),
-            "maxHeight": height.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_HEIGHT),
-            "everyNthFrame": 1,
-        }
-    });
-    TungMsg::Text(payload.to_string().into())
+fn start_screencast_params(width: u32, height: u32, quality: u8) -> serde_json::Value {
+    json!({
+        "format": "jpeg",
+        "quality": quality.clamp(MIN_STREAM_QUALITY, MAX_STREAM_QUALITY),
+        "maxWidth": width.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_WIDTH),
+        "maxHeight": height.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_HEIGHT),
+        "everyNthFrame": 1,
+    })
 }
 
 fn cdp_cmd(id: u64, method: &str, params: serde_json::Value) -> TungMsg {
@@ -316,7 +311,11 @@ async fn handle_stream(state: Arc<WebState>, session_id: String, client_ws: WebS
     // Seed initial CDP commands.
     let _ = cdp_cmd_tx.send(cdp_cmd(1, "Page.enable", json!({}))).await;
     let _ = cdp_cmd_tx
-        .send(start_screencast_cmd(2, vw, vh, DEFAULT_STREAM_QUALITY))
+        .send(cdp_cmd(
+            2,
+            "Page.startScreencast",
+            start_screencast_params(vw, vh, DEFAULT_STREAM_QUALITY),
+        ))
         .await;
 
     // Dedicated CDP writer task: never waits on JPEG decode or client WS backpressure.
@@ -551,8 +550,10 @@ async fn handle_stream(state: Arc<WebState>, session_id: String, client_ws: WebS
                             }),
                         );
                         send_input("Page.stopScreencast", json!({}));
-                        next_id = next_id.wrapping_add(1);
-                        let _ = cdp_cmd_tx.try_send(start_screencast_cmd(next_id, rw, rh, quality));
+                        send_input(
+                            "Page.startScreencast",
+                            start_screencast_params(rw, rh, quality),
+                        );
                         state
                             .browser
                             .update_state(&session_id, |s| {
