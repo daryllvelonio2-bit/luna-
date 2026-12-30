@@ -1980,8 +1980,11 @@ mod snapshot_merge_tests {
 
         let buckets = preserved_step_buckets(&preserved, &snapshot);
         assert_eq!(kinds(&buckets[0]), vec!["thought:one"]);
-        assert_eq!(kinds(&buckets[1]), vec!["thought:two", "thought:three"]);
-        assert!(buckets[2].is_empty());
+        // The middle snapshot tool has no local row, so the thoughts that
+        // followed it belong before the next matched local call (`pwd`), after
+        // the unseen middle tool ran.
+        assert!(buckets[1].is_empty());
+        assert_eq!(kinds(&buckets[2]), vec!["thought:two", "thought:three"]);
         assert!(buckets[3].is_empty());
 
         let rebuilt = interleave_snapshot_tool_rows(
@@ -1997,9 +2000,9 @@ mod snapshot_merge_tests {
             vec![
                 "thought:one",
                 "tool:terminal",
+                "tool:terminal",
                 "thought:two",
                 "thought:three",
-                "tool:terminal",
                 "tool:terminal",
             ]
         );
