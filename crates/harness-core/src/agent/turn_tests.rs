@@ -265,7 +265,13 @@ fn stream_accumulator_ignores_empty_name_and_id_fragments() {
         Some("{\"id\": \"rust-agent-harness\"}".to_string()),
         None,
     );
-    acc.merge_call_delta(0, Some(String::new()), Some(String::new()), Some("}".to_string()), None);
+    acc.merge_call_delta(
+        0,
+        Some(String::new()),
+        Some(String::new()),
+        Some("}".to_string()),
+        None,
+    );
     // Second call at index 1, same empty-name fragment shape.
     acc.merge_call_delta(
         1,
