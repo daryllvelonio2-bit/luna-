@@ -824,12 +824,11 @@ pub(crate) fn render_landing(
     info: &FooterInfo<'_>,
     snap: &TuiLiveSnapshot,
 ) -> Rect {
-    let box_width = area
-        .width
-        .saturating_sub(12)
-        .clamp(40, 84)
-        .min(area.width.saturating_sub(2));
-    let box_x = area.x + (area.width.saturating_sub(box_width)) / 2;
+    // Full terminal width, edge to edge, matching the conversation view: the
+    // landing composer, its hints and chrome span the whole frame instead of
+    // being clamped to a centered column with empty side margins.
+    let box_width = area.width.max(16);
+    let box_x = area.x;
 
     let inner_text_w = box_width.saturating_sub(5) as usize;
     let wrapped_input = wrap_composer_lines(&st.composer.text, st.composer.cursor, inner_text_w);

@@ -350,9 +350,9 @@ pub(crate) fn render_subagent_inspector_full_tui(
     cache: &mut super::super::state::SubagentInspectorCache,
     revision: u64,
 ) -> Rect {
-    let margin = if area.width >= 48 { 2 } else { 1 };
-    let content_x = area.x + margin;
-    let content_w = area.width.saturating_sub(margin * 2).max(16);
+    // Full terminal width, edge to edge: no side margin on the full-TUI view.
+    let content_x = area.x;
+    let content_w = area.width.max(16);
 
     let drawer_h = DRAWER_HEIGHT
         .min(area.height.saturating_sub(7).max(4))
@@ -924,9 +924,9 @@ pub(crate) fn render_job_inspector(
     let status = view.status;
     let elapsed_secs = view.elapsed_secs;
     let lines = view.lines;
-    let margin = if area.width >= 48 { 2 } else { 1 };
-    let content_x = area.x + margin;
-    let content_w = area.width.saturating_sub(margin * 2).max(16) as usize;
+    // Full terminal width, edge to edge: no side margin on the full-TUI view.
+    let content_x = area.x;
+    let content_w = area.width.max(16) as usize;
     let hint = "esc back · ↑/↓ scroll · G follow · q stdin · ctrl+d stop";
     let hint_label = format!("{status} · {elapsed_secs}s");
     let header_h: u16 = 2;

@@ -2138,3 +2138,57 @@ fn conversation_uses_full_terminal_width_edge_to_edge() {
         "hint row must reach the right edge:\n{hint_row}"
     );
 }
+
+#[test]
+fn landing_uses_full_terminal_width_edge_to_edge() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let mut st = super::test_dummy_tui_state();
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot::default();
+    let (w, h) = (100u16, 32u16);
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+
+    let buf = terminal.backend().buffer();
+    let rows: Vec<String> = (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+        .collect();
+
+    // The landing composer card spans the full terminal: its accent rail sits
+    // in column 0 and its card surface reaches the last column, instead of
+    // being clamped to a centered 84-column column.
+    let card_y = rows
+        .iter()
+        .position(|r| r.starts_with('▎'))
+        .expect("landing composer card row") as u16;
+    assert_eq!(buf[(0, card_y)].symbol(), "▎");
+    assert_eq!(
+        buf[(w - 1, card_y)].bg,
+        bg_surface(),
+        "composer card surface must reach the right edge:\n{}",
+        rows[card_y as usize]
+    );
+
+    // The hint row reaches the right edge as well.
+    let hint_row = rows
+        .iter()
+        .find(|r| r.contains("ctrl+p"))
+        .expect("hint row");
+    assert_eq!(
+        hint_row.trim_end().chars().count(),
+        w as usize,
+        "hint row must reach the right edge:\n{hint_row}"
+    );
+}
