@@ -36,6 +36,10 @@ pub fn browser_router() -> Router<Arc<WebState>> {
             get(browser_frame),
         )
         .route(
+            "/api/sessions/{session_id}/browser/stream",
+            get(super::stream::browser_stream_ws),
+        )
+        .route(
             "/api/sessions/{session_id}/browser/interact",
             post(browser_interact),
         )
