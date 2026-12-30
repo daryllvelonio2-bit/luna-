@@ -1,4 +1,4 @@
-name: CI
+name: CI (Linux)
 
 on:
   push:
@@ -177,99 +177,12 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/prune_old_builds.py --artifacts-only --keep 3
 
-  windows-clippy:
-    if: ${{ !inputs.build_only }}
-    runs-on: windows-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: windows
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Build web frontend
-        working-directory: web
-        shell: bash
-        run: |
-          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-          npm run typecheck
-          npm run build
-      - name: cargo clippy
-        run: cargo clippy --workspace --exclude harness-desktop-linux --all-targets -- -D warnings
-
-  windows-test:
-    if: ${{ !inputs.build_only }}
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: windows
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Build web frontend
-        working-directory: web
-        shell: bash
-        run: |
-          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-          npm run typecheck
-          npm run build
-      - name: cargo test
-        run: cargo test --workspace --exclude harness-desktop-linux
-
-  windows-release:
-    runs-on: windows-latest
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: windows
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-      - name: Build web frontend
-        working-directory: web
-        shell: bash
-        run: |
-          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
-          npm run typecheck
-          npm run build
-      - name: cargo build release
-        run: cargo build --release --bin luna
-      - name: Verify built binary
-        shell: bash
-        run: target/release/luna.exe --version
-      - name: Upload luna binary artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: luna-binary-windows
-          path: target/release/luna.exe
-          retention-days: 3
-
   # Kept as the single aggregator so any branch-protection rule requiring the
   # old `verify` check keeps working after the split into parallel jobs.
   verify:
-    needs: [fmt, clippy, test, release, windows-clippy, windows-test, windows-release]
+    needs: [fmt, clippy, test, release]
     # In build-only runs clippy/test are skipped; `verify` still succeeds on
-    # fmt+release+windows-release (skipped needs are treated as satisfied by default).
+    # fmt+release (skipped needs are treated as satisfied by default).
     runs-on: ubuntu-latest
     steps:
-      - run: echo "fmt, clippy, test, release and windows all passed"
+      - run: echo "fmt, clippy, test and release all passed"

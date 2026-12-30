@@ -1,0 +1,124 @@
+name: CI (Windows)
+
+# Windows CI is intentionally separate from Linux CI (`ci.yml`) so routine
+# pushes don't burn Windows runner minutes or stall behind flaky Windows tests.
+# Run manually via `gh workflow run ci-windows.yml --ref <branch>` when touching
+# Windows-specific code; tagged releases still build Windows via `release-build.yml`.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag, or SHA to test (defaults to the dispatched ref)'
+        required: false
+      build_only:
+        description: 'Build release binary only (skip clippy --all-targets and cargo test; test code is never in the release binary)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  windows-clippy:
+    if: ${{ !inputs.build_only }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web frontend
+        working-directory: web
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm run typecheck
+          npm run build
+      - name: cargo clippy
+        run: cargo clippy --workspace --exclude harness-desktop-linux --all-targets -- -D warnings
+
+  windows-test:
+    if: ${{ !inputs.build_only }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web frontend
+        working-directory: web
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm run typecheck
+          npm run build
+      - name: cargo test
+        run: cargo test --workspace --exclude harness-desktop-linux
+
+  windows-release:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.ref || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web frontend
+        working-directory: web
+        shell: bash
+        run: |
+          npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+          npm run typecheck
+          npm run build
+      - name: cargo build release
+        run: cargo build --release --bin luna
+      - name: Verify built binary
+        shell: bash
+        run: target/release/luna.exe --version
+      - name: Upload luna binary artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: luna-binary-windows
+          path: target/release/luna.exe
+          retention-days: 3
+
+  verify-windows:
+    needs: [windows-clippy, windows-test, windows-release]
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "windows-clippy, windows-test and windows-release all passed"
