@@ -105,6 +105,7 @@ interface SessionDrawersProps {
   contextWindow: number;
   onNotify: (msg: string) => void;
   onError: (msg: string) => void;
+  embedded?: boolean;
 }
 
 export const SessionDrawers: React.FC<SessionDrawersProps> = ({
@@ -121,6 +122,7 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   contextWindow,
   onNotify,
   onError,
+  embedded = false,
 }) => {
 
   const [turns, setTurns] = useState<TurnDiffItem[]>([]);
@@ -423,23 +425,8 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   const ctxPct =
     contextWindow > 0 ? Math.min(100, Math.round((contextTokens / contextWindow) * 100)) : 0;
 
-  return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div
-        className="drawer-panel"
-        role="dialog"
-        aria-modal="true"
-        aria-label={titles[activeTab]}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="drawer-header">
-          <span className="modal-title">{titles[activeTab]}</span>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
-            <X size={16} />
-          </button>
-        </div>
-
-        <div className="drawer-body">
+  const drawerBody = (
+        <div className={embedded ? 'drawer-body side-panel-drawer-body' : 'drawer-body'}>
           {activeTab === 'checkpoints' && (
             <div className="drawer-section">
               {loadingCheckpoints ? (
@@ -1113,6 +1100,28 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
             </div>
           )}
         </div>
+  );
+
+  if (embedded) {
+    return drawerBody;
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div
+        className="drawer-panel"
+        role="dialog"
+        aria-modal="true"
+        aria-label={titles[activeTab]}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="drawer-header">
+          <span className="modal-title">{titles[activeTab]}</span>
+          <button type="button" className="icon-btn" onClick={onClose} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+        {drawerBody}
       </div>
     </div>
   );

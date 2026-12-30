@@ -58,15 +58,15 @@ import {
   CircleCheck,
   X,
   Archive,
-  Globe,
+  PanelRight,
+  ExternalLink,
 } from 'lucide-react';
 import { copyToClipboard } from './MarkdownContent';
 import { StructuredAssistantContent } from './StructuredAssistantContent';
 import { api } from '../api';
 import type { ContentWidthMode, ParityTab } from './ParityInspectorModal';
 import { Composer } from './Composer';
-import { PluginWorkspace } from './PluginWorkspace';
-import { BrowserPanel } from './browser/BrowserPanel';
+import { SidePanel, type SidePanelDoc, type SidePanelTab } from './SidePanel';
 import type { BrowserPendingAttachment } from './browser/types';
 import type { ActiveDrawerTab } from './SessionDrawers';
 
@@ -97,12 +97,23 @@ interface ChatViewProps {
   skills: SkillSummary[];
   pluginCommands?: Array<{ pluginId: string; name: string; description: string }>;
   activePlugin?: PluginSummary | null;
-  pluginPanelOpen?: boolean;
-  onTogglePluginPanel?: () => void;
-  browserPanelOpen?: boolean;
-  onToggleBrowserPanel?: () => void;
-  browserWide?: boolean;
-  onToggleBrowserWide?: () => void;
+  sidePanelOpen?: boolean;
+  onToggleSidePanel?: () => void;
+  sidePanelTab?: SidePanelTab;
+  onSelectSidePanelTab?: (tab: SidePanelTab) => void;
+  sidePanelWide?: boolean;
+  onToggleSidePanelWide?: () => void;
+  sidePanelWidth?: number | null;
+  onResizeSidePanel?: (width: number) => void;
+  sidePanelDocs?: SidePanelDoc[];
+  activeSideDocId?: string | null;
+  onOpenSideDoc?: (doc: SidePanelDoc) => void;
+  onSelectSideDoc?: (id: string | null) => void;
+  onCloseSideDoc?: (id: string) => void;
+  onArtifactsChange?: (items: ArtifactInfo[]) => void;
+  latestTodos?: TodoLine[];
+  onGoalChange?: (goal: GoalStatus | null) => void;
+  onError?: (msg: string) => void;
   onPluginUpdated?: (updated: PluginSummary) => void;
   onEditPluginWithLuna?: (plugin: PluginSummary) => void;
   onNotify?: (msg: string, kind?: 'info' | 'err') => void;
@@ -1158,6 +1169,7 @@ interface AssistantTurnRowProps {
   sessionId?: string | null;
   subagentProgress?: Record<string, SubagentProgressInfo>;
   onOpenDrawer?: (tab: ActiveDrawerTab) => void;
+  onOpenSideDoc?: (doc: SidePanelDoc) => void;
   isLive: boolean;
   isActivityOpen: boolean;
   durationSecs?: number;
@@ -1184,6 +1196,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
     sessionId,
     subagentProgress,
     onOpenDrawer,
+    onOpenSideDoc,
     isLive,
     isActivityOpen,
     durationSecs,
@@ -1601,7 +1614,42 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                             type="button"
                             className={`ag-step-row ${isEdit && rawPath ? 'has-diff' : ''}`}
                             aria-expanded={open}
-                            onClick={() => onToggleTool(tc.id)}
+                            onClick={() => {
+                              if (isRead && rawPath && onOpenSideDoc) {
+                                onOpenSideDoc({
+                                  id: `file:${rawPath}`,
+                                  kind: 'file',
+                                  title: baseName(rawPath),
+                                  path: rawPath,
+                                });
+                                return;
+                              }
+                              if (isEdit && rawPath && onOpenSideDoc) {
+                                const oldStr = argsString(tc.arguments, 'old_string', 'oldString', 'oldText', 'Target', 'target') ?? '';
+                                const newStr = argsString(tc.arguments, 'new_string', 'newString', 'newText', 'Replacement', 'replacement') ?? '';
+                                if (oldStr || newStr) {
+                                  onOpenSideDoc({
+                                    id: `diff:${tc.id}`,
+                                    kind: 'diff',
+                                    title: baseName(rawPath),
+                                    path: rawPath,
+                                    oldStr,
+                                    newStr,
+                                    output: tc.output,
+                                    isError: tc.isError,
+                                  });
+                                  return;
+                                }
+                                onOpenSideDoc({
+                                  id: `file:${rawPath}`,
+                                  kind: 'file',
+                                  title: baseName(rawPath),
+                                  path: rawPath,
+                                });
+                                return;
+                              }
+                              onToggleTool(tc.id);
+                            }}
                           >
                             {renderRowLabel()}
                             {isActiveRunning ? (
@@ -1618,6 +1666,26 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
 
                       {open && (
                         <div className="tool-step-drawer">
+                          {tc.hasOutput && onOpenSideDoc && (
+                            <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                              <button
+                                type="button"
+                                className="side-doc-btn"
+                                onClick={() =>
+                                  onOpenSideDoc({
+                                    id: `out:${tc.id}`,
+                                    kind: 'output',
+                                    title: isCmd ? summarizeCommandLabel(rawPath || 'output') : tc.name,
+                                    content: tc.output ?? '',
+                                    isError: tc.isError,
+                                  })
+                                }
+                              >
+                                <ExternalLink size={11} />
+                                <span>Open in panel</span>
+                              </button>
+                            </div>
+                          )}
                           {tc.name === 'patch' || tc.name === 'replace_string' ? (
                             <PatchPreview
                               path={primary?.raw && typeof primary.raw === 'string' ? primary.raw : shortenPath(primary?.value ?? '', workspaceRoot)}
@@ -1974,12 +2042,23 @@ export const ChatView: React.FC<ChatViewProps> = ({
   skills,
   pluginCommands,
   activePlugin,
-  pluginPanelOpen,
-  onTogglePluginPanel,
-  browserPanelOpen = false,
-  onToggleBrowserPanel,
-  browserWide = false,
-  onToggleBrowserWide,
+  sidePanelOpen = false,
+  onToggleSidePanel,
+  sidePanelTab = 'browser',
+  onSelectSidePanelTab,
+  sidePanelWide = false,
+  onToggleSidePanelWide,
+  sidePanelWidth = null,
+  onResizeSidePanel,
+  sidePanelDocs = [],
+  activeSideDocId = null,
+  onOpenSideDoc,
+  onSelectSideDoc,
+  onCloseSideDoc,
+  onArtifactsChange,
+  latestTodos = [],
+  onGoalChange,
+  onError,
   onPluginUpdated,
   onEditPluginWithLuna,
   onNotify,
@@ -2040,10 +2119,26 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showJumpBottom, setShowJumpBottom] = useState(false);
   const [showJumpTop, setShowJumpTop] = useState(false);
   const [turnDurations, setTurnDurations] = useState<Record<string, number>>({});
+  const [draggingSidePanel, setDraggingSidePanel] = useState(false);
   const liveTurnStartRef = useRef<number | null>(null);
   const [pendingBrowserCapture, setPendingBrowserCapture] =
     useState<BrowserPendingAttachment | null>(null);
   const consumeBrowserCapture = useCallback(() => setPendingBrowserCapture(null), []);
+
+  useEffect(() => {
+    if (!draggingSidePanel || !onResizeSidePanel) return;
+    const onMove = (e: MouseEvent) => {
+      const w = Math.max(320, Math.min(window.innerWidth - 320, window.innerWidth - e.clientX));
+      onResizeSidePanel(w);
+    };
+    const onUp = () => setDraggingSidePanel(false);
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+    };
+  }, [draggingSidePanel, onResizeSidePanel]);
   const [bookmarks, setBookmarks] = useState<Record<string, boolean>>(() => {
     try {
       const raw = localStorage.getItem('luna.bookmarks.v1');
@@ -2414,124 +2509,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </button>
           )}
 
-          {/* Commands/Ctrl+K pill removed from header (user request).
-              Ctrl+K still opens the palette; see onOpenCommandPalette. */}
-
-          {onCycleContentWidth && (
-            <button
-              type="button"
-              className="header-chip-btn"
-              onClick={onCycleContentWidth}
-              title="Cycle content width (Ctrl+Shift+W)"
-            >
-              <Maximize2 size={13} />
-              <span>{contentWidth}</span>
-            </button>
-          )}
-
-          {onOpenInspector && (
-            <button
-              type="button"
-              className="header-chip-btn"
-              onClick={() => onOpenInspector('theme')}
-              title="Theme & Wave Studio / MCP / Hooks / Diff / KG"
-            >
-              <Palette size={13} />
-              <span>Studio</span>
-            </button>
-          )}
-
-          {onToggleZen && (
-            <button
-              type="button"
-              className={`header-chip-btn ${zenMode ? 'active' : ''}`}
-              onClick={onToggleZen}
-              title="Zen Mode (Ctrl+Shift+Z)"
-            >
-              <span>{zenMode ? 'Exit Zen' : 'Zen'}</span>
-            </button>
-          )}
-
-          {onOpenShortcuts && (
-            <button
-              type="button"
-              className="header-action-btn"
-              onClick={onOpenShortcuts}
-              title="Keyboard shortcuts (Ctrl+/)"
-            >
-              <Keyboard size={14} />
-            </button>
-          )}
-
           {sessionId && (
             <div className="header-actions-group">
-              {onToggleBrowserPanel && (
+              {onToggleSidePanel && (
                 <button
                   type="button"
-                  className={`header-action-btn ${browserPanelOpen ? 'active' : ''}`}
-                  onClick={onToggleBrowserPanel}
-                  title="Toggle built-in browser & visual editor"
-                  aria-label="Toggle built-in browser"
+                  className={`header-action-btn ${sidePanelOpen ? 'active' : ''}`}
+                  onClick={onToggleSidePanel}
+                  title="Toggle side panel (Browser, Tasks, Diffs, Files, Media)"
+                  aria-label="Toggle side panel"
                 >
-                  <Globe size={14} />
-                  <span style={{ fontSize: '12px', marginLeft: '4px' }}>Browser</span>
+                  <PanelRight size={15} />
+                  {subagentProgress && Object.keys(subagentProgress).length > 0 && (
+                    <span className="header-badge-num tabular-nums">
+                      {Object.keys(subagentProgress).length}
+                    </span>
+                  )}
                 </button>
               )}
-
-              {activePlugin && onTogglePluginPanel && (
-                <button
-                  type="button"
-                  className={`header-action-btn ${pluginPanelOpen ? 'active' : ''}`}
-                  onClick={onTogglePluginPanel}
-                  title={`Toggle ${activePlugin.name} UI`}
-                >
-                  <AppWindow size={14} />
-                  <span style={{ fontSize: '12px', marginLeft: '4px' }}>UI</span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                className="header-action-btn"
-                onClick={() => onOpenDrawer('checkpoints')}
-                title="File changes & rewind (/diff, /rewind)"
-              >
-                <GitBranch size={14} />
-              </button>
-
-              <button
-                type="button"
-                className="header-action-btn"
-                onClick={() => onOpenDrawer('artifacts')}
-                title="Screenshots & images recorded in this session"
-              >
-                <ImageIcon size={14} />
-                {artifacts.length > 0 && (
-                  <span className="header-badge-num tabular-nums">{artifacts.length}</span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                className="header-action-btn"
-                onClick={() => onOpenDrawer('tasks')}
-                title="Subagents, jobs & goal loop (/subagents, /goal)"
-              >
-                <Layers size={14} />
-                {subagentProgress && Object.keys(subagentProgress).length > 0 && (
-                  <span className="header-badge-num tabular-nums" title={`${Object.keys(subagentProgress).length} subagent(s) reporting progress`}>
-                    {Object.keys(subagentProgress).length}
-                  </span>
-                )}
-              </button>
 
               <div className="header-more-wrap">
                 <button
                   type="button"
                   className="header-action-btn"
                   onClick={() => setMoreMenuOpen((v) => !v)}
-                  title="More session actions"
-                  aria-label="More session actions"
+                  title="More actions"
+                  aria-label="More actions"
                 >
                   <MoreHorizontal size={15} />
                 </button>
@@ -2540,6 +2543,58 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     className="header-dropdown"
                     onMouseLeave={() => setMoreMenuOpen(false)}
                   >
+                    {onCycleContentWidth && (
+                      <button
+                        type="button"
+                        className="header-dropdown-item"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onCycleContentWidth();
+                        }}
+                      >
+                        <Maximize2 size={13} />
+                        <span>Width: {contentWidth}</span>
+                      </button>
+                    )}
+                    {onOpenInspector && (
+                      <button
+                        type="button"
+                        className="header-dropdown-item"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onOpenInspector('theme');
+                        }}
+                      >
+                        <Palette size={13} />
+                        <span>Theme & Studio</span>
+                      </button>
+                    )}
+                    {onToggleZen && (
+                      <button
+                        type="button"
+                        className="header-dropdown-item"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onToggleZen();
+                        }}
+                      >
+                        <Minimize2 size={13} />
+                        <span>{zenMode ? 'Exit Zen Mode' : 'Zen Mode'}</span>
+                      </button>
+                    )}
+                    {onOpenShortcuts && (
+                      <button
+                        type="button"
+                        className="header-dropdown-item"
+                        onClick={() => {
+                          setMoreMenuOpen(false);
+                          onOpenShortcuts();
+                        }}
+                      >
+                        <Keyboard size={13} />
+                        <span>Shortcuts</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="header-dropdown-item"
@@ -2603,12 +2658,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </header>
       ) : (
-        (!sidebarOpen || (sessionId && onToggleBrowserPanel)) && (
+        (!sidebarOpen || (sessionId && onToggleSidePanel)) && (
           <div
             className="landing-floating-bar"
             style={{
-              left: 14,
-              right: 14,
+              left: 12,
+              right: 12,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -2628,17 +2683,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 </button>
               )}
             </div>
-            {sessionId && onToggleBrowserPanel && (
+            {sessionId && onToggleSidePanel && (
               <button
                 type="button"
-                className={`header-action-btn ${browserPanelOpen ? 'active' : ''}`}
+                className={`header-action-btn ${sidePanelOpen ? 'active' : ''}`}
                 style={{ pointerEvents: 'auto' }}
-                onClick={onToggleBrowserPanel}
-                title="Toggle built-in browser & visual editor"
-                aria-label="Toggle built-in browser"
+                onClick={onToggleSidePanel}
+                title="Toggle side panel"
+                aria-label="Toggle side panel"
               >
-                <Globe size={14} />
-                <span style={{ fontSize: '12px', marginLeft: '4px' }}>Browser</span>
+                <PanelRight size={15} />
               </button>
             )}
           </div>
@@ -2669,12 +2723,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       <div
         className={`chat-split-layout ${
-          sessionId && browserPanelOpen
-            ? `browser-open${browserWide ? ' browser-wide' : ''}`
-            : activePlugin && pluginPanelOpen
-              ? 'split-open'
-              : ''
+          sessionId && sidePanelOpen
+            ? `side-open${sidePanelWide ? ' side-wide' : ''}`
+            : ''
         }`}
+        style={
+          sessionId && sidePanelOpen && sidePanelWidth && !sidePanelWide
+            ? ({ '--side-panel-width': `${sidePanelWidth}px` } as React.CSSProperties)
+            : undefined
+        }
       >
         <div className="chat-main-pane" style={{ position: 'relative' }}>
           {findOpen && (
@@ -3072,6 +3129,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   sessionId={sessionId}
                   subagentProgress={subagentProgress}
                   onOpenDrawer={onOpenDrawer}
+                  onOpenSideDoc={onOpenSideDoc}
                   isLive={isLive}
                   isActivityOpen={isActivityOpen}
                   durationSecs={turnDurations[turn.key]}
@@ -3561,33 +3619,48 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
         </div>
 
-        {sessionId && browserPanelOpen ? (
-          <aside className="chat-browser-pane">
-            <BrowserPanel
+        {sessionId && sidePanelOpen && (
+          <aside className="chat-side-pane">
+            {onResizeSidePanel && !sidePanelWide && (
+              <div
+                className={`side-panel-resizer ${draggingSidePanel ? 'dragging' : ''}`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize side panel"
+                onMouseDown={() => setDraggingSidePanel(true)}
+              />
+            )}
+            <SidePanel
               sessionId={sessionId}
-              wide={browserWide}
-              onToggleWide={() => onToggleBrowserWide?.()}
-              onClose={() => onToggleBrowserPanel?.()}
-              onAttachCapture={(attachment) => setPendingBrowserCapture(attachment)}
-              onSendCapture={(text, images) => onSendMessage(text, images)}
+              activeTab={sidePanelTab}
+              onSelectTab={(t) => onSelectSidePanelTab?.(t)}
+              openDocs={sidePanelDocs}
+              activeDocId={activeSideDocId}
+              onSelectDoc={(id) => onSelectSideDoc?.(id)}
+              onCloseDoc={(id) => onCloseSideDoc?.(id)}
+              wide={sidePanelWide}
+              onToggleWide={() => onToggleSidePanelWide?.()}
+              onClose={() => onToggleSidePanel?.()}
+              onAttachBrowserCapture={(attachment) => setPendingBrowserCapture(attachment)}
+              onSendBrowserCapture={(text, images) => onSendMessage(text, images)}
+              artifacts={artifacts}
+              onArtifactsChange={(items) => onArtifactsChange?.(items)}
+              latestTodos={latestTodos}
+              goal={goal}
+              onGoalChange={(g) => onGoalChange?.(g)}
+              workers={workers}
+              contextTokens={contextTokens}
+              contextWindow={contextWindow}
+              runningTaskCount={subagentProgress ? Object.keys(subagentProgress).length : 0}
+              activePlugin={activePlugin ?? null}
+              theme={theme}
+              onPluginUpdated={(updated) => onPluginUpdated?.(updated)}
+              onEditPluginWithLuna={onEditPluginWithLuna}
+              onSendToChat={(msg) => onSendMessage(msg)}
               onNotify={onNotify}
+              onError={onError}
             />
           </aside>
-        ) : (
-          activePlugin && pluginPanelOpen && (
-            <aside className="chat-plugin-pane">
-              <PluginWorkspace
-                plugin={activePlugin}
-                theme={theme}
-                compact={true}
-                onPluginUpdated={(updated) => onPluginUpdated?.(updated)}
-                onBackOrClose={() => onTogglePluginPanel?.()}
-                onEditWithLuna={onEditPluginWithLuna}
-                onSendToChat={(msg) => onSendMessage(msg)}
-                onNotify={(msg, kind) => onNotify?.(msg, kind)}
-              />
-            </aside>
-          )
         )}
       </div>
     </div>

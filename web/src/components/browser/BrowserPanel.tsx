@@ -52,6 +52,8 @@ interface BrowserPanelProps {
   onAttachCapture: (attachment: BrowserPendingAttachment) => void;
   onSendCapture?: (text: string, images: string[]) => void;
   onNotify?: (msg: string, kind?: 'info' | 'err') => void;
+  embedded?: boolean;
+  paused?: boolean;
 }
 
 type QueuedInteraction =
@@ -68,6 +70,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   onAttachCapture,
   onSendCapture,
   onNotify,
+  embedded = false,
+  paused = false,
 }) => {
   const [available, setAvailable] = useState(true);
   const [isOpen, setIsOpen] = useState(false);
@@ -168,7 +172,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   // Direct CDP WebSocket live stream (raw binary JPEG frames -> <canvas> via createImageBitmap,
   // zero React re-renders per frame, zero OS subprocesses for clicks/scrolls/typing).
   useEffect(() => {
-    if (!isOpen) {
+    if (!isOpen || paused) {
       setWsConnected(false);
       setWsHasFrame(false);
       setStreamFps(0);
@@ -277,7 +281,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         // ignore
       }
     };
-  }, [isOpen, sessionId]);
+  }, [isOpen, paused, sessionId]);
 
   const sendWs = useCallback((msg: Record<string, unknown>): boolean => {
     const ws = wsRef.current;
@@ -295,7 +299,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   // actually changed (e.g. Luna's `browser` tool acted on the tab), or every 5s when
   // the user explicitly enables `Live` mode for continuous HMR preview.
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || paused) return;
     // When the live CDP WebSocket stream is connected in browse mode, Chromium
     // pushes every paint automatically — no polling screenshots needed.
     if (wsConnected && mode === 'browse' && !livePoll) return;
@@ -350,7 +354,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         });
     }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isOpen, livePoll, wsConnected, mode, applyFrame]);
+  }, [isOpen, paused, livePoll, wsConnected, mode, applyFrame]);
 
   const confirmDiscardChanges = (actionLabel: string): boolean => {
     if (changes.length === 0) return true;
@@ -848,22 +852,26 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             <Power size={13} />
           </button>
         )}
-        <button
-          type="button"
-          className="browser-icon-btn"
-          onClick={onToggleWide}
-          title={wide ? 'Balanced split' : 'Widen browser'}
-        >
-          {wide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-        </button>
-        <button
-          type="button"
-          className="browser-icon-btn"
-          onClick={() => void handleClosePanel()}
-          title="Close browser panel and shut down tab"
-        >
-          <X size={14} />
-        </button>
+        {!embedded && (
+          <>
+            <button
+              type="button"
+              className="browser-icon-btn"
+              onClick={onToggleWide}
+              title={wide ? 'Balanced split' : 'Widen browser'}
+            >
+              {wide ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+            <button
+              type="button"
+              className="browser-icon-btn"
+              onClick={() => void handleClosePanel()}
+              title="Close browser panel and shut down tab"
+            >
+              <X size={14} />
+            </button>
+          </>
+        )}
       </div>
 
       <div className="browser-modebar">
