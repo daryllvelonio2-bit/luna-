@@ -953,7 +953,7 @@ async fn a_fold_announces_the_shrunken_context_without_waiting_for_a_model_call(
         let mut log = recorder.lock().unwrap();
         match event {
             AgentEvent::CompactionStarted { .. } => log.push("started".to_string()),
-            AgentEvent::CompactionFinished { folded, error } => log.push(format!(
+            AgentEvent::CompactionFinished { folded, error, .. } => log.push(format!(
                 "finished folded={} error={}",
                 folded.is_some(),
                 error.is_some()

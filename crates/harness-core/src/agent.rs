@@ -529,6 +529,10 @@ pub enum AgentEvent {
     CompactionFinished {
         folded: Option<CompactionNotice>,
         error: Option<String>,
+        /// Mirrors [`Self::CompactionStarted::background`]: a background fold
+        /// stays silent, so a UI that only learns of the fold from events
+        /// must key its display on this flag, never on transient spinner state.
+        background: bool,
     },
     /// The transcript's own estimate changed. `reset` is true only when a fold retired history and
     /// the figure describes the transcript that will be sent next — an explicit `/compact` between

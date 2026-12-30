@@ -174,8 +174,12 @@ impl ObserverState {
                     self.ui.start_compaction(forced);
                 }
             }
-            harness_core::AgentEvent::CompactionFinished { folded, error } => {
-                self.handle_compaction_finished(folded, error);
+            harness_core::AgentEvent::CompactionFinished {
+                folded,
+                error,
+                background,
+            } => {
+                self.handle_compaction_finished(folded, error, background);
             }
             harness_core::AgentEvent::MemoryPassStarted { model } => {
                 self.ui.start_memory_distillation(&model);
@@ -493,21 +497,27 @@ impl ObserverState {
         &self,
         folded: Option<harness_core::CompactionNotice>,
         error: Option<String>,
+        background: bool,
     ) {
         self.compacting
             .store(false, std::sync::atomic::Ordering::SeqCst);
         if let Some(err) = error {
             self.ui.finish_compaction();
-            self.ui
-                .set_transient_error(Some(format!("Compaction failed: {err}")));
+            if !background {
+                self.ui
+                    .set_transient_error(Some(format!("Compaction failed: {err}")));
+            }
         } else if let Some(notice) = folded {
             // A background (automatic) fold still rewrites the stored
             // transcript, so the panel must resync — but the summary text
             // itself is not surfaced as a turn: `apply_compaction_completed`
             // appends it whenever a result is taken, so only hand it a
             // result when the fold was visible (explicit `/compact` or an
-            // urgent preflight the turn waited for).
-            if self.ui.is_compacting() {
+            // urgent preflight the turn waited for). The fold kind comes from
+            // the event itself, never from the spinner row: a resync or live
+            // state reset can clear the row while the fold is still running,
+            // and an explicit `/compact` must still show its summary.
+            if !background {
                 self.ui.finish_compaction_with_result(notice.clone());
             } else {
                 self.ui.finish_compaction();

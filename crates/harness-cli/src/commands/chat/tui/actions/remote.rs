@@ -300,6 +300,7 @@ fn app_event_to_agent_event(evt: &AppEvent) -> Option<AgentEvent> {
             messages,
             summary,
             error,
+            background,
         } => Some(AgentEvent::CompactionFinished {
             folded: match (turns, messages) {
                 (Some(t), Some(m)) => Some(harness_core::CompactionNotice {
@@ -311,6 +312,7 @@ fn app_event_to_agent_event(evt: &AppEvent) -> Option<AgentEvent> {
                 _ => None,
             },
             error: error.clone(),
+            background: *background,
         }),
         AppEvent::MemorySaved {
             name,
@@ -516,7 +518,9 @@ pub(crate) async fn resync_remote_session(env: &mut Env<'_>, st: &mut TuiState) 
     )
     .await
     {
-        st.turns = new_turns;
+        let mut rebuilt = new_turns;
+        super::carry_compaction_cards(&st.turns, &mut rebuilt);
+        st.turns = rebuilt;
         st.settled_cache.clear();
         sync_turn_meta_len(env, st);
     }
@@ -947,7 +951,9 @@ pub(crate) async fn apply_settle_replay(env: &mut Env<'_>, st: &mut TuiState) ->
     };
 
     let previous_turns_len = pending.previous_turns_len;
-    st.turns = new_turns;
+    let mut rebuilt = new_turns;
+    super::carry_compaction_cards(&st.turns, &mut rebuilt);
+    st.turns = rebuilt;
     // Perf: a settle normally appends (or rewrites) only the last turn. Keep
     // earlier turns' rendered lines instead of forcing a full
     // settled-transcript rebuild on the next frame: same length invalidates
