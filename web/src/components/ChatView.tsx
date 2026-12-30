@@ -44,6 +44,7 @@ import {
   Bookmark,
   Quote,
   ArrowDown,
+  ArrowUp,
   Bot,
   ListChecks,
   Square,
@@ -776,6 +777,149 @@ function isBackgroundEventText(raw: string): boolean {
   return t.startsWith('[background subagent finished]') || t.startsWith('[background job finished]');
 }
 
+function formatShortDuration(secs: number): string {
+  const s = Math.max(0, Math.round(secs));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  if (m >= 60) {
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}m`;
+  }
+  return rem === 0 || m >= 5 ? `${m}m` : `${m}m ${rem}s`;
+}
+
+function baseName(path: string): string {
+  const clean = path.replace(/\\/g, '/').replace(/\/+$/, '');
+  const parts = clean.split('/');
+  return parts[parts.length - 1] || path;
+}
+
+function fileExtMeta(path: string): { glyph: string; cls: string } {
+  const name = baseName(path).toLowerCase();
+  const dot = name.lastIndexOf('.');
+  const ext = dot >= 0 ? name.slice(dot + 1) : '';
+  switch (ext) {
+    case 'rs': return { glyph: '⚙', cls: 'ext-rs' };
+    case 'ts': return { glyph: 'TS', cls: 'ext-ts' };
+    case 'tsx':
+    case 'jsx': return { glyph: '⚛', cls: 'ext-tsx' };
+    case 'js':
+    case 'mjs':
+    case 'cjs': return { glyph: 'JS', cls: 'ext-js' };
+    case 'css':
+    case 'scss': return { glyph: '#', cls: 'ext-css' };
+    case 'json': return { glyph: '{}', cls: 'ext-json' };
+    case 'md':
+    case 'mdx': return { glyph: 'MD', cls: 'ext-md' };
+    case 'html':
+    case 'htm': return { glyph: '<>', cls: 'ext-html' };
+    case 'py': return { glyph: 'PY', cls: 'ext-py' };
+    case 'yaml':
+    case 'yml':
+    case 'toml': return { glyph: 'Y', cls: 'ext-yaml' };
+    case 'sh':
+    case 'ps1':
+    case 'cmd': return { glyph: '$_', cls: 'ext-sh' };
+    case 'go': return { glyph: 'GO', cls: 'ext-go' };
+    default: return { glyph: '•', cls: 'ext-other' };
+  }
+}
+
+const FileBadge: React.FC<{ path: string }> = ({ path }) => {
+  const meta = fileExtMeta(path);
+  return (
+    <span className={`ag-file-badge ${meta.cls}`} aria-hidden="true">
+      {meta.glyph}
+    </span>
+  );
+};
+
+function isEditTool(name: string): boolean {
+  const n = name.toLowerCase();
+  return n === 'patch' || n === 'replace_string' || n === 'multi_patch' || n === 'write_file' || n === 'edit_file';
+}
+
+function countLines(text: string): number {
+  if (!text) return 0;
+  return text.split('\n').length;
+}
+
+function computeEditStats(name: string, args: unknown): { added: number; removed: number } | null {
+  if (!args || typeof args !== 'object') return null;
+  const obj = args as Record<string, unknown>;
+  const n = name.toLowerCase();
+  if (n === 'patch' || n === 'replace_string' || n === 'edit_file') {
+    const oldStr = argsString(args, 'old_string', 'oldString', 'oldText', 'Target', 'target') ?? '';
+    const newStr = argsString(args, 'new_string', 'newString', 'newText', 'Replacement', 'replacement') ?? '';
+    if (!oldStr && !newStr) return null;
+    const rows = diffPatchLines(oldStr, newStr);
+    return {
+      added: rows.filter((r) => r.kind === 'add').length,
+      removed: rows.filter((r) => r.kind === 'del').length,
+    };
+  }
+  if (n === 'multi_patch' && Array.isArray(obj.edits || obj.patches)) {
+    const list = (obj.edits || obj.patches) as Array<Record<string, unknown>>;
+    let added = 0;
+    let removed = 0;
+    for (const item of list) {
+      const oldStr = firstString(item, 'old_string', 'oldString', 'oldText', 'Target', 'target') ?? '';
+      const newStr = firstString(item, 'new_string', 'newString', 'newText', 'Replacement', 'replacement') ?? '';
+      const rows = diffPatchLines(oldStr, newStr);
+      added += rows.filter((r) => r.kind === 'add').length;
+      removed += rows.filter((r) => r.kind === 'del').length;
+    }
+    return { added, removed };
+  }
+  if (n === 'write_file') {
+    const content = typeof obj.content === 'string' ? obj.content : typeof obj.Content === 'string' ? obj.Content : '';
+    return content ? { added: countLines(content), removed: 0 } : null;
+  }
+  return null;
+}
+
+function summarizeCommandLabel(raw: string): string {
+  const flat = raw.replace(/\s+/g, ' ').trim();
+  const stripped = flat
+    .replace(/^Set-Location\s+[^;]+;\s*/i, '')
+    .replace(/^cd\s+[^;&]+(?:&&|;)\s*/i, '')
+    .trim();
+  const candidate = stripped || flat;
+  if (candidate.length <= 54) return candidate;
+  const firstSeg = candidate.split(/[;|]|&&/)[0]?.trim() || candidate;
+  return truncateEnd(firstSeg, 54);
+}
+
+function summarizeTurnActions(activities: ActivityEntry[]): string {
+  let hasCmd = false;
+  let hasEdit = false;
+  let hasRead = false;
+  let hasSearch = false;
+  let hasBrowser = false;
+  let hasSubagent = false;
+  for (const act of activities) {
+    if (act.kind !== 'tool') continue;
+    const n = act.step.name.toLowerCase();
+    if (n === 'terminal' || n.includes('shell') || n.includes('exec')) hasCmd = true;
+    else if (isEditTool(n)) hasEdit = true;
+    else if (n === 'read_file' || n === 'view_image' || n === 'list_files') hasRead = true;
+    else if (n.includes('search') || n.includes('grep') || n.includes('find')) hasSearch = true;
+    else if (n === 'browser') hasBrowser = true;
+    else if (n === 'subagent' || n === 'delegate_task') hasSubagent = true;
+  }
+  const parts: string[] = [];
+  if (hasCmd) parts.push('ran commands');
+  if (hasEdit) parts.push('edited files');
+  if (hasBrowser) parts.push('used browser');
+  if (hasSubagent) parts.push('ran subagents');
+  if (hasSearch && !hasEdit) parts.push('searched code');
+  if (hasRead && parts.length < 2) parts.push('read files');
+  if (parts.length === 0) return 'Working steps';
+  const sentence = parts.slice(0, 3).join(', ');
+  return sentence.charAt(0).toUpperCase() + sentence.slice(1);
+}
+
 function toolLabel(name: string): string {
   const n = name.toLowerCase();
   if (n === 'terminal' || n.includes('shell') || n.includes('exec')) return 'Terminal';
@@ -966,22 +1110,21 @@ const STARTER_PROMPTS: Array<{ text: string; kind: 'doc' | 'term' | 'wrench' }> 
 
 function formatActivityLabel(
   turn: Extract<RenderTurn, { kind: 'assistant' }>,
-  isLive: boolean
+  isLive: boolean,
+  durationSecs?: number
 ): string {
-  const { reasoningCount, toolCount } = turn;
   if (isLive) {
-    if (toolCount > 0) {
-      return `Thinking · ${toolCount} ${toolCount === 1 ? 'tool call' : 'tool calls'}`;
+    if (durationSecs && durationSecs >= 2) {
+      return `Working for ${formatShortDuration(durationSecs)}`;
     }
-    return 'Thinking';
+    return 'Working';
   }
-  if (reasoningCount > 0 && toolCount > 0) {
-    return `Thought and used ${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`;
+  if (durationSecs && durationSecs >= 1) {
+    return `Worked for ${formatShortDuration(durationSecs)}`;
   }
-  if (toolCount > 0) {
-    return `Used ${toolCount} ${toolCount === 1 ? 'tool' : 'tools'}`;
-  }
-  return 'Thought process';
+  const steps = turn.toolCount + turn.reasoningCount;
+  if (steps <= 0) return 'Worked';
+  return `Worked · ${steps} ${steps === 1 ? 'step' : 'steps'}`;
 }
 
 /**
@@ -999,17 +1142,10 @@ const ThinkingIndicator: React.FC = React.memo(() => {
   }, []);
 
   return (
-    <div className="thinking-indicator luna-wave-active" role="status" aria-live="polite" style={{ padding: '8px 12px', borderRadius: 10 }}>
-      <span className="thinking-orb" aria-hidden="true" />
-      <span className="thinking-word">Thinking</span>
-      <span className="thinking-dots" aria-hidden="true">
-        <span />
-        <span />
-        <span />
+    <div className="thinking-indicator" role="status" aria-live="polite">
+      <span className="thinking-word">
+        Working{elapsedSecs >= 2 ? ` for ${formatShortDuration(elapsedSecs)}` : ''}
       </span>
-      {elapsedSecs >= 2 && (
-        <span className="thinking-elapsed tabular-nums">{elapsedSecs}s</span>
-      )}
     </div>
   );
 });
@@ -1024,6 +1160,7 @@ interface AssistantTurnRowProps {
   onOpenDrawer?: (tab: ActiveDrawerTab) => void;
   isLive: boolean;
   isActivityOpen: boolean;
+  durationSecs?: number;
   expandedReasoning: Record<string, boolean>;
   expandedTools: Record<string, boolean>;
   copied: boolean;
@@ -1049,6 +1186,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
     onOpenDrawer,
     isLive,
     isActivityOpen,
+    durationSecs,
     expandedReasoning,
     expandedTools,
     copied,
@@ -1064,8 +1202,10 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
   }) => {
     const [statsOpen, setStatsOpen] = useState(false);
     const [speaking, setSpeaking] = useState(false);
+    const [groupOpen, setGroupOpen] = useState(true);
     const hasActivity = turn.activities.length > 0;
     const hasProse = turn.finalContents.length > 0;
+    const groupSummary = useMemo(() => summarizeTurnActions(turn.activities), [turn.activities]);
 
     const toolChips = useMemo(() => {
       const counts = new Map<string, { count: number; hasErr: boolean }>();
@@ -1150,354 +1290,331 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
           <div className="activity-group">
             <button
               type="button"
-              className={`activity-summary-btn ${isLive ? 'is-live luna-wave-active' : ''}`}
+              className={`ag-worked-btn ${isLive ? 'is-live' : ''}`}
               onClick={() => onToggleActivity(turn.key, isLive)}
+              aria-expanded={isActivityOpen}
             >
-              {isLive ? (
-                <span className="thinking-orb thinking-orb-sm" aria-hidden="true" />
+              <span className={isLive ? 'ag-worked-shimmer' : undefined}>
+                {formatActivityLabel(turn, isLive, durationSecs)}
+              </span>
+              {isActivityOpen ? (
+                <ChevronDown size={13} className="ag-inline-chev" />
               ) : (
-                <Sparkles size={13} className="thinking-icon" />
+                <ChevronRight size={13} className="ag-inline-chev" />
               )}
-              <span>{formatActivityLabel(turn, isLive)}</span>
-              {!isActivityOpen && toolChips.length > 0 && (
-                <span className="activity-tool-chips">
-                  {toolChips.map(([name, meta]) => (
-                    <span
-                      key={name}
-                      className={`activity-tool-chip ${meta.hasErr ? 'err' : ''}`}
-                    >
-                      {name}
-                      {meta.count > 1 ? ` ×${meta.count}` : ''}
-                    </span>
-                  ))}
-                </span>
-              )}
-              {isLive && (
-                <span className="thinking-dots thinking-dots-sm" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                </span>
-              )}
-              {isActivityOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
             </button>
 
             {isActivityOpen && (
-              <div className="activity-trace trace-capped">
-                {groupedActivities.map((group) => {
-                  if (group.kind === 'group') {
-                    const gOpen = Boolean(expandedTools[group.key]);
-                    const firstStep = group.entries.find((e) => e.kind === 'tool') as Extract<ActivityEntry, { kind: 'tool' }> | undefined;
-                    const gIcon = firstStep ? getToolIcon(firstStep.step.name) : <Terminal size={13} />;
-                    // Subagent runs get the 'N subagents · M running' summary.
-                    const subSteps = group.entries.filter(
-                      (e): e is Extract<ActivityEntry, { kind: 'tool' }> =>
-                        e.kind === 'tool' && (e.step.name === 'subagent' || e.step.name === 'delegate_task')
-                    );
-                    let subSummary: string | null = null;
-                    let subRunning = 0;
-                    if (subSteps.length > 0) {
-                      subRunning = subSteps.filter((e) => !e.step.hasOutput && !e.step.isError).length;
-                      subSummary = `${subSteps.length} subagents · ${subRunning} running`;
-                    }
-                    return (
-                      <div key={group.key} className="tool-step trace-group">
-                        <button
-                          type="button"
-                          className="tool-step-row"
-                          aria-expanded={gOpen}
-                          onClick={() => onToggleTool(group.key)}
-                        >
-                          <span className="tool-step-left">
-                            <span className="tool-step-icon">{gIcon}</span>
-                            <span className="tool-step-name">{group.label}</span>
-                            <span className="tool-step-summary" title={subSummary ?? `${group.entries.length} calls`}>
-                              {subSummary ?? `${group.entries.length} calls`}
-                            </span>
-                          </span>
-                          <span className="tool-step-right">
-                            {group.hasErr && <span className="tool-status tool-status-error">Error</span>}
-                            <ChevronDown size={13} className={`tool-chevron ${gOpen ? 'open' : ''}`} />
-                          </span>
-                        </button>
-                        {gOpen && (
-                          <div className="trace-group-body">
-                            {group.entries.map((entry, gi) => {
-                              if (entry.kind !== 'tool') return null;
-                              const tc = entry.step;
-                              const prim = primaryTarget(tc.name, tc.arguments, workspaceRoot);
-                              return (
-                                <div key={tc.id} className="trace-group-item">
-                                  <span className="trace-group-idx tabular-nums">{gi + 1}.</span>
-                                  <span className="trace-group-name">{tc.name}</span>
-                                  <span className="trace-group-summary" title={typeof prim?.raw === 'string' ? prim.raw : prim?.value}>
-                                    {prim?.value ?? (tc.isError ? firstOutputLine(tc.output) : '')}
-                                  </span>
-                                  {tc.hasOutput && <span className="tool-status tool-status-done"><Check size={11} /></span>}
-                                  {tc.isError && <span className="tool-status tool-status-error">Error</span>}
-                                </div>
-                              );
-                            })}
+              <div className="ag-group-wrap">
+                {turn.toolCount > 0 && (
+                  <button
+                    type="button"
+                    className="ag-group-btn"
+                    onClick={() => setGroupOpen((v) => !v)}
+                    aria-expanded={groupOpen}
+                  >
+                    <span>{groupSummary}</span>
+                    {groupOpen ? (
+                      <ChevronDown size={13} className="ag-inline-chev" />
+                    ) : (
+                      <ChevronRight size={13} className="ag-inline-chev" />
+                    )}
+                  </button>
+                )}
+
+                {(turn.toolCount === 0 || groupOpen) && (
+                  <div className="activity-trace ag-timeline">
+                    {turn.activities.map((entry, entryIdx) => {
+                      if (entry.kind === 'reasoning') {
+                        const rKey = `${turn.key}-${entry.key}`;
+                        const isLastEntry = entryIdx === turn.activities.length - 1;
+                        const rOpen =
+                          expandedReasoning[rKey] !== undefined
+                            ? expandedReasoning[rKey]
+                            : isLive && isLastEntry;
+
+                        return (
+                          <div key={rKey} className="ag-step-wrap">
+                            <button
+                              type="button"
+                              className="ag-step-row"
+                              onClick={() => onToggleReasoning(rKey)}
+                              aria-expanded={rOpen}
+                            >
+                              <span className="ag-step-verb">Thought</span>
+                              {rOpen ? (
+                                <ChevronDown size={12} className="ag-inline-chev" />
+                              ) : (
+                                <ChevronRight size={12} className="ag-inline-chev" />
+                              )}
+                            </button>
+                            {rOpen && <div className="thinking-body">{entry.text}</div>}
                           </div>
-                        )}
-                      </div>
-                    );
-                  }
-                  const entry = group.entry;
-                  const entryIdx = group.idx;
-                  if (entry.kind === 'reasoning') {
-                    const rKey = `${turn.key}-${entry.key}`;
-                    const isLastEntry = entryIdx === turn.activities.length - 1;
-                    const rOpen =
-                      expandedReasoning[rKey] !== undefined
-                        ? expandedReasoning[rKey]
-                        : isLive && isLastEntry;
+                        );
+                      }
 
-                    return (
-                      <div key={rKey} className="thinking-block">
-                        <button
-                          type="button"
-                          className="thinking-toggle"
-                          onClick={() => onToggleReasoning(rKey)}
-                        >
-                          <Sparkles size={12} className="thinking-icon" />
-                          <span>Thought process</span>
-                          {rOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
-                        </button>
-                        {rOpen && <div className="thinking-body">{entry.text}</div>}
-                      </div>
-                    );
-                  }
-
-                  if (entry.kind === 'note') {
-                    return (
-                      <div key={`${turn.key}-${entry.key}`} className="activity-note">
-                        {entry.text}
-                      </div>
-                    );
-                  }
-
-                  if (entry.kind === 'orphan') {
-                    const oKey = `${turn.key}-${entry.key}`;
-                    const open = Boolean(expandedTools[oKey]);
-                    const preview = firstOutputLine(entry.output) || 'Tool output';
-                    return (
-                      <div key={oKey} className="tool-step">
-                        <button
-                          type="button"
-                          className="tool-step-row"
-                          aria-expanded={open}
-                          onClick={() => onToggleTool(oKey)}
-                        >
-                          <span className="tool-step-left">
-                            <span className="tool-step-icon">
-                              <Terminal size={13} />
-                            </span>
-                            <span className="tool-step-name">output</span>
-                            <span className="tool-step-summary" title={preview}>
-                              {preview}
-                            </span>
-                          </span>
-                          <span className="tool-step-right">
-                            {entry.isError && (
-                              <span className="tool-status tool-status-error">Error</span>
-                            )}
-                            <ChevronDown
-                              size={13}
-                              className={`tool-chevron ${open ? 'open' : ''}`}
-                            />
-                          </span>
-                        </button>
-                        {open && (
-                          <div className="tool-step-drawer">
-                            <ToolResultPreview output={entry.output} isError={entry.isError} />
+                      if (entry.kind === 'note') {
+                        return (
+                          <div key={`${turn.key}-${entry.key}`} className="activity-note">
+                            {entry.text}
                           </div>
-                        )}
-                      </div>
-                    );
-                  }
+                        );
+                      }
 
-                  const tc = entry.step;
-                  const open = Boolean(expandedTools[tc.id]);
-                  const primary = primaryTarget(tc.name, tc.arguments, workspaceRoot);
-                  const summary = primary?.value ?? '';
-                  const params = extraParams(primary, tc.arguments, workspaceRoot);
-                  const isActiveRunning = !tc.hasOutput && isLive;
-                  const errorLine = tc.isError ? firstOutputLine(tc.output) : '';
-                  const subHeader = subagentCardHeader(tc.name, tc.arguments);
-                  const isSubagent = Boolean(subHeader);
-                  const todoRows = tc.name === 'todo_list' && tc.hasOutput ? parseTodoLines(tc.output ?? '') : [];
-                  const todoDone = todoRows.filter((r) => r.status === 'done').length;
-                  // `list` results parse as many rows; delta results parse 0-1.
-                  const todoLabel = tc.name === 'todo_list'
-                    ? (todoRows.length > 1 ? `Todos: ${todoDone}/${todoRows.length} done` : null)
-                    : null;
-                  // Live subagent status: prefer the streamed progress map
-                  // (keyed by subagent id when the step carries one; otherwise
-                  // the running step in this turn). Flips in place on finish
-                  // because hasOutput/isError settle with the tool result.
-                  const subTaskId = argsString(tc.arguments, 'id', 'task_id', 'subagent_id')
-                    ?? firstString(tasksArray(tc.arguments)?.[0], 'id', 'task_id');
-                  const subProgress = subTaskId && subagentProgress ? subagentProgress[subTaskId] : undefined;
-                  const subStatus = isSubagent ? subagentStatusFromStep(tc, subProgress) : null;
-                  const subAgentName = subHeader?.agent ?? 'general';
-                  const subGoal = subHeader?.goal ?? '';
-                  const subCount = subHeader?.count ?? 1;
-                  const subToolsLabel = (() => {
-                    const out = tc.output ?? '';
-                    const m = /tools?\s+(\d+)\s*\/?\s*(\d+)?/i.exec(out);
-                    if (m) return m[2] ? `tools ${m[1]}/${m[2]}` : `tools ${m[1]}`;
-                    if (!tc.hasOutput) return undefined;
-                    return undefined;
-                  })();
-
-                  if (isSubagent && subHeader) {
-                    return (
-                      <div
-                        key={tc.id}
-                        className={`subagent-card ${isActiveRunning ? 'luna-wave-active' : ''} is-${subStatus?.status ?? 'running'}`}
-                        data-subagent-id={subTaskId ?? undefined}
-                      >
-                        <button
-                          type="button"
-                          className="subagent-card-head"
-                          aria-expanded={open}
-                          onClick={() => onToggleTool(tc.id)}
-                        >
-                          <span className="subagent-card-icon"><Bot size={15} /></span>
-                          <span className="subagent-card-main">
-                            <span className="subagent-card-title" title={`${subAgentName}: ${subGoal}`}>
-                              {subAgentName}: {truncateEnd(subGoal || subHeader.label, 90)}
-                              {subCount > 1 ? ` (+${subCount - 1} more)` : ''}
-                            </span>
-                            {(subStatus?.activity || subToolsLabel) && (
-                              <span className="subagent-card-activity" title={subStatus?.activity}>
-                                {subStatus?.activity ?? subToolsLabel}
-                                {subToolsLabel && subStatus?.activity ? ` · ${subToolsLabel}` : ''}
-                              </span>
-                            )}
-                          </span>
-                          <StatusPill status={subStatus?.status ?? 'running'} />
-                          <ChevronDown size={13} className={`tool-chevron ${open ? 'open' : ''}`} />
-                        </button>
-                        {open && (
-                          <div className="subagent-card-body">
-                            {subGoal && <div className="subagent-card-goal" title={subGoal}>{subGoal}</div>}
-                            <div className="subagent-detail-grid tabular-nums">
-                              <span>agent <b>{subAgentName}</b></span>
-                              {subTaskId && <span>id <b>{subTaskId}</b></span>}
-                              <span>status <b>{subStatus?.status ?? 'running'}</b></span>
-                              {subToolsLabel && <span>{subToolsLabel}</span>}
-                              {subCount > 1 && <span>tasks <b>{subCount}</b></span>}
-                            </div>
-                            {tc.hasOutput ? (
-                              <ToolResultPreview output={tc.output ?? ''} isError={tc.isError} toolName={tc.name} />
-                            ) : (
-                              !isActiveRunning && <div className="tool-result-empty">No output recorded</div>
-                            )}
-                            {params.length > 0 && (
-                              <div className="tool-params">
-                                {params.map((param) => (
-                                  <div key={param.key} className="tool-param">
-                                    <span className="tool-param-label">{param.key}</span>
-                                    <span className="tool-param-value" title={param.raw}>{param.value}</span>
-                                  </div>
-                                ))}
+                      if (entry.kind === 'orphan') {
+                        const oKey = `${turn.key}-${entry.key}`;
+                        const open = Boolean(expandedTools[oKey]);
+                        const preview = firstOutputLine(entry.output) || 'Tool output';
+                        return (
+                          <div key={oKey} className="ag-step-wrap">
+                            <button
+                              type="button"
+                              className="ag-step-row"
+                              aria-expanded={open}
+                              onClick={() => onToggleTool(oKey)}
+                            >
+                              <span className="ag-step-verb">Output</span>
+                              <span className="ag-step-target" title={preview}>{truncateEnd(preview, 64)}</span>
+                              {entry.isError && <span className="ag-step-err">Failed</span>}
+                              {open ? <ChevronDown size={12} className="ag-inline-chev" /> : <ChevronRight size={12} className="ag-inline-chev" />}
+                            </button>
+                            {open && (
+                              <div className="tool-step-drawer">
+                                <ToolResultPreview output={entry.output} isError={entry.isError} />
                               </div>
                             )}
-                            <div className="subagent-card-actions">
-                              {sessionId && !tc.hasOutput && (
-                                <button
-                                  type="button"
-                                  className="turn-action-btn"
-                                  title="Stop this subagent"
-                                  onClick={(e) => { e.stopPropagation(); void api.killTask(sessionId, subTaskId ?? tc.id, 'subagent').catch(() => {}); }}
-                                >
-                                  <OctagonX size={12} /><span>Stop</span>
-                                </button>
-                              )}
-                              {sessionId && subTaskId && subStatus?.status === 'running' && (
-                                <>
-                                  <button type="button" className="turn-action-btn" title="Pause subagent"
-                                    onClick={(e) => { e.stopPropagation(); void api.controlTask(sessionId, subTaskId, 'pause').catch(() => {}); }}>
-                                    <Pause size={12} /><span>Pause</span>
-                                  </button>
-                                  <button type="button" className="turn-action-btn" title="Message subagent (open Tasks)"
-                                    onClick={(e) => { e.stopPropagation(); onOpenDrawer?.('tasks'); }}>
-                                    <MessageSquare size={12} /><span>Message</span>
-                                  </button>
-                                </>
-                              )}
-                              {sessionId && subTaskId && subStatus?.status === 'paused' && (
-                                <button type="button" className="turn-action-btn" title="Resume subagent"
-                                  onClick={(e) => { e.stopPropagation(); void api.controlTask(sessionId, subTaskId, 'resume').catch(() => {}); }}>
-                                  <Play size={12} /><span>Resume</span>
-                                </button>
-                              )}
-                              <button type="button" className="turn-action-btn" title="Open in Tasks drawer"
-                                onClick={(e) => { e.stopPropagation(); onOpenDrawer?.('tasks'); }}>
-                                <Layers size={12} /><span>Tasks</span>
-                              </button>
-                            </div>
                           </div>
-                        )}
-                      </div>
-                    );
-                  }
+                        );
+                      }
 
-                  return (
-                    <div
-                      key={tc.id}
-                      className={`tool-step ${isActiveRunning ? 'luna-wave-active' : ''}`}
-                    >
-                      <button
-                        type="button"
-                        className="tool-step-row"
-                        aria-expanded={open}
-                        onClick={() => onToggleTool(tc.id)}
-                      >
-                        <span className="tool-step-left">
-                          <span className="tool-step-icon">{getToolIcon(tc.name)}</span>
-                          {todoLabel ? (
-                            <span className="tool-step-subagent-label" title={todoLabel}>
-                              {todoLabel}
-                            </span>
-                          ) : (
+                      const tc = entry.step;
+                      const open = Boolean(expandedTools[tc.id]);
+                      const primary = primaryTarget(tc.name, tc.arguments, workspaceRoot);
+                      const params = extraParams(primary, tc.arguments, workspaceRoot);
+                      const isActiveRunning = !tc.hasOutput && isLive;
+                      const errorLine = tc.isError ? firstOutputLine(tc.output) : '';
+                      const subHeader = subagentCardHeader(tc.name, tc.arguments);
+                      const isSubagent = Boolean(subHeader);
+                      const rawPath = typeof primary?.raw === 'string' ? primary.raw : primary?.value ?? '';
+                      const lowerName = tc.name.toLowerCase();
+                      const isEdit = isEditTool(lowerName);
+                      const isCmd = lowerName === 'terminal' || lowerName.includes('shell') || lowerName.includes('exec');
+                      const isRead = lowerName === 'read_file' || lowerName === 'view_image';
+                      const isSearch = lowerName.includes('search') || lowerName.includes('grep') || lowerName.includes('find');
+                      const isList = lowerName === 'list_files';
+                      const editStats = isEdit ? computeEditStats(tc.name, tc.arguments) : null;
+                      const todoRows = tc.name === 'todo_list' && tc.hasOutput ? parseTodoLines(tc.output ?? '') : [];
+                      const todoDone = todoRows.filter((r) => r.status === 'done').length;
+                      const todoLabel = tc.name === 'todo_list'
+                        ? (todoRows.length > 1 ? `Todos: ${todoDone}/${todoRows.length} done` : null)
+                        : null;
+                      const subTaskId = argsString(tc.arguments, 'id', 'task_id', 'subagent_id')
+                        ?? firstString(tasksArray(tc.arguments)?.[0], 'id', 'task_id');
+                      const subProgress = subTaskId && subagentProgress ? subagentProgress[subTaskId] : undefined;
+                      const subStatus = isSubagent ? subagentStatusFromStep(tc, subProgress) : null;
+                      const subAgentName = subHeader?.agent ?? 'general';
+                      const subGoal = subHeader?.goal ?? '';
+                      const subCount = subHeader?.count ?? 1;
+                      const subToolsLabel = (() => {
+                        const out = tc.output ?? '';
+                        const m = /tools?\s+(\d+)\s*\/?\s*(\d+)?/i.exec(out);
+                        if (m) return m[2] ? `tools ${m[1]}/${m[2]}` : `tools ${m[1]}`;
+                        return undefined;
+                      })();
+
+                      if (isSubagent && subHeader) {
+                        return (
+                          <div
+                            key={tc.id}
+                            className={`subagent-card is-${subStatus?.status ?? 'running'}`}
+                            data-subagent-id={subTaskId ?? undefined}
+                          >
+                            <button
+                              type="button"
+                              className="subagent-card-head"
+                              aria-expanded={open}
+                              onClick={() => onToggleTool(tc.id)}
+                            >
+                              <span className="subagent-card-icon"><Bot size={15} /></span>
+                              <span className="subagent-card-main">
+                                <span className="subagent-card-title" title={`${subAgentName}: ${subGoal}`}>
+                                  {subAgentName}: {truncateEnd(subGoal || subHeader.label, 90)}
+                                  {subCount > 1 ? ` (+${subCount - 1} more)` : ''}
+                                </span>
+                                {(subStatus?.activity || subToolsLabel) && (
+                                  <span className="subagent-card-activity" title={subStatus?.activity}>
+                                    {subStatus?.activity ?? subToolsLabel}
+                                    {subToolsLabel && subStatus?.activity ? ` · ${subToolsLabel}` : ''}
+                                  </span>
+                                )}
+                              </span>
+                              <StatusPill status={subStatus?.status ?? 'running'} />
+                              <ChevronDown size={13} className={`tool-chevron ${open ? 'open' : ''}`} />
+                            </button>
+                            {open && (
+                              <div className="subagent-card-body">
+                                {subGoal && <div className="subagent-card-goal" title={subGoal}>{subGoal}</div>}
+                                <div className="subagent-detail-grid tabular-nums">
+                                  <span>agent <b>{subAgentName}</b></span>
+                                  {subTaskId && <span>id <b>{subTaskId}</b></span>}
+                                  <span>status <b>{subStatus?.status ?? 'running'}</b></span>
+                                  {subToolsLabel && <span>{subToolsLabel}</span>}
+                                  {subCount > 1 && <span>tasks <b>{subCount}</b></span>}
+                                </div>
+                                {tc.hasOutput ? (
+                                  <ToolResultPreview output={tc.output ?? ''} isError={tc.isError} toolName={tc.name} />
+                                ) : (
+                                  !isActiveRunning && <div className="tool-result-empty">No output recorded</div>
+                                )}
+                                {params.length > 0 && (
+                                  <div className="tool-params">
+                                    {params.map((param) => (
+                                      <div key={param.key} className="tool-param">
+                                        <span className="tool-param-label">{param.key}</span>
+                                        <span className="tool-param-value" title={param.raw}>{param.value}</span>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                <div className="subagent-card-actions">
+                                  {sessionId && !tc.hasOutput && (
+                                    <button
+                                      type="button"
+                                      className="turn-action-btn"
+                                      title="Stop this subagent"
+                                      onClick={(e) => { e.stopPropagation(); void api.killTask(sessionId, subTaskId ?? tc.id, 'subagent').catch(() => {}); }}
+                                    >
+                                      <OctagonX size={12} /><span>Stop</span>
+                                    </button>
+                                  )}
+                                  {sessionId && subTaskId && subStatus?.status === 'running' && (
+                                    <>
+                                      <button type="button" className="turn-action-btn" title="Pause subagent"
+                                        onClick={(e) => { e.stopPropagation(); void api.controlTask(sessionId, subTaskId, 'pause').catch(() => {}); }}>
+                                        <Pause size={12} /><span>Pause</span>
+                                      </button>
+                                      <button type="button" className="turn-action-btn" title="Message subagent (open Tasks)"
+                                        onClick={(e) => { e.stopPropagation(); onOpenDrawer?.('tasks'); }}>
+                                        <MessageSquare size={12} /><span>Message</span>
+                                      </button>
+                                    </>
+                                  )}
+                                  {sessionId && subTaskId && subStatus?.status === 'paused' && (
+                                    <button type="button" className="turn-action-btn" title="Resume subagent"
+                                      onClick={(e) => { e.stopPropagation(); void api.controlTask(sessionId, subTaskId, 'resume').catch(() => {}); }}>
+                                      <Play size={12} /><span>Resume</span>
+                                    </button>
+                                  )}
+                                  <button type="button" className="turn-action-btn" title="Open in Tasks drawer"
+                                    onClick={(e) => { e.stopPropagation(); onOpenDrawer?.('tasks'); }}>
+                                    <Layers size={12} /><span>Tasks</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      // Antigravity bare-text row label by tool family
+                      const renderRowLabel = () => {
+                        if (todoLabel) {
+                          return <span className="ag-step-target">{todoLabel}</span>;
+                        }
+                        if (isEdit && rawPath) {
+                          return (
                             <>
-                              <span className="tool-step-name">{tc.name}</span>
-                              {summary && (
-                            <span
-                              className="tool-step-summary"
-                              title={
-                                typeof primary?.raw === 'string'
-                                  ? primary.raw
-                                  : summary
-                              }
-                                >
-                                  {summary}
+                              <span className="ag-step-verb">Edited</span>
+                              <FileBadge path={rawPath} />
+                              <span className="ag-step-file" title={rawPath}>{baseName(rawPath)}</span>
+                              {editStats && (editStats.added > 0 || editStats.removed > 0) && (
+                                <span className="ag-diff-stats tabular-nums">
+                                  <span className="ag-diff-add">+{editStats.added}</span>
+                                  <span className="ag-diff-del">-{editStats.removed}</span>
                                 </span>
                               )}
+                              <span className="ag-open-diff-pill" aria-hidden="true">Open Diff</span>
                             </>
-                          )}
-                        </span>
-                        <span className="tool-step-right">
-                          {isActiveRunning ? (
-                            <span className="tool-status tool-status-running">Running</span>
-                          ) : tc.isError ? (
-                            <span className="tool-status tool-status-error" title={errorLine}>
-                              Error
-                            </span>
-                          ) : todoLabel && tc.hasOutput ? (
-                            <span className="tool-status tool-status-done" aria-label="Completed">
-                              <Check size={12} />
-                            </span>
-                          ) : null}
-                          <ChevronDown
-                            size={13}
-                            className={`tool-chevron ${open ? 'open' : ''}`}
-                          />
-                        </span>
-                      </button>
+                          );
+                        }
+                        if (isRead && rawPath) {
+                          return (
+                            <>
+                              <span className="ag-step-verb">Read</span>
+                              <FileBadge path={rawPath} />
+                              <span className="ag-step-file" title={rawPath}>{baseName(rawPath)}</span>
+                            </>
+                          );
+                        }
+                        if (isCmd) {
+                          const cmdText = summarizeCommandLabel(rawPath || 'command');
+                          return (
+                            <>
+                              <span className="ag-step-verb">Ran</span>
+                              <span className="ag-step-target" title={rawPath}>{cmdText}</span>
+                            </>
+                          );
+                        }
+                        if (isSearch) {
+                          return (
+                            <>
+                              <span className="ag-step-verb">Searched</span>
+                              <span className="ag-step-target" title={rawPath}>{truncateEnd(rawPath || 'files', 50)}</span>
+                            </>
+                          );
+                        }
+                        if (isList) {
+                          return (
+                            <>
+                              <span className="ag-step-verb">Listed</span>
+                              <span className="ag-step-target" title={rawPath}>{rawPath ? baseName(rawPath) : 'workspace'}</span>
+                            </>
+                          );
+                        }
+                        if (lowerName === 'browser') {
+                          const act = argsString(tc.arguments, 'action') ?? 'action';
+                          const target = argsString(tc.arguments, 'url') ?? '';
+                          return (
+                            <>
+                              <span className="ag-step-verb">Browser</span>
+                              <span className="ag-step-target" title={target || act}>
+                                {act}{target ? ` · ${truncateEnd(target, 42)}` : ''}
+                              </span>
+                            </>
+                          );
+                        }
+                        return (
+                          <>
+                            <span className="ag-step-verb">{tc.name}</span>
+                            {primary?.value && (
+                              <span className="ag-step-target" title={rawPath}>
+                                {truncateEnd(primary.value, 54)}
+                              </span>
+                            )}
+                          </>
+                        );
+                      };
+
+                      return (
+                        <div key={tc.id} className="ag-step-wrap">
+                          <button
+                            type="button"
+                            className={`ag-step-row ${isEdit && rawPath ? 'has-diff' : ''}`}
+                            aria-expanded={open}
+                            onClick={() => onToggleTool(tc.id)}
+                          >
+                            {renderRowLabel()}
+                            {isActiveRunning ? (
+                              <span className="ag-step-live">Running…</span>
+                            ) : tc.isError ? (
+                              <span className="ag-step-err" title={errorLine}>Failed</span>
+                            ) : null}
+                            {open ? (
+                              <ChevronDown size={12} className="ag-inline-chev" />
+                            ) : !isEdit ? (
+                              <ChevronRight size={12} className="ag-inline-chev" />
+                            ) : null}
+                          </button>
 
                       {open && (
                         <div className="tool-step-drawer">
@@ -1570,6 +1687,8 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                     </div>
                   );
                 })}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1919,6 +2038,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [copiedTurnKey, setCopiedTurnKey] = useState<string | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [showJumpTop, setShowJumpTop] = useState(false);
+  const [turnDurations, setTurnDurations] = useState<Record<string, number>>({});
+  const liveTurnStartRef = useRef<number | null>(null);
   const [pendingBrowserCapture, setPendingBrowserCapture] =
     useState<BrowserPendingAttachment | null>(null);
   const consumeBrowserCapture = useCallback(() => setPendingBrowserCapture(null), []);
@@ -1980,14 +2102,25 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   // Auto-collapse all activity groups, reasoning blocks, and tool drawers when a turn finishes
   useEffect(() => {
+    if (!prevTurnRunningRef.current && turnRunning) {
+      liveTurnStartRef.current = Date.now();
+    }
     if (prevTurnRunningRef.current && !turnRunning) {
+      if (liveTurnStartRef.current !== null) {
+        const secs = Math.max(1, Math.round((Date.now() - liveTurnStartRef.current) / 1000));
+        const lastAssistant = [...turns].reverse().find((t) => t.kind === 'assistant');
+        if (lastAssistant) {
+          setTurnDurations((prev) => ({ ...prev, [lastAssistant.key]: secs }));
+        }
+        liveTurnStartRef.current = null;
+      }
       setExpandedActivity({});
       setCollapsedLive({});
       setExpandedReasoning({});
       setExpandedTools({});
     }
     prevTurnRunningRef.current = turnRunning;
-  }, [turnRunning]);
+  }, [turnRunning, turns]);
 
   // Reset expansion state and windowing when switching conversations
   useEffect(() => {
@@ -2611,7 +2744,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               const el = e.currentTarget;
               const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
               followRef.current = distance < 260;
-              setShowJumpBottom(distance > 420);
+              setShowJumpBottom(distance > 220);
+              setShowJumpTop(el.scrollTop > 220);
             }}
           >
             <div className="messages-column">
@@ -2940,6 +3074,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   onOpenDrawer={onOpenDrawer}
                   isLive={isLive}
                   isActivityOpen={isActivityOpen}
+                  durationSecs={turnDurations[turn.key]}
                   expandedReasoning={expandedReasoning}
                   expandedTools={expandedTools}
                   copied={copiedTurnKey === turn.key}
@@ -2993,25 +3128,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
-      {showJumpBottom && (
+      {!isLanding && showJumpTop && (
         <button
           type="button"
-          className="header-chip-btn active"
-          style={{
-            position: 'absolute',
-            right: 28,
-            bottom: 112,
-            zIndex: 8,
-            boxShadow: 'var(--shadow-elevated)',
+          className="ag-scroll-fab ag-scroll-fab-top"
+          aria-label="Scroll to top"
+          title="Scroll to top"
+          onClick={() => {
+            messagesAreaRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
           }}
+        >
+          <ArrowUp size={15} />
+        </button>
+      )}
+
+      {!isLanding && showJumpBottom && (
+        <button
+          type="button"
+          className="ag-scroll-fab ag-scroll-fab-bottom"
+          aria-label={turnRunning ? 'Follow live output' : 'Scroll to bottom'}
+          title={turnRunning ? 'Follow live output' : 'Scroll to bottom'}
           onClick={() => {
             const el = messagesAreaRef.current;
             if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
             followRef.current = true;
           }}
         >
-          <ArrowDown size={13} />
-          <span>{turnRunning ? 'Follow live' : 'Bottom'}</span>
+          <ArrowDown size={15} />
         </button>
       )}
 
