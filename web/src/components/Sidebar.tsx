@@ -71,6 +71,29 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
     const [filter, setFilter] = useState('');
     const [searchOpen, setSearchOpen] = useState(false);
+    const [agentsOpen, setAgentsOpen] = useState<boolean>(() => {
+      try {
+        return localStorage.getItem('luna.sidebarAgentsOpen.v1') === '1';
+      } catch {
+        return false;
+      }
+    });
+    useEffect(() => {
+      if (currentTab === 'automations' || currentTab === 'plugins' || currentTab === 'teams') {
+        setAgentsOpen(true);
+      }
+    }, [currentTab]);
+    const toggleAgentsFolder = () => {
+      setAgentsOpen((prev) => {
+        const next = !prev;
+        try {
+          localStorage.setItem('luna.sidebarAgentsOpen.v1', next ? '1' : '0');
+        } catch {
+          // ignore quota
+        }
+        return next;
+      });
+    };
     const [expandedStacks, setExpandedStacks] = useState<Record<string, boolean>>({});
     const [pinnedIds, setPinnedIds] = useState<Record<string, boolean>>(() => {
       try {
@@ -361,63 +384,76 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
           </button>
           <button
             type="button"
-            className={`nav-item ${currentTab === 'automations' ? 'active' : ''}`}
-            onClick={() => onSelectTab('automations')}
-          >
-            <Clock size={15} />
-            <span>Automations</span>
-          </button>
-          <button
-            type="button"
-            className={`nav-item ${currentTab === 'plugins' ? 'active' : ''}`}
-            onClick={() => onSelectTab('plugins')}
-          >
-            <Layers size={15} />
-            <span>Plugins</span>
-          </button>
-          <button
-            type="button"
             className={`nav-item ${currentTab === 'memories' ? 'active' : ''}`}
             onClick={() => onSelectTab('memories')}
           >
             <BookOpen size={15} />
             <span>Memory & Notes</span>
           </button>
-          <button
-            type="button"
-            className={`nav-item ${currentTab === 'teams' ? 'active' : ''}`}
-            onClick={() => onSelectTab('teams')}
-          >
-            <Users size={15} />
-            <span>Teams</span>
-          </button>
-        </nav>
 
-        {sidebarAgents.length > 0 && (
-          <div className="sidebar-group">
-            <div className="sidebar-group-label">Agents</div>
-            <div className="sidebar-group-list">
-              {sidebarAgents.map((agent) => (
+          <div className="sidebar-folder">
+            <button
+              type="button"
+              className={`nav-item sidebar-folder-toggle ${
+                !agentsOpen && (currentTab === 'teams' || currentTab === 'plugins' || currentTab === 'automations')
+                  ? 'active'
+                  : ''
+              }`}
+              onClick={toggleAgentsFolder}
+              aria-expanded={agentsOpen}
+            >
+              <Bot size={15} />
+              <span className="sidebar-folder-label">Agents</span>
+              {agentsOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+            </button>
+            {agentsOpen && (
+              <div className="sidebar-folder-body">
                 <button
-                  key={agent.id}
                   type="button"
-                  className="session-item sidebar-agent-item"
-                  title={agent.description}
-                  onClick={() => {
-                    onNewSession(agent.id);
-                    onSelectTab('chat');
-                  }}
+                  className={`nav-item sidebar-folder-item ${currentTab === 'teams' ? 'active' : ''}`}
+                  onClick={() => onSelectTab('teams')}
                 >
-                  <span className="session-item-agent">
-                    {agent.id.includes('scheduler') ? <Calendar size={14} /> : <Bot size={14} />}
-                    <span className="session-name">{agent.name}</span>
-                  </span>
-                  <Plus size={13} className="session-agent-plus" />
+                  <Users size={14} />
+                  <span>Teams</span>
                 </button>
-              ))}
-            </div>
+                <button
+                  type="button"
+                  className={`nav-item sidebar-folder-item ${currentTab === 'plugins' ? 'active' : ''}`}
+                  onClick={() => onSelectTab('plugins')}
+                >
+                  <Layers size={14} />
+                  <span>Plugins</span>
+                </button>
+                <button
+                  type="button"
+                  className={`nav-item sidebar-folder-item ${currentTab === 'automations' ? 'active' : ''}`}
+                  onClick={() => onSelectTab('automations')}
+                >
+                  <Clock size={14} />
+                  <span>Automations</span>
+                </button>
+                {sidebarAgents.map((agent) => (
+                  <button
+                    key={agent.id}
+                    type="button"
+                    className="nav-item sidebar-folder-item sidebar-agent-item"
+                    title={agent.description}
+                    onClick={() => {
+                      onNewSession(agent.id);
+                      onSelectTab('chat');
+                    }}
+                  >
+                    <span className="session-item-agent">
+                      {agent.id.includes('scheduler') ? <Calendar size={14} /> : <Bot size={14} />}
+                      <span className="session-name">{agent.name}</span>
+                    </span>
+                    <Plus size={12} className="session-agent-plus" />
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-        )}
+        </nav>
 
         <div className="sidebar-conversations">
           <div className="sidebar-group-label">Conversations</div>
