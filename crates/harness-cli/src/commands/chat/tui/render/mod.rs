@@ -1112,9 +1112,10 @@ pub(crate) fn render_conversation(
     info: &FooterInfo<'_>,
     pty_pane_open: bool,
 ) -> Rect {
-    let margin = if area.width >= 48 { 2 } else { 1 };
-    let content_x = area.x + margin;
-    let content_w = area.width.saturating_sub(margin * 2).max(16);
+    // Full terminal width, edge to edge: the transcript and composer span the
+    // whole frame with no side margin, so nothing is inset from either edge.
+    let content_x = area.x;
+    let content_w = area.width.max(16);
 
     // Compute composer height
     let inner_text_w = content_w.saturating_sub(5) as usize;
