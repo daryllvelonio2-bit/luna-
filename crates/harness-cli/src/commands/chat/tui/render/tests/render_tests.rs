@@ -2070,3 +2070,71 @@ fn tool_output_with_tabs_and_diffs_never_exceeds_width() {
         );
     }
 }
+
+#[test]
+fn conversation_uses_full_terminal_width_edge_to_edge() {
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    let mut st = super::test_dummy_tui_state();
+    st.turns.push(TurnRecord {
+        user_query: "hello".to_string(),
+        reasoning: None,
+        tools: Vec::new(),
+        tool_items: Vec::new(),
+        duration: Duration::from_secs(1),
+        reply: "world".to_string(),
+        command_output: false,
+        stats: None,
+    });
+    st.turn_meta.push(TurnMeta {
+        mode: "Build".to_string(),
+        model: "gpt-4".to_string(),
+        output_tokens: Some(10),
+        stats: None,
+    });
+    let in_flight = Vec::new();
+    let info = FooterInfo {
+        provider: "openai",
+        model: "gpt-4o",
+        reasoning_effort: None,
+        approval_level: harness_core::ApprovalLevel::Ask,
+        bypass_armed: None,
+        session_id: "s1",
+        in_flight_tools: &in_flight,
+        features: Default::default(),
+    };
+    let snap = TuiLiveSnapshot::default();
+    let (w, h) = (100u16, 32u16);
+    let mut terminal = Terminal::new(TestBackend::new(w, h)).unwrap();
+    terminal.draw(|f| draw(f, &mut st, &snap, &info)).unwrap();
+
+    let buf = terminal.backend().buffer();
+    let rows: Vec<String> = (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+        .collect();
+
+    // The card rail (user card and composer alike) sits in column 0: the
+    // conversation column is not inset from the left edge any more.
+    let bar_row = rows
+        .iter()
+        .find(|r| r.contains('▎'))
+        .expect("card rail row");
+    assert_eq!(
+        bar_row.find('▎'),
+        Some(0),
+        "card rail must start at the left edge:\n{bar_row}"
+    );
+
+    // The hint row reaches the right edge: its right-hand text ends in the
+    // last column instead of stopping short of it.
+    let hint_row = rows
+        .iter()
+        .find(|r| r.contains("ctrl+p"))
+        .expect("hint row");
+    assert_eq!(
+        hint_row.trim_end().chars().count(),
+        w as usize,
+        "hint row must reach the right edge:\n{hint_row}"
+    );
+}
