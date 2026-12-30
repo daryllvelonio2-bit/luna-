@@ -346,13 +346,112 @@ pub fn parse_proc_net_route_gateway(content: &str) -> Option<String> {
     None
 }
 
+/// Resolve the `adb` binary path from config, `PATH`, and (on Windows) standard
+/// Android SDK environment roots so default setups work even when `adb` is not
+/// on `PATH`.
+#[cfg(any(windows, test))]
+fn resolve_adb_bin_from(
+    configured: &str,
+    path_dirs: &[std::path::PathBuf],
+    sdk_candidates: &[std::path::PathBuf],
+) -> String {
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() {
+        return trimmed.to_string();
+    }
+    for dir in path_dirs {
+        for name in ["adb.exe", "adb.cmd", "adb"] {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    for candidate in sdk_candidates {
+        if candidate.is_file() {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    "adb".to_string()
+}
+
+pub fn resolve_adb_bin(configured: &str) -> String {
+    #[cfg(windows)]
+    {
+        let path_dirs: Vec<std::path::PathBuf> = std::env::var_os("PATH")
+            .map(|v| std::env::split_paths(&v).collect())
+            .unwrap_or_default();
+        let mut sdk_candidates = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            sdk_candidates.push(
+                std::path::PathBuf::from(local)
+                    .join("Android")
+                    .join("Sdk")
+                    .join("platform-tools")
+                    .join("adb.exe"),
+            );
+        }
+        for var in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+            if let Some(root) = std::env::var_os(var) {
+                sdk_candidates.push(
+                    std::path::PathBuf::from(root)
+                        .join("platform-tools")
+                        .join("adb.exe"),
+                );
+            }
+        }
+        resolve_adb_bin_from(configured, &path_dirs, &sdk_candidates)
+    }
+    #[cfg(not(windows))]
+    {
+        let trimmed = configured.trim();
+        if trimmed.is_empty() {
+            "adb".to_string()
+        } else {
+            trimmed.to_string()
+        }
+    }
+}
+
+/// Parse Windows `route print 0.0.0.0` output and return the active default
+/// gateway IPv4 (private non-CGNAT LAN address such as the phone hotspot).
+pub fn parse_windows_route_print_gateway(output: &str) -> Option<String> {
+    for line in output.lines() {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 4 || cols[0] != "0.0.0.0" || cols[1] != "0.0.0.0" {
+            continue;
+        }
+        let Ok(ip) = cols[2].parse::<std::net::Ipv4Addr>() else {
+            continue;
+        };
+        if !is_cgnat_or_non_lan_ipv4(ip) && ip.is_private() {
+            return Some(ip.to_string());
+        }
+    }
+    None
+}
+
 fn host_default_gateway_ipv4() -> Option<String> {
     #[cfg(target_os = "linux")]
     {
         let content = std::fs::read_to_string("/proc/net/route").ok()?;
         parse_proc_net_route_gateway(&content)
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("route")
+            .args(["print", "0.0.0.0"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        parse_windows_route_print_gateway(&String::from_utf8_lossy(&out.stdout))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
     {
         None
     }
@@ -367,11 +466,7 @@ async fn discover_phone_local_lan_ip(adb: &str, serial: &str) -> Option<String> 
 /// List devices adb currently sees (`adb devices`). Empty when adb is missing/fails —
 /// the setup flow then falls back to asking for an address manually.
 pub async fn list_adb_devices(adb_path: &str) -> Vec<AdbDevice> {
-    let adb = if adb_path.trim().is_empty() {
-        "adb".to_string()
-    } else {
-        adb_path.to_string()
-    };
+    let adb = resolve_adb_bin(adb_path);
     match run_adb_bounded(&adb, &["devices"], ADB_CMD_TIMEOUT).await {
         Ok(out) => parse_adb_devices(&String::from_utf8_lossy(&out.stdout)),
         Err(_) => Vec::new(),
@@ -411,11 +506,7 @@ async fn adb_shell_text(adb: &str, serial: &str, command: &str) -> Option<String
 /// Inspect one device over adb (getprop manufacturer/model + mobile-data state).
 /// Purely read-only; every field is `None`/`unknown` when adb cannot reach it.
 pub async fn adb_inspect_device(adb_path: &str, serial: &str) -> AdbDeviceInfo {
-    let adb = if adb_path.trim().is_empty() {
-        "adb".to_string()
-    } else {
-        adb_path.to_string()
-    };
+    let adb = resolve_adb_bin(adb_path);
     let serial = serial.trim().to_string();
     let listed = list_adb_devices(adb_path)
         .await
@@ -460,11 +551,7 @@ pub struct AdbConnectOutcome {
 /// (`adb devices` contains it) and its mobile data state is readable. Free functions
 /// (not on [`AdbDataToggle`]) so the daemon setup route needs no toggle instance.
 pub async fn adb_connect_and_verify(adb_path: &str, serial: &str) -> AdbConnectOutcome {
-    let adb = if adb_path.trim().is_empty() {
-        "adb".to_string()
-    } else {
-        adb_path.to_string()
-    };
+    let adb = resolve_adb_bin(adb_path);
     let serial = serial.trim();
     if serial.is_empty() {
         return AdbConnectOutcome {
@@ -576,11 +663,7 @@ pub async fn adb_connect_and_verify(adb_path: &str, serial: &str) -> AdbConnectO
 /// one-time USB→wireless step of the bypass setup. Never locks onto a CGNAT
 /// cellular/VPN IP when a local LAN address is available.
 pub async fn adb_enable_tcpip_and_connect(adb_path: &str, port: u16) -> AdbConnectOutcome {
-    let adb = if adb_path.trim().is_empty() {
-        "adb".to_string()
-    } else {
-        adb_path.to_string()
-    };
+    let adb = resolve_adb_bin(adb_path);
     let devices = list_adb_devices(adb_path).await;
     // 1) Prefer an already-connected local non-CGNAT wireless debugging endpoint.
     if let Some(existing) = devices
@@ -766,11 +849,7 @@ pub async fn adb_mobile_data_on(adb_path: &str, serial: &str) -> Option<bool> {
 
 impl AdbDataToggle {
     fn adb_bin(&self) -> String {
-        if self.adb_path.trim().is_empty() {
-            "adb".to_string()
-        } else {
-            self.adb_path.clone()
-        }
+        resolve_adb_bin(&self.adb_path)
     }
 
     async fn adb_shell_for(
@@ -908,10 +987,10 @@ impl AdbDataToggle {
 
 #[async_trait::async_trait]
 impl harness_core::quota_recovery::DataToggle for AdbDataToggle {
-    async fn toggle_data(&self, off_ms: u64) {
+    async fn toggle_data(&self, off_ms: u64) -> Result<(), String> {
         let Some(serial) = self.resolve_live_serial().await else {
             tracing::warn!("quota recovery: no reachable adb device found; cannot toggle data");
-            return;
+            return Err("no reachable adb device found; cannot toggle data".to_string());
         };
         let adb = self.adb_bin();
         // Run inside an uncancelable spawned task so even if the caller's stream
@@ -939,6 +1018,7 @@ impl harness_core::quota_recovery::DataToggle for AdbDataToggle {
                     Self::adb_shell_for(&adb, &serial, &inline_cmd, inline_timeout).await
                 {
                     tracing::warn!("quota recovery: atomic toggle failed on {serial}: {error}");
+                    return Err(format!("atomic toggle failed on {serial}: {error}"));
                 }
             }
 
@@ -946,7 +1026,7 @@ impl harness_core::quota_recovery::DataToggle for AdbDataToggle {
             // if the setting still reads `0` (bounded, never deadhangs).
             for attempt in 0..3 {
                 match adb_shell_text(&adb, &serial, "settings get global mobile_data").await {
-                    Some(v) if v.trim() == "1" => return,
+                    Some(v) if v.trim() == "1" => return Ok(()),
                     _ => {
                         let _ =
                             Self::adb_shell_for(&adb, &serial, "svc data enable", ADB_CMD_TIMEOUT)
@@ -957,8 +1037,12 @@ impl harness_core::quota_recovery::DataToggle for AdbDataToggle {
                     }
                 }
             }
+            Ok(())
         });
-        let _ = handle.await;
+        match handle.await {
+            Ok(result) => result,
+            Err(error) => Err(format!("quota recovery toggle task failed: {error}")),
+        }
     }
 
     async fn detect_ip(&self) -> Option<String> {
@@ -1019,5 +1103,56 @@ wlan0\t002BA8C0\t00000000\t0001\t0\t0\t600\t00FFFFFF\t0\t0\t0
             parse_proc_net_route_gateway(sample).as_deref(),
             Some("192.168.43.1")
         );
+    }
+
+    #[test]
+    fn parse_windows_route_print_gateway_decodes_default_route() {
+        let sample = "\
+IPv4 Route Table
+===========================================================================
+Active Routes:
+Network Destination        Netmask          Gateway       Interface  Metric
+          0.0.0.0          0.0.0.0     192.168.43.1   192.168.43.106     55
+        127.0.0.0        255.0.0.0         On-link         127.0.0.1    331
+===========================================================================
+";
+        assert_eq!(
+            parse_windows_route_print_gateway(sample).as_deref(),
+            Some("192.168.43.1")
+        );
+        // Reject CGNAT gateways.
+        let cgnat = "          0.0.0.0          0.0.0.0     100.64.0.1   100.64.0.2     55\n";
+        assert_eq!(parse_windows_route_print_gateway(cgnat), None);
+    }
+
+    #[test]
+    fn resolve_adb_bin_prefers_config_then_path_then_sdk() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path_dir = tmp.path().join("path");
+        let sdk_dir = tmp.path().join("sdk");
+        std::fs::create_dir_all(&path_dir).expect("mkdir path");
+        std::fs::create_dir_all(&sdk_dir).expect("mkdir sdk");
+        let sdk_adb = sdk_dir.join("adb.exe");
+        std::fs::write(&sdk_adb, b"").expect("touch sdk adb");
+
+        // Explicit config wins even when SDK exists.
+        assert_eq!(
+            resolve_adb_bin_from("/custom/adb", &[path_dir.clone()], &[sdk_adb.clone()]),
+            "/custom/adb"
+        );
+        // Missing from PATH falls back to SDK candidate.
+        assert_eq!(
+            resolve_adb_bin_from("", &[path_dir.clone()], &[sdk_adb.clone()]),
+            sdk_adb.to_string_lossy()
+        );
+        // Present in PATH wins over SDK candidate.
+        let path_adb = path_dir.join("adb.exe");
+        std::fs::write(&path_adb, b"").expect("touch path adb");
+        assert_eq!(
+            resolve_adb_bin_from("", &[path_dir], &[sdk_adb]),
+            path_adb.to_string_lossy()
+        );
+        // Nothing found falls back to bare "adb".
+        assert_eq!(resolve_adb_bin_from("", &[], &[]), "adb");
     }
 }

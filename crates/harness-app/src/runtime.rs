@@ -177,8 +177,8 @@ pub fn build_zen_free_recovery(
                 if recovered {
                     // Persistent global counter shown beside the bypass indicator;
                     // survives sessions/restarts. Bump the process generation
-                    // right alongside it so the in-turn resend fires ONLY when
-                    // the IP reset count actually changed.
+                    // right alongside it so stop -> resend -> `/continue` fires
+                    // ONLY when the IP reset count actually changed.
                     usage.record_bypass_reset().await;
                     harness_core::quota_recovery::note_ip_reset_changed();
                 }
@@ -403,8 +403,8 @@ impl AppRuntime {
 
         // Zen free-limit recovery, built before the client so the hook can capture the
         // coordinator directly: the send path awaits `recover()` inline (toggle +
-        // IP-change verify), increments the persistent reset count, and the agent
-        // layer resends the same round in-turn on the fresh bucket. Scoped to sessions
+        // IP-change verify), increments the persistent reset count, and hands off
+        // to the one-shot stop -> resend -> `/continue` path. Scoped to sessions
         // whose provider is literally opencode-free; other providers never build a
         // coordinator, so the bypass cannot affect them at all.
         let (quota_recovery, quota_hit_callback) =

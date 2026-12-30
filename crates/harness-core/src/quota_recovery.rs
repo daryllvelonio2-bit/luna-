@@ -32,7 +32,9 @@ pub trait DataToggle: Send + Sync {
     /// the post-toggle IP is the recovery loop's job (it polls; see
     /// [`QuotaRecovery::recover`]), because the carrier may take seconds to hand out
     /// the new lease and a single early read would wrongly report "unchanged".
-    async fn toggle_data(&self, off_ms: u64);
+    /// Returns `Err` when the toggle could not be issued (missing adb, no device, or
+    /// shell failure) so callers never advance to `STAGE_UP` on a no-op toggle.
+    async fn toggle_data(&self, off_ms: u64) -> Result<(), String>;
     /// Read the current public IP now (fresh lookup, never the cache).
     async fn detect_ip(&self) -> Option<String>;
 }
@@ -87,6 +89,8 @@ pub const STAGE_IDLE: u8 = 0;
 pub const STAGE_DOWN: u8 = 1;
 /// Toggle completed / public IP changed (up).
 pub const STAGE_UP: u8 = 2;
+/// Session hard-stopped for the `/continue` respawn (stop).
+pub const STAGE_STOPPED: u8 = 3;
 /// `/continue` turn respawned after the stop.
 pub const STAGE_RESUMED: u8 = 4;
 
@@ -104,8 +108,8 @@ pub fn set_recovery_stage(stage: u8) {
 
 /// Monotonic counter incremented once every time a bypass data toggle confirms
 /// a real public IP change and increments the persistent reset count. Callers
-/// compare snapshots before and after a send so the in-turn resend triggers
-/// ONLY when the IP reset count actually changed.
+/// compare snapshots before and after a send so the stop -> resend -> `/continue`
+/// sequence triggers ONLY when the IP reset count actually changed.
 static IP_RESET_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 /// Current IP-reset generation counter.
@@ -114,7 +118,7 @@ pub fn ip_reset_generation() -> u64 {
 }
 
 /// Default seconds to scan for real model output after an IP reset before
-/// resending the same round in-turn. Configurable via `/opencode-free-bypass`.
+/// stopping and resending `/continue`. Configurable via `/opencode-free-bypass`.
 pub const DEFAULT_POST_RESET_TIMEOUT_SECS: u64 = 10;
 
 static POST_RESET_TIMEOUT_SECS: AtomicU64 = AtomicU64::new(DEFAULT_POST_RESET_TIMEOUT_SECS);
@@ -331,8 +335,13 @@ impl QuotaRecovery {
 
         // 1) Toggle data off (0.5s) and back on. No settle, no single read: the carrier
         //    may take seconds to hand out the new lease, so the next step polls.
+        //    If the toggle itself could not run (missing adb / unreachable phone),
+        //    abort immediately without falsely advancing to `STAGE_UP`.
         set_recovery_stage(STAGE_DOWN);
-        self.toggle.toggle_data(DATA_OFF_MS).await;
+        if let Err(reason) = self.toggle.toggle_data(DATA_OFF_MS).await {
+            set_recovery_stage(STAGE_IDLE);
+            return RecoveryOutcome::ToggleFailed { reason };
+        }
         set_recovery_stage(STAGE_UP);
 
         // 2) Poll the public IP until it differs — the retry fires the instant it does,
@@ -399,8 +408,9 @@ mod tests {
 
     #[async_trait::async_trait]
     impl DataToggle for FakeToggle {
-        async fn toggle_data(&self, _off_ms: u64) {
+        async fn toggle_data(&self, _off_ms: u64) -> Result<(), String> {
             *self.calls.lock().await += 1;
+            Ok(())
         }
 
         async fn detect_ip(&self) -> Option<String> {
@@ -564,8 +574,9 @@ mod tests {
         struct SlowToggle;
         #[async_trait::async_trait]
         impl DataToggle for SlowToggle {
-            async fn toggle_data(&self, _off_ms: u64) {
+            async fn toggle_data(&self, _off_ms: u64) -> Result<(), String> {
                 tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                Ok(())
             }
             async fn detect_ip(&self) -> Option<String> {
                 Some("203.0.113.9".to_string())
@@ -594,5 +605,38 @@ mod tests {
         let next = note_ip_reset_changed();
         assert!(next > before);
         assert_eq!(ip_reset_generation(), next);
+    }
+
+    #[tokio::test]
+    async fn toggle_failure_aborts_without_advancing_to_stage_up() {
+        struct FailingToggle;
+        #[async_trait::async_trait]
+        impl DataToggle for FailingToggle {
+            async fn toggle_data(&self, _off_ms: u64) -> Result<(), String> {
+                Err("no reachable adb device found".to_string())
+            }
+            async fn detect_ip(&self) -> Option<String> {
+                panic!("must not poll IP when toggle_data failed");
+            }
+        }
+
+        set_recovery_stage(STAGE_IDLE);
+        let armed = Arc::new(QuotaBypass::new());
+        armed.set_armed(true);
+        let recovery = QuotaRecovery::new(Arc::new(FailingToggle), armed);
+        let outcome = recovery
+            .recover("seg-fail", Some("203.0.113.7".into()))
+            .await;
+        assert_eq!(
+            outcome,
+            Some(RecoveryOutcome::ToggleFailed {
+                reason: "no reachable adb device found".to_string(),
+            })
+        );
+        assert_eq!(
+            recovery_stage(),
+            STAGE_IDLE,
+            "failed toggle must not leave STAGE_DOWN or STAGE_UP lit"
+        );
     }
 }

@@ -36,20 +36,6 @@ const FAILED_REPLY_MARKER: &str = "\n\n[reply cut off: model request failed]";
 /// parking the turn.
 const MODEL_RETRY_LIMIT: u32 = 4;
 
-/// The retryable carrier for a free-route IP-reset resend.
-///
-/// The bypass toggle changed the public IP mid-call, so the same round can go out again
-/// immediately on the fresh bucket. This shape is classified retryable (`is_retryable`
-/// matches `"stream error"`) so `complete_with_retry` resends the identical request
-/// inside the turn — no cancel, no new turn, nothing persisted or lost. It is never
-/// shown to the user as an error unless it exhausts the retry budget.
-fn free_reset_resend_error() -> HarnessError {
-    HarnessError::ProviderError {
-        provider: "opencode-free".to_string(),
-        message: "stream error: free route IP changed, resending".to_string(),
-    }
-}
-
 /// One model call's output, and whether a soft interrupt cut it short.
 struct Streamed {
     message: Message,
@@ -1500,14 +1486,8 @@ where
                 Err(e)
                     if e.is_retryable()
                         && attempt < max_retries
-                        && (state.executed_tools.len() == tools_before_call
-                            || matches!(&e, HarnessError::ProviderError { message, .. } if message.contains("free route IP changed"))) =>
+                        && state.executed_tools.len() == tools_before_call =>
                 {
-                    // The free-route IP-reset resend repeats the identical request even
-                    // when the failed call had already reported tool activity: nothing
-                    // was executed (the 429 refused the request), and dropping the
-                    // carve-out would strand the round on a host respawn that classic
-                    // hosts never perform.
                     state.model_retries = state.model_retries.saturating_add(1);
                     let delay = retry_delay_with_jitter(&e, attempt);
                     let delay_secs = (delay.as_secs_f64()).ceil() as u64;
@@ -2096,24 +2076,27 @@ where
         Ok(())
     }
 
-    /// The free route's public IP actually changed mid-call (the bypass toggle
-    /// minted a fresh bucket and the persistent reset count moved): flush the
-    /// Zen transport so no pre-toggle connection survives on the old NAT
-    /// mapping, and report the change so `complete_with_retry` resends the
-    /// **same round** — same messages, same tools, nothing written or lost —
-    /// instead of cancelling the turn and relying on a host respawn. Returns
-    /// `true` only when the reset count moved during this call. Never repeats:
-    /// a second 429 on the fresh bucket takes the ordinary bounded retry path.
-    fn ip_reset_during_call(&self, gen_before: u64) -> bool {
-        if crate::quota_recovery::ip_reset_generation() == gen_before {
-            return false;
-        }
-        crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_UP);
+    /// One-shot recovery when the `opencode-free` bypass actually changed the
+    /// public IP and incremented the persistent reset count: immediately stop
+    /// this session turn (`STAGE_STOPPED`, cancel both tokens) and arm the
+    /// one-shot host `/continue` respawn so the daemon flushes/pre-warms the
+    /// fresh transport and resumes inside 1.5s with nothing new written to the
+    /// transcript. Never repeats and never triggers unless the IP count
+    /// actually changed.
+    fn ip_reset_stop_and_continue(
+        &self,
+        cancel_token: &CancellationToken,
+        call_token: &CancellationToken,
+    ) -> Result<Streamed, HarnessError> {
         warn!(
             provider = %self.provider.provider_id(),
-            "Free-route IP count changed; resending the same round on the fresh bucket"
+            "Free-route IP count changed; stopping session for one-shot resend -> /continue"
         );
-        true
+        crate::quota_recovery::set_recovery_stage(crate::quota_recovery::STAGE_STOPPED);
+        call_token.cancel();
+        self.request_resume_after_stop();
+        cancel_token.cancel();
+        Err(HarnessError::Cancelled)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2174,30 +2157,14 @@ where
                 }
             } => match open {
                 None => {
-                    // Watchdog expired before the stream even opened. On the free route
-                    // resend the same round on the fresh bucket rather than cancelling
-                    // the turn for a host respawn — unless the user cancelled, which
-                    // always wins.
-                    if is_free_route {
-                        if cancel_token.is_cancelled() {
-                            return Err(HarnessError::Cancelled);
-                        }
-                        self.arm_post_reset_watch();
-                        return Err(free_reset_resend_error());
-                    }
-                    return Err(HarnessError::Cancelled);
+                    return self.ip_reset_stop_and_continue(cancel_token, &call_token);
                 }
                 Some(Ok(stream)) => stream,
                 Some(Err(error)) => {
-                    if is_free_route
-                        && !cancel_token.is_cancelled()
-                        && self.ip_reset_during_call(ip_reset_gen_before)
-                    {
-                        // The bypass minted a fresh IP bucket during this call: resend
-                        // the identical request (same messages/tools) inside this turn.
-                        // No cancel, no new turn, nothing persisted or lost.
-                        self.arm_post_reset_watch();
-                        return Err(free_reset_resend_error());
+                    let ip_count_changed = is_free_route
+                        && crate::quota_recovery::ip_reset_generation() != ip_reset_gen_before;
+                    if ip_count_changed {
+                        return self.ip_reset_stop_and_continue(cancel_token, &call_token);
                     }
                     if is_free_route {
                         // Free route never falls back to buffered (which hangs silently
@@ -2269,14 +2236,13 @@ where
             StreamEnd::Interrupted => return Ok(acc.into_interrupted()),
             StreamEnd::FirstEventTimeout if watch_armed => {
                 // Post-reset watchdog expired before any real text/reasoning/tool
-                // output arrived: resend the same round on the fresh bucket.
-                self.arm_post_reset_watch();
-                return Err(free_reset_resend_error());
+                // output arrived: stop immediately and resend `/continue`.
+                return self.ip_reset_stop_and_continue(cancel_token, &call_token);
             }
             StreamEnd::Fallback | StreamEnd::FirstEventTimeout if is_free_route => {
                 // Free route never falls back to buffered (which hangs silently
-                // for minutes). Surface a retryable stream error so the retry
-                // loop resends the identical request inside this turn.
+                // for minutes), and never triggers stop/continue unless the IP
+                // reset count actually changed. Surface a retryable stream error.
                 return Err(HarnessError::ProviderError {
                     provider: self.provider.provider_id().to_string(),
                     message: "stream error: free route produced no response".to_string(),
@@ -2286,17 +2252,6 @@ where
                 return self
                     .buffered_completion(messages, tools, options, cancel_token, &call_token)
                     .await;
-            }
-            StreamEnd::Cancelled
-                if is_free_route
-                    && !cancel_token.is_cancelled()
-                    && self.ip_reset_during_call(ip_reset_gen_before) =>
-            {
-                // The call token was cancelled because the IP changed underneath a
-                // stream that had already opened. Resend the identical round in-turn
-                // instead of surfacing a cancellation the host may never respawn.
-                self.arm_post_reset_watch();
-                return Err(free_reset_resend_error());
             }
             StreamEnd::Cancelled => return Err(HarnessError::Cancelled),
         }
