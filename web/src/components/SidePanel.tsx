@@ -96,10 +96,10 @@ function diffLines(oldStr: string, newStr: string): Array<{ kind: 'add' | 'del' 
   let s = 0;
   while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
   const rows: Array<{ kind: 'add' | 'del' | 'ctx'; text: string }> = [];
-  if (p > 0) rows.push({ kind: 'ctx', text: `⋮ ${p} unchanged line${p === 1 ? '' : 's'}` });
+  for (let i = 0; i < p; i++) rows.push({ kind: 'ctx', text: a[i] });
   for (let i = p; i < a.length - s; i++) rows.push({ kind: 'del', text: a[i] });
   for (let i = p; i < b.length - s; i++) rows.push({ kind: 'add', text: b[i] });
-  if (s > 0) rows.push({ kind: 'ctx', text: `⋮ ${s} unchanged line${s === 1 ? '' : 's'}` });
+  for (let i = a.length - s; i < a.length; i++) rows.push({ kind: 'ctx', text: a[i] });
   if (rows.length === 0) rows.push({ kind: 'ctx', text: '(no line changes)' });
   return rows;
 }
