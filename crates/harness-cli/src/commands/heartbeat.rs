@@ -44,11 +44,15 @@ pub fn get_process_rss() -> Option<String> {
 }
 
 pub fn get_git_status(path: &std::path::Path) -> Option<String> {
-    let output = std::process::Command::new("git")
-        .args(["status", "--porcelain", "-b"])
-        .current_dir(path)
-        .output()
-        .ok()?;
+    let mut cmd = std::process::Command::new("git");
+    cmd.args(["status", "--porcelain", "-b"]).current_dir(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let output = cmd.output().ok()?;
 
     if !output.status.success() {
         return None;

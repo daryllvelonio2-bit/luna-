@@ -64,6 +64,13 @@ fn mcp_command(
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
+    // MCP servers run inside the detached `luna web` daemon (no console); without
+    // this flag each server spawn pops a visible console window on Windows.
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd
 }
 

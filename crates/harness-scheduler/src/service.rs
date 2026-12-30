@@ -352,9 +352,13 @@ impl SchedulerService {
 async fn run_trigger_command(cmd: &str, workspace_root: Option<&std::path::Path>) -> bool {
     #[cfg(windows)]
     let mut command = {
+        // Scheduled trigger commands run inside the detached `luna web` daemon (no
+        // console); without this flag every trigger pops a visible console window.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let mut command = Command::new("cmd");
         command.arg("/C");
         command.raw_arg(cmd);
+        command.creation_flags(CREATE_NO_WINDOW);
         command
     };
     #[cfg(not(windows))]
