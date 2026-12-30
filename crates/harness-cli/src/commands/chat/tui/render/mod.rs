@@ -1242,11 +1242,21 @@ pub(crate) fn render_conversation(
     };
     let end = (start + view_h).min(total_lines);
 
+    // Bottom-anchor when following the latest lines: a short conversation
+    // hugs the composer instead of floating at the top with a void under it.
+    // A scrolled-up (anchored) view keeps top alignment so the pinned line
+    // stays put.
+    let row_offset = if st.scroll_anchor_top.is_none() {
+        view_h.saturating_sub(end - start) as u16
+    } else {
+        0
+    };
+
     st.transcript_area = (
         transcript_rect.x,
-        transcript_rect.y,
+        transcript_rect.y + row_offset,
         transcript_rect.width,
-        view_h as u16,
+        (end - start) as u16,
     );
     st.transcript_start = start;
 
@@ -1261,7 +1271,7 @@ pub(crate) fn render_conversation(
         if *line_idx >= end {
             break;
         }
-        let screen_y = transcript_rect.y + (*line_idx - start) as u16;
+        let screen_y = transcript_rect.y + row_offset + (*line_idx - start) as u16;
         st.transcript_hit_boxes.push(TranscriptHitBox {
             y: screen_y,
             x_start: transcript_rect.x,
@@ -1273,7 +1283,7 @@ pub(crate) fn render_conversation(
     for (rel_idx, target) in active_hit_targets {
         let line_idx = active_base + rel_idx;
         if line_idx >= start && line_idx < end {
-            let screen_y = transcript_rect.y + (line_idx - start) as u16;
+            let screen_y = transcript_rect.y + row_offset + (line_idx - start) as u16;
             st.transcript_hit_boxes.push(TranscriptHitBox {
                 y: screen_y,
                 x_start: transcript_rect.x,
@@ -1363,7 +1373,7 @@ pub(crate) fn render_conversation(
         // Hover is suppressed above while a selection exists, so this never
         // fights `bg_selection`.
         if let Some(hb) = hovered_box {
-            let screen_y = transcript_rect.y + (i - start) as u16;
+            let screen_y = transcript_rect.y + row_offset + (i - start) as u16;
             if screen_y >= hb.y_start && screen_y <= hb.y_end {
                 line.spans = line
                     .spans
@@ -1387,7 +1397,7 @@ pub(crate) fn render_conversation(
     // row instead of highlighting only the text up to that line's right margin.
     if selection_bounds.is_some() {
         for i in start..end {
-            let row = transcript_rect.y + (i - start) as u16;
+            let row = transcript_rect.y + row_offset + (i - start) as u16;
             let line_w = visible_slice[i - start]
                 .spans
                 .iter()
@@ -1412,7 +1422,16 @@ pub(crate) fn render_conversation(
         }
     }
 
-    frame.render_widget(Paragraph::new(visible_slice), transcript_rect);
+    let visible_rect = if end > start {
+        Rect {
+            y: transcript_rect.y + row_offset,
+            height: (end - start) as u16,
+            ..transcript_rect
+        }
+    } else {
+        transcript_rect
+    };
+    frame.render_widget(Paragraph::new(visible_slice), visible_rect);
 
     // Scroll-to-latest badge, on its own row just below the transcript when scrolled up.
     if show_badge {

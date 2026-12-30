@@ -508,6 +508,12 @@ fn handle_ctrl_v(env: &Env<'_>, st: &mut TuiState) {
     if let Some(e) = img_err {
         env.ui
             .set_transient_error(Some(format!("Clipboard paste failed: {e}")));
+    } else {
+        env.ui.set_transient_error(Some(
+            "Clipboard has no image or text to paste (copy a screenshot first; \
+             in Windows Terminal use Ctrl+Alt+V — Ctrl+V is the terminal's own paste)."
+                .to_string(),
+        ));
     }
 }
 
