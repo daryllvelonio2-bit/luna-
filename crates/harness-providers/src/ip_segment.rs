@@ -1137,12 +1137,20 @@ Network Destination        Netmask          Gateway       Interface  Metric
 
         // Explicit config wins even when SDK exists.
         assert_eq!(
-            resolve_adb_bin_from("/custom/adb", &[path_dir.clone()], &[sdk_adb.clone()]),
+            resolve_adb_bin_from(
+                "/custom/adb",
+                std::slice::from_ref(&path_dir),
+                std::slice::from_ref(&sdk_adb)
+            ),
             "/custom/adb"
         );
         // Missing from PATH falls back to SDK candidate.
         assert_eq!(
-            resolve_adb_bin_from("", &[path_dir.clone()], &[sdk_adb.clone()]),
+            resolve_adb_bin_from(
+                "",
+                std::slice::from_ref(&path_dir),
+                std::slice::from_ref(&sdk_adb)
+            ),
             sdk_adb.to_string_lossy()
         );
         // Present in PATH wins over SDK candidate.
