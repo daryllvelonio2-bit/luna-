@@ -901,15 +901,69 @@
   flex-shrink: 0;
 }
 
-/* Diff counts inline on Edited rows (+52 -22). */
+/* Split Edited/Read row: "Edited" stays neutral while [icon] file and +N -M
+   are two completely independent hover/click targets. */
+.ag-step-row-split {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  width: fit-content;
+  max-width: 100%;
+  min-height: 29px;
+  padding: 2px 0;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+
+.ag-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 7px;
+  margin: -3px -2px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+  max-width: 100%;
+  min-width: 0;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ag-file-link:hover {
+  background-color: var(--bg-active);
+}
+
+.ag-file-link:focus-visible {
+  outline: 1px solid var(--border-strong);
+}
+
+/* Diff counts inline on Edited rows (+52 -22) as an independent button. */
+.ag-diff-btn,
 .ag-diff-stats {
   display: inline-flex;
   align-items: center;
   gap: 5px;
+  padding: 3px 7px;
+  margin: -3px -2px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
   font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 500;
   flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.ag-diff-btn:hover {
+  background-color: var(--bg-active);
+}
+
+.ag-diff-btn:focus-visible {
+  outline: 1px solid var(--border-strong);
 }
 
 .ag-diff-add {
@@ -920,43 +974,16 @@
   color: var(--ag-diff-del);
 }
 
-/* Floating "Open Diff" pill shown on hover over Edited rows. */
-.ag-open-diff-pill {
-  position: absolute;
-  left: 96px;
-  top: 50%;
-  transform: translateY(-50%) scale(0.96);
-  opacity: 0;
-  pointer-events: none;
-  padding: 4px 11px;
-  border-radius: 999px;
-  background-color: var(--ag-pill-bg);
-  border: 1px solid var(--border-strong);
-  color: var(--text-primary);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.38);
-  transition: opacity 130ms ease, transform 130ms ease;
-  z-index: 4;
-}
-
-.ag-step-row.has-diff:hover .ag-open-diff-pill,
-.ag-step-row.has-diff:focus-visible .ag-open-diff-pill {
-  opacity: 1;
-  transform: translateY(-50%) scale(1);
-}
-
-/* Crisp colored file-type badges. */
+/* Crisp colored file-type badges (larger & easier to scan). */
 .ag-file-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
   font-family: var(--font-mono);
-  font-size: 8.5px;
+  font-size: 10.5px;
   font-weight: 800;
   letter-spacing: -0.04em;
   line-height: 1;
@@ -964,19 +991,19 @@
   user-select: none;
 }
 
-.ag-file-badge.ext-rs { color: #e86f3f; font-size: 11px; }
-.ag-file-badge.ext-ts { color: #3b82f6; font-size: 9.5px; }
-.ag-file-badge.ext-tsx { color: #38bdf8; font-size: 12px; }
-.ag-file-badge.ext-js { color: #eab308; font-size: 9.5px; }
-.ag-file-badge.ext-css { color: #a78bfa; font-size: 10.5px; }
-.ag-file-badge.ext-json { color: #f59e0b; font-size: 9.5px; }
-.ag-file-badge.ext-md { color: #94a3b8; font-size: 8.5px; }
-.ag-file-badge.ext-html { color: #f97316; font-size: 8.5px; }
-.ag-file-badge.ext-py { color: #60a5fa; font-size: 9px; }
-.ag-file-badge.ext-yaml { color: #f472b6; font-size: 9.5px; }
-.ag-file-badge.ext-sh { color: #4ade80; font-size: 9.5px; }
-.ag-file-badge.ext-go { color: #22d3ee; font-size: 8.5px; }
-.ag-file-badge.ext-other { color: var(--text-muted); }
+.ag-file-badge.ext-rs { color: #e86f3f; font-size: 15px; }
+.ag-file-badge.ext-ts { color: #3b82f6; font-size: 11.5px; }
+.ag-file-badge.ext-tsx { color: #38bdf8; font-size: 16px; }
+.ag-file-badge.ext-js { color: #eab308; font-size: 11.5px; }
+.ag-file-badge.ext-css { color: #a78bfa; font-size: 13.5px; }
+.ag-file-badge.ext-json { color: #f59e0b; font-size: 12px; }
+.ag-file-badge.ext-md { color: #94a3b8; font-size: 10.5px; }
+.ag-file-badge.ext-html { color: #f97316; font-size: 10.5px; }
+.ag-file-badge.ext-py { color: #60a5fa; font-size: 11px; }
+.ag-file-badge.ext-yaml { color: #f472b6; font-size: 12px; }
+.ag-file-badge.ext-sh { color: #4ade80; font-size: 11.5px; }
+.ag-file-badge.ext-go { color: #22d3ee; font-size: 10.5px; }
+.ag-file-badge.ext-other { color: var(--text-muted); font-size: 14px; }
 
 /* Kill pill background on legacy reasoning toggle too. */
 .thinking-block {
@@ -1208,9 +1235,6 @@
 @media (max-width: 768px) {
   .ag-scroll-fab-bottom {
     bottom: 118px;
-  }
-  .ag-open-diff-pill {
-    display: none;
   }
   .user-bubble {
     max-width: 88%;
