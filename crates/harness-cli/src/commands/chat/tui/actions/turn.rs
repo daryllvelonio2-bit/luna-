@@ -19,6 +19,24 @@ pub(crate) async fn replay_and_parse(
     Ok(parse_turns_from_history(&replayed.history))
 }
 
+/// Re-attach the live-only `Compaction` summary cards after a same-session
+/// replay rebuilds `turns` from the store.
+///
+/// Automatic folds are silent by design; an explicit `/compact` shows its
+/// summary as a `Compaction` turn that exists only in the live transcript
+/// (`apply_compaction_completed`), so a settle replay or WS resync replacing
+/// `st.turns` must not drop it back to a bare "Context compacted" marker.
+pub(crate) fn carry_compaction_cards(previous: &[TurnRecord], rebuilt: &mut Vec<TurnRecord>) {
+    for card in previous.iter().filter(|t| t.user_query == "Compaction") {
+        if !rebuilt
+            .iter()
+            .any(|t| t.user_query == "Compaction" && t.reply == card.reply)
+        {
+            rebuilt.push(card.clone());
+        }
+    }
+}
+
 /// Resync the displayed session from the store, keeping earlier settled
 /// renders when only the tail changed (same-length rebuild invalidates
 /// just the last turn; growth is append-only; shrink clears).
@@ -32,7 +50,9 @@ pub(crate) async fn resync_current_turns(env: &Env<'_>, st: &mut TuiState) -> bo
     {
         Ok(new_turns) => {
             let previous_turns_len = st.turns.len();
-            st.turns = new_turns;
+            let mut rebuilt = new_turns;
+            carry_compaction_cards(&st.turns, &mut rebuilt);
+            st.turns = rebuilt;
             if st.turns.len() == previous_turns_len && !st.turns.is_empty() {
                 let last = st.turns.len() - 1;
                 st.settled_cache.invalidate_from_turn(last);
@@ -469,5 +489,41 @@ mod interrupt_turn_tests {
             "pending user message survives the cancel untouched"
         );
         assert!(st.remote_turn_active, "settle gate stays up until settle");
+    }
+}
+
+#[cfg(test)]
+mod compaction_card_tests {
+    use super::*;
+
+    fn compaction_card(summary: &str) -> TurnRecord {
+        TurnRecord {
+            user_query: "Compaction".to_string(),
+            reasoning: None,
+            tools: Vec::new(),
+            tool_items: Vec::new(),
+            duration: std::time::Duration::from_secs(2),
+            reply: summary.to_string(),
+            command_output: false,
+            stats: None,
+        }
+    }
+
+    /// Regression: an explicit `/compact` summary card is live-only, so a
+    /// settle replay / WS resync replacing `st.turns` must carry it over
+    /// rather than falling back to the bare "Context compacted" marker.
+    #[test]
+    fn explicit_compaction_card_survives_a_same_session_replay() {
+        let previous = vec![compaction_card("folded summary")];
+        let mut rebuilt = Vec::new();
+        carry_compaction_cards(&previous, &mut rebuilt);
+        assert_eq!(rebuilt.len(), 1);
+        assert_eq!(rebuilt[0].user_query, "Compaction");
+        assert_eq!(rebuilt[0].reply, "folded summary");
+
+        // A replay that already contains the card must not duplicate it.
+        let mut again = rebuilt.clone();
+        carry_compaction_cards(&previous, &mut again);
+        assert_eq!(again.len(), 1);
     }
 }

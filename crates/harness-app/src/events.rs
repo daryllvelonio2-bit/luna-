@@ -113,6 +113,10 @@ pub enum AppEvent {
         messages: Option<usize>,
         summary: Option<String>,
         error: Option<String>,
+        /// Mirrors `CompactionStarted::background`; defaults to `false` so an
+        /// older daemon that omits it keeps its old visible behavior.
+        #[serde(default)]
+        background: bool,
     },
     MemorySaved {
         session_id: String,
@@ -400,12 +404,17 @@ pub fn from_agent_event(session_id: &str, event: AgentEvent) -> AppEvent {
             forced,
             background,
         },
-        AgentEvent::CompactionFinished { folded, error } => AppEvent::CompactionFinished {
+        AgentEvent::CompactionFinished {
+            folded,
+            error,
+            background,
+        } => AppEvent::CompactionFinished {
             session_id: sid,
             turns: folded.as_ref().map(|f| f.turns),
             messages: folded.as_ref().map(|f| f.messages),
             summary: folded.and_then(|f| f.summary),
             error,
+            background,
         },
         AgentEvent::ArtifactRecorded { artifact } => AppEvent::ArtifactRecorded {
             session_id: sid,
@@ -475,6 +484,37 @@ pub fn from_subagent_event(session_id: &str, event: SubagentTaskEvent) -> AppEve
                 success,
                 summary,
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod compaction_finished_tests {
+    use super::*;
+
+    #[test]
+    fn compaction_finished_carries_the_background_flag() {
+        let evt = AppEvent::CompactionFinished {
+            session_id: "s1".to_string(),
+            turns: Some(1),
+            messages: Some(2),
+            summary: Some("sum".to_string()),
+            error: None,
+            background: true,
+        };
+        let json = serde_json::to_string(&evt).unwrap();
+        match serde_json::from_str::<AppEvent>(&json).unwrap() {
+            AppEvent::CompactionFinished { background, .. } => assert!(background),
+            _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn missing_background_defaults_to_visible_for_older_daemons() {
+        let json = r#"{"kind":"compaction_finished","session_id":"s1","turns":null,"messages":null,"summary":"sum","error":null}"#;
+        match serde_json::from_str::<AppEvent>(json).unwrap() {
+            AppEvent::CompactionFinished { background, .. } => assert!(!background),
+            _ => panic!("wrong variant"),
         }
     }
 }

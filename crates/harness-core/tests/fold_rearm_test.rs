@@ -198,7 +198,8 @@ fn fold_counter() -> (AgentObserver, Arc<AtomicUsize>) {
             event,
             AgentEvent::CompactionFinished {
                 folded: Some(_),
-                error: None
+                error: None,
+                ..
             }
         ) {
             watcher.fetch_add(1, Ordering::SeqCst);

@@ -48,9 +48,10 @@ where
     /// Nothing live to fold (empty, or already only a summary), no compaction setup, or a failed
     /// summary is an error, because the user asked for the fold explicitly.
     ///
-    /// Every outcome is also announced as a [`AgentEvent::CompactionFinished`] with `forced: true`,
-    /// including the failures raised here before `compact_now` would have run — a UI that reports
-    /// folds from the events alone must never miss the reason a fold it asked for did not happen.
+    /// Every outcome is also announced as a [`AgentEvent::CompactionFinished`] with
+    /// `background: false`, including the failures raised here before `compact_now` would have
+    /// run — a UI that reports folds from the events alone must never miss the reason a fold it
+    /// asked for did not happen.
     pub async fn compact_current_session(&self) -> Result<CompactionNotice, HarnessError> {
         if self.compaction.is_none() {
             let error = HarnessError::SessionError(
@@ -108,6 +109,7 @@ where
             observer(AgentEvent::CompactionFinished {
                 folded: None,
                 error: Some(error.to_string()),
+                background: false,
             });
         }
     }
@@ -260,6 +262,7 @@ where
                                 summary: Some(outcome.summary.clone()),
                             }),
                             error: None,
+                            background: true,
                         });
                     }
                 }
@@ -275,6 +278,7 @@ where
                         observer(AgentEvent::CompactionFinished {
                             folded: None,
                             error: None,
+                            background: true,
                         });
                     }
                 }
@@ -293,6 +297,7 @@ where
                             folded: None,
                             // Say why, once: the latch keeps this from becoming a line per turn.
                             error: Some(failure.to_string()),
+                            background: true,
                         });
                     }
                 }
@@ -559,6 +564,7 @@ where
                         observer(AgentEvent::CompactionFinished {
                             folded: Some(notice),
                             error: None,
+                            background: false,
                         });
                         observer(AgentEvent::ContextTokensUpdated {
                             tokens_used: heuristic_tokens(messages),
@@ -578,6 +584,7 @@ where
                         observer(AgentEvent::CompactionFinished {
                             folded: None,
                             error: None,
+                            background: false,
                         });
                     }
                     break;
@@ -595,6 +602,7 @@ where
                         observer(AgentEvent::CompactionFinished {
                             folded: None,
                             error: Some(error.to_string()),
+                            background: false,
                         });
                     }
                     break;
@@ -729,6 +737,7 @@ where
                     observer(AgentEvent::CompactionFinished {
                         folded: None,
                         error: None,
+                        background: !forced,
                     });
                 }
                 debug!(
@@ -744,6 +753,7 @@ where
                     observer(AgentEvent::CompactionFinished {
                         folded: None,
                         error: Some(failure.to_string()),
+                        background: !forced,
                     });
                 }
                 return Err(failure);
@@ -765,6 +775,7 @@ where
             observer(AgentEvent::CompactionFinished {
                 folded: Some(notice.clone()),
                 error: None,
+                background: !forced,
             });
         }
 
