@@ -1217,7 +1217,7 @@ pub(in crate::commands::chat) async fn run(
 
     let session_record = env.store.get(env.session_id).await.ok();
     let session_id_copy = env.session_id.clone();
-    drop(_term_guard);
+    drop(term_guard);
     runtime.ui.set_tui_mode(false);
 
     if let Some(record) = session_record {
