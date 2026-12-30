@@ -527,22 +527,26 @@ struct CaptureReq {
     scroll_y: Option<f64>,
 }
 
-async fn best_effort_headless_png(
-    state: &Arc<WebState>,
-    session_id: &str,
-    url: &str,
+struct HeadlessShotReq<'a> {
+    url: &'a str,
     viewport_w: u32,
     viewport_h: u32,
     scroll_x: f64,
     scroll_y: f64,
-    replay_changes: Option<&[serde_json::Value]>,
+    replay_changes: Option<&'a [serde_json::Value]>,
+}
+
+async fn best_effort_headless_png(
+    state: &Arc<WebState>,
+    session_id: &str,
+    shot: HeadlessShotReq<'_>,
 ) -> Option<Vec<u8>> {
     let bin = resolve_agent_browser_bin()?;
     let b_session = browser_session_name(session_id);
     let lock = state.browser.session_lock(session_id).await;
     let _guard = lock.lock().await;
-    let vw = viewport_w.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_WIDTH);
-    let vh = viewport_h.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_HEIGHT);
+    let vw = shot.viewport_w.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_WIDTH);
+    let vh = shot.viewport_h.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_HEIGHT);
     let _ = run_agent_browser(
         &bin,
         &b_session,
@@ -550,24 +554,26 @@ async fn best_effort_headless_png(
         None,
     )
     .await;
-    if !url.is_empty() {
+    if !shot.url.is_empty() {
         let current = eval_json(&bin, &b_session, "location.href")
             .await
             .ok()
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_default();
-        if current != url {
-            if run_agent_browser(&bin, &b_session, &["open", url], None)
+        if current != shot.url
+            && run_agent_browser(&bin, &b_session, &["open", shot.url], None)
                 .await
                 .is_err()
-            {
-                return None;
-            }
+        {
+            return None;
         }
     }
-    let scroll_js = format!("window.scrollTo({scroll_x:.0}, {scroll_y:.0}); true;");
+    let scroll_js = format!(
+        "window.scrollTo({:.0}, {:.0}); true;",
+        shot.scroll_x, shot.scroll_y
+    );
     let _ = eval_json(&bin, &b_session, &scroll_js).await;
-    if let Some(changes) = replay_changes {
+    if let Some(changes) = shot.replay_changes {
         for ch in changes {
             let kind = ch.get("kind").and_then(|v| v.as_str()).unwrap_or("");
             let selector = ch.get("selector").and_then(|v| v.as_str()).unwrap_or("");
@@ -682,12 +688,14 @@ async fn browser_capture(
         let image = if let Some(full_png) = best_effort_headless_png(
             &state,
             &session_id,
-            &url,
-            req.viewport_width.unwrap_or(cached.viewport_width),
-            req.viewport_height.unwrap_or(cached.viewport_height),
-            req.scroll_x.unwrap_or(0.0),
-            req.scroll_y.unwrap_or(0.0),
-            None,
+            HeadlessShotReq {
+                url: &url,
+                viewport_w: req.viewport_width.unwrap_or(cached.viewport_width),
+                viewport_h: req.viewport_height.unwrap_or(cached.viewport_height),
+                scroll_x: req.scroll_x.unwrap_or(0.0),
+                scroll_y: req.scroll_y.unwrap_or(0.0),
+                replay_changes: None,
+            },
         )
         .await
         {
@@ -896,12 +904,14 @@ async fn browser_editor_apply(
         let image = best_effort_headless_png(
             &state,
             &session_id,
-            &url,
-            req.viewport_width.unwrap_or(cached.viewport_width),
-            req.viewport_height.unwrap_or(cached.viewport_height),
-            req.scroll_x.unwrap_or(0.0),
-            req.scroll_y.unwrap_or(0.0),
-            Some(&changes),
+            HeadlessShotReq {
+                url: &url,
+                viewport_w: req.viewport_width.unwrap_or(cached.viewport_width),
+                viewport_h: req.viewport_height.unwrap_or(cached.viewport_height),
+                scroll_x: req.scroll_x.unwrap_or(0.0),
+                scroll_y: req.scroll_y.unwrap_or(0.0),
+                replay_changes: Some(&changes),
+            },
         )
         .await
         .map(|b| png_data_url(&b));
