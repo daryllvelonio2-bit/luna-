@@ -578,6 +578,10 @@ pub async fn run_slash_command(
             create_new_session(env, st).await?;
             return Ok(Flow::Continue);
         }
+        "/delete" if arg.is_none() => {
+            delete_current_session(env, st).await?;
+            return Ok(Flow::Continue);
+        }
         "/automation" if arg.is_none() => {
             st.composer
                 .set_text(harness_scheduler::AUTOMATION_PREFILL.to_string());
@@ -1316,6 +1320,7 @@ pub async fn run_slash_command(
     let skills: &[harness_plugins::Skill] = skills_arc.as_deref().map(Vec::as_slice).unwrap_or(&[]);
 
     let prev_len = st.turns.len();
+    let prev_session_id = env.session_id.clone();
     env.ui.begin_command_capture();
     let outcome = execute_slash_command(
         cmd,
@@ -1346,6 +1351,34 @@ pub async fn run_slash_command(
         env.web_bridge.as_ref(),
     )
     .await?;
+
+    // Defense in depth: any slash command that changed `env.session_id`
+    // (`/new <name>`, `/fork`, `/sessions <id>`, `/summarize`, etc.) must
+    // immediately rebind `WebBridge::active_session` and drop stale turn gates,
+    // otherwise incoming WS events for the new session are silently filtered out
+    // and the TUI appears permanently stuck at "thinking".
+    if *env.session_id != prev_session_id {
+        let new_sid = env.session_id.clone();
+        if let Some(ref bridge) = env.web_bridge {
+            bridge.set_session(&new_sid);
+        }
+        st.remote_turn_active = false;
+        st.active_turn = None;
+        st.settle_replay = None;
+        st.current_cancel = CancellationToken::new();
+        st.current_query.clear();
+        env.todo_scope.set_session(&new_sid);
+        env.ui.clear_live_state();
+        env.ui.set_turn_active(false);
+        if let Ok(new_lock) = crate::commands::chat::tui::session_lock::TuiSessionLock::acquire(
+            &crate::commands::web::runtime_dir(env.config),
+            &new_sid,
+        ) {
+            st.session_lock = Some(new_lock);
+        }
+        super::sync_approval_level_remote(env, st);
+        super::sync_working_mode_remote(env, st);
+    }
 
     match outcome {
         SlashOutcome::Continue => {

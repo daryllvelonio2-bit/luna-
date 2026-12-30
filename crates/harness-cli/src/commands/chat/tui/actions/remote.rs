@@ -592,6 +592,79 @@ pub(crate) async fn refresh_background_job_count(env: &Env<'_>) {
     }
 }
 
+/// Non-blocking twin of [`refresh_background_job_count`] for the TUI event
+/// loop: spawns the daemon HTTP round-trips (`/jobs` + up to 3× `poll_job`)
+/// off-loop behind an in-flight guard so keystrokes, cancels, and redraws
+/// never stall waiting on background-job polling.
+pub(crate) fn spawn_refresh_background_job_count(env: &Env<'_>) {
+    static IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(bridge) = env.web_bridge.clone() else {
+        env.ui
+            .set_background_job_count(env.bg_queue.list_active_shell_count());
+        return;
+    };
+    if IN_FLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let sid = env.session_id.clone();
+    let ui = env.ui.clone();
+    tokio::spawn(async move {
+        struct ResetGuard;
+        impl Drop for ResetGuard {
+            fn drop(&mut self) {
+                IN_FLIGHT.store(false, Ordering::Release);
+            }
+        }
+        let _guard = ResetGuard;
+        if let Some(jobs) = bridge.fetch_job_summaries(&sid).await {
+            let mut active = Vec::new();
+            for j in jobs
+                .into_iter()
+                .filter(|j| !j.is_daemon && is_job_active_status(&j.status))
+            {
+                let mut tail_lines = Vec::new();
+                if active.len() < 3 {
+                    if let Ok(polled) = bridge.poll_job(&sid, &j.id, 7).await {
+                        let tail_str = polled
+                            .get("output_tail")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        tail_lines = tail_str
+                            .lines()
+                            .map(|l| l.trim_end().to_string())
+                            .filter(|l| !l.trim().is_empty())
+                            .collect();
+                        if tail_lines.len() > 7 {
+                            tail_lines.drain(..tail_lines.len() - 7);
+                        }
+                    }
+                }
+                active.push(crate::commands::chat::ui::ActiveBackgroundJob {
+                    id: j.id,
+                    elapsed_secs: j.elapsed_secs,
+                    tail_lines,
+                });
+            }
+            ui.set_active_background_jobs(active);
+        }
+    });
+}
+
+/// Whether `evt` is a high-frequency streaming delta that can be coalesced to
+/// ~30 fps instead of forcing an immediate full redraw on every chunk.
+pub(crate) fn is_streaming_delta_event(evt: &AppEvent) -> bool {
+    matches!(
+        evt,
+        AppEvent::ContentDelta { .. }
+            | AppEvent::ReasoningDelta { .. }
+            | AppEvent::ToolOutput { .. }
+            | AppEvent::ContextTokensUpdated { .. }
+    )
+}
+
 fn is_job_active_status(status: &str) -> bool {
     matches!(
         status.to_ascii_lowercase().as_str(),
@@ -1392,12 +1465,25 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             let store = env.store.clone();
             let sid = env.session_id.clone();
             let limit = env.config.session.resume_max_messages;
+            let tui_notify = env.ui.tui_notifier();
             let (tx, rx) = tokio::sync::oneshot::channel();
             tokio::spawn(async move {
-                let res = super::replay_and_parse(&store, &sid, limit)
-                    .await
-                    .map_err(|e| e.to_string());
+                let res = match store.replay_display(&sid, limit, None).await {
+                    Ok(replayed) => {
+                        let history = replayed.history;
+                        tokio::task::spawn_blocking(move || {
+                            crate::commands::chat::render::parse_turns_from_history(&history)
+                        })
+                        .await
+                        .map_err(|e| format!("transcript parse task failed: {e}"))
+                    }
+                    Err(e) => Err(e.to_string()),
+                };
                 let _ = tx.send(res);
+                // Wake the event loop immediately so `apply_settle_replay`
+                // folds the settled/cancelled turn in without waiting for the
+                // next animation tick.
+                tui_notify.notify_one();
             });
             st.settle_replay = Some(SettleReplayPending {
                 rx,
@@ -1411,7 +1497,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
             // `refresh_tabs_after_settle`): the settled transcript must not
             // wait on the all-sessions listing.
             refresh_tabs_after_settle(env, st);
-            refresh_background_job_count(env).await;
+            spawn_refresh_background_job_count(env);
             // The queue drains in `apply_settle_replay`, once the replayed
             // transcript is folded in and the settle gate drops.
         }
@@ -1621,7 +1707,7 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
     }
 
     if refresh_bg_after_tool {
-        refresh_background_job_count(env).await;
+        spawn_refresh_background_job_count(env);
     }
 }
 
@@ -2140,5 +2226,37 @@ mod snapshot_merge_tests {
             "read_file",
             r#"{"job_id":"job_1"}"#
         ));
+    }
+
+    #[test]
+    fn streaming_delta_classification_coalesces_tokens_and_flushes_lifecycle() {
+        assert!(is_streaming_delta_event(&AppEvent::ContentDelta {
+            session_id: "s1".into(),
+            delta: "hi".into(),
+        }));
+        assert!(is_streaming_delta_event(&AppEvent::ReasoningDelta {
+            session_id: "s1".into(),
+            delta: "hmm".into(),
+        }));
+        assert!(is_streaming_delta_event(&AppEvent::ToolOutput {
+            session_id: "s1".into(),
+            name: "terminal".into(),
+            chunk: "ok".into(),
+        }));
+        assert!(!is_streaming_delta_event(&AppEvent::TurnStarted {
+            session_id: "s1".into(),
+            query: "go".into(),
+        }));
+        assert!(!is_streaming_delta_event(&AppEvent::TurnFailed {
+            session_id: "s1".into(),
+            error: "cancelled".into(),
+        }));
+        assert!(!is_streaming_delta_event(&AppEvent::ToolExecuted {
+            session_id: "s1".into(),
+            name: "terminal".into(),
+            is_error: false,
+            output: "ok".into(),
+            elapsed_secs: 0.1,
+        }));
     }
 }

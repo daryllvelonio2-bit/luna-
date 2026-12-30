@@ -40,6 +40,9 @@ pub struct ChatUi {
     /// Whether a turn is in flight. Only the composer's hint reads it: the empty line says
     /// something different depending on whether Luna is idle or working.
     pub(super) turn_active: Arc<AtomicBool>,
+    /// Whether the user requested cancel and the TUI is waiting for the daemon
+    /// turn to unwind and settle (distinguishes "Stopping…" from "Thinking…").
+    pub(super) turn_stopping: Arc<AtomicBool>,
     /// Running background shell jobs for this session, refreshed by the TUI
     /// loop's throttled daemon sync (see `set_background_job_count`).
     pub(super) background_jobs: Arc<AtomicUsize>,
@@ -182,6 +185,8 @@ pub struct TuiLiveSnapshot {
     pub active_background_jobs: Vec<ActiveBackgroundJob>,
     pub memory_notices: Vec<(String, String, Option<String>, String)>,
     pub memory_distilling: Option<(String, f32)>,
+    /// True after a local cancel fired while the remote turn settle is still pending.
+    pub turn_stopping: bool,
 }
 
 impl ChatUi {
@@ -203,6 +208,7 @@ impl ChatUi {
             delegate_history: Arc::new(Mutex::new(Vec::new())),
             memory_notices: Arc::new(Mutex::new(Vec::new())),
             turn_active: Arc::new(AtomicBool::new(false)),
+            turn_stopping: Arc::new(AtomicBool::new(false)),
             background_jobs: Arc::new(AtomicUsize::new(0)),
             active_background_jobs: Arc::new(Mutex::new(Vec::new())),
             box_drawn: Arc::new(AtomicBool::new(false)),
@@ -380,6 +386,7 @@ impl ChatUi {
             .is_some()
     }
     pub fn clear_live_state(&self) {
+        self.turn_stopping.store(false, Ordering::SeqCst);
         let mut live = self.live.lock().unwrap_or_else(|e| e.into_inner());
         live.reasoning.clear();
         live.reasoning_started = None;
@@ -481,6 +488,7 @@ impl ChatUi {
             snap.session_name = st.session_name.clone();
         }
         snap.queue_depth = self.queue_depth.load(Ordering::SeqCst);
+        snap.turn_stopping = self.turn_stopping.load(Ordering::SeqCst);
         snap.transient_error = self.transient_error();
         snap.background_job_count = self.background_jobs.load(Ordering::SeqCst);
         snap.active_background_jobs = self

@@ -2897,3 +2897,67 @@ fn parse_backgrounded_job_id_handles_background_true_and_skips_daemons() {
         None
     );
 }
+
+#[test]
+fn stopping_turn_shows_stopping_in_chrome_and_suppresses_fallback_spinner() {
+    let mut st = test_dummy_tui_state();
+    st.remote_turn_active = true;
+    let snap = TuiLiveSnapshot {
+        turn_stopping: true,
+        content: "partial output".to_string(),
+        ..Default::default()
+    };
+
+    let chrome = build_chrome_lines(&st, &snap, &[], 80);
+    let joined = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        joined.contains("Stopping…"),
+        "cancel must render Stopping… immediately even with partial output: {joined}"
+    );
+    assert!(
+        !joined.contains("overthinking this"),
+        "cancel must not flip back to idle thinking phrase: {joined}"
+    );
+
+    // Unfinished fallback tool rows must not spin while stopping.
+    let pending_tool = crate::commands::chat::render::TurnProcessItem {
+        tool_name: "terminal".to_string(),
+        call_formatted: "terminal(sleep 10)".to_string(),
+        result_formatted: String::new(),
+        diff_lines: Vec::new(),
+        output: String::new(),
+        output_dropped: 0,
+        arguments: None,
+        duration_secs: None,
+        is_error: false,
+        diff_counts: None,
+    };
+    let mut lines = Vec::new();
+    let mut hits = Vec::new();
+    render_active_turn_process(
+        &mut lines,
+        &mut hits,
+        &mut st.live_content_cache,
+        &mut st.live_reasoning_cache,
+        &mut st.active_item_cache,
+        &snap,
+        &[pending_tool],
+        false,
+        false,
+        None,
+        &st.expanded_live_thinking,
+        &st.expanded_live_tools,
+        st.live_thinking_view,
+        0,
+        1.0,
+        80,
+        76,
+        false,
+        false,
+    );
+    let rendered = lines.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(
+        !rendered.contains("terminal(sleep 10)"),
+        "fallback running card must stop spinning while stopping: {rendered}"
+    );
+}

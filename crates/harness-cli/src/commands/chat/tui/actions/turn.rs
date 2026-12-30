@@ -423,6 +423,7 @@ pub async fn interrupt_turn(env: &Env<'_>, st: &mut TuiState) {
     if was_active {
         env.ui.stop_activity();
         env.ui.set_turn_active(false);
+        env.ui.set_turn_stopping(true);
         super::cancel_remote_turn(env, st);
     }
 }

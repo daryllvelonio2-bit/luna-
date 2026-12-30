@@ -32,6 +32,12 @@ const WORKER_SYNC_INTERVAL_MS: u64 = 250;
 const SUBAGENT_REFRESH_INTERVAL_MS: u64 = 500;
 /// Minimum gap between elapsed-timer snapshot bumps on animation ticks.
 const ELAPSED_REFRESH_INTERVAL_MS: u64 = 250;
+/// Maximum number of ready WebSocket events drained per event-loop turn before
+/// yielding back to `tokio::select!` (keeps input responsive during bursts).
+const MAX_REMOTE_EVENT_BATCH: usize = 64;
+/// Streaming frame coalesce interval (~30 fps).
+const STREAM_COALESCE_INTERVAL: Duration = Duration::from_millis(33);
+
 /// Idle wake cadence for minute-granularity quota countdowns (avoids waking every 1s when idle).
 const IDLE_QUOTA_CLOCK_INTERVAL: Duration = Duration::from_secs(15);
 /// Minimum gap between daemon bypass-state polls when `opencode-free` is active.
@@ -321,9 +327,11 @@ pub(in crate::commands::chat) async fn run(
     // at the 80ms animation tick that starved key input. 500ms is plenty for a live tail.
     let mut last_subagent_refresh: Option<std::time::Instant> = None;
     // `opencode-free` bypass footer indicator: daemon arm state is cached and
-    // refreshed (throttled) only while that provider is active — recovery runs
-    // in the daemon, so the TUI-local flag would be invisible in web-only mode.
-    let mut cached_bypass: Option<BypassIndicator> = None;
+    // refreshed off-loop (throttled) only while that provider is active —
+    // recovery runs in the daemon, so the TUI-local flag would be invisible
+    // in web-only mode, and awaiting it inline would stall redraws.
+    let cached_bypass: Arc<Mutex<Option<BypassIndicator>>> = Arc::new(Mutex::new(None));
+    let bypass_in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut last_bypass_refresh: Option<std::time::Instant> = None;
     // Footer `↓ N shell ·` hint: refreshed on the same cadence as the bypass
     // indicator so detached jobs appear/disappear without opening the drawer.
@@ -345,24 +353,16 @@ pub(in crate::commands::chat) async fn run(
         // the freeze this replaces was the inline replay blocking key input.
         if actions::apply_settle_replay(&mut env, &mut st).await {
             needs_redraw = true;
+            pending_stream_redraw = false;
         }
-        // Streaming coalesce: if a token notify is pending but we drew very
-        // recently, sleep briefly instead of repainting. The select below
-        // still wakes instantly on keys/resize/turn-end, which set
-        // `needs_redraw` and bypass this gate.
-        if pending_stream_redraw && !needs_redraw {
-            let due = last_draw_at.map(|t| t + Duration::from_millis(33));
-            match due {
-                Some(deadline) if deadline > std::time::Instant::now() => {
-                    tokio::time::sleep_until(deadline.into()).await;
-                    pending_stream_redraw = false;
-                    needs_redraw = true;
-                }
-                _ => {
-                    pending_stream_redraw = false;
-                    needs_redraw = true;
-                }
-            }
+        // Flush a coalesced streaming redraw once its deadline has passed
+        // without blocking input (future waits inside `tokio::select!` below).
+        if pending_stream_redraw
+            && !needs_redraw
+            && last_draw_at.is_none_or(|t| t.elapsed() >= STREAM_COALESCE_INTERVAL)
+        {
+            pending_stream_redraw = false;
+            needs_redraw = true;
         }
         if needs_redraw {
             let t_draw = std::time::Instant::now();
@@ -462,33 +462,71 @@ pub(in crate::commands::chat) async fn run(
             };
             // Bypass indicator state — only for `opencode-free`; every other
             // provider gets None and the footer renders exactly as before.
+            // Refreshed off-loop so redraws never stall on a daemon HTTP call.
             let bypass_armed = if env.current_provider.eq_ignore_ascii_case("opencode-free") {
-                if last_bypass_refresh.is_none_or(|t| t.elapsed() >= BYPASS_REFRESH_INTERVAL) {
+                if last_bypass_refresh.is_none_or(|t| t.elapsed() >= BYPASS_REFRESH_INTERVAL)
+                    && bypass_in_flight
+                        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                {
                     last_bypass_refresh = Some(std::time::Instant::now());
-                    if let Some(bridge) = &env.web_bridge {
-                        if let Ok(state) = bridge.get_opencode_free_bypass().await {
-                            cached_bypass = Some(BypassIndicator {
-                                armed: state
-                                    .get("armed")
-                                    .and_then(|v| v.as_bool())
-                                    .unwrap_or(false),
-                                resets: state
-                                    .get("reset_count")
-                                    .and_then(|v| v.as_u64())
-                                    .unwrap_or(0),
-                                stage: state.get("stage").and_then(|v| v.as_u64()).unwrap_or(0)
-                                    as u8,
-                            });
-                        }
+                    let slot = cached_bypass.clone();
+                    let in_flight = bypass_in_flight.clone();
+                    let notify = tui_notifier.clone();
+                    if let Some(bridge) = env.web_bridge.clone() {
+                        tokio::spawn(async move {
+                            if let Ok(state) = bridge.get_opencode_free_bypass().await {
+                                let next = BypassIndicator {
+                                    armed: state
+                                        .get("armed")
+                                        .and_then(|v| v.as_bool())
+                                        .unwrap_or(false),
+                                    resets: state
+                                        .get("reset_count")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(0),
+                                    stage: state.get("stage").and_then(|v| v.as_u64()).unwrap_or(0)
+                                        as u8,
+                                };
+                                let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                                let changed = guard.is_none_or(|prev| {
+                                    prev.armed != next.armed
+                                        || prev.resets != next.resets
+                                        || prev.stage != next.stage
+                                });
+                                *guard = Some(next);
+                                drop(guard);
+                                if changed {
+                                    notify.notify_one();
+                                }
+                            }
+                            in_flight.store(false, Ordering::Release);
+                        });
                     } else {
-                        cached_bypass = Some(BypassIndicator {
-                            armed: harness_core::quota_recovery::global_bypass().is_armed(),
-                            resets: env.usage.bypass_reset_count().await,
-                            stage: harness_core::quota_recovery::recovery_stage(),
+                        let usage = env.usage.clone();
+                        tokio::spawn(async move {
+                            let next = BypassIndicator {
+                                armed: harness_core::quota_recovery::global_bypass().is_armed(),
+                                resets: usage.bypass_reset_count().await,
+                                stage: harness_core::quota_recovery::recovery_stage(),
+                            };
+                            let mut guard = slot.lock().unwrap_or_else(|e| e.into_inner());
+                            let changed = guard.is_none_or(|prev| {
+                                prev.armed != next.armed
+                                    || prev.resets != next.resets
+                                    || prev.stage != next.stage
+                            });
+                            *guard = Some(next);
+                            drop(guard);
+                            if changed {
+                                notify.notify_one();
+                            }
+                            in_flight.store(false, Ordering::Release);
                         });
                     }
                 }
-                Some(cached_bypass.unwrap_or(BypassIndicator {
+                let val = *cached_bypass.lock().unwrap_or_else(|e| e.into_inner());
+                Some(val.unwrap_or(BypassIndicator {
                     armed: false,
                     resets: 0,
                     stage: 0,
@@ -692,10 +730,10 @@ pub(in crate::commands::chat) async fn run(
 
             _ = tui_notifier.notified() => {
                 // Coalesce streaming notifies: tokens arrive much faster than
-                // 30 fps needs. Mark pending and let the loop top decide when
-                // the next frame is due; real input arms bypass this.
+                // 30 fps needs. Mark pending and let the select arm wake when
+                // the next frame is due; real input/cancel arms bypass this.
                 if last_draw_at.is_none_or(|t| {
-                    t.elapsed() >= Duration::from_millis(33)
+                    t.elapsed() >= STREAM_COALESCE_INTERVAL
                 }) {
                     needs_redraw = true;
                 } else {
@@ -712,7 +750,7 @@ pub(in crate::commands::chat) async fn run(
                     bg_jobs_poll_interval(snap.background_job_count > 0, st.is_turn_active());
                 if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= bg_interval) {
                     last_bg_jobs_refresh = Some(std::time::Instant::now());
-                    actions::refresh_background_job_count(&env).await;
+                    actions::spawn_refresh_background_job_count(&env);
                 }
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
@@ -764,10 +802,48 @@ pub(in crate::commands::chat) async fn run(
                     std::future::pending().await
                 }
             } => {
-                if let Some(evt) = maybe_remote {
-                    actions::handle_remote_app_event(&mut env, &mut st, evt).await;
-                    needs_redraw = true;
+                if let Some(first_evt) = maybe_remote {
+                    let mut force_redraw = !actions::is_streaming_delta_event(&first_evt);
+                    actions::handle_remote_app_event(&mut env, &mut st, first_evt).await;
+                    // Drain any already-queued WS events in one batch so bursty
+                    // streaming deltas coalesce into a single redraw instead of
+                    // stalling input/cancel behind one draw per token.
+                    for _ in 1..MAX_REMOTE_EVENT_BATCH {
+                        let next = st
+                            .remote_event_rx
+                            .as_mut()
+                            .and_then(|rx| rx.try_recv().ok());
+                        let Some(evt) = next else {
+                            break;
+                        };
+                        if !actions::is_streaming_delta_event(&evt) {
+                            force_redraw = true;
+                        }
+                        actions::handle_remote_app_event(&mut env, &mut st, evt).await;
+                    }
+                    if force_redraw
+                        || last_draw_at.is_none_or(|t| t.elapsed() >= STREAM_COALESCE_INTERVAL)
+                    {
+                        needs_redraw = true;
+                        pending_stream_redraw = false;
+                    } else {
+                        pending_stream_redraw = true;
+                    }
                 }
+            }
+
+            _ = async {
+                if pending_stream_redraw && !needs_redraw {
+                    let due = last_draw_at
+                        .map(|t| t + STREAM_COALESCE_INTERVAL)
+                        .unwrap_or_else(std::time::Instant::now);
+                    tokio::time::sleep_until(tokio::time::Instant::from_std(due)).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            } => {
+                pending_stream_redraw = false;
+                needs_redraw = true;
             }
 
             maybe_picker = st.picker_rx.recv() => {
@@ -971,7 +1047,7 @@ pub(in crate::commands::chat) async fn run(
                     bg_jobs_poll_interval(snap.background_job_count > 0, st.is_turn_active());
                 if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= bg_interval) {
                     last_bg_jobs_refresh = Some(now);
-                    actions::refresh_background_job_count(&env).await;
+                    actions::spawn_refresh_background_job_count(&env);
                 }
                 if env.ui.take_compaction_completed() {
                     actions::apply_compaction_completed(&env, &mut st).await;
@@ -1026,7 +1102,7 @@ pub(in crate::commands::chat) async fn run(
                     bg_jobs_poll_interval(snap.background_job_count > 0, st.is_turn_active());
                 if last_bg_jobs_refresh.is_none_or(|t| t.elapsed() >= bg_jobs_interval) {
                     last_bg_jobs_refresh = Some(now);
-                    actions::refresh_background_job_count(&env).await;
+                    actions::spawn_refresh_background_job_count(&env);
                 }
                 if maybe_wake_work(&env, &mut st) {
                     needs_redraw = true;
