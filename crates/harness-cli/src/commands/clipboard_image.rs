@@ -40,9 +40,11 @@ const CLIPBOARD_RETRY_MS: u64 = 15;
 
 /// How long a Windows PowerShell clipboard fallback may take before it is killed.
 /// Cold-starting PowerShell and loading `System.Windows.Forms` takes longer than
-/// native Wayland/X11 helpers, so it gets a wider budget than [`COMMAND_TIMEOUT`].
+/// native Wayland/X11 helpers, so it gets a wider budget than [`COMMAND_TIMEOUT`];
+/// the script itself also retries while another app momentarily holds the
+/// clipboard open, which eats into the same budget.
 #[cfg(target_os = "windows")]
-const WINDOWS_PS_TIMEOUT: Duration = Duration::from_secs(5);
+const WINDOWS_PS_TIMEOUT: Duration = Duration::from_secs(8);
 /// Win32 creation flag that suppresses the console window when spawning helper processes.
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -367,7 +369,12 @@ pub fn read_clipboard_image(screenshots_dir: &Path) -> Result<Option<ClipboardIm
             Ok(None) => {
                 #[cfg(target_os = "windows")]
                 {
-                    if !arboard_has_non_empty_text() {
+                    // arboard sees no image, but the clipboard may still hold
+                    // one in a form arboard doesn't read (registered "PNG"
+                    // format, or a copied image file). Format enumeration
+                    // decides cheaply — gating on "no text present" missed
+                    // every clipboard carrying both text and an image.
+                    if windows_clipboard_has_image_format() {
                         if let Some(png) = fallback_image_bytes() {
                             return clipboard_image_from_png(screenshots_dir, png).map(Some);
                         }
@@ -392,12 +399,61 @@ pub fn read_clipboard_image(screenshots_dir: &Path) -> Result<Option<ClipboardIm
     }
 }
 
+/// Whether the Windows clipboard currently offers any image format.
+///
+/// arboard reads the DIB formats; a clipboard holding only the registered
+/// "PNG" format (some browsers/tools) or a copied image *file* (CF_HDROP,
+/// which also carries the path as text) reads as "no image" there and needs
+/// the PowerShell fallback. Native format enumeration tells those apart
+/// from a plain text clipboard without spawning a process.
 #[cfg(target_os = "windows")]
-fn arboard_has_non_empty_text() -> bool {
-    arboard::Clipboard::new()
-        .ok()
-        .and_then(|mut cb| cb.get_text().ok())
-        .is_some_and(|t| !t.is_empty())
+fn windows_clipboard_has_image_format() -> bool {
+    use std::ffi::c_void;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn OpenClipboard(hwnd: *mut c_void) -> i32;
+        fn CloseClipboard() -> i32;
+        fn EnumClipboardFormats(format: u32) -> u32;
+        fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    }
+
+    const CF_BITMAP: u32 = 2;
+    const CF_DIB: u32 = 8;
+    const CF_HDROP: u32 = 15;
+    const CF_DIBV5: u32 = 17;
+
+    // OpenClipboard fails while another app holds the clipboard open; brief
+    // retries cover that contention instead of misreading it as "no image".
+    let mut opened = false;
+    for _ in 0..10 {
+        if unsafe { OpenClipboard(std::ptr::null_mut()) } != 0 {
+            opened = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if !opened {
+        return false;
+    }
+    // "PNG\0" as UTF-16 code units.
+    let png_name: [u16; 4] = [0x50, 0x4E, 0x47, 0];
+    let png_format = unsafe { RegisterClipboardFormatW(png_name.as_ptr()) };
+    let mut found = false;
+    let mut format = unsafe { EnumClipboardFormats(0) };
+    while format != 0 {
+        if matches!(format, CF_BITMAP | CF_DIB | CF_HDROP | CF_DIBV5)
+            || (png_format != 0 && format == png_format)
+        {
+            found = true;
+            break;
+        }
+        format = unsafe { EnumClipboardFormats(format) };
+    }
+    unsafe {
+        CloseClipboard();
+    }
+    found
 }
 
 fn try_arboard(screenshots_dir: &Path) -> Result<Option<ClipboardImage>, String> {
@@ -470,52 +526,65 @@ fn windows_fallback_image_bytes() -> Option<Vec<u8>> {
     // 1. Custom "PNG" clipboard format (preserves alpha from browsers/Discord/Snipping Tool).
     // 2. Standard bitmap via Clipboard::GetImage() transcoded to PNG.
     // 3. Single copied image file from Explorer (CF_HDROP / GetFileDropList()).
+    // Every clipboard call can throw "Requested Clipboard operation did not
+    // succeed" while another app momentarily holds the clipboard open, and
+    // GetImage() throws outright when no bitmap is present — hence the
+    // ContainsImage() guard, the catch-all, and the caller's retry loop.
     let script = r#"
 Add-Type -AssemblyName System.Windows.Forms;
 Add-Type -AssemblyName System.Drawing;
-if ([System.Windows.Forms.Clipboard]::ContainsData('PNG')) {
-    $data = [System.Windows.Forms.Clipboard]::GetData('PNG');
-    if ($data -is [System.IO.MemoryStream]) {
-        [System.Convert]::ToBase64String($data.ToArray());
-        exit 0;
-    } elseif ($data -is [byte[]]) {
-        [System.Convert]::ToBase64String($data);
-        exit 0;
-    }
-}
-$img = [System.Windows.Forms.Clipboard]::GetImage();
-if ($null -ne $img) {
-    $ms = New-Object System.IO.MemoryStream;
+function Get-ClipboardImageBase64 {
     try {
-        $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png);
-        [System.Convert]::ToBase64String($ms.ToArray());
-        exit 0;
-    } finally {
-        $ms.Dispose();
-        $img.Dispose();
-    }
-}
-if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
-    $files = [System.Windows.Forms.Clipboard]::GetFileDropList();
-    if ($files.Count -eq 1) {
-        $p = [string]$files[0];
-        $ext = [System.IO.Path]::GetExtension($p).ToLowerInvariant();
-        if ($ext -eq '.png' -and [System.IO.File]::Exists($p)) {
-            [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($p));
-            exit 0;
-        } elseif ($ext -in @('.jpg', '.jpeg', '.webp', '.gif', '.bmp') -and [System.IO.File]::Exists($p)) {
-            $loaded = [System.Drawing.Image]::FromFile($p);
-            $ms = New-Object System.IO.MemoryStream;
-            try {
-                $loaded.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png);
-                [System.Convert]::ToBase64String($ms.ToArray());
-                exit 0;
-            } finally {
-                $ms.Dispose();
-                $loaded.Dispose();
+        if ([System.Windows.Forms.Clipboard]::ContainsData('PNG')) {
+            $data = [System.Windows.Forms.Clipboard]::GetData('PNG');
+            if ($data -is [System.IO.MemoryStream]) {
+                return [System.Convert]::ToBase64String($data.ToArray());
+            } elseif ($data -is [byte[]]) {
+                return [System.Convert]::ToBase64String($data);
             }
         }
+        if ([System.Windows.Forms.Clipboard]::ContainsImage()) {
+            $img = [System.Windows.Forms.Clipboard]::GetImage();
+            if ($null -ne $img) {
+                $ms = New-Object System.IO.MemoryStream;
+                try {
+                    $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png);
+                    return [System.Convert]::ToBase64String($ms.ToArray());
+                } finally {
+                    $ms.Dispose();
+                    $img.Dispose();
+                }
+            }
+        }
+        if ([System.Windows.Forms.Clipboard]::ContainsFileDropList()) {
+            $files = [System.Windows.Forms.Clipboard]::GetFileDropList();
+            if ($files.Count -eq 1) {
+                $p = [string]$files[0];
+                $ext = [System.IO.Path]::GetExtension($p).ToLowerInvariant();
+                if ($ext -eq '.png' -and [System.IO.File]::Exists($p)) {
+                    return [System.Convert]::ToBase64String([System.IO.File]::ReadAllBytes($p));
+                } elseif ($ext -in @('.jpg', '.jpeg', '.webp', '.gif', '.bmp') -and [System.IO.File]::Exists($p)) {
+                    $loaded = [System.Drawing.Image]::FromFile($p);
+                    $ms = New-Object System.IO.MemoryStream;
+                    try {
+                        $loaded.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png);
+                        return [System.Convert]::ToBase64String($ms.ToArray());
+                    } finally {
+                        $ms.Dispose();
+                        $loaded.Dispose();
+                    }
+                }
+            }
+        }
+    } catch {
+        return $null;
     }
+    return $null;
+}
+for ($attempt = 0; $attempt -lt 5; $attempt++) {
+    $b64 = Get-ClipboardImageBase64;
+    if ($b64) { $b64; exit 0; }
+    Start-Sleep -Milliseconds 200;
 }
 "#;
     let mut child = windows_command("powershell")
