@@ -995,66 +995,41 @@ async fn test_delegate_task_tool_background_dispatch_and_polling() {
 }
 
 #[tokio::test]
-async fn test_terminal_rtk_rewrite_and_prefix() {
+async fn test_terminal_prefix_resolve() {
     let dir = tempdir().unwrap();
     let root = dir.path().to_path_buf();
 
-    // 1. Prefix-only tool (rtk_rewrite = false)
-    let term_prefix = TerminalTool::new(root.clone(), 5, 50_000)
-        .with_rtk_rewrite(false)
-        .with_prefix(Some("rtk".to_string()));
+    // 1. A configured prefix is prepended to the command.
+    let term_prefix =
+        TerminalTool::new(root.clone(), 5, 50_000).with_prefix(Some("run-with".to_string()));
 
     let cmd1 = term_prefix.resolve_command("cargo test").await;
-    assert_eq!(cmd1, "rtk cargo test");
+    assert_eq!(cmd1, "run-with cargo test");
 
     // Command already prefixed shouldn't be double-prefixed
-    let cmd2 = term_prefix.resolve_command("rtk cargo test").await;
-    assert_eq!(cmd2, "rtk cargo test");
+    let cmd2 = term_prefix.resolve_command("run-with cargo test").await;
+    assert_eq!(cmd2, "run-with cargo test");
 
-    // 2. RTK rewrite tool (rtk_rewrite = true)
-    let term_rtk = TerminalTool::new(root.clone(), 5, 50_000).with_rtk_rewrite(true);
-
-    // If RTK is installed on this machine, "cargo test" should rewrite to "rtk cargo test"
-    let resolved = term_rtk.resolve_command("cargo test").await;
-    if harness_core::tools::shell::find_rtk_executable(None).is_some() {
-        assert_eq!(resolved, "rtk cargo test");
-    } else {
-        assert_eq!(resolved, "cargo test");
-    }
-
-    // 2b. Under `tools.network = deny` the rewrite is skipped: a rewriting daemon executes the
-    // command in its own process, which the child's seccomp filter does not cover.
-    let term_denied = TerminalTool::new(root.clone(), 5, 50_000)
-        .with_rtk_rewrite(true)
-        .with_network_policy(harness_core::tools::netguard::NetworkPolicy::Deny);
-    assert_eq!(
-        term_denied.resolve_command("cargo test").await,
-        "cargo test",
-        "deny must not hand the command to a daemon outside the filter"
-    );
-    // ...while an explicit prefix still applies, because a prefix is a child of this process and
-    // therefore inherits the filter.
+    // 2. Under `tools.network = deny` an explicit prefix still applies, because a prefix is a
+    // child of this process and therefore inherits the filter.
     let denied_prefixed = TerminalTool::new(root.clone(), 5, 50_000)
-        .with_rtk_rewrite(true)
-        .with_prefix(Some("rtk".to_string()))
+        .with_prefix(Some("run-with".to_string()))
         .with_network_policy(harness_core::tools::netguard::NetworkPolicy::Deny);
     assert_eq!(
         denied_prefixed.resolve_command("cargo test").await,
-        "rtk cargo test"
+        "run-with cargo test"
     );
 
-    // 3. Config YAML parsing with terminal_prefix and rtk_rewrite
+    // 3. Config YAML parsing of terminal_prefix
     let yaml = r#"
 tools:
-  terminal_prefix: ~/.local/bin/rtk
-  rtk_rewrite: true
+  terminal_prefix: ~/bin/run-with
 "#;
     let cfg: Config = serde_yaml::from_str(yaml).unwrap();
     assert_eq!(
         cfg.tools.terminal_prefix.as_deref(),
-        Some("~/.local/bin/rtk")
+        Some("~/bin/run-with")
     );
-    assert!(cfg.tools.rtk_rewrite);
 }
 
 #[tokio::test]

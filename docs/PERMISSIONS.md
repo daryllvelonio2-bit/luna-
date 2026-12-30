@@ -172,10 +172,9 @@ This is kernel enforcement, not a command-string check. A prefix match on `curl`
 `deny` fails **closed**: on a platform without seccomp the command is refused with an explanation
 rather than run unconfined.
 
-`rtk_rewrite` is disabled automatically under `deny`: a rewriting daemon runs the command in *its*
-process, which the child's filter does not cover, so the boundary wins over the convenience. An
-explicit `terminal_prefix` still applies — a prefix is a child of the harness process and inherits
-the filter — but if that prefix is itself a daemon client, the command runs in the daemon.
+An explicit `terminal_prefix` still applies under `deny` — a prefix is a child of the harness
+process and inherits the filter — but if that prefix is itself a daemon client, the command runs
+in the daemon.
 
 `deny` also withholds `web_search` and `web_fetch`: they are not registered while it is set, and the
 reason — naming both keys — is logged at start-up. The filter confines a `terminal` child, not the

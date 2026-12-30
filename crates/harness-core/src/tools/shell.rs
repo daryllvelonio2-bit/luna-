@@ -11,12 +11,6 @@ use crate::error::HarnessError;
 use crate::traits::{Tool, ToolProgress};
 use crate::types::ToolResult;
 
-/// How long the `rtk rewrite` helper gets before the command runs unrewritten.
-///
-/// The rewrite is a convenience, not part of the command: a helper that hangs must not delay the
-/// user's command, so the timeout is short and failure falls back to the original text.
-const RTK_REWRITE_TIMEOUT_MS: u64 = 1500;
-
 /// How long the non-interactive `sudo -n` probe may take before sudo is treated as unavailable.
 const SUDO_PROBE_TIMEOUT_MS: u64 = 500;
 
@@ -47,7 +41,6 @@ pub struct TerminalTool {
     queue: Option<Arc<crate::tasks::BackgroundTaskQueue>>,
     prefix: Option<String>,
     allowlist: Option<Vec<String>>,
-    rtk_rewrite: bool,
     command_bans: Arc<crate::command_bans::CommandBans>,
 }
 
@@ -69,7 +62,6 @@ impl TerminalTool {
             queue: None,
             prefix: None,
             allowlist: None,
-            rtk_rewrite: true,
             command_bans: Arc::new(crate::command_bans::CommandBans::new()),
         }
     }
@@ -93,11 +85,6 @@ impl TerminalTool {
 
     pub fn with_allowlist(mut self, allowlist: Option<Vec<String>>) -> Self {
         self.allowlist = allowlist;
-        self
-    }
-
-    pub fn with_rtk_rewrite(mut self, enabled: bool) -> Self {
-        self.rtk_rewrite = enabled;
         self
     }
 
@@ -136,17 +123,6 @@ impl TerminalTool {
             return command.to_string();
         }
 
-        // A rewriting daemon runs the command in *its* process, outside this one's seccomp filter,
-        // so under `tools.network = deny` the rewrite is skipped rather than allowed to hand the
-        // command to something the boundary does not cover. The boundary wins over the convenience.
-        if self.rtk_rewrite && !self.network.denies_sockets() {
-            if let Some(rtk_path) = find_rtk_executable(self.prefix.as_deref()) {
-                if let Some(rewritten) = try_rtk_rewrite(trimmed, &rtk_path).await {
-                    return rewritten;
-                }
-            }
-        }
-
         if let Some(ref pfx) = self.prefix {
             let pfx_trimmed = pfx.trim();
             if !pfx_trimmed.is_empty() && !trimmed.starts_with(pfx_trimmed) {
@@ -156,74 +132,6 @@ impl TerminalTool {
 
         command.to_string()
     }
-}
-
-pub fn find_rtk_executable(custom_prefix: Option<&str>) -> Option<PathBuf> {
-    if let Some(prefix) = custom_prefix {
-        let p_str = prefix.trim();
-        let expanded = if let Some(stripped) = p_str
-            .strip_prefix("~/")
-            .or_else(|| p_str.strip_prefix("~\\"))
-        {
-            crate::config::home_dir().join(stripped)
-        } else {
-            PathBuf::from(p_str)
-        };
-        if expanded.is_file() {
-            return Some(expanded);
-        }
-    }
-
-    let home = crate::config::home_dir();
-    let binary = if cfg!(windows) { "rtk.exe" } else { "rtk" };
-    let p = home.join(".local/bin").join(binary);
-    if p.is_file() {
-        return Some(p);
-    }
-
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let p = dir.join(binary);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-    }
-
-    None
-}
-
-pub async fn try_rtk_rewrite(command: &str, rtk_path: &Path) -> Option<String> {
-    let trimmed = command.trim_start();
-    if trimmed.starts_with("rtk ") || trimmed == "rtk" {
-        return None;
-    }
-
-    let mut cmd = tokio::process::Command::new(rtk_path);
-    cmd.arg("rewrite")
-        .arg(command)
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .kill_on_drop(true);
-
-    let output = match tokio::time::timeout(
-        std::time::Duration::from_millis(RTK_REWRITE_TIMEOUT_MS),
-        cmd.output(),
-    )
-    .await
-    {
-        Ok(Ok(out)) => out,
-        _ => return None,
-    };
-
-    if output.status.code() == Some(0) || output.status.code() == Some(3) {
-        let rewritten = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        if !rewritten.is_empty() && rewritten != command {
-            return Some(rewritten);
-        }
-    }
-
-    None
 }
 
 pub fn rewrite_sudo_command(command: &str) -> (String, usize) {
@@ -356,8 +264,8 @@ fn is_benign_exit(cmd: &str, code: i32) -> bool {
         .trim_start_matches("./")
         .trim_start_matches(".\\");
 
-    // Skip wrapping runners like rtk, sudo, env, etc.
-    while matches!(bin, "rtk" | "sudo" | "env" | "nohup" | "time") {
+    // Skip wrapping runners like sudo, env, nohup, time.
+    while matches!(bin, "sudo" | "env" | "nohup" | "time") {
         bin = words
             .next()
             .unwrap_or("")
