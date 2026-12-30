@@ -96,10 +96,13 @@ function diffLines(oldStr: string, newStr: string): Array<{ kind: 'add' | 'del' 
   let s = 0;
   while (s < a.length - p && s < b.length - p && a[a.length - 1 - s] === b[b.length - 1 - s]) s++;
   const rows: Array<{ kind: 'add' | 'del' | 'ctx'; text: string }> = [];
-  for (let i = 0; i < p; i++) rows.push({ kind: 'ctx', text: a[i] });
+  const MAX_CTX = 60;
+  const pStart = Math.max(0, p - MAX_CTX);
+  const sEnd = Math.min(a.length, a.length - s + MAX_CTX);
+  for (let i = pStart; i < p; i++) rows.push({ kind: 'ctx', text: a[i] });
   for (let i = p; i < a.length - s; i++) rows.push({ kind: 'del', text: a[i] });
   for (let i = p; i < b.length - s; i++) rows.push({ kind: 'add', text: b[i] });
-  for (let i = a.length - s; i < a.length; i++) rows.push({ kind: 'ctx', text: a[i] });
+  for (let i = a.length - s; i < sEnd; i++) rows.push({ kind: 'ctx', text: a[i] });
   if (rows.length === 0) rows.push({ kind: 'ctx', text: '(no line changes)' });
   return rows;
 }
@@ -209,7 +212,7 @@ const FileDocViewer: React.FC<{ sessionId: string; path: string }> = ({ sessionI
   );
 };
 
-export const SidePanel: React.FC<SidePanelProps> = ({
+export const SidePanel: React.FC<SidePanelProps> = React.memo(({
   sessionId,
   activeTab,
   onSelectTab,
@@ -550,4 +553,4 @@ export const SidePanel: React.FC<SidePanelProps> = ({
       </div>
     </div>
   );
-};
+});
