@@ -23,6 +23,8 @@ struct ActiveTurn {
     tx: mpsc::UnboundedSender<Result<StreamEvent, HarnessError>>,
     luna_session_id: String,
     prompt_req_id: Option<u64>,
+    pending_hashes: Vec<u64>,
+    reply_buf: String,
 }
 
 fn cli_err(driver: HeadlessDriver, message: impl Into<String>) -> HarnessError {
@@ -131,8 +133,11 @@ impl WarmSession {
                 match parse_inbound_line(driver, &line) {
                     InboundFrame::Event(ev) => {
                         if let Some(active) =
-                            turn_r.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+                            turn_r.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
                         {
+                            if let StreamEvent::ContentDelta(ref text) = ev {
+                                active.reply_buf.push_str(text);
+                            }
                             let _ = active.tx.send(Ok(ev));
                         }
                     }
@@ -166,6 +171,13 @@ impl WarmSession {
                                             driver,
                                             format!("{} error: {err}", driver.display_name()),
                                         )));
+                                    } else {
+                                        WarmPool::global().commit_synced_context(
+                                            driver,
+                                            &turn.luna_session_id,
+                                            turn.pending_hashes,
+                                            &turn.reply_buf,
+                                        );
                                     }
                                 }
                             }
@@ -174,19 +186,26 @@ impl WarmSession {
                     InboundFrame::TurnDone {
                         remote_session_id: sid,
                     } => {
-                        if let Some(s) = sid {
-                            *remote_r.lock().unwrap_or_else(|e| e.into_inner()) = Some(s.clone());
-                            if let Some(active) =
-                                turn_r.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
-                            {
+                        let finished = turn_r.lock().unwrap_or_else(|e| e.into_inner()).take();
+                        if let Some(turn) = finished {
+                            if let Some(s) = sid {
+                                *remote_r.lock().unwrap_or_else(|e| e.into_inner()) =
+                                    Some(s.clone());
                                 WarmPool::global().record_remote_session_id(
                                     driver,
-                                    &active.luna_session_id,
+                                    &turn.luna_session_id,
                                     s,
                                 );
                             }
+                            WarmPool::global().commit_synced_context(
+                                driver,
+                                &turn.luna_session_id,
+                                turn.pending_hashes,
+                                &turn.reply_buf,
+                            );
+                        } else if let Some(s) = sid {
+                            *remote_r.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
                         }
-                        let _ = turn_r.lock().unwrap_or_else(|e| e.into_inner()).take();
                     }
                     InboundFrame::Ignore => {}
                 }
@@ -335,6 +354,7 @@ impl WarmSession {
     pub async fn send_turn(
         &self,
         prompt: String,
+        pending_hashes: Vec<u64>,
         model: Option<String>,
         _effort: Option<String>,
         luna_session_id: String,
@@ -420,6 +440,8 @@ impl WarmSession {
             tx,
             luna_session_id,
             prompt_req_id,
+            pending_hashes,
+            reply_buf: String::new(),
         });
 
         self.stdin_tx

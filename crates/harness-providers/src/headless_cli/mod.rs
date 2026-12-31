@@ -12,6 +12,7 @@
 //!   the CLI routes back through Luna's own permission handler (`ask` / `auto`
 //!   / `yolo` / ban rules).
 
+pub mod context;
 pub mod detect;
 pub mod protocol;
 pub mod session;
@@ -24,8 +25,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
-use harness_core::{CompletionOptions, HarnessError, Message, Role, StreamEvent};
+use harness_core::{CompletionOptions, HarnessError, Message, StreamEvent};
 
+use context::{hash_text, prepare_prompt, SyncedContextState};
 pub use detect::{
     detect_all_drivers, detect_driver, fetch_driver_models, parse_agy_models_output, CliDetection,
 };
@@ -186,6 +188,7 @@ pub struct WarmPool {
     sessions: Mutex<HashMap<WarmKey, Arc<WarmSession>>>,
     driver_status: Mutex<HashMap<HeadlessDriver, WarmStatus>>,
     remote_session_ids: Mutex<HashMap<(HeadlessDriver, String), String>>,
+    synced_contexts: Mutex<HashMap<(HeadlessDriver, String), SyncedContextState>>,
     discovered_models: Mutex<HashMap<HeadlessDriver, Vec<String>>>,
 }
 
@@ -195,8 +198,58 @@ impl WarmPool {
             sessions: Mutex::new(HashMap::new()),
             driver_status: Mutex::new(HashMap::new()),
             remote_session_ids: Mutex::new(HashMap::new()),
+            synced_contexts: Mutex::new(HashMap::new()),
             discovered_models: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn synced_context(
+        &self,
+        driver: HeadlessDriver,
+        luna_session: &str,
+    ) -> Option<SyncedContextState> {
+        self.synced_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&(driver, luna_session.to_string()))
+            .cloned()
+    }
+
+    pub fn commit_synced_context(
+        &self,
+        driver: HeadlessDriver,
+        luna_session: &str,
+        sent_hashes: Vec<u64>,
+        assistant_reply: &str,
+    ) {
+        if sent_hashes.is_empty() {
+            return;
+        }
+        let reply_hash = {
+            let trimmed = assistant_reply.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(hash_text(trimmed))
+            }
+        };
+        self.synced_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                (driver, luna_session.to_string()),
+                SyncedContextState {
+                    sent_hashes,
+                    last_reply_hash: reply_hash,
+                },
+            );
+    }
+
+    pub fn clear_synced_context(&self, driver: HeadlessDriver, luna_session: &str) {
+        self.synced_contexts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(driver, luna_session.to_string()));
     }
 
     pub fn discovered_models(&self, driver: HeadlessDriver) -> Option<Vec<String>> {
@@ -344,6 +397,10 @@ impl WarmPool {
             )
             .await?,
         );
+        if resume_id.is_none() {
+            // A fresh CLI session has no prior history, so force a full verbatim handoff.
+            self.clear_synced_context(key.driver, &key.session_id);
+        }
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -379,19 +436,6 @@ impl WarmPool {
     }
 }
 
-/// Extract the latest user prompt text from Luna's message slice.
-fn latest_user_prompt(messages: &[Message]) -> String {
-    messages
-        .iter()
-        .rev()
-        .find(|m| m.role == Role::User)
-        .and_then(|m| m.content.as_deref())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| "Continue.".to_string())
-}
-
 /// Stream a single turn through the warm headless CLI subprocess.
 pub async fn stream_headless_completion(
     driver: HeadlessDriver,
@@ -412,9 +456,16 @@ pub async fn stream_headless_completion(
     let sess = pool
         .get_or_spawn(&key, Some(model), effort.as_deref())
         .await?;
-    let prompt = latest_user_prompt(messages);
-    sess.send_turn(prompt, Some(model.to_string()), effort, sid)
-        .await
+    let synced = pool.synced_context(driver, &sid);
+    let prepared = prepare_prompt(messages, synced.as_ref());
+    sess.send_turn(
+        prepared.text,
+        prepared.pending_hashes,
+        Some(model.to_string()),
+        effort,
+        sid,
+    )
+    .await
 }
 
 /// Non-streaming wrapper that collects [`stream_headless_completion`] into one [`Message`].
