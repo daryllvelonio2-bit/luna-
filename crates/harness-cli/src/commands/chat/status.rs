@@ -5,6 +5,7 @@ use super::ui::ChatUi;
 use harness_providers::{CredentialManager, TokenHarborPoolUsage};
 
 /// One quota window surfaced in the status bar (e.g. five-hour or weekly allowance).
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum QuotaWindow {
     FiveHour,
