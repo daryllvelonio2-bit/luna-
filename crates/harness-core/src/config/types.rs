@@ -515,6 +515,11 @@ impl Default for CheckpointSettings {
 pub struct ModelSettings {
     pub provider: String,
     pub default: String,
+    /// Sticky user-preferred thinking / reasoning effort. Updated whenever the
+    /// user changes thinking level and reused across new sessions, session
+    /// switches, and restarts until changed again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
     /// Provider asked to describe a pasted image when the session model turns out not to accept
     /// one. Paired with `image_fallback_model`; empty means an image rejection surfaces as an
     /// error instead of a description.
