@@ -212,6 +212,25 @@ async fn browser_tool_reports_state_and_closes_without_spawning_browser() {
     assert!(actions.iter().any(|v| v.as_str() == Some("reload")));
     assert!(actions.iter().any(|v| v.as_str() == Some("screenshot")));
     assert!(actions.iter().any(|v| v.as_str() == Some("inspect")));
+    assert!(params.pointer("/properties/force").is_some());
+
+    // Fail-closed mutating classification: only pure reads are non-mutating.
+    assert!(tool.is_mutating());
+    for ro in ["state", "screenshot", "inspect"] {
+        assert!(
+            !tool.is_mutating_call(&serde_json::json!({ "action": ro })),
+            "{ro} must be read-only"
+        );
+    }
+    for rw in [
+        "open", "reload", "back", "forward", "viewport", "click", "type", "press", "wheel",
+        "close", "unknown",
+    ] {
+        assert!(
+            tool.is_mutating_call(&serde_json::json!({ "action": rw })),
+            "{rw} must be mutating"
+        );
+    }
 
     state
         .browser
@@ -219,6 +238,7 @@ async fn browser_tool_reports_state_and_closes_without_spawning_browser() {
             s.open = true;
             s.url = "http://localhost:5173/dashboard".to_string();
             s.title = "Dashboard".to_string();
+            s.revision = 7;
         })
         .await;
 
@@ -234,11 +254,41 @@ async fn browser_tool_reports_state_and_closes_without_spawning_browser() {
         Some("http://localhost:5173/dashboard")
     );
     assert_eq!(parsed.get("open").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(parsed.get("revision").and_then(|v| v.as_u64()), Some(7));
 
+    // Unsaved visual preview edits block destructive navigation/close unless force=true.
+    state
+        .browser
+        .update_state("sess-tool-1", |s| {
+            s.changes_count = 2;
+        })
+        .await;
+    for guarded in ["reload", "back", "forward", "open", "close"] {
+        let mut payload = serde_json::json!({ "action": guarded });
+        if guarded == "open" {
+            payload["url"] = serde_json::json!("http://localhost:5173/");
+        }
+        let blocked = tool.execute("call-guard", &payload, &cancel).await.unwrap();
+        assert!(
+            blocked.is_error,
+            "{guarded} must refuse when unsaved visual edits exist"
+        );
+        assert!(
+            blocked.content.contains("unsaved visual preview edit"),
+            "unexpected error for {guarded}: {}",
+            blocked.content
+        );
+    }
+
+    // force: true explicitly overrides the guard.
     let closed = tool
-        .execute("call-2", &serde_json::json!({ "action": "close" }), &cancel)
+        .execute(
+            "call-2",
+            &serde_json::json!({ "action": "close", "force": true }),
+            &cancel,
+        )
         .await
-        .expect("close ok");
+        .expect("force close ok");
     assert!(!closed.is_error);
     assert!(!state.browser.get_state("sess-tool-1").await.open);
 }
@@ -343,5 +393,107 @@ async fn browser_routes_enforce_auth_and_validate_requests() {
     assert_eq!(close_res.status(), reqwest::StatusCode::OK);
     assert!(!state.browser.get_state("s1").await.open);
 
+    srv.abort();
+}
+
+/// Real Chromium E2E test driven through `agent-browser` against a local HTTP fixture page.
+///
+/// Run explicitly on machines with `agent-browser` + Chromium installed:
+/// `cargo test -p harness-web e2e_real_agent_browser_flow -- --ignored --nocapture`
+#[tokio::test]
+#[ignore = "requires agent-browser CLI and Chromium"]
+async fn e2e_real_agent_browser_flow() {
+    use axum::response::Html;
+    use axum::routing::get;
+
+    let bin = resolve_agent_browser_bin().expect("agent-browser must be installed");
+    let app = axum::Router::new().route(
+        "/",
+        get(|| async {
+            Html(
+                r#"<!doctype html>
+<html>
+<head><title>Luna E2E Fixture</title></head>
+<body style="margin:0;padding:24px;font-family:sans-serif">
+  <h1 id="hero" style="margin:0 0 12px 0">Hello Luna</h1>
+  <button id="icon-btn" class="primary" aria-label="Spark" style="padding:8px 16px">
+    <svg id="spark-icon" width="16" height="16" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/></svg>
+    <span>Click me</span>
+  </button>
+  <ul id="items"><li>One</li><li>Two</li></ul>
+</body>
+</html>"#,
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let b_session = format!("luna-e2e-{}", uuid::Uuid::new_v4());
+    let url = format!("http://{addr}/");
+    let res = run_agent_browser(&bin, &b_session, &["open", &url], None).await;
+    assert!(res.is_ok(), "open failed: {:?}", res.err());
+
+    let el = eval_json(&bin, &b_session, &scripts::inspect_at_js(60.0, 90.0))
+        .await
+        .expect("inspect");
+    assert!(
+        el.get("outer_html")
+            .and_then(|v| v.as_str())
+            .is_some_and(|h| !h.is_empty()),
+        "expected outer_html in inspect payload: {el}"
+    );
+
+    let edited = eval_json(
+        &bin,
+        &b_session,
+        &scripts::apply_edit_js(r##"{"action":"text","selector":"#hero","text":"Updated"}"##),
+    )
+    .await
+    .expect("edit text");
+    assert_eq!(
+        edited
+            .get("changes")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len()),
+        Some(1)
+    );
+
+    let moved = eval_json(
+        &bin,
+        &b_session,
+        &scripts::apply_edit_js(r##"{"action":"move","selector":"#icon-btn","dx":20,"dy":8}"##),
+    )
+    .await
+    .expect("move");
+    assert_eq!(
+        moved
+            .get("changes")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len()),
+        Some(2)
+    );
+
+    let shot = screenshot_png_bytes(&bin, &b_session)
+        .await
+        .expect("screenshot");
+    assert!(shot.starts_with(b"\x89PNG"));
+
+    let _ = run_agent_browser(&bin, &b_session, &["reload"], None).await;
+    let after_reload = eval_json(&bin, &b_session, scripts::SNAPSHOT_JS)
+        .await
+        .expect("snapshot");
+    assert_eq!(
+        after_reload
+            .get("changes")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len()),
+        Some(0)
+    );
+
+    let _ = run_agent_browser(&bin, &b_session, &["close"], None).await;
     srv.abort();
 }

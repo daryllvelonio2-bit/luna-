@@ -48,6 +48,7 @@ pub struct BrowserSessionState {
     pub viewport_height: u32,
     pub allow_public: bool,
     pub changes_count: usize,
+    pub revision: u64,
 }
 
 impl Default for BrowserSessionState {
@@ -60,6 +61,7 @@ impl Default for BrowserSessionState {
             viewport_height: DEFAULT_VIEWPORT_HEIGHT,
             allow_public: allow_public_by_env(),
             changes_count: 0,
+            revision: 0,
         }
     }
 }
