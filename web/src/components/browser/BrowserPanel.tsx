@@ -2004,15 +2004,41 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           );
         })()}
 
-        {mode === 'edit' && isOpen && (
-          <BrowserInspector
-            element={selectedEl}
-            changes={changes}
-            busy={busy}
-            onEdit={(req) => void handleEdit(req)}
-            onApply={(note, sendNow) => void handleApplyVisualEdits(note, sendNow)}
-          />
-        )}
+        {mode === 'edit' && isOpen && (() => {
+          const stRect = stageRef.current?.getBoundingClientRect();
+          const stageSize = stRect ? { width: stRect.width, height: stRect.height } : null;
+          const anchorRect = selectedEl
+            ? engine === 'native' && isFit
+              ? selectedEl.rect
+              : (() => {
+                  const tl = toCssCoords(selectedEl.rect.x, selectedEl.rect.y);
+                  const br = toCssCoords(
+                    selectedEl.rect.x + selectedEl.rect.width,
+                    selectedEl.rect.y + selectedEl.rect.height,
+                  );
+                  return {
+                    x: tl.left + 12,
+                    y: tl.top + 12,
+                    width: br.left - tl.left,
+                    height: br.top - tl.top,
+                  };
+                })()
+            : null;
+          return (
+            <BrowserInspector
+              element={selectedEl}
+              anchorRect={anchorRect}
+              stageSize={stageSize}
+              changes={changes}
+              busy={busy}
+              onEdit={(req) => void handleEdit(req)}
+              onApply={(note, sendNow) => void handleApplyVisualEdits(note, sendNow)}
+              onStartInlineEdit={
+                engine === 'native' ? () => postToBridge('startInlineEdit') : undefined
+              }
+            />
+          );
+        })()}
 
         {commentQueue.length > 0 && (
           <div className="browser-queue-dock">
