@@ -68,22 +68,27 @@ impl WebAuthState {
     }
 
     /// Validate the launch token and issue a new authorized session token.
+    ///
+    /// On loopback-only listeners (`127.0.0.1`, `localhost`, `::1` with no extra
+    /// `--trusted-host`), the token is reusable for the server's lifetime so the
+    /// user can open the same URL across multiple local browsers or profiles.
+    /// On non-loopback / proxied listeners it stays strictly single-use so a
+    /// leaked URL in logs or scrollback cannot mint sessions remotely.
     pub fn exchange_launch_token(&self, token: &str) -> Option<String> {
-        // Single-use: the printed/ready-file URL stops working after first exchange, so a
-        // token seen in scrollback or logs cannot mint sessions for the server's whole life.
-        if constant_time_eq(token.trim(), &self.launch_token)
-            && !self.launch_consumed.swap(true, Ordering::SeqCst)
-        {
-            let mut bytes = [0u8; 16];
-            rand::thread_rng().fill_bytes(&mut bytes);
-            let session_token = format!("{:032x}", u128::from_be_bytes(bytes));
-            if let Ok(mut set) = self.authorized_sessions.write() {
-                set.insert(session_token.clone(), Instant::now() + SESSION_TTL);
-            }
-            Some(session_token)
-        } else {
-            None
+        if !constant_time_eq(token.trim(), &self.launch_token) {
+            return None;
         }
+        let reusable_local = is_loopback_host(&self.bound_host) && self.trusted_hosts.is_empty();
+        if !reusable_local && self.launch_consumed.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let mut bytes = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        let session_token = format!("{:032x}", u128::from_be_bytes(bytes));
+        if let Ok(mut set) = self.authorized_sessions.write() {
+            set.insert(session_token.clone(), Instant::now() + SESSION_TTL);
+        }
+        Some(session_token)
     }
 
     pub fn local_cli_token(&self) -> &str {
@@ -180,16 +185,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn launch_token_is_single_use() {
-        let auth = WebAuthState::new("127.0.0.1".into(), Vec::new(), Some("launch-token".into()));
+    fn launch_token_is_single_use_on_non_loopback() {
+        let auth = WebAuthState::new("0.0.0.0".into(), Vec::new(), Some("launch-token".into()));
         let session = auth
             .exchange_launch_token("launch-token")
             .expect("first exchange");
         assert!(auth.is_session_authorized(&session));
         assert!(
             auth.exchange_launch_token("launch-token").is_none(),
-            "second exchange must fail"
+            "second exchange must fail on non-loopback listener"
         );
+    }
+
+    #[test]
+    fn launch_token_is_reusable_on_loopback() {
+        let auth = WebAuthState::new("127.0.0.1".into(), Vec::new(), Some("launch-token".into()));
+        let first = auth
+            .exchange_launch_token("launch-token")
+            .expect("first loopback exchange");
+        let second = auth
+            .exchange_launch_token("launch-token")
+            .expect("second loopback exchange for another browser");
+        assert_ne!(first, second);
+        assert!(auth.is_session_authorized(&first));
+        assert!(auth.is_session_authorized(&second));
     }
 
     #[test]
