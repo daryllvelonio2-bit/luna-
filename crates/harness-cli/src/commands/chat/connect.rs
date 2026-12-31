@@ -27,7 +27,6 @@ enum ConnectAction {
     ListKeys,
     SetPriority,
     RemoveKey,
-    ImportAntigravity,
     ImportOpencode,
     ImportCodex,
     RotationStrategy,
@@ -42,7 +41,6 @@ impl ConnectAction {
             ConnectAction::ListKeys => "List connected providers",
             ConnectAction::SetPriority => "Set priority credential",
             ConnectAction::RemoveKey => "Remove a credential",
-            ConnectAction::ImportAntigravity => "Import Antigravity / Google",
             ConnectAction::ImportOpencode => "Import OpenCode / Shiina",
             ConnectAction::ImportCodex => "Import Codex / ChatGPT",
             ConnectAction::RotationStrategy => "Set rotation strategy",
@@ -82,7 +80,6 @@ pub(crate) async fn handle_connect_command(
                 set_priority(key_rx, ui, cred_manager, session_id, store).await
             }
             ConnectAction::RemoveKey => remove_key(key_rx, ui, cred_manager).await,
-            ConnectAction::ImportAntigravity => import_antigravity(ui, cred_manager).await,
             ConnectAction::ImportOpencode => import_opencode(ui, cred_manager).await,
             ConnectAction::ImportCodex => import_codex(ui, cred_manager).await,
             ConnectAction::RotationStrategy => set_strategy(key_rx, ui, cred_manager).await,
@@ -113,12 +110,11 @@ async fn pick_action(
     key_rx: &mut tokio::sync::mpsc::UnboundedReceiver<AppKey>,
     ui: &ChatUi,
 ) -> Option<ConnectAction> {
-    const ACTIONS: [ConnectAction; 10] = [
+    const ACTIONS: [ConnectAction; 9] = [
         ConnectAction::AddKey,
         ConnectAction::ListKeys,
         ConnectAction::SetPriority,
         ConnectAction::RemoveKey,
-        ConnectAction::ImportAntigravity,
         ConnectAction::ImportOpencode,
         ConnectAction::ImportCodex,
         ConnectAction::RotationStrategy,
@@ -718,26 +714,6 @@ async fn set_priority(
     Ok(())
 }
 
-/// Copy a local Antigravity login into the credential pool.
-pub(crate) async fn import_antigravity(
-    ui: &ChatUi,
-    cred_manager: &Arc<CredentialManager>,
-) -> Result<(), HarnessError> {
-    let detected = harness_providers::detect_antigravity_credentials()?;
-    let http_client = harness_providers::build_http_client(10)?;
-    let (id, label) =
-        harness_providers::store_antigravity_credentials(cred_manager, &http_client, detected)
-            .await?;
-
-    ui.emit_above(&format!(
-        "{} Antigravity credentials imported for {} ({})",
-        "✔".green().bold(),
-        label.bold(),
-        id.dimmed()
-    ));
-    Ok(())
-}
-
 /// Copy local OpenCode credentials into the credential pool.
 pub(crate) async fn import_opencode(
     ui: &ChatUi,
@@ -1009,12 +985,11 @@ mod tests {
 
     #[test]
     fn every_menu_entry_has_a_label() {
-        const ACTIONS: [ConnectAction; 9] = [
+        const ACTIONS: [ConnectAction; 8] = [
             ConnectAction::AddKey,
             ConnectAction::ListKeys,
             ConnectAction::SetPriority,
             ConnectAction::RemoveKey,
-            ConnectAction::ImportAntigravity,
             ConnectAction::ImportOpencode,
             ConnectAction::RotationStrategy,
             ConnectAction::ResetCooldowns,

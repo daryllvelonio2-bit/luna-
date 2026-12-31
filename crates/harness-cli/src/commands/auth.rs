@@ -61,22 +61,11 @@ pub enum AuthCommand {
         #[arg(short, long)]
         target: String,
     },
-    /// Manage Google Antigravity OAuth credentials
-    Antigravity {
-        #[command(subcommand)]
-        subcommand: AntigravitySubcommand,
-    },
     /// Manage OpenCode credentials
     Opencode {
         #[command(subcommand)]
         subcommand: OpencodeSubcommand,
     },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum AntigravitySubcommand {
-    /// Copy logged-in Antigravity credentials from system/Shiina into Luna harness
-    Copy,
 }
 
 #[derive(Subcommand, Debug)]
@@ -110,9 +99,6 @@ pub async fn handle_auth_command(
         AuthCommand::ClearPriority { provider, target } => {
             handle_auth_clear_priority(&cred_manager, &provider, &target).await?
         }
-        AuthCommand::Antigravity { subcommand } => match subcommand {
-            AntigravitySubcommand::Copy => handle_auth_copy_antigravity(&cred_manager).await?,
-        },
         AuthCommand::Opencode { subcommand } => match subcommand {
             OpencodeSubcommand::Copy => handle_auth_copy_opencode(&cred_manager).await?,
         },
@@ -338,26 +324,6 @@ async fn handle_auth_clear_priority(
     Ok(())
 }
 
-async fn handle_auth_copy_antigravity(
-    cred_manager: &CredentialManager,
-) -> Result<(), HarnessError> {
-    let creds = harness_providers::detect_antigravity_credentials()?;
-    let http_client = harness_providers::build_http_client(10)?;
-    let (id, label) =
-        harness_providers::store_antigravity_credentials(cred_manager, &http_client, creds).await?;
-
-    println!(
-        "{} Successfully copied Antigravity credentials for '{}' into Luna!",
-        "✔".green().bold(),
-        label.bold()
-    );
-    println!("  Provider:        {}", "antigravity".cyan().bold());
-    println!("  Credential ID:   {}", id);
-    println!("  Default model:   {}", "Gemini 3.8 Flash".cyan());
-    println!("  Set as priority: {}", "yes".green());
-    Ok(())
-}
-
 async fn handle_auth_copy_opencode(cred_manager: &CredentialManager) -> Result<(), HarnessError> {
     let detected = harness_providers::detect_opencode_credentials_detailed()?;
     let skipped_oauth = detected.skipped_oauth_providers.clone();
@@ -521,30 +487,25 @@ async fn print_auth_dashboard(cred_manager: Arc<CredentialManager>, size: Size) 
         ),
         (
             "2",
-            "Import Antigravity / Google",
-            "Use Google login session from Antigravity",
-        ),
-        (
-            "3",
             "Import OpenCode / Shiina",
             "Use credentials from local OpenCode / Shiina",
         ),
         (
-            "4",
+            "3",
             "List Configured Credentials",
             "Inspect active keys, usage counts, and status",
         ),
         (
-            "5",
+            "4",
             "Remove a Credential",
             "Delete an API key from the local pool",
         ),
         (
-            "6",
+            "5",
             "Advanced Settings",
             "Reset cooldowns or configure rotation strategies",
         ),
-        ("7", "Finish Setup", "Save and proceed"),
+        ("6", "Finish Setup", "Save and proceed"),
     ];
 
     let menu_lines: Vec<String> = options
@@ -567,7 +528,7 @@ async fn print_auth_dashboard(cred_manager: Arc<CredentialManager>, size: Size) 
 
 /// Prompt for a menu choice, defaulting to the first option. `None` means input failed.
 fn read_auth_choice(size: Size) -> Option<String> {
-    let prompt = screen::centered("Select 1-7 [default: 1] ▸ ", size.columns);
+    let prompt = screen::centered("Select 1-6 [default: 1] ▸ ", size.columns);
     print!("{}", prompt);
     let _ = std::io::stdout().flush();
 
@@ -596,17 +557,6 @@ async fn run_auth_menu_choice(
         "2" => {
             println!();
             handle_auth_command(
-                AuthCommand::Antigravity {
-                    subcommand: AntigravitySubcommand::Copy,
-                },
-                cred_manager.clone(),
-            )
-            .await?;
-            pause_prompt();
-        }
-        "3" => {
-            println!();
-            handle_auth_command(
                 AuthCommand::Opencode {
                     subcommand: OpencodeSubcommand::Copy,
                 },
@@ -615,18 +565,18 @@ async fn run_auth_menu_choice(
             .await?;
             pause_prompt();
         }
-        "4" => {
+        "3" => {
             println!();
             handle_auth_command(AuthCommand::List { provider: None }, cred_manager.clone()).await?;
             pause_prompt();
         }
-        "5" => {
+        "4" => {
             interactive_remove(cred_manager.clone()).await?;
         }
-        "6" => {
+        "5" => {
             interactive_advanced(cred_manager.clone()).await?;
         }
-        "7" | "q" | "exit" => {
+        "6" | "q" | "exit" => {
             println!();
             println!(
                 "{}",

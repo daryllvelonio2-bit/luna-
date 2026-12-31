@@ -1075,12 +1075,21 @@ fn a_refresh_keeps_the_fields_the_credential_already_carried() {
     );
 }
 
-/// The desktop client's embedded secret is what every Antigravity login was issued against. The
-/// environment overrides win when set, but the fallback must never make a stored refresh token
-/// unusable just because the user did not export a variable.
+/// OAuth client credentials must come from environment variables only — no embedded Antigravity
+/// CLI client ID or secret may be shipped as a fallback.
 #[test]
-fn the_client_secret_falls_back_to_the_embedded_value() {
-    let override_set = std::env::var("ANTIGRAVITY_CLIENT_SECRET")
+fn oauth_client_credentials_have_no_embedded_fallback() {
+    let expected_id = std::env::var("ANTIGRAVITY_CLIENT_ID")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .or_else(|| {
+            std::env::var("AGY_CLIENT_ID")
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+        });
+    assert_eq!(agy_client_id(), expected_id);
+
+    let expected_secret = std::env::var("ANTIGRAVITY_CLIENT_SECRET")
         .ok()
         .filter(|value| !value.trim().is_empty())
         .or_else(|| {
@@ -1088,20 +1097,13 @@ fn the_client_secret_falls_back_to_the_embedded_value() {
                 .ok()
                 .filter(|value| !value.trim().is_empty())
         });
-
-    let secret = agy_client_secret();
-    assert!(!secret.trim().is_empty(), "a refresh always has a secret");
-    if let Some(expected) = override_set {
-        assert_eq!(secret, expected, "the environment override still wins");
-    } else {
-        assert_eq!(secret, AGY_CLIENT_SECRET);
-    }
+    assert_eq!(agy_client_secret(), expected_secret);
 }
 
-/// A credential imported without a refresh token cannot renew itself; the error has to say what to
-/// do rather than leaving the user to guess why copying `agy` credentials fixes it temporarily.
+/// A credential imported without a refresh token cannot renew itself; the error names the missing
+/// refresh token and does not instruct the user to copy Antigravity CLI credentials.
 #[tokio::test]
-async fn a_credential_without_a_refresh_token_says_how_to_reimport_it() {
+async fn a_credential_without_a_refresh_token_reports_the_missing_token() {
     use super::credentials::refresh_and_store_antigravity_credential;
 
     let client = reqwest::Client::new();
@@ -1115,8 +1117,8 @@ async fn a_credential_without_a_refresh_token_says_how_to_reimport_it() {
         "the failure names the missing piece: {message}"
     );
     assert!(
-        message.contains("luna auth antigravity copy"),
-        "the failure names the way back: {message}"
+        !message.contains("luna auth antigravity copy"),
+        "must not point at removed CLI credential copying: {message}"
     );
 }
 
@@ -1188,46 +1190,15 @@ fn a_numeric_enum_is_dropped_before_code_assist_rejects_the_request() {
     );
 }
 
-/// The model table is gated on the client identity, and the identity that is served the current
-/// models is `antigravity/cli/…`. Probed live: `antigravity-cli/1.5.7` — this route's old header —
-/// gets a twenty-model table with no Gemini 4 in it, while `antigravity/cli/1.5.7` gets thirty-one
-/// including the whole `gemini-4-*` family.
+/// Requests identify honestly as `luna-harness/<version>` and never spoof the Antigravity CLI.
 #[test]
-fn the_client_identifies_as_the_cli_that_is_served_the_current_models() {
+fn the_client_identifies_honestly_as_luna() {
     let agent = user_agent();
-    let product = agent.split(' ').next().unwrap_or_default();
-    let version = product
-        .strip_prefix("antigravity/cli/")
-        .unwrap_or_else(|| panic!("the client must identify as the CLI: {agent}"));
-    assert!(
-        is_version_like(version),
-        "the version is digits and dots: {agent}"
-    );
-    assert!(
-        !product.starts_with("antigravity-cli/"),
-        "the retired product token is answered with the model table that has no Gemini 4: {agent}"
-    );
-    assert_eq!(
-        product,
-        format!("antigravity/cli/{version}"),
-        "the desktop form `antigravity/<version>` is refused outright: {agent}"
-    );
-    assert!(
-        agent.contains("auth_method=consumer"),
-        "the suffix mirrors what the CLI sends: {agent}"
-    );
-}
-
-/// A wrapper script that prints a sentence instead of a version must not leak into the header,
-/// and a version with surrounding whitespace is still usable after trimming.
-#[test]
-fn only_a_version_reaches_the_user_agent() {
-    assert!(is_version_like("1.5.3"));
-    assert!(is_version_like("2"));
-    assert!(!is_version_like(""));
-    assert!(!is_version_like("antigravity 1.5.3"));
-    assert!(!is_version_like("1.5.3\n"));
-    assert!(!is_version_like("1.5.3-beta"));
+    assert_eq!(agent, concat!("luna-harness/", env!("CARGO_PKG_VERSION")));
+    assert!(!agent.contains("antigravity/cli"));
+    assert!(!agent.contains("antigravity-cli"));
+    assert!(!agent.contains("aidev_client"));
+    assert!(!agent.contains("auth_method=consumer"));
 }
 
 /// Parallel `functionCall` parts — whether in one SSE frame or spread across frames of the same
@@ -1299,26 +1270,6 @@ fn parallel_function_calls_get_sequential_indices_across_chunks() {
     assert_eq!(calls[2].0, 2);
     assert_eq!(calls[2].1.as_deref(), Some("call_3"));
     assert_eq!(calls[2].2.as_deref(), Some("list_files"));
-}
-
-#[test]
-fn secret_tool_json_extracts_id_token_email() {
-    let payload = json!({
-        "token": {
-            "access_token": "ya29.test-access",
-            "token_type": "Bearer",
-            "refresh_token": "1//test-refresh",
-            "expiry": "2026-12-01T00:00:00Z"
-        },
-        "auth_method": "consumer",
-        "id_token_email": "alice@gmail.com"
-    });
-
-    let creds = super::credentials::parse_secret_tool_antigravity_json(&payload)
-        .expect("secret-tool payload parses");
-    assert_eq!(creds.access_token, "ya29.test-access");
-    assert_eq!(creds.refresh_token.as_deref(), Some("1//test-refresh"));
-    assert_eq!(creds.email.as_deref(), Some("alice@gmail.com"));
 }
 
 #[tokio::test]

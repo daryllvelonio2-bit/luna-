@@ -10,9 +10,6 @@ use futures_util::StreamExt;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::path::PathBuf;
-use std::process::Command;
-use std::sync::OnceLock;
 
 use harness_core::{
     CompletionOptions, HarnessError, Message, ReasoningEffort, Role, StreamEvent, TokenUsage,
@@ -44,113 +41,37 @@ const TRANSPORT_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_mil
 /// Advertised cool-off when Google reports the model as overloaded.
 const OVERLOADED_RETRY_AFTER_SECS: u64 = 10;
 
-pub const AGY_CLIENT_ID: &str =
-    "1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com";
-pub const AGY_CLIENT_SECRET: &str = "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";
-
-/// The OAuth client secret used to refresh an Antigravity login.
-///
-/// The desktop client embeds one, which is the secret every login was issued against; the
-/// environment overrides exist for a caller that registered its own client. Falling back to the
-/// embedded value is what keeps a stored `refresh_token` usable: without it the hourly access-token
-/// expiry turned into a hard authentication failure and the only way back was to copy `agy`'s
-/// credentials again.
-pub fn agy_client_secret() -> String {
-    if let Ok(sec) = std::env::var("ANTIGRAVITY_CLIENT_SECRET") {
-        if !sec.trim().is_empty() {
-            return sec;
+/// The OAuth client ID used to refresh an Antigravity login, read solely from environment
+/// variables (`ANTIGRAVITY_CLIENT_ID` or `AGY_CLIENT_ID`). No embedded client ID is shipped.
+pub fn agy_client_id() -> Option<String> {
+    for key in ["ANTIGRAVITY_CLIENT_ID", "AGY_CLIENT_ID"] {
+        if let Ok(id) = std::env::var(key) {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
         }
     }
-    if let Ok(sec) = std::env::var("AGY_CLIENT_SECRET") {
-        if !sec.trim().is_empty() {
-            return sec;
-        }
-    }
-    AGY_CLIENT_SECRET.to_string()
+    None
 }
-/// The product half of the `User-Agent`.
-///
-/// The model table is gated on this token, not on the version. Probed live: `antigravity-cli/1.5.7`
-/// — the identity this route used, and what `agy 1.5.3` sent — is answered with the retired
-/// twenty-model table, which has `gemini-3.8-flash-tiered` and no Gemini 4 at all. The current CLI
-/// sends `antigravity/cli/1.5.7`, and the same endpoint then publishes thirty-one models, the whole
-/// `gemini-4-argon` / `gemini-4-hydrogen` family included. (The parenthetical and the version make
-/// no difference: `antigravity/cli/9.9.9` and a bare `antigravity/cli/1.5.7` both get the new
-/// table, while `antigravity/1.5.3` — the retired desktop app — is refused outright.)
-const USER_AGENT_PRODUCT: &str = "antigravity/cli";
 
-/// The version to claim when no local `agy` can be asked.
-pub const FALLBACK_CLIENT_VERSION: &str = "1.5.3";
+/// The OAuth client secret used to refresh an Antigravity login, read solely from environment
+/// variables (`ANTIGRAVITY_CLIENT_SECRET` or `AGY_CLIENT_SECRET`). No embedded secret is shipped.
+pub fn agy_client_secret() -> Option<String> {
+    for key in ["ANTIGRAVITY_CLIENT_SECRET", "AGY_CLIENT_SECRET"] {
+        if let Ok(sec) = std::env::var(key) {
+            let trimmed = sec.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
 
-/// The `User-Agent` this route sends, e.g.
-/// `antigravity/cli/1.5.7 (aidev_client; os_type=linux; arch=amd64; auth_method=consumer)`.
-///
-/// The version is read from the installed `agy` so the header follows the client's own updates
-/// instead of freezing at a number the server later retires. The suffix mirrors what the CLI sends;
-/// it is not what gates the model table, and it is built from this machine rather than copied, so it
-/// never claims a build this binary is not.
+/// The `User-Agent` this route sends — Luna's own identifier.
 pub fn user_agent() -> &'static str {
-    static USER_AGENT: OnceLock<String> = OnceLock::new();
-    USER_AGENT.get_or_init(|| {
-        let version =
-            installed_client_version().unwrap_or_else(|| FALLBACK_CLIENT_VERSION.to_string());
-        format!(
-            "{USER_AGENT_PRODUCT}/{version} (aidev_client; os_type={}; arch={}; auth_method=consumer)",
-            os_type(),
-            arch()
-        )
-    })
-}
-
-/// The `os_type` the CLI reports for this machine.
-fn os_type() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "darwin"
-    } else if cfg!(target_os = "windows") {
-        "windows"
-    } else {
-        "linux"
-    }
-}
-
-/// The `arch` the CLI reports for this machine.
-fn arch() -> &'static str {
-    if cfg!(target_arch = "x86_64") {
-        "amd64"
-    } else if cfg!(target_arch = "aarch64") {
-        "arm64"
-    } else {
-        std::env::consts::ARCH
-    }
-}
-
-/// The version `agy --version` prints, or `None` when the binary is absent or unusable.
-fn installed_client_version() -> Option<String> {
-    let mut cmd = Command::new("agy");
-    cmd.arg("--version");
-    // Provider probes run inside the detached `luna web` daemon (no console);
-    // suppress a visible console window on Windows.
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
-    let output = cmd.output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let version = String::from_utf8(output.stdout).ok()?;
-    let version = version.trim();
-    // A version is digits and dots. Refusing anything else keeps a wrapper script's chatter (or a
-    // newline-laden error) out of an HTTP header.
-    is_version_like(version).then(|| version.to_string())
-}
-
-fn is_version_like(value: &str) -> bool {
-    !value.is_empty()
-        && value.starts_with(|c: char| c.is_ascii_digit())
-        && value.chars().all(|c| c.is_ascii_digit() || c == '.')
+    concat!("luna-harness/", env!("CARGO_PKG_VERSION"))
 }
 
 mod credentials;
@@ -158,9 +79,8 @@ mod payload;
 mod quota;
 
 pub use credentials::{
-    detect_antigravity_credentials, extract_bearer_token, refresh_and_store_antigravity_credential,
-    refresh_antigravity_token, resolve_antigravity_email_strict, store_antigravity_credentials,
-    AntigravityCredentials,
+    extract_bearer_token, refresh_and_store_antigravity_credential, refresh_antigravity_token,
+    resolve_antigravity_email_strict, store_antigravity_credentials, AntigravityCredentials,
 };
 #[cfg(test)]
 use payload::parse_antigravity_chunk;

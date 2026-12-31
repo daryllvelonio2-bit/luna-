@@ -287,7 +287,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   };
 
-  const handleImport = async (kind: 'antigravity' | 'opencode' | 'codex') => {
+  const handleImport = async (kind: 'opencode' | 'codex') => {
     setIsSaving(true);
     setStatusMsg(null);
     try {
@@ -769,15 +769,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="settings-group">
                 <div className="connect-imports-bar">
                   <span className="connect-imports-label">Import local logins:</span>
-                  <button
-                    type="button"
-                    className="picker-action-chip"
-                    disabled={isSaving}
-                    onClick={() => handleImport('antigravity')}
-                  >
-                    <Download size={12} />
-                    <span>Antigravity</span>
-                  </button>
                   <button
                     type="button"
                     className="picker-action-chip"
