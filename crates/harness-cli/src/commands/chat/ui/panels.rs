@@ -1,4 +1,3 @@
-use super::super::status::QuotaLine;
 use harness_providers::TokenHarborPoolUsage;
 
 use super::tail::Activity;
@@ -116,14 +115,6 @@ pub(super) struct LiveRegion {
 #[derive(Clone)]
 pub(super) struct ChatStatus {
     pub(super) model: String,
-    pub(super) account_name: Option<String>,
-    /// The quota windows the provider reported, with their raw reset times. The countdown is
-    /// rendered from these on every paint, so `(4h 59m)` is recomputed rather than frozen at the
-    /// moment of the fetch.
-    pub(super) quota: Vec<QuotaLine>,
-    /// The quota text as it was last drawn. Only the idle tick reads it: it is what says a repaint
-    /// is worth doing now that the countdown has moved a minute.
-    pub(super) quota_drawn: String,
     pub(super) tokenharbor_usage: Option<TokenHarborPoolUsage>,
     pub(super) tokenharbor_drawn: String,
     pub(super) context_used: u32,

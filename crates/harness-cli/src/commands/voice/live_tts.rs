@@ -54,7 +54,7 @@ fn live_session_slot() -> &'static Mutex<Option<LiveWsSession>> {
     SLOT.get_or_init(|| Mutex::new(None))
 }
 
-/// Normalize any user input voice string (case-insensitively) to the exact canonical Antigravity/Gemini voice name.
+/// Normalize any user input voice string (case-insensitively) to the exact canonical Gemini voice name.
 pub fn normalize_gemini_voice(voice: &str) -> &'static str {
     let trimmed = voice.trim();
     for entry in super::catalog::available_voices() {
@@ -62,7 +62,7 @@ pub fn normalize_gemini_voice(voice: &str) -> &'static str {
             return entry.id;
         }
     }
-    // Canonical 30 Antigravity voice catalog
+    // Canonical 30 Gemini voice catalog
     for v in [
         "Achernar",
         "Achird",

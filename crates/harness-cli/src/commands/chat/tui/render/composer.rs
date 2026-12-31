@@ -153,13 +153,6 @@ pub(crate) fn render_preview_cell(
     }
 }
 
-pub(crate) fn has_antigravity_footer(snap: &TuiLiveSnapshot) -> bool {
-    snap.account_name
-        .as_deref()
-        .is_some_and(|a| !a.trim().is_empty())
-        || !snap.quota.is_empty()
-}
-
 /// Delegates to the one shared thresholds implementation in
 /// `chat::status` (identical answers, one definition).
 pub(crate) fn quota_circle_glyph(remaining_fraction: f64) -> &'static str {
@@ -175,136 +168,6 @@ pub(crate) fn quota_circle_color(remaining_fraction: f64) -> Color {
     } else {
         red_err()
     }
-}
-
-pub(crate) fn build_antigravity_footer_line(
-    snap: &TuiLiveSnapshot,
-    accent: Color,
-    card_width: usize,
-) -> Line<'static> {
-    let now = chrono::Utc::now();
-    let mut quota_spans: Vec<Span<'static>> = Vec::new();
-    let mut quota_w = 0usize;
-
-    for (idx, line) in snap.quota.iter().enumerate() {
-        if idx > 0 {
-            let sep = " · ";
-            quota_spans.push(Span::styled(
-                sep,
-                Style::default().fg(text_dim()).bg(bg_surface()),
-            ));
-            quota_w += sep.width();
-        }
-        let glyph = quota_circle_glyph(line.remaining_fraction);
-        let color = quota_circle_color(line.remaining_fraction);
-        let window_label = match line.window {
-            crate::commands::chat::status::QuotaWindow::FiveHour => "5h",
-            crate::commands::chat::status::QuotaWindow::Weekly => "w",
-        };
-        let pct_val = (line.remaining_fraction.clamp(0.0, 1.0) * 100.0).round();
-        let pct_str = format!(" {pct_val:.0}%");
-        let pct_color = if line.remaining_fraction <= 0.20 {
-            red_err()
-        } else {
-            text_primary()
-        };
-        let reset = line
-            .reset_time
-            .as_deref()
-            .map(|r| crate::commands::chat::status::format_reset_time_remaining(r, now))
-            .filter(|r| !r.is_empty());
-
-        quota_spans.push(Span::styled(
-            glyph,
-            Style::default().fg(color).bg(bg_surface()),
-        ));
-        quota_spans.push(Span::styled(
-            format!(" {window_label}"),
-            Style::default().fg(text_muted()).bg(bg_surface()),
-        ));
-        quota_spans.push(Span::styled(
-            pct_str.clone(),
-            Style::default()
-                .fg(pct_color)
-                .bg(bg_surface())
-                .add_modifier(Modifier::BOLD),
-        ));
-        quota_w += glyph.width() + 1 + window_label.width() + pct_str.width();
-
-        if let Some(ref rem) = reset {
-            let rem_str = format!(" {rem}");
-            quota_w += rem_str.width();
-            quota_spans.push(Span::styled(
-                rem_str,
-                Style::default().fg(text_muted()).bg(bg_surface()),
-            ));
-        }
-    }
-
-    let avail = card_width.saturating_sub(4); // "▎  " (3) + right margin (1)
-    let account_raw = snap
-        .account_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-
-    let mut spans = vec![
-        Span::styled("▎", Style::default().fg(accent).bg(bg_surface())),
-        Span::styled("  ", Style::default().bg(bg_surface())),
-    ];
-
-    match (account_raw, quota_w > 0) {
-        (Some(acct), true) => {
-            if quota_w >= avail {
-                let text = quota_spans
-                    .iter()
-                    .map(|s| s.content.as_ref())
-                    .collect::<String>();
-                spans.push(Span::styled(
-                    truncate_str(&text, avail),
-                    Style::default().fg(text_muted()).bg(bg_surface()),
-                ));
-            } else {
-                let max_acct = avail.saturating_sub(quota_w + 2);
-                if max_acct >= 6 {
-                    let acct_disp = truncate_str(acct, max_acct);
-                    let gap = avail.saturating_sub(acct_disp.width() + quota_w);
-                    spans.push(Span::styled(
-                        acct_disp,
-                        Style::default().fg(cyan_link()).bg(bg_surface()),
-                    ));
-                    spans.push(Span::styled(
-                        " ".repeat(gap),
-                        Style::default().bg(bg_surface()),
-                    ));
-                }
-                spans.extend(quota_spans);
-            }
-        }
-        (Some(acct), false) => {
-            spans.push(Span::styled(
-                truncate_str(acct, avail),
-                Style::default().fg(cyan_link()).bg(bg_surface()),
-            ));
-        }
-        (None, true) => {
-            if quota_w <= avail {
-                spans.extend(quota_spans);
-            } else {
-                let text = quota_spans
-                    .iter()
-                    .map(|s| s.content.as_ref())
-                    .collect::<String>();
-                spans.push(Span::styled(
-                    truncate_str(&text, avail),
-                    Style::default().fg(text_muted()).bg(bg_surface()),
-                ));
-            }
-        }
-        (None, false) => {}
-    }
-
-    Line::from(spans)
 }
 
 pub(crate) fn voice_waveform_bars(tick: usize, level: f32) -> String {
@@ -385,13 +248,8 @@ pub(crate) fn render_composer_card(
     }
 
     // Input rows start below the preview strip (plus one gap row when a preview is shown).
-    let show_ag_footer = has_antigravity_footer(snap) && rect.height >= 4;
-    let footer_rows = 1u16 + u16::from(show_ag_footer);
     let input_top = rect.y + 1 + preview_h + u16::from(preview_h > 0);
-    let max_input_rows = rect
-        .height
-        .saturating_sub((input_top - rect.y) + 1 + footer_rows)
-        .max(1) as usize;
+    let max_input_rows = rect.height.saturating_sub((input_top - rect.y) + 2).max(1) as usize;
     let scroll_off = wrapped
         .cursor_line
         .saturating_sub(max_input_rows.saturating_sub(1));
@@ -539,7 +397,7 @@ pub(crate) fn render_composer_card(
 
     // Footer metadata row at bottom of composer card (`Build auto · Model Provider · high`).
     if rect.height >= 3 {
-        let footer_y = rect.y + rect.height - footer_rows;
+        let footer_y = rect.y + rect.height - 1;
         let model_display = friendly_model_name(info.model);
         let provider_display = friendly_provider_name(info.provider);
         let thinking_label = info
@@ -742,25 +600,6 @@ pub(crate) fn render_composer_card(
                 height: 1,
             },
         );
-        if show_ag_footer {
-            let ag_y = rect.y + rect.height - 1;
-            let ag_line = build_antigravity_footer_line(snap, accent, rect.width as usize);
-            frame.render_widget(
-                Paragraph::new(ag_line),
-                Rect {
-                    x: rect.x,
-                    y: ag_y,
-                    width: rect.width,
-                    height: 1,
-                },
-            );
-            st.transcript_hit_boxes.push(TranscriptHitBox {
-                y: ag_y,
-                x_start: rect.x,
-                x_end: rect.x.saturating_add(rect.width),
-                target: TranscriptClickTarget::OpenCredentialPriority("antigravity".to_string()),
-            });
-        }
     }
 }
 

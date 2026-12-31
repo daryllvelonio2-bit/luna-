@@ -1,5 +1,4 @@
 //! Background microphone audio capture via native CLI (pw-record / parec / arecord) or CPAL.
-//! Reconstructed from binary analysis of agy audio subsystem (`google3/third_party/jetski/cli/audio`).
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
@@ -26,7 +25,7 @@ const LEVEL_REPORT_MS: u64 = 80;
 /// errors cannot flood the transcript.
 const STT_ERROR_REPORT_SECS: u64 = 15;
 
-/// Locate host audio recording CLI following `audio.selectTool` in agy architecture.
+/// Locate the preferred host audio recording CLI.
 ///
 /// Order of evaluation:
 /// 1. `pw-record` (PipeWire)
@@ -62,7 +61,7 @@ pub async fn run_background_voice_listener(
     let cancel_thread = cancel.clone();
     let err_tx = voice_tx.clone();
 
-    // Check for native recorder tool (pw-record, parec, arecord) matching agy hostCapture
+    // Check for native recorder tool (pw-record, parec, arecord)
     let recorder_tool = select_recorder_tool();
 
     std::thread::spawn(move || {

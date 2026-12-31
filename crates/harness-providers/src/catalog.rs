@@ -882,7 +882,7 @@ pub fn is_opencode_agent_route(id: &str) -> bool {
 /// provider that reports cache hits but is missing from a second hand-kept list is exactly how
 /// the `cache` flag drifts out of step with the ledger. Adding a route should mean editing the
 /// catalog, not the catalog *and* a list somewhere else. Aliases are folded through
-/// [`canonicalize_provider_id`], so `agy` answers for `antigravity` without a second entry.
+/// [`canonicalize_provider_id`].
 ///
 /// Anthropic is deliberately absent even though the model family caches: this crate reaches it
 /// through the provider's OpenAI-compatible route, which documents prompt caching as unsupported

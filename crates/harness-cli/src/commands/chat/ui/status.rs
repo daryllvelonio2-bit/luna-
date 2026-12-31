@@ -1,7 +1,7 @@
 use colored::Colorize;
 use harness_providers::TokenHarborPoolUsage;
 
-use super::super::status::{format_quota_lines, format_tokenharbor_usage, QuotaLine};
+use super::super::status::format_tokenharbor_usage;
 use super::metrics::humanize_tokens;
 use super::panels::ChatStatus;
 use super::view::ChatUi;
@@ -15,9 +15,6 @@ impl ChatUi {
             work_mode,
             goal_progress,
             session_name,
-            account_name,
-            quota,
-            quota_drawn,
             tokenharbor_usage,
             tokenharbor_drawn,
         ) = match status.as_ref() {
@@ -27,9 +24,6 @@ impl ChatUi {
                 s.work_mode,
                 s.goal_progress,
                 s.session_name.clone(),
-                s.account_name.clone(),
-                s.quota.clone(),
-                s.quota_drawn.clone(),
                 s.tokenharbor_usage.clone(),
                 s.tokenharbor_drawn.clone(),
             ),
@@ -40,17 +34,11 @@ impl ChatUi {
                 None,
                 String::new(),
                 None,
-                Vec::new(),
-                String::new(),
-                None,
                 String::new(),
             ),
         };
         *status = Some(ChatStatus {
             model: model.to_string(),
-            account_name,
-            quota,
-            quota_drawn,
             tokenharbor_usage,
             tokenharbor_drawn,
             context_used,
@@ -62,35 +50,6 @@ impl ChatUi {
             goal_progress,
             session_name,
         });
-    }
-    pub fn set_account_name(&self, account: Option<String>) {
-        {
-            let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ref mut s) = *status {
-                s.account_name = account;
-            }
-        }
-        self.redraw_status_line();
-    }
-    /// Show the quota windows `model` is metered against.
-    ///
-    /// A payload for a model that is no longer the one in the bar is dropped: a refresh that was in
-    /// flight when `/model` was used would otherwise paint the old model's numbers under the new
-    /// model's name. An empty payload is always taken, because that is a caller saying there is
-    /// nothing to show — a provider with no quota readout, or a credential that is gone.
-    pub fn set_quota_lines(&self, model: &str, lines: Vec<QuotaLine>) {
-        {
-            let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some(ref mut s) = *status {
-                if !lines.is_empty() && s.model != model {
-                    return;
-                }
-                s.quota = lines;
-                // Empty means "not drawn yet", so the tick notices the first real text.
-                s.quota_drawn.clear();
-            }
-        }
-        self.redraw_status_line();
     }
     pub fn set_tokenharbor_usage(&self, usage: Option<TokenHarborPoolUsage>) {
         {
@@ -111,12 +70,10 @@ impl ChatUi {
     pub fn has_quota_countdown(&self) -> bool {
         let status = self.status.lock().unwrap_or_else(|e| e.into_inner());
         match status.as_ref() {
-            Some(s) => {
-                !s.quota.is_empty()
-                    || s.tokenharbor_usage
-                        .as_ref()
-                        .is_some_and(|u| !u.accounts.is_empty())
-            }
+            Some(s) => s
+                .tokenharbor_usage
+                .as_ref()
+                .is_some_and(|u| !u.accounts.is_empty()),
             None => false,
         }
     }
@@ -133,13 +90,6 @@ impl ChatUi {
             match status.as_mut() {
                 Some(s) => {
                     let mut changed = false;
-                    if !s.quota.is_empty() {
-                        let rendered = format_quota_lines(&s.quota);
-                        if rendered != s.quota_drawn {
-                            s.quota_drawn = rendered;
-                            changed = true;
-                        }
-                    }
                     if let Some(usage) = &s.tokenharbor_usage {
                         if !usage.accounts.is_empty() {
                             let rendered = format_tokenharbor_usage(usage, &s.model.clone());
@@ -326,17 +276,9 @@ impl ChatUi {
     }
 }
 
-/// The left of the status line: the model, followed by the account when the provider named one.
+/// The left of the status line: the active model.
 fn status_left(s: &ChatStatus) -> String {
-    if let Some(ref account) = s.account_name {
-        if !account.is_empty() {
-            format!("{} · {}", s.model, account)
-        } else {
-            s.model.clone()
-        }
-    } else {
-        s.model.clone()
-    }
+    s.model.clone()
 }
 
 /// The centred session name, bracketed, or empty when the session is unnamed.
@@ -348,38 +290,15 @@ fn status_center(s: &ChatStatus) -> String {
     }
 }
 
-/// The right of the status line: the quota readout or the context gauge, with mode badges.
-///
-/// If a provider quota display is available, format as:
-/// "<used>/<max> · 5h <pct>% (<time>) · w <pct>% (<time>)"
-/// Otherwise, fall back to the standard context percentage and humanized tokens.
-///
-/// The quota text is rendered here, at paint time, rather than stored as a string: it
-/// carries a reset countdown, and a countdown rendered once at fetch time is a number that
-/// stops moving.
+/// The right of the status line: the context gauge, optional pool usage, and mode badges.
 fn status_right(s: &ChatStatus) -> String {
-    let quota = format_quota_lines(&s.quota);
-    let tokenharbor = if quota.is_empty() {
-        s.tokenharbor_usage
-            .as_ref()
-            .filter(|u| !u.accounts.is_empty())
-            .map(|u| format_tokenharbor_usage(u, &s.model))
-            .filter(|t| !t.is_empty())
-    } else {
-        None
-    };
-    let mut right = if !quota.is_empty() {
-        if s.context_max > 0 {
-            format!(
-                "{}/{} · {}",
-                humanize_tokens(s.context_used),
-                humanize_tokens(s.context_max),
-                quota
-            )
-        } else {
-            format!("{} · {}", s.context_used, quota)
-        }
-    } else if s.context_max > 0 {
+    let tokenharbor = s
+        .tokenharbor_usage
+        .as_ref()
+        .filter(|u| !u.accounts.is_empty())
+        .map(|u| format_tokenharbor_usage(u, &s.model))
+        .filter(|t| !t.is_empty());
+    let mut right = if s.context_max > 0 {
         let percent = (s.context_used as u64) * 100 / s.context_max as u64;
         // Context-pressure tiers (parity with the TUI hint row and web
         // Composer): <75 plain, 75-89 yellow, >=90 red bold.

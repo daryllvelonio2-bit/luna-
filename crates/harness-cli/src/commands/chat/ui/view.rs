@@ -162,8 +162,6 @@ pub struct TuiLiveSnapshot {
     pub pty_pane: Option<TuiPtyPane>,
     pub compacting: Option<(bool, f32)>,
     pub model: String,
-    pub account_name: Option<String>,
-    pub quota: Vec<crate::commands::chat::status::QuotaLine>,
     pub tokenharbor_usage: Option<harness_providers::TokenHarborPoolUsage>,
     pub context_used: u32,
     pub context_max: u32,
@@ -476,8 +474,6 @@ impl ChatUi {
             .as_ref()
         {
             snap.model = st.model.clone();
-            snap.account_name = st.account_name.clone();
-            snap.quota = st.quota.clone();
             snap.tokenharbor_usage = st.tokenharbor_usage.clone();
             snap.context_used = st.context_used;
             snap.context_max = st.context_max;

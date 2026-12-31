@@ -1,5 +1,4 @@
 //! Remote audio daemon and binary framing protocol (`micserve` / `micwire`).
-//! Reconstructed from binary analysis of agy audio subsystem (`google3/third_party/jetski/cli/audio`).
 
 use std::net::SocketAddr;
 use std::sync::atomic::AtomicBool;

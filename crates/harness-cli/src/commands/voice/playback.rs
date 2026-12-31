@@ -1,5 +1,4 @@
 //! Persistent, interruptible audio playback queue and streaming sink.
-//! Reconstructed from binary analysis of agy audio subsystem (`google3/third_party/jetski/cli/audio`).
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -39,7 +38,7 @@ pub fn find_in_path(cmd: &str) -> Option<std::path::PathBuf> {
     None
 }
 
-/// Locate host audio player following `audio.selectPlayerTool` in agy architecture.
+/// Locate the preferred host audio player CLI.
 ///
 /// Order of evaluation:
 /// 1. If `PULSE_SERVER` is set, prefers `paplay`. If absent, warns about pulseaudio-utils.
@@ -256,7 +255,7 @@ impl VoiceSpeechQueue {
         let active_gen_audio = active_gen.clone();
         let stream_busy_thread = stream_busy.clone();
 
-        // Dedicated low-latency playback thread matching agy streamPlayer architecture:
+        // Dedicated low-latency playback thread:
         // Prefers native CLI pipeline (pw-cat / paplay / aplay) with instant kill on barge-in.
         std::thread::spawn(move || {
             let player_tool = select_player_tool();

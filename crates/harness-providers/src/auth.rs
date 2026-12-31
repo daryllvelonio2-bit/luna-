@@ -1641,8 +1641,7 @@ mod tests {
         }
     }
 
-    /// The reported bug: `luna auth antigravity copy` re-registers the same Gmail account after
-    /// each token refresh. The label is identical, the key is not, so every stacked row survived
+    /// Regression test: re-registering the same labeled account after a token refresh must not The label is identical, the key is not, so every stacked row survived
     /// both the id and the api_key dedupe in the merge path and landed in `luna auth list`.
     #[tokio::test]
     async fn re_registering_one_account_does_not_stack_a_row_per_refresh() {

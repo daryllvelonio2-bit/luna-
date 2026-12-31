@@ -1,4 +1,4 @@
-//! Cloud streaming text-to-speech engine (Antigravity, Gemini, OpenAI).
+//! Cloud streaming text-to-speech engine (Gemini, OpenAI).
 //! Strict provider credential isolation with zero fallbacks between providers.
 
 use std::sync::atomic::AtomicUsize;

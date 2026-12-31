@@ -646,11 +646,10 @@ pub(in crate::commands::chat) async fn run(
             // The countdown text turns over on a minute boundary, so wake on the
             // 1s clock cadence (still never past the fetch deadline) instead of
             // freezing the readout until the next fetch.
-            if !snap.quota.is_empty()
-                || snap
-                    .tokenharbor_usage
-                    .as_ref()
-                    .is_some_and(|u| !u.accounts.is_empty())
+            if snap
+                .tokenharbor_usage
+                .as_ref()
+                .is_some_and(|u| !u.accounts.is_empty())
             {
                 consider(
                     (std::time::Instant::now() + IDLE_QUOTA_CLOCK_INTERVAL)

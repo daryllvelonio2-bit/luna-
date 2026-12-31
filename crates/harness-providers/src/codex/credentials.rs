@@ -2,7 +2,7 @@
 //!
 //! The Codex CLI keeps its own login in `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`): a
 //! ChatGPT OAuth token pair plus the account it was issued for. Importing "the Codex login"
-//! therefore means what it means for Antigravity or OpenCode — copy the credential the other tool
+//! therefore means what it means for OpenCode — copy the credential the other tool
 //! already holds, instead of asking the user to paste a token a second time.
 //!
 //! There is deliberately no refresh here. Renewing a ChatGPT token *rotates* the refresh token, so

@@ -416,7 +416,7 @@ fn landing_status_lines_show_features_and_saver_mode() {
 }
 
 #[test]
-fn antigravity_footer_renders_account_and_circular_quota_windows() {
+fn quota_circle_glyph_and_color_thresholds() {
     assert_eq!(quota_circle_glyph(1.0), "●");
     assert_eq!(quota_circle_glyph(0.75), "◕");
     assert_eq!(quota_circle_glyph(0.50), "◑");
@@ -426,41 +426,6 @@ fn antigravity_footer_renders_account_and_circular_quota_windows() {
     assert_eq!(quota_circle_color(0.8), green_ok());
     assert_eq!(quota_circle_color(0.4), yellow_warn());
     assert_eq!(quota_circle_color(0.1), red_err());
-
-    let now = chrono::Utc::now();
-    let reset_5h = (now + chrono::Duration::seconds(4 * 3600 + 30 * 60 + 30))
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    let reset_weekly = (now + chrono::Duration::seconds(167 * 3600 + 30))
-        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-
-    let ui = crate::commands::chat::ui::ChatUi::new(true);
-    ui.set_status("claude-sonnet-4-6", 1000, 200_000);
-    ui.set_account_name(Some("daryll@example.com".to_string()));
-    ui.set_quota_lines(
-        "claude-sonnet-4-6",
-        vec![
-            crate::commands::chat::status::QuotaLine {
-                window: crate::commands::chat::status::QuotaWindow::FiveHour,
-                remaining_fraction: 0.78,
-                reset_time: Some(reset_5h),
-            },
-            crate::commands::chat::status::QuotaLine {
-                window: crate::commands::chat::status::QuotaWindow::Weekly,
-                remaining_fraction: 0.25,
-                reset_time: Some(reset_weekly),
-            },
-        ],
-    );
-
-    let snap = ui.tui_snapshot(90);
-    assert_eq!(snap.account_name.as_deref(), Some("daryll@example.com"));
-    assert!(has_antigravity_footer(&snap));
-
-    let line = build_antigravity_footer_line(&snap, accent_coral(), 80);
-    let text = line_text(&line);
-    assert!(text.contains("daryll@example.com"), "{text}");
-    assert!(text.contains("◕ 5h 78% (4h 30m)"), "{text}");
-    assert!(text.contains("◔ w 25% (6d 23h)"), "{text}");
 }
 
 #[test]
