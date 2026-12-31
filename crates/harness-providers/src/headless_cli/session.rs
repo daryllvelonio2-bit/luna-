@@ -458,7 +458,7 @@ fn build_command(
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"]);
         c.arg(binary);
         c
-    } else if cfg!(windows) && ext == "cmd" {
+    } else if cfg!(windows) && (ext == "cmd" || ext == "bat") {
         let mut c = Command::new("cmd");
         c.arg("/C");
         c.arg(binary);
@@ -466,6 +466,14 @@ fn build_command(
     } else {
         Command::new(binary)
     };
+
+    #[cfg(windows)]
+    {
+        // Win32 creation flag: suppress the visible console window Windows would
+        // otherwise allocate for the child when Luna has no console of its own.
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
 
     match driver {
         HeadlessDriver::Agy => {

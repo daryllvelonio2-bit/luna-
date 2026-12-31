@@ -129,6 +129,12 @@ pub async fn fetch_driver_models(driver: HeadlessDriver) -> Vec<String> {
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null());
+            #[cfg(windows)]
+            {
+                // Suppress the console window for the `agy models` probe.
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                cmd.creation_flags(CREATE_NO_WINDOW);
+            }
             if let Ok(Ok(output)) =
                 tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await
             {
