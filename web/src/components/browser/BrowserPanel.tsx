@@ -2,18 +2,18 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   Crop,
   Globe,
   LoaderCircle,
   Maximize2,
   Minimize2,
+  Monitor,
   MousePointer2,
   MousePointerClick,
   Move,
-  Paperclip,
   Power,
   RotateCw,
-  Send,
   X,
   Zap,
 } from 'lucide-react';
@@ -84,26 +84,48 @@ function formatBridgeCaptureMarkdown(
   rect: { x: number; y: number; width: number; height: number },
   element: BrowserElementInfo | null,
 ): string {
+  const MAX_TEXT = 120;
+  const MAX_HTML = 320;
+  const page = url || title;
+  const sel = element?.selector || '';
   const lines: string[] = [
-    `[UI Capture — ${mode}]`,
-    `Page: ${title} (${url})`,
-    `Region: x=${Math.round(rect.x)}, y=${Math.round(rect.y)}, w=${Math.round(rect.width)}, h=${Math.round(rect.height)}`,
+    sel
+      ? `[${mode}] \`${sel}\` (${Math.round(rect.width)}×${Math.round(rect.height)}) — ${page}`
+      : `[${mode}] (${Math.round(rect.width)}×${Math.round(rect.height)}) — ${page}`,
   ];
   if (element) {
-    if (element.selector) lines.push(`Selector: \`${element.selector}\``);
-    if (element.dom_path) lines.push(`Path: \`${element.dom_path}\``);
-    if (element.classes?.length) lines.push(`Classes: ${element.classes.slice(0, 16).join(' ')}`);
-    if (element.role) lines.push(`Role: ${element.role}`);
-    if (element.aria_label) lines.push(`Aria-label: "${element.aria_label}"`);
-    if (element.src) lines.push(`Src: ${element.src}`);
-    if (element.href) lines.push(`Href: ${element.href}`);
-    if (element.text) lines.push(`Text: "${element.text}"`);
-    const styleEntries = Object.entries(element.styles ?? {}).slice(0, 18).sort(([a], [b]) => a.localeCompare(b));
-    if (styleEntries.length) {
-      lines.push(`Computed styles: ${styleEntries.map(([k, v]) => `${k}: ${v}`).join('; ')}`);
+    const meta: string[] = [];
+    if (element.src) meta.push(`Src: ${element.src}`);
+    if (element.href) meta.push(`Href: ${element.href}`);
+    if (element.aria_label) meta.push(`Aria-label: "${element.aria_label}"`);
+    if (meta.length) lines.push(meta.join(' · '));
+    if (element.text) {
+      const t = element.text.trim();
+      lines.push(`Text: "${t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}…` : t}"`);
+    }
+    const styles = element.styles ?? {};
+    const skip = new Set(['0px', '0', 'none', 'normal', 'auto', 'static', 'visible', 'rgba(0, 0, 0, 0)']);
+    const useful = Object.entries(styles)
+      .filter(([k, v]) => {
+        if (!v || skip.has(v.trim())) return false;
+        if (k === 'opacity' && v.trim() === '1') return false;
+        if (/^margin(Top|Right|Bottom|Left)$/.test(k) && 'margin' in styles) return false;
+        if (/^padding(Top|Right|Bottom|Left)$/.test(k) && 'padding' in styles) return false;
+        if ((k === 'rowGap' || k === 'columnGap') && 'gap' in styles) return false;
+        return true;
+      })
+      .slice(0, 8)
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (useful.length) {
+      lines.push(`Styles: ${useful.map(([k, v]) => `${k}: ${v}`).join('; ')}`);
     }
     if (element.outer_html) {
-      lines.push(`HTML:\n\`\`\`html\n${element.outer_html}\n\`\`\``);
+      const compact = element.outer_html.replace(/\s+/g, ' ').trim();
+      const isIcon = element.tag === 'svg' || element.tag === 'img' || compact.includes('<svg');
+      if (isIcon || compact.length <= MAX_HTML) {
+        const clipped = compact.length > MAX_HTML ? `${compact.slice(0, MAX_HTML)}…` : compact;
+        lines.push(`\`\`\`html\n${clipped}\n\`\`\``);
+      }
     }
   }
   return lines.join('\n');
@@ -130,7 +152,8 @@ type QueuedInteraction =
 interface BridgeSnapshotMsg {
   __lunaBridge: true;
   token: string;
-  type: 'ready' | 'meta' | 'snapshot' | 'captured' | 'error';
+  type: 'ready' | 'meta' | 'snapshot' | 'captured' | 'shortcut' | 'scroll' | 'error';
+  name?: string;
   url?: string;
   title?: string;
   scrollX?: number;
@@ -139,7 +162,7 @@ interface BridgeSnapshotMsg {
   element?: BrowserElementInfo | null;
   changes?: BrowserVisualChange[];
   changes_count?: number;
-  mode?: 'element' | 'region';
+  mode?: 'element' | 'region' | BrowserMode;
   rect?: { x: number; y: number; width: number; height: number };
   message?: string;
 }
@@ -168,6 +191,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [proxyOrigin, setProxyOrigin] = useState<string | null>(null);
   const [bridgeToken, setBridgeToken] = useState<string | null>(null);
   const [iframeNavKey, setIframeNavKey] = useState(0);
+  const [literalFullscreen, setLiteralFullscreen] = useState(false);
+  const [isOsFullscreen, setIsOsFullscreen] = useState(false);
   const [frameImg, setFrameImg] = useState<string | null>(null);
   const [mode, setMode] = useState<BrowserMode>('browse');
   const [busy, setBusy] = useState(false);
@@ -177,6 +202,11 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [changes, setChanges] = useState<BrowserVisualChange[]>([]);
   const [pendingCapture, setPendingCapture] = useState<BrowserCapturePayload | null>(null);
   const [captureNote, setCaptureNote] = useState('');
+  const [pastedImages, setPastedImages] = useState<string[]>([]);
+  const captureNoteRef = useRef('');
+  captureNoteRef.current = captureNote;
+  const pendingCaptureRef = useRef<BrowserCapturePayload | null>(null);
+  pendingCaptureRef.current = pendingCapture;
   const [livePoll, setLivePoll] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [wsHasFrame, setWsHasFrame] = useState(false);
@@ -221,6 +251,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   busyRef.current = busy;
   const refreshingRef = useRef(false);
   const lastRevisionRef = useRef<number>(0);
+  const lastNavSeqRef = useRef<number>(0);
+  const handleApplyRef = useRef<(note: string, sendNow: boolean) => Promise<void>>(async () => {});
+  const draftCacheKey = `luna-browser-draft-${sessionId}`;
 
   const postToBridge = useCallback((type: string, extra?: Record<string, unknown>) => {
     const win = iframeRef.current?.contentWindow;
@@ -249,11 +282,60 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   }, []);
 
+  // Restore cached draft comment/capture across tab switches and page reloads.
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(draftCacheKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        captureNote?: string;
+        pendingCapture?: BrowserCapturePayload | null;
+        mode?: BrowserMode;
+      };
+      if (typeof parsed.captureNote === 'string') setCaptureNote(parsed.captureNote);
+      if (parsed.pendingCapture) setPendingCapture(parsed.pendingCapture);
+      if (parsed.mode) setMode(parsed.mode);
+    } catch {
+      // ignore corrupted sessionStorage entry
+    }
+  }, [draftCacheKey]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        draftCacheKey,
+        JSON.stringify({ captureNote, pendingCapture, mode }),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [draftCacheKey, captureNote, pendingCapture, mode]);
+
+  // Toggle literal 100vw x 100vh fullscreen on <body> so no ancestor `contain`/`backdrop-filter`
+  // traps `position: fixed`, and zero Luna headers/toolbars remain visible.
+  useEffect(() => {
+    if (literalFullscreen && !paused) {
+      document.body.classList.add('luna-browser-fullscreen');
+    } else {
+      document.body.classList.remove('luna-browser-fullscreen');
+    }
+    return () => {
+      document.body.classList.remove('luna-browser-fullscreen');
+    };
+  }, [literalFullscreen, paused]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsOsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
   // Hydrate initial session state when switching chats.
   useEffect(() => {
     let cancelled = false;
     setError(null);
-    setPendingCapture(null);
     setIframeUrl(null);
     setProxyOrigin(null);
     setBridgeToken(null);
@@ -271,6 +353,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         setAllowPublic(st.allow_public);
         setViewport(st.viewport);
         lastRevisionRef.current = st.revision ?? 0;
+        lastNavSeqRef.current = st.nav_seq ?? 0;
         if (!st.url) {
           setFrameImg(null);
           return;
@@ -373,6 +456,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         const capEl = msg.element ?? null;
         const capRect = msg.rect;
         const immediateMd = formatBridgeCaptureMarkdown(capMode, capUrl, capTitle, capRect, capEl);
+        setPastedImages([]);
         setPendingCapture({
           image: null,
           rect: capRect,
@@ -415,6 +499,36 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           });
         return;
       }
+      if (msg.type === 'shortcut' && msg.name) {
+        if (
+          msg.name === 'mode' &&
+          (msg.mode === 'browse' ||
+            msg.mode === 'capture-element' ||
+            msg.mode === 'capture-region' ||
+            msg.mode === 'edit')
+        ) {
+          setMode(msg.mode);
+        } else if (msg.name === 'toggleFullscreen') {
+          setLiteralFullscreen((v) => !v);
+        } else if (msg.name === 'escape') {
+          if (pendingCapture) {
+            setPendingCapture(null);
+            setCaptureNote('');
+          } else if (literalFullscreen) {
+            setLiteralFullscreen(false);
+          }
+        } else if (msg.name === 'sendEdits') {
+          void handleApplyRef.current('', true);
+        }
+        return;
+      }
+      if (msg.type === 'scroll') {
+        if (pendingCaptureRef.current && !captureNoteRef.current.trim()) {
+          setPendingCapture(null);
+          setCaptureNote('');
+        }
+        return;
+      }
       if (msg.type === 'error' && msg.message) {
         setError(msg.message);
       }
@@ -422,6 +536,90 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [engine, currentUrl, pageTitle, postToBridge]);
+
+  // Global edit & navigation shortcuts when focus sits inside the BrowserPanel UI
+  // (floating pill, toolbar, fullscreen overlay) rather than inside the iframe.
+  useEffect(() => {
+    if (!isOpen || paused) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const typing =
+        tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(target?.isContentEditable);
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+
+      if (e.key === 'Escape' && !typing) {
+        if (pendingCapture) {
+          e.preventDefault();
+          setPendingCapture(null);
+          setCaptureNote('');
+        } else if (literalFullscreen) {
+          e.preventDefault();
+          setLiteralFullscreen(false);
+          if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+        } else if (mode !== 'browse') {
+          e.preventDefault();
+          setMode('browse');
+        }
+        return;
+      }
+      if (mod && k === 'z' && !typing && mode === 'edit') {
+        e.preventDefault();
+        void handleEdit({ action: e.shiftKey ? 'redo' : 'undo' });
+        return;
+      }
+      if (mod && k === 'y' && !typing && mode === 'edit') {
+        e.preventDefault();
+        void handleEdit({ action: 'redo' });
+        return;
+      }
+      if (mod && e.key === 'Enter' && mode === 'edit' && changes.length > 0) {
+        e.preventDefault();
+        void handleApplyVisualEdits('', true);
+        return;
+      }
+      if (typing || mod) return;
+      if (e.shiftKey && k === 'f') {
+        e.preventDefault();
+        setLiteralFullscreen((v) => !v);
+        return;
+      }
+      if (mode === 'edit' && selectedEl) {
+        const step = e.shiftKey ? 10 : 1;
+        if (e.key === 'ArrowUp' && e.altKey) {
+          e.preventDefault();
+          void handleEdit({ action: 'reorder', selector: selectedEl.selector, delta: -1 });
+        } else if (e.key === 'ArrowDown' && e.altKey) {
+          e.preventDefault();
+          void handleEdit({ action: 'reorder', selector: selectedEl.selector, delta: 1 });
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          void handleEdit({ action: 'move', selector: selectedEl.selector, dx: 0, dy: -step });
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          void handleEdit({ action: 'move', selector: selectedEl.selector, dx: 0, dy: step });
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          void handleEdit({ action: 'move', selector: selectedEl.selector, dx: -step, dy: 0 });
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          void handleEdit({ action: 'move', selector: selectedEl.selector, dx: step, dy: 0 });
+        } else if (e.key === '[') {
+          e.preventDefault();
+          void handleEdit({ action: 'reorder', selector: selectedEl.selector, delta: -1 });
+        } else if (e.key === ']') {
+          e.preventDefault();
+          void handleEdit({ action: 'reorder', selector: selectedEl.selector, delta: 1 });
+        } else if (k === 'h' || e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          void handleEdit({ action: 'toggle_hide', selector: selectedEl.selector });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, paused, mode, selectedEl, changes.length, pendingCapture, literalFullscreen]);
 
   // Sync mode changes straight to the live iframe bridge (< 1 ms).
   useEffect(() => {
@@ -619,6 +817,51 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     return () => el.removeEventListener('wheel', onWheel);
   }, [engine, isOpen, mode, viewport.width, viewport.height, sendWs]);
 
+  // Lightweight live nav-sync poller for native iframe mode: detects when Luna's
+  // `browser` tool executes reload/back/forward/open and reloads the live iframe
+  // immediately WITHOUT blocking on unsaved edits or clearing user drafts.
+  useEffect(() => {
+    if (engine !== 'native' || !isOpen || paused) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden || refreshingRef.current) return;
+      const sid = sessionIdRef.current;
+      refreshingRef.current = true;
+      api
+        .browserState(sid)
+        .then((st) => {
+          if (sessionIdRef.current !== sid) return;
+          const nextSeq = st.nav_seq ?? 0;
+          if (nextSeq === lastNavSeqRef.current) return;
+          lastNavSeqRef.current = nextSeq;
+          lastRevisionRef.current = st.revision ?? lastRevisionRef.current;
+          const action = st.nav_action;
+          if (action === 'open' && st.url && st.proxy_origin && st.bridge_token) {
+            try {
+              const u = new URL(st.url);
+              setProxyOrigin(st.proxy_origin);
+              setBridgeToken(st.bridge_token);
+              setCurrentUrl(st.url);
+              setUrlInput(st.url);
+              setIframeUrl(`${st.proxy_origin}${u.pathname}${u.search}${u.hash}`);
+              setIframeNavKey((k) => k + 1);
+            } catch {
+              // ignore malformed nav_url
+            }
+          } else if (action === 'reload' || action === 'back' || action === 'forward') {
+            postToBridge('nav', { action, preserveCache: true });
+            if (action === 'reload') {
+              onNotify?.('Luna reloaded — drafts & edits preserved.', 'info');
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          refreshingRef.current = false;
+        });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [engine, isOpen, paused, postToBridge, onNotify]);
+
   // Low-cost revision sync (CDP mode only; native iframe uses real HMR natively).
   useEffect(() => {
     if (engine !== 'cdp' || !isOpen || paused) return;
@@ -789,11 +1032,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   const handleNav = async (action: 'back' | 'forward' | 'reload') => {
-    const label = action === 'reload' ? 'Reloading' : action === 'back' ? 'Going back' : 'Going forward';
-    if (!confirmDiscardChanges(label)) return;
-    if (engine === 'native' && postToBridge('nav', { action })) {
-      setSelectedEl(null);
-      setChanges([]);
+    // Non-blocking: the native iframe bridge caches edits, scroll, focus, selection,
+    // and input drafts before reloading and restores them right after.
+    if (engine === 'native' && postToBridge('nav', { action, preserveCache: true })) {
       return;
     }
     setBusy(true);
@@ -935,6 +1176,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       setBusy(false);
     }
   };
+  handleApplyRef.current = handleApplyVisualEdits;
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isOpen || engine !== 'cdp' || e.button !== 0) return;
@@ -1122,26 +1364,49 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   };
 
-  const submitPendingCapture = (sendNow: boolean) => {
+  const handleCapturePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (!item.type.startsWith('image/')) continue;
+      const file = item.getAsFile();
+      if (!file) continue;
+      e.preventDefault();
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setPastedImages((prev) => [...prev, reader.result as string].slice(0, 4));
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const submitPendingCapture = () => {
     if (!pendingCapture) return;
     const note = captureNote.trim();
     const ctx = note
-      ? `${pendingCapture.context_markdown}\nNote: ${note}`
+      ? `${note}\n\n${pendingCapture.context_markdown}`
       : pendingCapture.context_markdown;
-    const imgs = pendingCapture.image ? [pendingCapture.image] : [];
-    if (sendNow && onSendCapture) {
+    const imgs = [
+      ...(pendingCapture.image ? [pendingCapture.image] : []),
+      ...pastedImages,
+    ];
+    if (onSendCapture) {
       onSendCapture(ctx, imgs);
       onNotify?.('Sent captured UI to Luna.', 'info');
     } else {
       onAttachCapture({
         id: `browser-cap-${Date.now()}`,
-        image: pendingCapture.image ?? '',
+        image: imgs[0] ?? '',
         contextMarkdown: ctx,
       });
       onNotify?.('Captured UI attached to composer.', 'info');
     }
     setPendingCapture(null);
     setCaptureNote('');
+    setPastedImages([]);
   };
 
   const activePreset = VIEWPORT_PRESETS.find((p) => p.label === viewportPreset) ?? VIEWPORT_PRESETS[0];
@@ -1183,8 +1448,49 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const showNativeIframe = engine === 'native' && isOpen && Boolean(iframeUrl);
   const showEmpty = !showNativeIframe && !frameImg;
 
+  const toggleOsFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        setLiteralFullscreen(true);
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      // Fall back to literal 100vw x 100vh in-window fullscreen if blocked.
+    }
+  };
+
+  const exitAllFullscreen = () => {
+    setLiteralFullscreen(false);
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  };
+
   return (
-    <div className="browser-panel">
+    <div className={`browser-panel ${literalFullscreen ? 'literal-fullscreen' : ''}`}>
+      {literalFullscreen && (
+        <div className="browser-fullscreen-pill">
+          <button
+            type="button"
+            className="browser-fs-btn"
+            onClick={() => void toggleOsFullscreen()}
+            title={isOsFullscreen ? 'Exit monitor fullscreen' : 'Monitor fullscreen (hide browser chrome)'}
+          >
+            <Monitor size={12} />
+          </button>
+          <button
+            type="button"
+            className="browser-fs-btn"
+            onClick={exitAllFullscreen}
+            title="Exit fullscreen"
+          >
+            <Minimize2 size={12} />
+            <span>Exit</span>
+          </button>
+        </div>
+      )}
       <div className="browser-toolbar">
         <button
           type="button"
@@ -1255,6 +1561,15 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             <Power size={13} />
           </button>
         )}
+        <button
+          type="button"
+          className="browser-icon-btn"
+          disabled={!isOpen}
+          onClick={() => setLiteralFullscreen(true)}
+          title="Literal fullscreen (Shift+F — 100% viewport, no Luna headers)"
+        >
+          <Maximize2 size={13} />
+        </button>
         {!embedded && (
           <>
             <button
@@ -1283,6 +1598,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             type="button"
             className={`browser-mode-btn ${mode === 'browse' ? 'active' : ''}`}
             onClick={() => setMode('browse')}
+            title="Browse mode (V / Esc)"
           >
             <MousePointer2 size={12} /> Browse
           </button>
@@ -1291,7 +1607,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             className={`browser-mode-btn ${mode === 'capture-element' ? 'active' : ''}`}
             disabled={!isOpen}
             onClick={() => setMode('capture-element')}
-            title="Click any element to capture its image & styles"
+            title="Click any element to capture & comment (P)"
           >
             <MousePointerClick size={12} /> Pick
           </button>
@@ -1300,7 +1616,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             className={`browser-mode-btn ${mode === 'capture-region' ? 'active' : ''}`}
             disabled={!isOpen}
             onClick={() => setMode('capture-region')}
-            title="Drag any rectangle to capture it"
+            title="Drag any rectangle to capture & comment (R)"
           >
             <Crop size={12} /> Region
           </button>
@@ -1309,7 +1625,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             className={`browser-mode-btn ${mode === 'edit' ? 'active' : ''}`}
             disabled={!isOpen}
             onClick={() => setMode('edit')}
-            title="Select, drag, resize, reorder, tweak spacing, or edit text at 60fps"
+            title="Edit mode (E) — Ctrl+Z undo, Ctrl+Shift+Z redo, arrows nudge, Shift+arrows 10px, [ ] reorder, H hide, Ctrl+Enter send"
           >
             <Move size={12} /> Edit{changes.length > 0 ? ` (${changes.length})` : ''}
           </button>
@@ -1425,7 +1741,16 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             )}
           </div>
         ) : (
-          <div ref={stageRef} className="browser-stage">
+          <div
+            ref={stageRef}
+            className="browser-stage"
+            onScroll={() => {
+              if (pendingCaptureRef.current && !captureNoteRef.current.trim()) {
+                setPendingCapture(null);
+                setCaptureNote('');
+              }
+            }}
+          >
             <div
               ref={canvasRef}
               className={`browser-canvas-wrap mode-${mode}`}
@@ -1469,8 +1794,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
         {pendingCapture && (() => {
           const stageRect = stageRef.current?.getBoundingClientRect();
-          const boxW = 276;
-          const boxH = 92;
+          const boxW = 300;
+          const approxH = pendingCapture.image || capturePendingShot ? 220 : 52;
           let left = 12;
           let top = 12;
           if (stageRect) {
@@ -1490,81 +1815,76 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                       height: br.top - tl.top,
                     };
                   })();
-            const preferRight = targetRect.x + targetRect.width + 10 + boxW <= stageRect.width - 8;
+            const preferRight = targetRect.x + targetRect.width + 12 + boxW <= stageRect.width - 10;
             left = preferRight
-              ? targetRect.x + targetRect.width + 10
-              : Math.max(8, Math.min(stageRect.width - boxW - 8, targetRect.x));
-            top = Math.max(8, Math.min(stageRect.height - boxH - 8, targetRect.y));
+              ? targetRect.x + targetRect.width + 12
+              : Math.max(10, Math.min(stageRect.width - boxW - 10, targetRect.x));
+            top = Math.max(10, Math.min(stageRect.height - approxH - 10, targetRect.y));
           }
           return (
-            <div
-              className="browser-float-comment"
-              style={{ left, top, width: boxW }}
-            >
-              <div className="browser-float-comment-head">
-                {pendingCapture.image ? (
-                  <img
-                    src={pendingCapture.image}
-                    alt="Captured"
-                    className="browser-float-thumb"
-                  />
-                ) : (
-                  <span className="browser-float-thumb-fallback">
-                    {capturePendingShot ? (
-                      <LoaderCircle size={12} className="browser-spin" />
-                    ) : (
-                      'UI'
-                    )}
-                  </span>
-                )}
-                <span className="browser-float-sel">
-                  {pendingCapture.element?.selector ||
-                    `${Math.round(pendingCapture.rect.width)}×${Math.round(pendingCapture.rect.height)}`}
-                </span>
-                <button
-                  type="button"
-                  className="browser-pill-btn"
-                  onClick={() => {
-                    setPendingCapture(null);
-                    setCaptureNote('');
-                  }}
-                  title="Cancel"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-              <div className="browser-float-comment-row">
+            <div className="browser-float-anchor" style={{ left, top, width: boxW }}>
+              {(pendingCapture.image || capturePendingShot) && (
+                <div className="browser-float-preview">
+                  {pendingCapture.image ? (
+                    <img
+                      src={pendingCapture.image}
+                      alt="Captured preview"
+                      className="browser-float-preview-img"
+                    />
+                  ) : (
+                    <div className="browser-float-preview-loading">
+                      <LoaderCircle size={18} className="browser-spin" />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {pastedImages.length > 0 && (
+                <div className="browser-float-refs">
+                  {pastedImages.map((src, idx) => (
+                    <div key={idx} className="browser-float-ref">
+                      <img src={src} alt={`Reference ${idx + 1}`} />
+                      <button
+                        type="button"
+                        className="browser-float-ref-x"
+                        onClick={() =>
+                          setPastedImages((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        title="Remove image"
+                      >
+                        <X size={10} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="browser-float-comment">
                 <input
-                  className="browser-pill-input"
+                  className="browser-float-input"
                   value={captureNote}
                   onChange={(e) => setCaptureNote(e.target.value)}
+                  onPaste={handleCapturePaste}
                   placeholder="Tell Luna what to change…"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      submitPendingCapture(Boolean(onSendCapture));
+                      submitPendingCapture();
                     } else if (e.key === 'Escape') {
                       setPendingCapture(null);
                       setCaptureNote('');
+                      setPastedImages([]);
                     }
                   }}
                   autoFocus
                 />
                 <button
                   type="button"
-                  className="browser-pill-btn"
-                  onClick={() => submitPendingCapture(false)}
-                  title="Attach to composer without sending"
-                >
-                  <Paperclip size={12} />
-                </button>
-                <button
-                  type="button"
                   className="browser-pill-send"
-                  onClick={() => submitPendingCapture(Boolean(onSendCapture))}
-                  title="Send to Luna now (Enter)"
+                  onClick={submitPendingCapture}
+                  title="Send (Enter)"
                 >
-                  <Send size={11} />
+                  <ArrowUp size={14} strokeWidth={2.4} />
                 </button>
               </div>
             </div>

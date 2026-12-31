@@ -4,6 +4,7 @@ import {
   ArrowUp,
   Eye,
   EyeOff,
+  Redo2,
   RotateCcw,
   Send,
   SlidersHorizontal,
@@ -250,9 +251,18 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
                   className="browser-pill-btn"
                   disabled={busy}
                   onClick={() => onEdit({ action: 'undo' })}
-                  title="Undo last edit"
+                  title="Undo last edit (Ctrl+Z)"
                 >
                   <Undo2 size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="browser-pill-btn"
+                  disabled={busy}
+                  onClick={() => onEdit({ action: 'redo' })}
+                  title="Redo edit (Ctrl+Shift+Z / Ctrl+Y)"
+                >
+                  <Redo2 size={12} />
                 </button>
                 <button
                   type="button"
