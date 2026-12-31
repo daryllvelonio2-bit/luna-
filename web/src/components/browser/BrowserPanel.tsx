@@ -7,6 +7,7 @@ import {
   LoaderCircle,
   Maximize2,
   Minimize2,
+  Monitor,
   MousePointer2,
   MousePointerClick,
   Move,
@@ -168,6 +169,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [proxyOrigin, setProxyOrigin] = useState<string | null>(null);
   const [bridgeToken, setBridgeToken] = useState<string | null>(null);
   const [iframeNavKey, setIframeNavKey] = useState(0);
+  const [literalFullscreen, setLiteralFullscreen] = useState(false);
+  const [isOsFullscreen, setIsOsFullscreen] = useState(false);
   const [frameImg, setFrameImg] = useState<string | null>(null);
   const [mode, setMode] = useState<BrowserMode>('browse');
   const [busy, setBusy] = useState(false);
@@ -221,6 +224,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   busyRef.current = busy;
   const refreshingRef = useRef(false);
   const lastRevisionRef = useRef<number>(0);
+  const lastNavSeqRef = useRef<number>(0);
+  const draftCacheKey = `luna-browser-draft-${sessionId}`;
 
   const postToBridge = useCallback((type: string, extra?: Record<string, unknown>) => {
     const win = iframeRef.current?.contentWindow;
@@ -249,11 +254,60 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   }, []);
 
+  // Restore cached draft comment/capture across tab switches and page reloads.
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(draftCacheKey);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as {
+        captureNote?: string;
+        pendingCapture?: BrowserCapturePayload | null;
+        mode?: BrowserMode;
+      };
+      if (typeof parsed.captureNote === 'string') setCaptureNote(parsed.captureNote);
+      if (parsed.pendingCapture) setPendingCapture(parsed.pendingCapture);
+      if (parsed.mode) setMode(parsed.mode);
+    } catch {
+      // ignore corrupted sessionStorage entry
+    }
+  }, [draftCacheKey]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        draftCacheKey,
+        JSON.stringify({ captureNote, pendingCapture, mode }),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [draftCacheKey, captureNote, pendingCapture, mode]);
+
+  // Toggle literal 100vw x 100vh fullscreen on <body> so no ancestor `contain`/`backdrop-filter`
+  // traps `position: fixed`, and zero Luna headers/toolbars remain visible.
+  useEffect(() => {
+    if (literalFullscreen && !paused) {
+      document.body.classList.add('luna-browser-fullscreen');
+    } else {
+      document.body.classList.remove('luna-browser-fullscreen');
+    }
+    return () => {
+      document.body.classList.remove('luna-browser-fullscreen');
+    };
+  }, [literalFullscreen, paused]);
+
+  useEffect(() => {
+    const onFsChange = () => {
+      setIsOsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => document.removeEventListener('fullscreenchange', onFsChange);
+  }, []);
+
   // Hydrate initial session state when switching chats.
   useEffect(() => {
     let cancelled = false;
     setError(null);
-    setPendingCapture(null);
     setIframeUrl(null);
     setProxyOrigin(null);
     setBridgeToken(null);
@@ -271,6 +325,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         setAllowPublic(st.allow_public);
         setViewport(st.viewport);
         lastRevisionRef.current = st.revision ?? 0;
+        lastNavSeqRef.current = st.nav_seq ?? 0;
         if (!st.url) {
           setFrameImg(null);
           return;
@@ -619,6 +674,51 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     return () => el.removeEventListener('wheel', onWheel);
   }, [engine, isOpen, mode, viewport.width, viewport.height, sendWs]);
 
+  // Lightweight live nav-sync poller for native iframe mode: detects when Luna's
+  // `browser` tool executes reload/back/forward/open and reloads the live iframe
+  // immediately WITHOUT blocking on unsaved edits or clearing user drafts.
+  useEffect(() => {
+    if (engine !== 'native' || !isOpen || paused) return;
+    const timer = window.setInterval(() => {
+      if (document.hidden || refreshingRef.current) return;
+      const sid = sessionIdRef.current;
+      refreshingRef.current = true;
+      api
+        .browserState(sid)
+        .then((st) => {
+          if (sessionIdRef.current !== sid) return;
+          const nextSeq = st.nav_seq ?? 0;
+          if (nextSeq === lastNavSeqRef.current) return;
+          lastNavSeqRef.current = nextSeq;
+          lastRevisionRef.current = st.revision ?? lastRevisionRef.current;
+          const action = st.nav_action;
+          if (action === 'open' && st.url && st.proxy_origin && st.bridge_token) {
+            try {
+              const u = new URL(st.url);
+              setProxyOrigin(st.proxy_origin);
+              setBridgeToken(st.bridge_token);
+              setCurrentUrl(st.url);
+              setUrlInput(st.url);
+              setIframeUrl(`${st.proxy_origin}${u.pathname}${u.search}${u.hash}`);
+              setIframeNavKey((k) => k + 1);
+            } catch {
+              // ignore malformed nav_url
+            }
+          } else if (action === 'reload' || action === 'back' || action === 'forward') {
+            postToBridge('nav', { action, preserveCache: true });
+            if (action === 'reload') {
+              onNotify?.('Luna reloaded — drafts & edits preserved.', 'info');
+            }
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          refreshingRef.current = false;
+        });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [engine, isOpen, paused, postToBridge, onNotify]);
+
   // Low-cost revision sync (CDP mode only; native iframe uses real HMR natively).
   useEffect(() => {
     if (engine !== 'cdp' || !isOpen || paused) return;
@@ -789,11 +889,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   const handleNav = async (action: 'back' | 'forward' | 'reload') => {
-    const label = action === 'reload' ? 'Reloading' : action === 'back' ? 'Going back' : 'Going forward';
-    if (!confirmDiscardChanges(label)) return;
-    if (engine === 'native' && postToBridge('nav', { action })) {
-      setSelectedEl(null);
-      setChanges([]);
+    // Non-blocking: the native iframe bridge caches edits, scroll, focus, selection,
+    // and input drafts before reloading and restores them right after.
+    if (engine === 'native' && postToBridge('nav', { action, preserveCache: true })) {
       return;
     }
     setBusy(true);
@@ -1183,8 +1281,49 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const showNativeIframe = engine === 'native' && isOpen && Boolean(iframeUrl);
   const showEmpty = !showNativeIframe && !frameImg;
 
+  const toggleOsFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        setLiteralFullscreen(true);
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      // Fall back to literal 100vw x 100vh in-window fullscreen if blocked.
+    }
+  };
+
+  const exitAllFullscreen = () => {
+    setLiteralFullscreen(false);
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    }
+  };
+
   return (
-    <div className="browser-panel">
+    <div className={`browser-panel ${literalFullscreen ? 'literal-fullscreen' : ''}`}>
+      {literalFullscreen && (
+        <div className="browser-fullscreen-pill">
+          <button
+            type="button"
+            className="browser-fs-btn"
+            onClick={() => void toggleOsFullscreen()}
+            title={isOsFullscreen ? 'Exit monitor fullscreen' : 'Monitor fullscreen (hide browser chrome)'}
+          >
+            <Monitor size={12} />
+          </button>
+          <button
+            type="button"
+            className="browser-fs-btn"
+            onClick={exitAllFullscreen}
+            title="Exit fullscreen"
+          >
+            <Minimize2 size={12} />
+            <span>Exit</span>
+          </button>
+        </div>
+      )}
       <div className="browser-toolbar">
         <button
           type="button"
@@ -1255,6 +1394,15 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             <Power size={13} />
           </button>
         )}
+        <button
+          type="button"
+          className="browser-icon-btn"
+          disabled={!isOpen}
+          onClick={() => setLiteralFullscreen(true)}
+          title="Literal fullscreen (100% viewport, no Luna headers)"
+        >
+          <Maximize2 size={13} />
+        </button>
         {!embedded && (
           <>
             <button

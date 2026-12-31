@@ -41,6 +41,79 @@
   color: var(--text-primary);
 }
 
+/* Literal edge-to-edge fullscreen: escapes SidePanel `contain`/`backdrop-filter`
+   and hides every Luna header, tab strip, URL bar, and modebar. */
+body.luna-browser-fullscreen .chat-side-pane {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: 100vw !important;
+  border: none !important;
+  background: #000 !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  contain: none !important;
+  z-index: 9999 !important;
+}
+
+body.luna-browser-fullscreen .side-panel-header,
+body.luna-browser-fullscreen .side-doc-strip,
+body.luna-browser-fullscreen .side-panel-resizer,
+body.luna-browser-fullscreen .browser-toolbar,
+body.luna-browser-fullscreen .browser-modebar {
+  display: none !important;
+}
+
+body.luna-browser-fullscreen .browser-panel.literal-fullscreen {
+  width: 100vw;
+  height: 100vh;
+}
+
+body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
+  padding: 0;
+}
+
+.browser-fullscreen-pill {
+  position: fixed;
+  top: 8px;
+  right: 8px;
+  z-index: 10000;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: rgba(15, 16, 20, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  opacity: 0.24;
+  transition: opacity 0.15s ease;
+}
+
+.browser-fullscreen-pill:hover,
+.browser-fullscreen-pill:focus-within {
+  opacity: 1;
+}
+
+.browser-fs-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #f3f4f6;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.browser-fs-btn:hover {
+  background: rgba(255, 255, 255, 0.14);
+}
+
 .browser-toolbar {
   display: flex;
   align-items: center;

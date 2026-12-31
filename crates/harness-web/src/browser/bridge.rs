@@ -31,6 +31,11 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     'border', 'borderRadius', 'opacity', 'visibility', 'zIndex'
   ];
 
+  var CACHE_KEY = '__luna_bridge_cache_v1';
+  var CACHE_MAX_INPUTS = 40;
+  var CACHE_DEBOUNCE_MS = 180;
+  var inputCacheTimer = 0;
+
   var mode = 'browse';
   var hoverEl = null;
   var selectedEl = null;
@@ -45,6 +50,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   var pendingDragPt = null;
   var lastMetaUrl = '';
   var lastMetaTitle = '';
+  var restoring = false;
 
   function realUrl(href) {
     try {
@@ -330,18 +336,223 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     post('snapshot', snapshot());
   }
 
+  function cacheKeyForPage() {
+    try {
+      var u = new URL(realUrl(location.href));
+      return u.origin + u.pathname;
+    } catch (_) {
+      return realUrl(location.href);
+    }
+  }
+
+  function collectInputDrafts() {
+    var drafts = [];
+    var fields = document.querySelectorAll('input, textarea, [contenteditable="true"], [contenteditable=""]');
+    var count = 0;
+    for (var i = 0; i < fields.length && count < CACHE_MAX_INPUTS; i++) {
+      var f = fields[i];
+      if (isEditorUi(f)) continue;
+      var tag = f.tagName.toLowerCase();
+      var type = (f.getAttribute('type') || '').toLowerCase();
+      if (tag === 'input' && (type === 'password' || type === 'hidden' || type === 'file' || type === 'submit' || type === 'button')) {
+        continue;
+      }
+      var sel = uniqueSelector(f);
+      if (!sel) continue;
+      var isCE = tag !== 'input' && tag !== 'textarea';
+      var val = isCE ? (f.innerHTML || '') : String(f.value || '');
+      if (!val && document.activeElement !== f) continue;
+      var item = {
+        selector: sel,
+        ce: isCE,
+        value: val,
+        focused: document.activeElement === f
+      };
+      if (!isCE && typeof f.selectionStart === 'number') {
+        item.selStart = f.selectionStart;
+        item.selEnd = typeof f.selectionEnd === 'number' ? f.selectionEnd : f.selectionStart;
+      }
+      drafts.push(item);
+      count++;
+    }
+    return drafts;
+  }
+
+  function saveCache() {
+    if (restoring) return;
+    try {
+      var payload = {
+        pageKey: cacheKeyForPage(),
+        mode: mode,
+        selectedSelector: selectedEl && document.contains(selectedEl) ? uniqueSelector(selectedEl) : selectedSelector,
+        changes: changes.map(function(c) { return Object.assign({}, c); }),
+        scrollX: Math.round(window.scrollX || 0),
+        scrollY: Math.round(window.scrollY || 0),
+        inputs: collectInputDrafts(),
+        savedAt: Date.now()
+      };
+      sessionStorage.setItem(CACHE_KEY, JSON.stringify(payload));
+    } catch (_) {}
+  }
+
+  function clearCache() {
+    try { sessionStorage.removeItem(CACHE_KEY); } catch (_) {}
+  }
+
+  function replayChange(ch) {
+    if (!ch || !ch.selector) return false;
+    var el = resolveElement(ch.selector);
+    if (!el) return false;
+    var kind = ch.kind;
+    var after = ch.after || {};
+    var before = ch.before || {};
+    if (kind === 'move') {
+      var prevTransform = el.style.transform;
+      var prevDx = el._lunaDx || 0;
+      var prevDy = el._lunaDy || 0;
+      var nextDx = Number(after.dx != null ? after.dx : prevDx);
+      var nextDy = Number(after.dy != null ? after.dy : prevDy);
+      el._lunaDx = nextDx;
+      el._lunaDy = nextDy;
+      el.style.transform = after.transform || ('translate(' + nextDx + 'px, ' + nextDy + 'px)');
+      undoStack.push({ undo: function() { el._lunaDx = prevDx; el._lunaDy = prevDy; el.style.transform = prevTransform; } });
+      return true;
+    }
+    if (kind === 'resize') {
+      var prevW = el.style.width;
+      var prevH = el.style.height;
+      if (after.width) el.style.width = String(after.width);
+      if (after.height) el.style.height = String(after.height);
+      undoStack.push({ undo: function() { el.style.width = prevW; el.style.height = prevH; } });
+      return true;
+    }
+    if (kind === 'style') {
+      var keys = Object.keys(after);
+      if (!keys.length) return false;
+      var prop = keys[0];
+      if (TRACKED_PROPS.indexOf(prop) === -1) return false;
+      var prevInline = el.style[prop];
+      el.style[prop] = String(after[prop] || '');
+      undoStack.push({ undo: function() { el.style[prop] = prevInline; } });
+      return true;
+    }
+    if (kind === 'text') {
+      var prevText = el.textContent || '';
+      el.textContent = String(after.text != null ? after.text : '');
+      undoStack.push({ undo: function() { el.textContent = prevText; } });
+      return true;
+    }
+    if (kind === 'visibility') {
+      var wasHidden = Boolean(before.hidden);
+      var nextHidden = Boolean(after.hidden);
+      if (nextHidden) el.setAttribute(HIDDEN_ATTR, '1');
+      else el.removeAttribute(HIDDEN_ATTR);
+      undoStack.push({ undo: function() { if (wasHidden) el.setAttribute(HIDDEN_ATTR, '1'); else el.removeAttribute(HIDDEN_ATTR); } });
+      return true;
+    }
+    if (kind === 'reorder') {
+      var parent = el.parentElement;
+      if (!parent) return false;
+      var siblings = Array.from(parent.children).filter(function(c) { return !isEditorUi(c); });
+      var toIdx = Number(after.sibling_index);
+      var fromIdx = siblings.indexOf(el);
+      if (!isNaN(toIdx) && fromIdx !== -1 && toIdx >= 0 && toIdx < siblings.length && toIdx !== fromIdx) {
+        var prevNext = el.nextSibling;
+        if (toIdx < fromIdx) parent.insertBefore(el, siblings[toIdx]);
+        else parent.insertBefore(el, siblings[toIdx].nextSibling);
+        undoStack.push({ undo: function() { parent.insertBefore(el, prevNext); } });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  var pendingReplay = [];
+
+  function restoreCache(isRetry) {
+    var raw = null;
+    try { raw = sessionStorage.getItem(CACHE_KEY); } catch (_) { return false; }
+    if (!raw) return false;
+    var cached = null;
+    try { cached = JSON.parse(raw); } catch (_) { return false; }
+    if (!cached || cached.pageKey !== cacheKeyForPage()) return false;
+    restoring = true;
+    var missed = [];
+    try {
+      if (!isRetry && Array.isArray(cached.changes) && cached.changes.length > 0 && changes.length === 0) {
+        changes = cached.changes.slice();
+        undoStack = [];
+        for (var i = 0; i < changes.length; i++) {
+          if (!replayChange(changes[i])) missed.push(changes[i]);
+        }
+        pendingReplay = missed;
+      } else if (isRetry && pendingReplay.length > 0) {
+        for (var r = 0; r < pendingReplay.length; r++) {
+          if (!replayChange(pendingReplay[r])) missed.push(pendingReplay[r]);
+        }
+        pendingReplay = missed;
+      }
+      if (cached.mode) {
+        mode = cached.mode;
+        updateRegionShield();
+      }
+      if (cached.selectedSelector) {
+        var found = resolveElement(cached.selectedSelector);
+        if (found) {
+          selectedEl = found;
+          selectedSelector = cached.selectedSelector;
+          if (mode === 'edit') placeBox('__luna_select_box', found, true);
+        }
+      }
+      if (Array.isArray(cached.inputs)) {
+        for (var j = 0; j < cached.inputs.length; j++) {
+          var d = cached.inputs[j];
+          var f = resolveElement(d.selector);
+          if (!f) continue;
+          if (d.ce) {
+            if (f.innerHTML !== d.value) f.innerHTML = d.value;
+          } else {
+            var currentVal = String(f.value || '');
+            if (currentVal !== d.value) {
+              var proto = f.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+              var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+              if (desc && desc.set) desc.set.call(f, d.value);
+              else f.value = d.value;
+              try { f.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+            }
+          }
+          if (d.focused) {
+            try { f.focus({ preventScroll: true }); } catch (_) {}
+            if (!d.ce && typeof d.selStart === 'number' && typeof f.setSelectionRange === 'function') {
+              try { f.setSelectionRange(d.selStart, d.selEnd); } catch (_) {}
+            }
+          }
+        }
+      }
+      if (typeof cached.scrollX === 'number' || typeof cached.scrollY === 'number') {
+        try { window.scrollTo(cached.scrollX || 0, cached.scrollY || 0); } catch (_) {}
+      }
+    } finally {
+      restoring = false;
+    }
+    post('snapshot', snapshot());
+    return true;
+  }
+
   function applyEdit(payload) {
     var action = payload.action;
     if (action === 'undo') {
       var entry = undoStack.pop();
       if (entry) { entry.undo(); changes.pop(); }
       placeBox('__luna_select_box', selectedEl, true);
+      saveCache();
       sendSnapshot();
       return;
     }
     if (action === 'reset') {
       while (undoStack.length) undoStack.pop().undo();
       changes = [];
+      clearCache();
       placeBox('__luna_select_box', selectedEl, true);
       sendSnapshot();
       return;
@@ -443,6 +654,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       });
     }
     placeBox('__luna_select_box', el, true);
+    saveCache();
     sendSnapshot();
   }
 
@@ -605,6 +817,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         });
         placeBox('__luna_select_box', el, true);
       }
+      saveCache();
       sendSnapshot();
     }
   }, true);
@@ -652,6 +865,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
           placeBox('__luna_select_box', selectedEl, true);
         }
+        saveCache();
         sendSnapshot();
         break;
       case 'edit':
@@ -661,9 +875,13 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         sendSnapshot();
         break;
       case 'nav':
+        saveCache();
         if (msg.action === 'back') history.back();
         else if (msg.action === 'forward') history.forward();
         else if (msg.action === 'reload') location.reload();
+        break;
+      case 'clearCache':
+        clearCache();
         break;
       case 'setOverlay':
         if (msg.visible === false) hideAllOverlays();
@@ -685,9 +903,24 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   window.addEventListener('popstate', function() { postMeta(false); });
   window.addEventListener('hashchange', function() { postMeta(false); });
 
+  document.addEventListener('input', function() {
+    if (restoring) return;
+    if (inputCacheTimer) window.clearTimeout(inputCacheTimer);
+    inputCacheTimer = window.setTimeout(function() {
+      inputCacheTimer = 0;
+      saveCache();
+    }, CACHE_DEBOUNCE_MS);
+  }, true);
+  window.addEventListener('pagehide', saveCache);
+  window.addEventListener('beforeunload', saveCache);
+
   function init() {
+    var restored = restoreCache(false);
     postMeta(true);
     post('ready', snapshot());
+    if (restored) {
+      window.setTimeout(function() { restoreCache(true); }, 250);
+    }
     var titleEl = document.querySelector('title');
     if (titleEl && typeof MutationObserver !== 'undefined') {
       new MutationObserver(function() { postMeta(false); }).observe(titleEl, { childList: true, characterData: true, subtree: true });
