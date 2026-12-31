@@ -973,6 +973,7 @@ impl WebState {
             let team_binding_for_tools = team_binding.clone();
             let team_wake_state: Option<Weak<WebState>> =
                 team_binding.as_ref().map(|_| Arc::downgrade(self));
+            let browser_tool_state = Arc::downgrade(self);
             let extra_tools: Option<ExtraToolRegistrar> = Some(Arc::new(move |registry| {
                 let skills_dir = skills_dir.clone();
                 let ws_skills_dir = ws_skills_dir.clone();
@@ -983,6 +984,7 @@ impl WebState {
                 let agent_tool_filter = agent_tool_filter.clone();
                 let team_binding_for_tools = team_binding_for_tools.clone();
                 let team_wake_state = team_wake_state.clone();
+                let browser_tool_state = browser_tool_state.clone();
                 Box::pin(async move {
                     let mut all_skills = Vec::new();
                     if let Ok(skills) = SkillLoader::load_skills_from_dir(&skills_dir) {
@@ -1018,10 +1020,16 @@ impl WebState {
                     register_schedule_tools_with_service(
                         &reg_dyn,
                         scheduler_svc,
-                        Some(sid_for_tools),
+                        Some(sid_for_tools.clone()),
                         true,
                     )
                     .await?;
+                    registry
+                        .register(Arc::new(crate::browser::tool::BrowserTool::new(
+                            browser_tool_state,
+                            sid_for_tools,
+                        )))
+                        .await?;
                     register_profile_tools(&reg_dyn, &cfg_for_profiles, true).await?;
                     if let (Some(binding), Some(weak)) =
                         (team_binding_for_tools.clone(), team_wake_state.clone())
