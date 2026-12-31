@@ -186,6 +186,21 @@ pub const INSTALL_EDITOR_JS: &str = r#"
     const siblingIndex = parent ? Array.from(parent.children).filter(c => !isEditorUi(c)).indexOf(el) : 0;
     const siblingCount = parent ? Array.from(parent.children).filter(c => !isEditorUi(c)).length : 1;
     const hasDirectText = Array.from(el.childNodes).some(n => n.nodeType === 3 && n.nodeValue && n.nodeValue.trim().length > 0);
+    let outerHtml = null;
+    try {
+      const clone = el.cloneNode(true);
+      if (clone.nodeType === 1) {
+        clone.removeAttribute(HIDDEN_ATTR);
+        clone.removeAttribute(EDITOR_ATTR);
+        const marked = clone.querySelectorAll ? clone.querySelectorAll(`[${HIDDEN_ATTR}],[${EDITOR_ATTR}]`) : [];
+        for (const m of marked) {
+          m.removeAttribute(HIDDEN_ATTR);
+          m.removeAttribute(EDITOR_ATTR);
+        }
+        const raw = clone.outerHTML || '';
+        outerHtml = raw.length > 1600 ? raw.slice(0, 1600) + '<!-- truncated -->' : raw;
+      }
+    } catch (_) {}
     return {
       tag: el.tagName.toLowerCase(),
       id: el.id || null,
@@ -198,6 +213,7 @@ pub const INSTALL_EDITOR_JS: &str = r#"
       aria_label: el.getAttribute('aria-label') || null,
       href: el.getAttribute('href') || null,
       src: el.getAttribute('src') || null,
+      outer_html: outerHtml,
       rect: {
         x: Math.max(0, Math.round(r.left)),
         y: Math.max(0, Math.round(r.top)),

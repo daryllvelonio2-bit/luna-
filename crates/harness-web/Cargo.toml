@@ -17,6 +17,7 @@ harness-plugins = { workspace = true }
 harness-scheduler = { workspace = true }
 harness-mcp = { workspace = true }
 base64 = { workspace = true }
+async-trait = { workspace = true }
 image = { workspace = true }
 futures-util = { workspace = true }
 tokio = { workspace = true }

@@ -1496,6 +1496,7 @@ async fn delete_session(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&session_id);
+    crate::browser::close_session(&state.browser, &session_id).await;
     Ok(StatusCode::OK)
 }
 

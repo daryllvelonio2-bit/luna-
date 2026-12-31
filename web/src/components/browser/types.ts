@@ -32,6 +32,7 @@ export interface BrowserElementInfo {
   aria_label: string | null;
   href: string | null;
   src: string | null;
+  outer_html: string | null;
   rect: BrowserRect;
   viewport: BrowserViewport;
   styles: Record<string, string>;

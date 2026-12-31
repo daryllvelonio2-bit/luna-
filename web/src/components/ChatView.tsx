@@ -3426,6 +3426,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               onToggleWide={() => onToggleBrowserWide?.()}
               onClose={() => onToggleBrowserPanel?.()}
               onAttachCapture={(attachment) => setPendingBrowserCapture(attachment)}
+              onSendCapture={(text, images) => onSendMessage(text, images)}
               onNotify={onNotify}
             />
           </aside>
