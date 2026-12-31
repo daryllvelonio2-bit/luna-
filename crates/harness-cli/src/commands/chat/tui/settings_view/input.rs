@@ -6,9 +6,8 @@ use harness_core::{HarnessError, MemoryMode, ThemeMode, ThemeVariant};
 
 use super::super::super::interactive::state::{Env, Flow};
 use super::super::actions::{
-    apply_memory_mode_choice, apply_update_from_popup, handle_settings_command,
-    open_memory_cards_submenu, open_provider_picker_for, open_settings_voice_menu, show_text_modal,
-    toggle_settings_main_item,
+    apply_memory_mode_choice, apply_update_from_popup, open_memory_cards_submenu,
+    open_provider_picker_for, open_settings_voice_menu, show_text_modal, toggle_settings_main_item,
 };
 use super::super::state::{ActiveModal, ModelTarget, SelectAction, TuiState};
 use super::registry::{all_sections, build_page, page_row_at, page_row_count};
@@ -16,7 +15,7 @@ use super::{
     build_settings_snapshot, SettingsAction, SettingsFocus, SettingsHitTarget, SettingsSection,
     SettingsState,
 };
-use crate::commands::chat::commands::format_settings_summary;
+use crate::commands::chat::commands::{format_settings_summary, handle_settings_command};
 
 /// Handle one keystroke while `ActiveModal::Settings` owns input.
 pub(crate) async fn handle_settings_key(
