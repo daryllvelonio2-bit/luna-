@@ -413,7 +413,7 @@ fn render_md(
                     &mut pending_prefix,
                 );
                 out.push(Line::from(Span::styled(
-                    "─".repeat(width),
+                    "─".repeat(width.min(48)),
                     Style::default().fg(text_dim()),
                 )));
             }
@@ -492,26 +492,6 @@ fn render_table(out: &mut Vec<Line<'static>>, table: &TableBuffer, width: usize)
             break;
         };
         widths[widest] -= 1;
-    }
-    // Grow to fill the available width instead of stopping at the natural
-    // content width, so a small table spans the full terminal like the
-    // surrounding prose instead of ending part-way across the screen.
-    // Surplus is shared in proportion to each column's natural width; the
-    // remainder from flooring goes one cell at a time to the widest columns.
-    let total: usize = widths.iter().sum();
-    if total > 0 && total < max_content && cols > 0 {
-        let surplus = max_content - total;
-        let mut grown: Vec<usize> = widths.iter().map(|w| w + surplus * w / total).collect();
-        let mut leftover = max_content - grown.iter().sum::<usize>();
-        let mut order: Vec<usize> = (0..cols).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(widths[i]));
-        let mut idx = 0usize;
-        while leftover > 0 {
-            grown[order[idx % cols]] += 1;
-            leftover -= 1;
-            idx += 1;
-        }
-        widths = grown;
     }
 
     struct PreparedRow {
@@ -1477,50 +1457,6 @@ mod tests {
                 .iter()
                 .any(|s| s.style.fg == Some(accent_coral())),
             "header cells should use the accent color"
-        );
-    }
-
-    #[test]
-    fn horizontal_rule_spans_the_full_width() {
-        let lines = render_markdown("above\n\n---\n\nbelow", 80);
-        let joined = text_of(&lines);
-        let rule = lines
-            .iter()
-            .find(|l| l.spans.iter().any(|s| s.content.contains('─')))
-            .expect("rule line");
-        let rule_text: String = rule
-            .spans
-            .iter()
-            .map(|s| s.content.as_ref())
-            .collect::<String>()
-            .trim()
-            .to_string();
-        assert_eq!(
-            rule_text,
-            "─".repeat(80),
-            "rule must span the full content width:\n{joined}"
-        );
-    }
-
-    #[test]
-    fn small_table_grows_to_fill_the_available_width() {
-        let md = "| A | B |\n|---|---|\n| one | two |";
-        let lines = render_markdown(md, 80);
-        let joined = text_of(&lines);
-        assert!(
-            lines.iter().all(|l| l.width() <= 80),
-            "table overflowed:\n{joined}"
-        );
-        let border = lines.first().expect("table top border");
-        assert_eq!(
-            border.width(),
-            80,
-            "small table must fill the available width instead of stopping \
-             at its natural width:\n{joined}"
-        );
-        assert!(
-            joined.contains("one") && joined.contains("two"),
-            "expanded table lost its cells:\n{joined}"
         );
     }
 
