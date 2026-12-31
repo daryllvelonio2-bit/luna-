@@ -310,24 +310,6 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   }, [deliveryMode]);
 
-  // Build and sync lightweight GPU markers + animated Luna cursor to the live iframe.
-  useEffect(() => {
-    const queuedMarkers: ActiveTaskMarker[] = commentQueue.map((item, idx) => ({
-      id: item.id,
-      index: idx + 1,
-      selector: item.selector,
-      rect: item.rect,
-      scrollX: item.scrollX,
-      scrollY: item.scrollY,
-      status: 'queued',
-    }));
-    const combined = [...queuedMarkers, ...activeMarkers];
-    markersPayloadRef.current = combined;
-    if (engine === 'native' && isOpen && bridgeToken) {
-      postToBridge('setMarkers', { markers: combined });
-    }
-  }, [commentQueue, activeMarkers, engine, isOpen, bridgeToken, postToBridge]);
-
   // Flip working markers to a brief green check flash when Luna finishes her turn.
   useEffect(() => {
     const wasWorking = prevWorkingRef.current;
@@ -414,6 +396,24 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       return false;
     }
   }, []);
+
+  // Build and sync lightweight GPU markers + animated Luna cursor to the live iframe.
+  useEffect(() => {
+    const queuedMarkers: ActiveTaskMarker[] = commentQueue.map((item, idx) => ({
+      id: item.id,
+      index: idx + 1,
+      selector: item.selector,
+      rect: item.rect,
+      scrollX: item.scrollX,
+      scrollY: item.scrollY,
+      status: 'queued',
+    }));
+    const combined = [...queuedMarkers, ...activeMarkers];
+    markersPayloadRef.current = combined;
+    if (engine === 'native' && isOpen && bridgeToken) {
+      postToBridge('setMarkers', { markers: combined });
+    }
+  }, [commentQueue, activeMarkers, engine, isOpen, bridgeToken, postToBridge]);
 
   const applyFrame = useCallback((payload: BrowserFramePayload) => {
     setFrameImg(payload.image);
