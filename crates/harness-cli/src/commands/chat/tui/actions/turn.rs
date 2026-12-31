@@ -19,21 +19,46 @@ pub(crate) async fn replay_and_parse(
     Ok(parse_turns_from_history(&replayed.history))
 }
 
+fn turn_is_compaction_summary(turn: &TurnRecord, summary: &str) -> bool {
+    turn.user_query == "Compaction" && turn.reply.trim() == summary.trim()
+}
+
+fn turn_is_checkpoint_for_summary(turn: &TurnRecord, summary: &str) -> bool {
+    let wanted = summary.trim();
+    turn.tool_items.len() == 1
+        && turn
+            .tool_items
+            .first()
+            .is_some_and(|it| it.is_compaction() && it.output.trim() == wanted)
+}
+
+/// Place a compaction summary card at its stored checkpoint's index (replacing
+/// the lone `__compaction__` marker in place) so it stays where the compaction
+/// happened instead of re-spawning at the bottom of the transcript on every
+/// replay. Appends only when no matching card or checkpoint exists in `rebuilt`.
+fn place_compaction_card(rebuilt: &mut Vec<TurnRecord>, card: TurnRecord) {
+    if rebuilt
+        .iter()
+        .any(|t| turn_is_compaction_summary(t, &card.reply))
+    {
+        return;
+    }
+    if let Some(idx) = rebuilt
+        .iter()
+        .position(|t| turn_is_checkpoint_for_summary(t, &card.reply))
+    {
+        rebuilt[idx] = card;
+        return;
+    }
+    rebuilt.push(card);
+}
+
 /// Re-attach the live-only `Compaction` summary cards after a same-session
-/// replay rebuilds `turns` from the store.
-///
-/// Automatic folds are silent by design; an explicit `/compact` shows its
-/// summary as a `Compaction` turn that exists only in the live transcript
-/// (`apply_compaction_completed`), so a settle replay or WS resync replacing
-/// `st.turns` must not drop it back to a bare "Context compacted" marker.
+/// replay rebuilds `turns` from the store, keeping each card at its stored
+/// checkpoint position instead of appending duplicates at the latest turn.
 pub(crate) fn carry_compaction_cards(previous: &[TurnRecord], rebuilt: &mut Vec<TurnRecord>) {
     for card in previous.iter().filter(|t| t.user_query == "Compaction") {
-        if !rebuilt
-            .iter()
-            .any(|t| t.user_query == "Compaction" && t.reply == card.reply)
-        {
-            rebuilt.push(card.clone());
-        }
+        place_compaction_card(rebuilt, card.clone());
     }
 }
 
@@ -353,12 +378,9 @@ pub async fn apply_compaction_completed(env: &Env<'_>, st: &mut TuiState) {
     }
     if let Some((notice, dur)) = result {
         if let Some(summary) = notice.summary.clone() {
-            if !st
-                .turns
-                .iter()
-                .any(|t| t.user_query == "Compaction" && t.reply == summary)
-            {
-                st.turns.push(TurnRecord {
+            place_compaction_card(
+                &mut st.turns,
+                TurnRecord {
                     user_query: "Compaction".to_string(),
                     reasoning: None,
                     tools: Vec::new(),
@@ -367,8 +389,8 @@ pub async fn apply_compaction_completed(env: &Env<'_>, st: &mut TuiState) {
                     reply: summary,
                     command_output: false,
                     stats: None,
-                });
-            }
+                },
+            );
         }
     }
     st.settled_cache.clear();
@@ -526,5 +548,50 @@ mod compaction_card_tests {
         let mut again = rebuilt.clone();
         carry_compaction_cards(&previous, &mut again);
         assert_eq!(again.len(), 1);
+    }
+
+    /// Regression: when a replay already holds the stored compaction checkpoint
+    /// (`is_summary = 1` parsed as a lone `__compaction__` turn) followed by
+    /// newer turns, `carry_compaction_cards` must upgrade that checkpoint in
+    /// place instead of pushing a duplicate `Compaction` card after the latest
+    /// message.
+    #[test]
+    fn compaction_card_stays_at_stored_checkpoint_instead_of_appending_at_end() {
+        let make_msg = |q: &str, r: &str| TurnRecord {
+            user_query: q.to_string(),
+            reasoning: None,
+            tools: Vec::new(),
+            tool_items: Vec::new(),
+            duration: std::time::Duration::from_secs(1),
+            reply: r.to_string(),
+            command_output: false,
+            stats: None,
+        };
+        let checkpoint = TurnRecord {
+            user_query: String::new(),
+            reasoning: None,
+            tools: Vec::new(),
+            tool_items: vec![crate::commands::chat::render::TurnProcessItem::compaction(
+                "folded summary\n",
+            )],
+            duration: std::time::Duration::ZERO,
+            reply: String::new(),
+            command_output: false,
+            stats: None,
+        };
+        let previous = vec![compaction_card("folded summary")];
+        let mut rebuilt = vec![
+            make_msg("old", "old reply"),
+            checkpoint,
+            make_msg("latest", "latest reply"),
+        ];
+
+        carry_compaction_cards(&previous, &mut rebuilt);
+
+        assert_eq!(rebuilt.len(), 3, "must not duplicate the compaction card");
+        assert_eq!(rebuilt[0].user_query, "old");
+        assert_eq!(rebuilt[1].user_query, "Compaction");
+        assert_eq!(rebuilt[1].reply, "folded summary");
+        assert_eq!(rebuilt[2].user_query, "latest");
     }
 }
