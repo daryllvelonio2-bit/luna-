@@ -97,6 +97,9 @@ pub fn get_provider_catalog() -> Vec<ProviderDescriptor> {
         kiro_cli_descriptor(),
         kiro_descriptor(),
         supercode_descriptor(),
+        agy_cli_descriptor(),
+        claude_cli_descriptor(),
+        codex_cli_descriptor(),
     ]
 }
 
@@ -739,6 +742,52 @@ fn apmix_descriptor() -> ProviderDescriptor {
         context_windows: ctx_windows(&[
             ("deepseek-v4-flash-free", 128_000),
             ("gpt6-luna-free", 128_000),
+        ]),
+    }
+}
+
+fn agy_cli_descriptor() -> ProviderDescriptor {
+    ProviderDescriptor {
+        id: "agy-cli".to_string(),
+        display_name: "Antigravity CLI".to_string(),
+        default_base_url: "agy://local".to_string(),
+        models_endpoint: "/models".to_string(),
+        timeout_secs: DEFAULT_TIMEOUT_SECS,
+        auth_header_format: AuthHeaderFormat::None,
+        context_windows: ctx_windows(&[
+            ("gemini-2.5-pro", GEMINI_INPUT_TOKENS),
+            ("gemini-2.5-flash", GEMINI_INPUT_TOKENS),
+            ("claude-sonnet-4-5", 200_000),
+            ("claude-opus-4-5", 200_000),
+        ]),
+    }
+}
+
+fn claude_cli_descriptor() -> ProviderDescriptor {
+    ProviderDescriptor {
+        id: "claude-cli".to_string(),
+        display_name: "Claude Code CLI".to_string(),
+        default_base_url: "claude://local".to_string(),
+        models_endpoint: "/models".to_string(),
+        timeout_secs: DEFAULT_TIMEOUT_SECS,
+        auth_header_format: AuthHeaderFormat::None,
+        context_windows: ctx_windows(&[("sonnet", 200_000), ("opus", 200_000), ("haiku", 200_000)]),
+    }
+}
+
+fn codex_cli_descriptor() -> ProviderDescriptor {
+    ProviderDescriptor {
+        id: "codex-cli".to_string(),
+        display_name: "Codex CLI".to_string(),
+        default_base_url: "codex://local".to_string(),
+        models_endpoint: "/models".to_string(),
+        timeout_secs: DEFAULT_TIMEOUT_SECS,
+        auth_header_format: AuthHeaderFormat::None,
+        context_windows: ctx_windows(&[
+            ("gpt-5-codex", 200_000),
+            ("gpt-5", 200_000),
+            ("o3", 200_000),
+            ("o4-mini", 200_000),
         ]),
     }
 }

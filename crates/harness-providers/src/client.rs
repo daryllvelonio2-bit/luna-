@@ -1810,6 +1810,19 @@ impl GenericProviderClient {
                 .await;
         }
 
+        if let Some(driver) =
+            crate::headless_cli::HeadlessDriver::from_provider_id(&self.provider_id)
+        {
+            return crate::headless_cli::execute_headless_completion(
+                driver,
+                &model,
+                messages,
+                options,
+                self.session_id.clone(),
+            )
+            .await;
+        }
+
         if self.provider_id == "opencode-cli" || self.provider_id == "opencode-headless" {
             return crate::opencode::execute_opencode_completion_cli(
                 &model,
@@ -1883,6 +1896,19 @@ impl GenericProviderClient {
             return self
                 .stream_via_codex(&model, messages, tools, options)
                 .await;
+        }
+
+        if let Some(driver) =
+            crate::headless_cli::HeadlessDriver::from_provider_id(&self.provider_id)
+        {
+            return crate::headless_cli::stream_headless_completion(
+                driver,
+                &model,
+                messages,
+                options,
+                self.session_id.clone(),
+            )
+            .await;
         }
 
         if self.provider_id == "opencode-cli" || self.provider_id == "opencode-headless" {

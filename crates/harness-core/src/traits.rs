@@ -86,7 +86,8 @@ pub fn is_opencode_agent_route_id(id: &str) -> bool {
         "opencode-cli" | "opencode-headless" | "opencode-bin" => "opencode-cli",
         _ => cleaned.as_str(),
     };
-    key != "opencode-free" && key.starts_with("opencode")
+    (key != "opencode-free" && key.starts_with("opencode"))
+        || matches!(key, "agy-cli" | "claude-cli" | "codex-cli")
 }
 
 #[async_trait]

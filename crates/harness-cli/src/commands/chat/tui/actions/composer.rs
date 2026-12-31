@@ -688,7 +688,16 @@ pub async fn run_slash_command(
             return Ok(Flow::Continue);
         }
         "/settings" if arg.is_none() => {
-            open_settings_menu(env, st, 0);
+            let snap =
+                crate::commands::chat::tui::settings_view::build_settings_snapshot_async(env, st)
+                    .await;
+            st.modal = ActiveModal::Settings(
+                crate::commands::chat::tui::settings_view::SettingsState::new(
+                    crate::commands::chat::tui::settings_view::SettingsSection::Preferences,
+                    0,
+                    snap,
+                ),
+            );
             return Ok(Flow::Continue);
         }
         "/auto-compact" | "/autocompact" if arg.is_none() => {
@@ -757,7 +766,7 @@ pub async fn run_slash_command(
             return Ok(Flow::Continue);
         }
         "/connect" => {
-            open_connect_menu(st);
+            open_providers_settings(env, st).await;
             return Ok(Flow::Continue);
         }
         "/jobs" | "/tasks" | "/subagents" => {
