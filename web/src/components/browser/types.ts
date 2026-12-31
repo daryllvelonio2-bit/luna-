@@ -122,7 +122,7 @@ export interface BrowserPendingAttachment {
 export type BrowserMode = 'browse' | 'capture-element' | 'capture-region' | 'edit';
 
 export interface BrowserEditRequest {
-  action: 'move' | 'resize' | 'reorder' | 'style' | 'text' | 'toggle_hide' | 'undo' | 'redo' | 'reset';
+  action: 'move' | 'resize' | 'reorder' | 'style' | 'text' | 'toggle_hide' | 'delete' | 'undo' | 'redo' | 'reset';
   selector?: string;
   dx?: number;
   dy?: number;

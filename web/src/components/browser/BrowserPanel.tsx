@@ -816,9 +816,12 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         } else if (e.key === ']') {
           e.preventDefault();
           void handleEdit({ action: 'reorder', selector: selectedEl.selector, delta: 1 });
-        } else if (k === 'h' || e.key === 'Delete' || e.key === 'Backspace') {
+        } else if (k === 'h') {
           e.preventDefault();
           void handleEdit({ action: 'toggle_hide', selector: selectedEl.selector });
+        } else if (e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          void handleEdit({ action: 'delete', selector: selectedEl.selector });
         }
       }
     };

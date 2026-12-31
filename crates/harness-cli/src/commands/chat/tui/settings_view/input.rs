@@ -424,14 +424,8 @@ pub(in crate::commands::chat) async fn execute_settings_action(
         SettingsAction::OpenMemoryCardsPicker => {
             open_memory_cards_submenu(env, st);
         }
-        SettingsAction::OpenDefaultModelPicker => {
-            open_provider_picker_for(env, st, ModelTarget::Session).await;
-        }
         SettingsAction::OpenApprovalModelPicker => {
             open_provider_picker_for(env, st, ModelTarget::Approval).await;
-        }
-        SettingsAction::OpenImageFallbackPicker => {
-            open_provider_picker_for(env, st, ModelTarget::ImageFallback).await;
         }
         SettingsAction::ToggleVoiceEnabled => {
             toggle_settings_main_item(env, st, 12).await;

@@ -925,6 +925,11 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
   color: var(--bg-canvas);
 }
 
+.word-mini-btn.danger:hover:not(:disabled) {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+}
+
 .word-mini-btn:disabled {
   opacity: 0.36;
   cursor: default;
@@ -998,31 +1003,51 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
   border: 1px solid var(--border-strong);
 }
 
-.word-spacing-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 8px;
-  border-radius: 9px;
+.word-spacing-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  width: 176px;
+  padding: 8px;
+  border-radius: 10px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.44);
-  flex-wrap: wrap;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.48);
+  align-self: flex-end;
 }
 
-.word-dim-field {
-  display: inline-flex;
+.word-spacing-head {
+  display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 10px;
+  justify-content: space-between;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  letter-spacing: 0.02em;
+  padding-bottom: 2px;
+}
+
+.word-spacing-close {
+  min-width: 20px;
+  height: 20px;
+  padding: 0;
+}
+
+.word-dim-row {
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
   font-family: var(--font-mono);
   color: var(--text-muted);
 }
 
-.word-dim-field input {
-  width: 48px;
+.word-dim-row input {
+  width: 100%;
+  min-width: 0;
   height: 24px;
-  padding: 0 5px;
+  padding: 0 6px;
   border-radius: 5px;
   border: 1px solid var(--border-subtle);
   background: var(--bg-code);
@@ -1030,13 +1055,10 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
   font-size: 11px;
   font-family: var(--font-mono);
   outline: none;
+  box-sizing: border-box;
 }
 
-.word-dim-field.wide input {
-  width: 72px;
-}
-
-.word-dim-field input:focus {
+.word-dim-row input:focus {
   border-color: var(--border-strong);
 }
 

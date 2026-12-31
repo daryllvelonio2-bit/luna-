@@ -95,9 +95,72 @@ fn candidate_dirs(driver: HeadlessDriver) -> Vec<PathBuf> {
     dirs
 }
 
+/// Parse stdout of `agy models` (one `<modelId>\t<displayName>` per line).
+pub fn parse_agy_models_output(stdout: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let model_id = trimmed.split('\t').next().unwrap_or("").trim();
+        if model_id.is_empty() || model_id.contains(' ') || model_id.ends_with("...") {
+            continue;
+        }
+        if !out.iter().any(|existing: &String| existing == model_id) {
+            out.push(model_id.to_string());
+        }
+    }
+    out
+}
+
+/// Fetch real live models from the local CLI binary (never touches credentials).
+/// Results are cached in [`super::WarmPool`] so subsequent lookups are instant.
+pub async fn fetch_driver_models(driver: HeadlessDriver) -> Vec<String> {
+    let pool = super::WarmPool::global();
+    if let Some(cached) = pool.discovered_models(driver) {
+        return cached;
+    }
+
+    if driver == HeadlessDriver::Agy {
+        if let Some(bin) = detect_driver(driver).binary_path {
+            let mut cmd = tokio::process::Command::new(&bin);
+            cmd.arg("models")
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::null());
+            if let Ok(Ok(output)) =
+                tokio::time::timeout(std::time::Duration::from_secs(15), cmd.output()).await
+            {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let parsed = parse_agy_models_output(&text);
+                if !parsed.is_empty() {
+                    pool.record_discovered_models(driver, parsed.clone());
+                    return parsed;
+                }
+            }
+        }
+    }
+
+    driver
+        .default_models()
+        .iter()
+        .map(|m| m.to_string())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_agy_models_tab_separated_output() {
+        let sample = "Fetching available models...\n\ngemini-4-neon-high\tGemini Neon (High)\nclaude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)\ngemini-4-neon-high\tGemini Neon (High)\n";
+        assert_eq!(
+            parse_agy_models_output(sample),
+            vec!["gemini-4-neon-high", "claude-sonnet-5-5-high"]
+        );
+    }
 
     #[test]
     fn check_dir_finds_exact_binary_file() {

@@ -194,7 +194,9 @@ impl ModelDiscovery {
         }
         let mut cache = self.load_cache();
 
-        if !force_refresh {
+        let is_headless_cli =
+            crate::headless_cli::HeadlessDriver::from_provider_id(&provider_key).is_some();
+        if !force_refresh && !is_headless_cli {
             if let Some(models) = serve_from_cache(&cache, &cache_key, self.ttl, Utc::now()) {
                 debug!("Returning cached models for '{}'", cache_key);
                 return Ok(models);
@@ -484,11 +486,7 @@ impl ModelDiscovery {
 
         if let Some(driver) = crate::headless_cli::HeadlessDriver::from_provider_id(provider_id) {
             return Ok(names_only(
-                driver
-                    .default_models()
-                    .iter()
-                    .map(|m| m.to_string())
-                    .collect(),
+                crate::headless_cli::fetch_driver_models(driver).await,
             ));
         }
 

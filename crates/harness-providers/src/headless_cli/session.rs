@@ -42,6 +42,7 @@ pub struct WarmSession {
     pending_rpc: PendingRpcMap,
     active_turn: Arc<Mutex<Option<ActiveTurn>>>,
     remote_session_id: Arc<Mutex<Option<String>>>,
+    current_model: Arc<Mutex<Option<String>>>,
     turn_lock: AsyncMutex<()>,
     child: AsyncMutex<Option<Child>>,
 }
@@ -209,6 +210,7 @@ impl WarmSession {
             pending_rpc,
             active_turn,
             remote_session_id,
+            current_model: Arc::new(Mutex::new(None)),
             turn_lock: AsyncMutex::new(()),
             child: AsyncMutex::new(Some(child)),
         };
@@ -243,6 +245,28 @@ impl WarmSession {
                         .remote_session_id
                         .lock()
                         .unwrap_or_else(|e| e.into_inner()) = Some(sid.to_string());
+                }
+                if let Some(cur) = res
+                    .get("models")
+                    .and_then(|m| m.get("currentModelId"))
+                    .and_then(Value::as_str)
+                {
+                    *session
+                        .current_model
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner()) = Some(cur.to_string());
+                }
+                if let Some(arr) = res
+                    .get("models")
+                    .and_then(|m| m.get("availableModels"))
+                    .and_then(Value::as_array)
+                {
+                    let ids: Vec<String> = arr
+                        .iter()
+                        .filter_map(|item| item.get("modelId").and_then(Value::as_str))
+                        .map(String::from)
+                        .collect();
+                    WarmPool::global().record_discovered_models(HeadlessDriver::Agy, ids);
                 }
             }
         } else if driver == HeadlessDriver::Codex {
@@ -325,8 +349,32 @@ impl WarmSession {
 
         let (frame, prompt_req_id) = match self.driver {
             HeadlessDriver::Agy => {
-                let id = self.next_id.fetch_add(1, Ordering::SeqCst);
                 let sid = remote_id.unwrap_or_else(|| luna_session_id.clone());
+                if let Some(ref target_model) = model {
+                    let needs_switch = self
+                        .current_model
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .as_deref()
+                        != Some(target_model.as_str());
+                    if needs_switch && !target_model.trim().is_empty() {
+                        let sm_id = self.next_id.fetch_add(1, Ordering::SeqCst);
+                        let sm_frame = json!({
+                            "jsonrpc": "2.0",
+                            "id": sm_id,
+                            "method": "session/set_model",
+                            "params": {
+                                "sessionId": sid,
+                                "modelId": target_model
+                            }
+                        });
+                        if self.rpc_call(sm_id, sm_frame).await.is_ok() {
+                            *self.current_model.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(target_model.clone());
+                        }
+                    }
+                }
+                let id = self.next_id.fetch_add(1, Ordering::SeqCst);
                 let f = json!({
                     "jsonrpc": "2.0",
                     "id": id,

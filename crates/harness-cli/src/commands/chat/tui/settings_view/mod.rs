@@ -64,8 +64,8 @@ impl SettingsSection {
             7 => (Self::Memory, 1),
             8 => (Self::Memory, 2),
             9 => (Self::Memory, 3),
-            10 => (Self::Models, 1),
-            11 => (Self::Models, 2),
+            10 => (Self::Permissions, 1),
+            11 => (Self::Models, 0),
             12 => (Self::Voice, 0),
             13 => (Self::Permissions, 0),
             14 => (Self::About, 1),
@@ -171,7 +171,6 @@ pub struct SettingsSnapshot {
     pub current_provider: String,
     pub current_model: String,
     pub approval_model_badge: String,
-    pub image_fallback_badge: String,
     pub voice_enabled: bool,
     pub voice_provider: String,
     pub voice_name: String,
@@ -234,9 +233,7 @@ pub enum SettingsAction {
     ToggleMemoryMode,
     CycleMemoryCards,
     OpenMemoryCardsPicker,
-    OpenDefaultModelPicker,
     OpenApprovalModelPicker,
-    OpenImageFallbackPicker,
     ToggleVoiceEnabled,
     OpenVoiceMenu,
     ToggleVoiceAutoSend,
@@ -524,9 +521,9 @@ pub(in crate::commands::chat) async fn build_settings_snapshot_async(
     let mut model_groups = Vec::new();
     for cli in &cli_drivers {
         if cli.installed {
-            let models: Vec<String> = cached
-                .get(cli.driver.provider_id())
-                .cloned()
+            let models: Vec<String> = pool
+                .discovered_models(cli.driver)
+                .or_else(|| cached.get(cli.driver.provider_id()).cloned())
                 .filter(|v| !v.is_empty())
                 .unwrap_or_else(|| {
                     cli.driver
@@ -535,6 +532,12 @@ pub(in crate::commands::chat) async fn build_settings_snapshot_async(
                         .map(|m| m.to_string())
                         .collect()
                 });
+            if pool.discovered_models(cli.driver).is_none() && cli.driver == HeadlessDriver::Agy {
+                let d = cli.driver;
+                tokio::spawn(async move {
+                    let _ = harness_providers::fetch_driver_models(d).await;
+                });
+            }
             model_groups.push(ProviderModelsGroup {
                 id: cli.driver.provider_id().to_string(),
                 display_name: cli.driver.display_name().to_string(),
@@ -596,13 +599,6 @@ pub(in crate::commands::chat) fn build_settings_snapshot(
     };
 
     let cfg = &env.config;
-    let image_fallback_badge = match (
-        cfg.model.image_fallback_provider.as_deref(),
-        cfg.model.image_fallback_model.as_deref(),
-    ) {
-        (Some(p), Some(m)) => format!("{p}/{m}"),
-        _ => "None".to_string(),
-    };
     SettingsSnapshot {
         theme: cfg.display.theme,
         theme_variant: cfg.display.theme_variant,
@@ -622,7 +618,6 @@ pub(in crate::commands::chat) fn build_settings_snapshot(
         current_provider: env.current_provider.clone(),
         current_model: env.current_model.clone(),
         approval_model_badge: format_approval_model_badge(env, st),
-        image_fallback_badge,
         voice_enabled: cfg.voice.enabled,
         voice_provider: cfg.voice.provider.clone(),
         voice_name: cfg.voice.voice_name.clone(),
@@ -664,7 +659,6 @@ mod tests {
             current_provider: "codex-cli".to_string(),
             current_model: "gpt-5-codex".to_string(),
             approval_model_badge: "same as default".to_string(),
-            image_fallback_badge: "None".to_string(),
             voice_enabled: false,
             voice_provider: "gemini".to_string(),
             voice_name: "Aoede".to_string(),

@@ -31,9 +31,10 @@ pub use codex::{
 };
 pub use discovery::{ModelDiscovery, ModelListing};
 pub use headless_cli::{
-    detect_all_drivers, detect_driver, execute_headless_completion, set_permission_bridge,
-    stream_headless_completion, CliDetection, CliPermissionDecision, CliPermissionRequest,
-    HeadlessDriver, PermissionBridge, WarmPool, WarmStatus,
+    detect_all_drivers, detect_driver, execute_headless_completion, fetch_driver_models,
+    parse_agy_models_output, set_permission_bridge, stream_headless_completion, CliDetection,
+    CliPermissionDecision, CliPermissionRequest, HeadlessDriver, PermissionBridge, WarmPool,
+    WarmStatus,
 };
 pub use opencode::{
     detect_opencode_credentials, detect_opencode_credentials_detailed,
