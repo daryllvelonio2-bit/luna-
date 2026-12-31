@@ -331,7 +331,11 @@ export const App: React.FC = () => {
     try {
       const raw = sessionStorage.getItem('luna.sidePanel.v1');
       const tab = raw ? (JSON.parse(raw) as { tab?: SidePanelTab }).tab : undefined;
-      return tab === 'browser' || tab === 'tasks' || tab === 'diffs' || tab === 'media' || tab === 'ui'
+      return tab === 'browser' ||
+        tab === 'tasks' ||
+        tab === 'changes' ||
+        tab === 'artifacts' ||
+        tab === 'plugin'
         ? tab
         : 'browser';
     } catch {
