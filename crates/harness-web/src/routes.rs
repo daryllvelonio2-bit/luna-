@@ -27,8 +27,8 @@ use harness_core::{
     ModelProvider, NotesEngine, Role, SessionRecord, SessionStore, ToolDefinition, ToolResult,
 };
 use harness_plugins::{
-    plugin_skill, PluginAgentEntry, PluginBuilderSpec, PluginSummary, SkillLoader,
-    PLUGIN_SKILL_NAME,
+    github_skill, plugin_skill, PluginAgentEntry, PluginBuilderSpec, PluginSummary, SkillLoader,
+    GITHUB_SKILL_NAME, PLUGIN_SKILL_NAME,
 };
 use harness_providers::{get_provider_catalog, GenericProviderClient};
 use harness_scheduler::{automation_skill, AUTOMATION_SKILL_NAME};
@@ -611,6 +611,14 @@ async fn bootstrap(
     }
     if !has_skill(&skills, PLUGIN_SKILL_NAME) {
         let s = plugin_skill();
+        skills.push(serde_json::json!({
+            "name": s.name,
+            "description": s.description,
+            "source": "builtin",
+        }));
+    }
+    if !has_skill(&skills, GITHUB_SKILL_NAME) {
+        let s = github_skill();
         skills.push(serde_json::json!({
             "name": s.name,
             "description": s.description,

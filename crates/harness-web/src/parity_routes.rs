@@ -24,7 +24,9 @@ use serde::Deserialize;
 
 use harness_core::hooks::{HookRunner, PROJECT_HOOKS_RELATIVE, USER_HOOKS_RELATIVE};
 use harness_mcp::connect_mcp_server;
-use harness_plugins::{plugin_skill, SkillLoader, PLUGIN_SKILL_NAME};
+use harness_plugins::{
+    github_skill, plugin_skill, SkillLoader, GITHUB_SKILL_NAME, PLUGIN_SKILL_NAME,
+};
 use harness_scheduler::{automation_skill, AUTOMATION_SKILL_NAME};
 
 use crate::state::WebState;
@@ -304,6 +306,7 @@ async fn list_skills(
     };
     let has_automation = has_skill(AUTOMATION_SKILL_NAME);
     let has_plugin = has_skill(PLUGIN_SKILL_NAME);
+    let has_github = has_skill(GITHUB_SKILL_NAME);
     if !has_automation {
         let s = automation_skill();
         skills.push(serde_json::json!({
@@ -316,6 +319,16 @@ async fn list_skills(
     }
     if !has_plugin {
         let s = plugin_skill();
+        skills.push(serde_json::json!({
+            "name": s.name,
+            "description": s.description,
+            "path": s.file_path.display().to_string(),
+            "has_command": s.command.is_some(),
+            "source": "builtin",
+        }));
+    }
+    if !has_github {
+        let s = github_skill();
         skills.push(serde_json::json!({
             "name": s.name,
             "description": s.description,
