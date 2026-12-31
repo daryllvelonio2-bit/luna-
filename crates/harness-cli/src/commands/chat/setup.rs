@@ -498,5 +498,11 @@ fn load_skills(config: &Config) -> Option<Arc<Vec<harness_plugins::Skill>>> {
     {
         all_skills.push(harness_plugins::plugin_skill());
     }
+    if !all_skills
+        .iter()
+        .any(|s| harness_plugins::names_match(&s.name, harness_plugins::GITHUB_SKILL_NAME))
+    {
+        all_skills.push(harness_plugins::github_skill());
+    }
     (!all_skills.is_empty()).then(|| Arc::new(all_skills))
 }

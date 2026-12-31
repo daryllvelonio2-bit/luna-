@@ -19,8 +19,8 @@ use harness_core::team::team_binding_for_session;
 use harness_core::tools::{register_profile_tools, register_team_tools_with_wake};
 use harness_core::{ApprovalDecision, ClarifyResponse, HarnessError, ToolRegistry};
 use harness_plugins::{
-    plugin_skill, register_plugin_tools, PluginManager, SkillLoader, SkillViewTool, SkillsListTool,
-    PLUGIN_SKILL_NAME,
+    github_skill, plugin_skill, register_plugin_tools, PluginManager, SkillLoader, SkillViewTool,
+    SkillsListTool, GITHUB_SKILL_NAME, PLUGIN_SKILL_NAME,
 };
 use harness_providers::{CredentialManager, ModelDiscovery};
 use harness_scheduler::{
@@ -1006,6 +1006,12 @@ impl WebState {
                         .any(|s| harness_plugins::names_match(&s.name, PLUGIN_SKILL_NAME))
                     {
                         all_skills.push(plugin_skill());
+                    }
+                    if !all_skills
+                        .iter()
+                        .any(|s| harness_plugins::names_match(&s.name, GITHUB_SKILL_NAME))
+                    {
+                        all_skills.push(github_skill());
                     }
                     if !all_skills.is_empty() {
                         let skills_arc = Arc::new(all_skills);
