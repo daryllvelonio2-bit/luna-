@@ -195,7 +195,8 @@ pub fn create_router(state: Arc<WebState>) -> Router {
         .merge(crate::schedule_routes::schedule_router())
         .merge(crate::parity_routes::parity_router())
         .merge(crate::memory_routes::memory_router())
-        .merge(crate::team_routes::team_router());
+        .merge(crate::team_routes::team_router())
+        .merge(crate::browser::routes::browser_router());
     router
         // Authenticate every privileged API call (HTTP and WebSocket) before the
         // handler runs. Only the launch-token exchange, static assets, and the

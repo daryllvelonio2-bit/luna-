@@ -34,6 +34,13 @@ import type {
   WorkspaceBrowseResult,
   PriorityInstructionItem,
 } from './types';
+import type {
+  BrowserApplyPayload,
+  BrowserCapturePayload,
+  BrowserEditRequest,
+  BrowserFramePayload,
+  BrowserStatePayload,
+} from './components/browser/types';
 
 /** Thrown when `POST /send` is gated: `auto` needs a decision model + priority instructions. */
 export class DecisionModelNotConfiguredError extends Error {
@@ -1163,6 +1170,149 @@ class ApiClient {
       throw new Error(`TTS failed (${res.status})`);
     }
     return res.blob();
+  }
+
+  public async browserState(sessionId: string): Promise<BrowserStatePayload> {
+    return this.request<BrowserStatePayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/state`
+    );
+  }
+
+  public async browserOpen(
+    sessionId: string,
+    url: string,
+    allowPublic?: boolean
+  ): Promise<BrowserFramePayload> {
+    return this.request<BrowserFramePayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/open`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ url, allow_public: allowPublic }),
+      }
+    );
+  }
+
+  public async browserNav(
+    sessionId: string,
+    action: 'back' | 'forward' | 'reload'
+  ): Promise<BrowserFramePayload> {
+    return this.request<BrowserFramePayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/nav`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ action }),
+      }
+    );
+  }
+
+  public async browserViewport(
+    sessionId: string,
+    width: number,
+    height: number
+  ): Promise<BrowserFramePayload> {
+    return this.request<BrowserFramePayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/viewport`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ width, height }),
+      }
+    );
+  }
+
+  public async browserFrame(sessionId: string): Promise<BrowserFramePayload> {
+    return this.request<BrowserFramePayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/frame`
+    );
+  }
+
+  public async browserInteract(
+    sessionId: string,
+    payload: {
+      kind: 'click' | 'dblclick' | 'wheel' | 'type' | 'press';
+      x?: number;
+      y?: number;
+      dx?: number;
+      dy?: number;
+      text?: string;
+      key?: string;
+    }
+  ): Promise<BrowserFramePayload> {
+    return this.request<BrowserFramePayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/interact`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  public async browserCapture(
+    sessionId: string,
+    payload: {
+      mode: 'element' | 'region';
+      x: number;
+      y: number;
+      width?: number;
+      height?: number;
+      note?: string;
+    }
+  ): Promise<BrowserCapturePayload> {
+    return this.request<BrowserCapturePayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/capture`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  public async browserEditorSelect(
+    sessionId: string,
+    x: number,
+    y: number
+  ): Promise<BrowserFramePayload> {
+    return this.request<BrowserFramePayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/editor/select`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ x, y }),
+      }
+    );
+  }
+
+  public async browserEditorEdit(
+    sessionId: string,
+    payload: BrowserEditRequest
+  ): Promise<BrowserFramePayload> {
+    return this.request<BrowserFramePayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/editor/edit`,
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    );
+  }
+
+  public async browserEditorApply(
+    sessionId: string,
+    note?: string
+  ): Promise<BrowserApplyPayload> {
+    return this.request<BrowserApplyPayload>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/editor/apply`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ note: note || undefined }),
+      }
+    );
+  }
+
+  public async browserClose(sessionId: string): Promise<{ closed: boolean }> {
+    return this.request<{ closed: boolean }>(
+      `/api/sessions/${encodeURIComponent(sessionId)}/browser/close`,
+      {
+        method: 'POST',
+      }
+    );
   }
 }
 

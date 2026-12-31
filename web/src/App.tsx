@@ -318,6 +318,8 @@ export const App: React.FC = () => {
   const [plugins, setPlugins] = useState<PluginSummary[]>([]);
   const [activeChatPluginId, setActiveChatPluginId] = useState<string | null>(null);
   const [pluginPanelOpen, setPluginPanelOpen] = useState(false);
+  const [browserPanelOpen, setBrowserPanelOpen] = useState(false);
+  const [browserWide, setBrowserWide] = useState(false);
 
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState<SettingsTab>('general');
@@ -2359,7 +2361,23 @@ export const App: React.FC = () => {
             pluginCommands={pluginCommands}
             activePlugin={activeChatPlugin}
             pluginPanelOpen={pluginPanelOpen}
-            onTogglePluginPanel={() => setPluginPanelOpen((v) => !v)}
+            onTogglePluginPanel={() =>
+              setPluginPanelOpen((v) => {
+                const next = !v;
+                if (next) setBrowserPanelOpen(false);
+                return next;
+              })
+            }
+            browserPanelOpen={browserPanelOpen}
+            onToggleBrowserPanel={() =>
+              setBrowserPanelOpen((v) => {
+                const next = !v;
+                if (next) setPluginPanelOpen(false);
+                return next;
+              })
+            }
+            browserWide={browserWide}
+            onToggleBrowserWide={() => setBrowserWide((v) => !v)}
             onPluginUpdated={handlePluginUpdated}
             onEditPluginWithLuna={handleEditPluginWithLuna}
             onNotify={pushNotice}

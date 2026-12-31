@@ -1,0 +1,608 @@
+//! Axum HTTP routes for the built-in browser tab, capture picker, and visual editor.
+
+use std::sync::Arc;
+
+use axum::extract::{Path, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use serde::Deserialize;
+
+use super::{
+    browser_session_name, crop_png, eval_json, format_capture_context,
+    format_visual_changes_context, png_data_url, resolve_agent_browser_bin, run_agent_browser,
+    screenshot_png_bytes, scripts, validate_browser_url, MAX_VIEWPORT_HEIGHT, MAX_VIEWPORT_WIDTH,
+    MIN_VIEWPORT_DIM,
+};
+use crate::state::WebState;
+
+pub fn browser_router() -> Router<Arc<WebState>> {
+    Router::new()
+        .route(
+            "/api/sessions/{session_id}/browser/state",
+            get(browser_state),
+        )
+        .route(
+            "/api/sessions/{session_id}/browser/open",
+            post(browser_open),
+        )
+        .route("/api/sessions/{session_id}/browser/nav", post(browser_nav))
+        .route(
+            "/api/sessions/{session_id}/browser/viewport",
+            post(browser_viewport),
+        )
+        .route(
+            "/api/sessions/{session_id}/browser/frame",
+            get(browser_frame),
+        )
+        .route(
+            "/api/sessions/{session_id}/browser/interact",
+            post(browser_interact),
+        )
+        .route(
+            "/api/sessions/{session_id}/browser/capture",
+            post(browser_capture),
+        )
+        .route(
+            "/api/sessions/{session_id}/browser/editor/select",
+            post(browser_editor_select),
+        )
+        .route(
+            "/api/sessions/{session_id}/browser/editor/edit",
+            post(browser_editor_edit),
+        )
+        .route(
+            "/api/sessions/{session_id}/browser/editor/apply",
+            post(browser_editor_apply),
+        )
+        .route(
+            "/api/sessions/{session_id}/browser/close",
+            post(browser_close),
+        )
+}
+
+fn require_bin() -> Result<String, (StatusCode, String)> {
+    resolve_agent_browser_bin().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "agent-browser CLI was not found. Install it (`npm i -g agent-browser`) or set LUNA_AGENT_BROWSER."
+                .to_string(),
+        )
+    })
+}
+
+fn map_err(err: String) -> (StatusCode, String) {
+    (StatusCode::BAD_GATEWAY, err)
+}
+
+async fn capture_frame_payload(
+    state: &Arc<WebState>,
+    session_id: &str,
+    bin: &str,
+    b_session: &str,
+) -> Result<serde_json::Value, (StatusCode, String)> {
+    let snap = eval_json(bin, b_session, scripts::SNAPSHOT_JS)
+        .await
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let url = snap
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let title = snap
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let vw = snap
+        .pointer("/viewport/width")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(super::DEFAULT_VIEWPORT_WIDTH as u64) as u32;
+    let vh = snap
+        .pointer("/viewport/height")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(super::DEFAULT_VIEWPORT_HEIGHT as u64) as u32;
+    let changes_count = snap
+        .get("changes")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+
+    let png = screenshot_png_bytes(bin, b_session)
+        .await
+        .map_err(map_err)?;
+    let image = png_data_url(&png);
+
+    let cached = state
+        .browser
+        .update_state(session_id, |s| {
+            s.open = !url.is_empty();
+            s.url = url.clone();
+            s.title = title.clone();
+            s.viewport_width = vw;
+            s.viewport_height = vh;
+            s.changes_count = changes_count;
+        })
+        .await;
+
+    Ok(serde_json::json!({
+        "image": image,
+        "url": cached.url,
+        "title": cached.title,
+        "viewport": { "width": cached.viewport_width, "height": cached.viewport_height },
+        "allow_public": cached.allow_public,
+        "open": cached.open,
+        "changes_count": cached.changes_count,
+        "element": snap.get("element").cloned().unwrap_or(serde_json::Value::Null),
+        "changes": snap.get("changes").cloned().unwrap_or_else(|| serde_json::json!([])),
+    }))
+}
+
+async fn browser_state(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+) -> Json<serde_json::Value> {
+    let bin = resolve_agent_browser_bin();
+    let cached = state.browser.get_state(&session_id).await;
+    Json(serde_json::json!({
+        "available": bin.is_some(),
+        "open": cached.open,
+        "url": cached.url,
+        "title": cached.title,
+        "viewport": { "width": cached.viewport_width, "height": cached.viewport_height },
+        "allow_public": cached.allow_public,
+        "changes_count": cached.changes_count,
+    }))
+}
+
+#[derive(Deserialize)]
+struct OpenReq {
+    url: String,
+    #[serde(default)]
+    allow_public: Option<bool>,
+}
+
+async fn browser_open(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<OpenReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
+    let current = state.browser.get_state(&session_id).await;
+    let allow_public = req.allow_public.unwrap_or(current.allow_public);
+    let url =
+        validate_browser_url(&req.url, allow_public).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+
+    let lock = state.browser.session_lock(&session_id).await;
+    let _guard = lock.lock().await;
+
+    state
+        .browser
+        .update_state(&session_id, |s| {
+            s.allow_public = allow_public;
+        })
+        .await;
+
+    let vw = current.viewport_width.to_string();
+    let vh = current.viewport_height.to_string();
+    let _ = run_agent_browser(&bin, &b_session, &["set", "viewport", &vw, &vh], None).await;
+    run_agent_browser(&bin, &b_session, &["open", &url], None)
+        .await
+        .map_err(map_err)?;
+
+    Ok(Json(
+        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct NavReq {
+    action: String,
+}
+
+async fn browser_nav(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<NavReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
+    let cmd = match req.action.as_str() {
+        "back" => "back",
+        "forward" => "forward",
+        "reload" => "reload",
+        other => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Unsupported nav action: {other}"),
+            ));
+        }
+    };
+    let lock = state.browser.session_lock(&session_id).await;
+    let _guard = lock.lock().await;
+    run_agent_browser(&bin, &b_session, &[cmd], None)
+        .await
+        .map_err(map_err)?;
+    Ok(Json(
+        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct ViewportReq {
+    width: u32,
+    height: u32,
+}
+
+async fn browser_viewport(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<ViewportReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
+    let w = req.width.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_WIDTH);
+    let h = req.height.clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_HEIGHT);
+    let lock = state.browser.session_lock(&session_id).await;
+    let _guard = lock.lock().await;
+    run_agent_browser(
+        &bin,
+        &b_session,
+        &["set", "viewport", &w.to_string(), &h.to_string()],
+        None,
+    )
+    .await
+    .map_err(map_err)?;
+    Ok(Json(
+        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+    ))
+}
+
+async fn browser_frame(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
+    let lock = state.browser.session_lock(&session_id).await;
+    let _guard = lock.lock().await;
+    Ok(Json(
+        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct InteractReq {
+    kind: String,
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    #[serde(default)]
+    dx: Option<f64>,
+    #[serde(default)]
+    dy: Option<f64>,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    key: Option<String>,
+}
+
+async fn browser_interact(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<InteractReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
+    let lock = state.browser.session_lock(&session_id).await;
+    let _guard = lock.lock().await;
+
+    match req.kind.as_str() {
+        "click" => {
+            let (x, y) = (req.x.unwrap_or(0.0), req.y.unwrap_or(0.0));
+            let xs = format!("{x:.1}");
+            let ys = format!("{y:.1}");
+            run_agent_browser(&bin, &b_session, &["mouse", "move", &xs, &ys], None)
+                .await
+                .map_err(map_err)?;
+            run_agent_browser(&bin, &b_session, &["mouse", "down", "left"], None)
+                .await
+                .map_err(map_err)?;
+            run_agent_browser(&bin, &b_session, &["mouse", "up", "left"], None)
+                .await
+                .map_err(map_err)?;
+        }
+        "dblclick" => {
+            let (x, y) = (req.x.unwrap_or(0.0), req.y.unwrap_or(0.0));
+            let xs = format!("{x:.1}");
+            let ys = format!("{y:.1}");
+            run_agent_browser(&bin, &b_session, &["mouse", "move", &xs, &ys], None)
+                .await
+                .map_err(map_err)?;
+            for _ in 0..2 {
+                run_agent_browser(&bin, &b_session, &["mouse", "down", "left"], None)
+                    .await
+                    .map_err(map_err)?;
+                run_agent_browser(&bin, &b_session, &["mouse", "up", "left"], None)
+                    .await
+                    .map_err(map_err)?;
+            }
+        }
+        "wheel" => {
+            if let (Some(x), Some(y)) = (req.x, req.y) {
+                let xs = format!("{x:.1}");
+                let ys = format!("{y:.1}");
+                let _ =
+                    run_agent_browser(&bin, &b_session, &["mouse", "move", &xs, &ys], None).await;
+            }
+            let dy = format!("{:.1}", req.dy.unwrap_or(240.0));
+            let dx = format!("{:.1}", req.dx.unwrap_or(0.0));
+            run_agent_browser(&bin, &b_session, &["mouse", "wheel", &dy, &dx], None)
+                .await
+                .map_err(map_err)?;
+        }
+        "type" => {
+            let text = req.text.unwrap_or_default();
+            if !text.is_empty() {
+                run_agent_browser(&bin, &b_session, &["keyboard", "type", "--", &text], None)
+                    .await
+                    .map_err(map_err)?;
+            }
+        }
+        "press" => {
+            let key = req.key.unwrap_or_default();
+            if !key.is_empty() {
+                run_agent_browser(&bin, &b_session, &["press", "--", &key], None)
+                    .await
+                    .map_err(map_err)?;
+            }
+        }
+        other => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Unsupported interaction kind: {other}"),
+            ));
+        }
+    }
+
+    Ok(Json(
+        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct CaptureReq {
+    mode: String,
+    x: f64,
+    y: f64,
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn browser_capture(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<CaptureReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
+    let lock = state.browser.session_lock(&session_id).await;
+    let _guard = lock.lock().await;
+
+    let cached = state.browser.get_state(&session_id).await;
+    let (rect, element) = match req.mode.as_str() {
+        "element" => {
+            let el = eval_json(&bin, &b_session, &scripts::inspect_at_js(req.x, req.y))
+                .await
+                .map_err(map_err)?;
+            let rect = el.get("rect").cloned().unwrap_or_else(
+                || serde_json::json!({ "x": req.x, "y": req.y, "width": 120.0, "height": 60.0 }),
+            );
+            (rect, Some(el))
+        }
+        "region" => {
+            let rw = req.width.unwrap_or(1.0).max(1.0);
+            let rh = req.height.unwrap_or(1.0).max(1.0);
+            let cx = req.x + rw / 2.0;
+            let cy = req.y + rh / 2.0;
+            let el = eval_json(&bin, &b_session, &scripts::inspect_at_js(cx, cy))
+                .await
+                .ok()
+                .filter(|v| !v.is_null());
+            (
+                serde_json::json!({ "x": req.x, "y": req.y, "width": rw, "height": rh }),
+                el,
+            )
+        }
+        other => {
+            return Err((
+                StatusCode::BAD_REQUEST,
+                format!("Capture mode must be 'element' or 'region', got '{other}'"),
+            ));
+        }
+    };
+
+    // Hide the editor overlay briefly so the captured PNG is clean.
+    let _ = eval_json(&bin, &b_session, scripts::HIDE_OVERLAY_JS).await;
+    let full_png = screenshot_png_bytes(&bin, &b_session)
+        .await
+        .map_err(map_err);
+    let _ = eval_json(&bin, &b_session, scripts::SHOW_OVERLAY_JS).await;
+    let full_png = full_png?;
+
+    let rx = rect.get("x").and_then(|v| v.as_f64()).unwrap_or(req.x);
+    let ry = rect.get("y").and_then(|v| v.as_f64()).unwrap_or(req.y);
+    let rw = rect.get("width").and_then(|v| v.as_f64()).unwrap_or(120.0);
+    let rh = rect.get("height").and_then(|v| v.as_f64()).unwrap_or(60.0);
+    let cropped = crop_png(&full_png, rx, ry, rw, rh, req.mode == "element").map_err(map_err)?;
+
+    let context_markdown = format_capture_context(
+        &req.mode,
+        &cached.url,
+        &cached.title,
+        &rect,
+        element.as_ref(),
+        req.note.as_deref(),
+    );
+
+    Ok(Json(serde_json::json!({
+        "image": png_data_url(&cropped),
+        "rect": rect,
+        "element": element,
+        "url": cached.url,
+        "title": cached.title,
+        "context_markdown": context_markdown,
+    })))
+}
+
+#[derive(Deserialize)]
+struct SelectReq {
+    x: f64,
+    y: f64,
+}
+
+async fn browser_editor_select(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<SelectReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
+    let lock = state.browser.session_lock(&session_id).await;
+    let _guard = lock.lock().await;
+
+    let _ = eval_json(&bin, &b_session, &scripts::select_at_js(req.x, req.y))
+        .await
+        .map_err(map_err)?;
+    Ok(Json(
+        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+    ))
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct EditReq {
+    action: String,
+    #[serde(default)]
+    selector: Option<String>,
+    #[serde(default)]
+    dx: Option<f64>,
+    #[serde(default)]
+    dy: Option<f64>,
+    #[serde(default)]
+    width: Option<f64>,
+    #[serde(default)]
+    height: Option<f64>,
+    #[serde(default)]
+    delta: Option<i32>,
+    #[serde(default)]
+    prop: Option<String>,
+    #[serde(default)]
+    value: Option<String>,
+    #[serde(default)]
+    text: Option<String>,
+}
+
+async fn browser_editor_edit(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<EditReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
+    let lock = state.browser.session_lock(&session_id).await;
+    let _guard = lock.lock().await;
+
+    let payload = serde_json::to_string(&req).map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            format!("Invalid edit payload: {e}"),
+        )
+    })?;
+    let snap = eval_json(&bin, &b_session, &scripts::apply_edit_js(&payload))
+        .await
+        .map_err(map_err)?;
+    if let Some(err) = snap.get("error").and_then(|v| v.as_str()) {
+        return Err((StatusCode::BAD_REQUEST, err.to_string()));
+    }
+    Ok(Json(
+        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct ApplyReq {
+    #[serde(default)]
+    note: Option<String>,
+}
+
+async fn browser_editor_apply(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+    Json(req): Json<ApplyReq>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
+    let lock = state.browser.session_lock(&session_id).await;
+    let _guard = lock.lock().await;
+
+    let snap = eval_json(&bin, &b_session, scripts::SNAPSHOT_JS)
+        .await
+        .map_err(map_err)?;
+    let url = snap
+        .get("url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let title = snap
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let changes = snap
+        .get("changes")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if changes.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "No pending visual edits to apply.".to_string(),
+        ));
+    }
+
+    let _ = eval_json(&bin, &b_session, scripts::HIDE_OVERLAY_JS).await;
+    let png = screenshot_png_bytes(&bin, &b_session)
+        .await
+        .map_err(map_err);
+    let _ = eval_json(&bin, &b_session, scripts::SHOW_OVERLAY_JS).await;
+    let png = png?;
+
+    let context_markdown =
+        format_visual_changes_context(&url, &title, &changes, req.note.as_deref());
+
+    Ok(Json(serde_json::json!({
+        "image": png_data_url(&png),
+        "url": url,
+        "title": title,
+        "changes": changes,
+        "context_markdown": context_markdown,
+    })))
+}
+
+async fn browser_close(
+    State(state): State<Arc<WebState>>,
+    Path(session_id): Path<String>,
+) -> Json<serde_json::Value> {
+    if let Some(bin) = resolve_agent_browser_bin() {
+        let b_session = browser_session_name(&session_id);
+        let _ = run_agent_browser(&bin, &b_session, &["close"], None).await;
+    }
+    state.browser.remove_state(&session_id).await;
+    Json(serde_json::json!({ "closed": true }))
+}

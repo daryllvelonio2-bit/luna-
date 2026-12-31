@@ -7,6 +7,7 @@
 //! - Proactive scheduled automations and TypeScript plugins management
 
 pub mod auth;
+pub mod browser;
 pub mod extra_routes;
 pub mod knowledge_routes;
 pub mod memory_routes;
