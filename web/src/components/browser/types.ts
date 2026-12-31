@@ -32,6 +32,7 @@ export interface BrowserElementInfo {
   aria_label: string | null;
   href: string | null;
   src: string | null;
+  outer_html: string | null;
   rect: BrowserRect;
   viewport: BrowserViewport;
   styles: Record<string, string>;
@@ -56,6 +57,7 @@ export interface BrowserStatePayload {
   viewport: BrowserViewport;
   allow_public: boolean;
   changes_count: number;
+  revision: number;
 }
 
 export interface BrowserFramePayload {
@@ -66,6 +68,7 @@ export interface BrowserFramePayload {
   allow_public: boolean;
   open: boolean;
   changes_count: number;
+  revision: number;
   element: BrowserElementInfo | null;
   changes: BrowserVisualChange[];
 }

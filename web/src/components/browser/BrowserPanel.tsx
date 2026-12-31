@@ -11,7 +11,9 @@ import {
   MousePointerClick,
   Move,
   Paperclip,
+  Power,
   RotateCw,
+  Send,
   X,
 } from 'lucide-react';
 import { api } from '../../api';
@@ -48,8 +50,15 @@ interface BrowserPanelProps {
   onToggleWide: () => void;
   onClose: () => void;
   onAttachCapture: (attachment: BrowserPendingAttachment) => void;
+  onSendCapture?: (text: string, images: string[]) => void;
   onNotify?: (msg: string, kind?: 'info' | 'err') => void;
 }
+
+type QueuedInteraction =
+  | { kind: 'click'; x: number; y: number }
+  | { kind: 'wheel'; x: number; y: number; dx: number; dy: number }
+  | { kind: 'press'; key: string }
+  | { kind: 'type'; text: string };
 
 export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   sessionId,
@@ -57,6 +66,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   onToggleWide,
   onClose,
   onAttachCapture,
+  onSendCapture,
   onNotify,
 }) => {
   const [available, setAvailable] = useState(true);
@@ -74,12 +84,24 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [changes, setChanges] = useState<BrowserVisualChange[]>([]);
   const [pendingCapture, setPendingCapture] = useState<BrowserCapturePayload | null>(null);
   const [captureNote, setCaptureNote] = useState('');
+  const [livePoll, setLivePoll] = useState(false);
 
   // Drag state for Capture Region and Visual Edit Move.
   const canvasRef = useRef<HTMLDivElement>(null);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const dragStartedInSelectedRef = useRef(false);
   const [regionBox, setRegionBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const [dragDelta, setDragDelta] = useState<{ dx: number; dy: number } | null>(null);
+
+  // Serialized FIFO interaction queue so rapid typing/clicking never drops input.
+  const interactionQueueRef = useRef<QueuedInteraction[]>([]);
+  const drainingRef = useRef(false);
+  const busyRef = useRef(false);
+  busyRef.current = busy;
+  const refreshingRef = useRef(false);
+  const lastRevisionRef = useRef<number>(0);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
 
   const applyFrame = useCallback((payload: BrowserFramePayload) => {
     setFrameImg(payload.image);
@@ -91,12 +113,17 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     setIsOpen(payload.open);
     setSelectedEl(payload.element);
     setChanges(payload.changes ?? []);
+    if (typeof payload.revision === 'number') {
+      lastRevisionRef.current = payload.revision;
+    }
   }, []);
 
   useEffect(() => {
     let cancelled = false;
     setError(null);
     setPendingCapture(null);
+    interactionQueueRef.current = [];
+    drainingRef.current = false;
     api
       .browserState(sessionId)
       .then((st) => {
@@ -105,6 +132,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         setIsOpen(st.open);
         setAllowPublic(st.allow_public);
         setViewport(st.viewport);
+        lastRevisionRef.current = st.revision ?? 0;
         if (st.url) {
           setCurrentUrl(st.url);
           setUrlInput(st.url);
@@ -125,6 +153,116 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       cancelled = true;
     };
   }, [sessionId, applyFrame]);
+
+  // Low-cost revision sync: poll only the in-memory `/state` endpoint (zero Chrome
+  // eval or screenshot subprocesses). Fetch a frame screenshot only when `revision`
+  // actually changed (e.g. Luna's `browser` tool acted on the tab), or every 5s when
+  // the user explicitly enables `Live` mode for continuous HMR preview.
+  useEffect(() => {
+    if (!isOpen) return;
+    const intervalMs = livePoll ? 5000 : 2500;
+    const timer = window.setInterval(() => {
+      if (
+        document.hidden ||
+        busyRef.current ||
+        drainingRef.current ||
+        refreshingRef.current ||
+        dragStartRef.current ||
+        interactionQueueRef.current.length > 0
+      ) {
+        return;
+      }
+      const sid = sessionIdRef.current;
+      refreshingRef.current = true;
+      const task = livePoll
+        ? api.browserFrame(sid).then((frame) => {
+            if (sessionIdRef.current === sid && !drainingRef.current && !busyRef.current) {
+              applyFrame(frame);
+            }
+          })
+        : api.browserState(sid).then((st) => {
+            if (
+              sessionIdRef.current !== sid ||
+              drainingRef.current ||
+              busyRef.current
+            ) {
+              return;
+            }
+            if (!st.open) {
+              setIsOpen(false);
+              setFrameImg(null);
+              lastRevisionRef.current = st.revision ?? 0;
+              return;
+            }
+            if ((st.revision ?? 0) !== lastRevisionRef.current) {
+              return api.browserFrame(sid).then((frame) => {
+                if (sessionIdRef.current === sid && !drainingRef.current && !busyRef.current) {
+                  applyFrame(frame);
+                }
+              });
+            }
+          });
+      task
+        .catch(() => {
+          // Transient poll failures are ignored; explicit user actions surface errors.
+        })
+        .finally(() => {
+          refreshingRef.current = false;
+        });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [isOpen, livePoll, applyFrame]);
+
+  const confirmDiscardChanges = (actionLabel: string): boolean => {
+    if (changes.length === 0) return true;
+    return window.confirm(
+      `You have ${changes.length} unsaved visual edit${changes.length === 1 ? '' : 's'} in the page preview. ${actionLabel} will discard them until applied to source. Continue?`,
+    );
+  };
+
+  const drainInteractionQueue = useCallback(async () => {
+    if (drainingRef.current) return;
+    drainingRef.current = true;
+    setBusy(true);
+    try {
+      while (interactionQueueRef.current.length > 0) {
+        const sid = sessionIdRef.current;
+        const first = interactionQueueRef.current.shift()!;
+        let payload: QueuedInteraction = first;
+        if (first.kind === 'type') {
+          let combined = first.text;
+          while (
+            interactionQueueRef.current.length > 0 &&
+            interactionQueueRef.current[0].kind === 'type'
+          ) {
+            const next = interactionQueueRef.current.shift()!;
+            if (next.kind === 'type') combined += next.text;
+          }
+          payload = { kind: 'type', text: combined };
+        }
+        try {
+          const frame = await api.browserInteract(sid, payload);
+          if (sessionIdRef.current === sid) applyFrame(frame);
+        } catch (err) {
+          if (sessionIdRef.current === sid) {
+            setError(err instanceof Error ? err.message : String(err));
+          }
+          break;
+        }
+      }
+    } finally {
+      drainingRef.current = false;
+      setBusy(false);
+    }
+  }, [applyFrame]);
+
+  const enqueueInteraction = useCallback(
+    (item: QueuedInteraction) => {
+      interactionQueueRef.current.push(item);
+      void drainInteractionQueue();
+    },
+    [drainInteractionQueue],
+  );
 
   const toViewportCoords = (e: React.MouseEvent<HTMLDivElement>): { x: number; y: number } => {
     const rect = canvasRef.current?.getBoundingClientRect();
@@ -149,9 +287,11 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const handleOpenUrl = async (targetUrl?: string) => {
     const raw = (targetUrl ?? urlInput).trim();
     if (!raw) return;
+    if (isOpen && !confirmDiscardChanges('Navigating to another URL')) return;
     setBusy(true);
     setError(null);
     setPendingCapture(null);
+    interactionQueueRef.current = [];
     try {
       const frame = await api.browserOpen(sessionId, raw, allowPublic);
       applyFrame(frame);
@@ -163,8 +303,11 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   const handleNav = async (action: 'back' | 'forward' | 'reload') => {
+    const label = action === 'reload' ? 'Reloading' : action === 'back' ? 'Going back' : 'Going forward';
+    if (!confirmDiscardChanges(label)) return;
     setBusy(true);
     setError(null);
+    interactionQueueRef.current = [];
     try {
       const frame = await api.browserNav(sessionId, action);
       applyFrame(frame);
@@ -173,6 +316,44 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleCloseTab = async () => {
+    if (isOpen && !confirmDiscardChanges('Closing this browser tab')) return;
+    interactionQueueRef.current = [];
+    setBusy(true);
+    setError(null);
+    try {
+      await api.browserClose(sessionId);
+      setIsOpen(false);
+      setFrameImg(null);
+      setCurrentUrl('');
+      setPageTitle('');
+      setSelectedEl(null);
+      setChanges([]);
+      setPendingCapture(null);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClosePanel = async () => {
+    if (isOpen) {
+      if (!confirmDiscardChanges('Closing the browser panel')) return;
+      interactionQueueRef.current = [];
+      try {
+        await api.browserClose(sessionId);
+      } catch {
+        // Still close the UI panel even if daemon cleanup already exited.
+      }
+      setIsOpen(false);
+      setFrameImg(null);
+      setSelectedEl(null);
+      setChanges([]);
+    }
+    onClose();
   };
 
   const handleViewportChange = async (value: string) => {
@@ -205,17 +386,22 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   };
 
-  const handleApplyVisualEdits = async (note: string) => {
+  const handleApplyVisualEdits = async (note: string, sendNow: boolean) => {
     setBusy(true);
     setError(null);
     try {
       const res = await api.browserEditorApply(sessionId, note);
-      onAttachCapture({
-        id: `browser-apply-${Date.now()}`,
-        image: res.image,
-        contextMarkdown: res.context_markdown,
-      });
-      onNotify?.(`Attached ${res.changes.length} visual edit(s) to composer.`, 'info');
+      if (sendNow && onSendCapture) {
+        onSendCapture(res.context_markdown, [res.image]);
+        onNotify?.(`Sent ${res.changes.length} visual edit(s) to Luna.`, 'info');
+      } else {
+        onAttachCapture({
+          id: `browser-apply-${Date.now()}`,
+          image: res.image,
+          contextMarkdown: res.context_markdown,
+        });
+        onNotify?.(`Attached ${res.changes.length} visual edit(s) to composer.`, 'info');
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -224,13 +410,22 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isOpen || busy || e.button !== 0) return;
+    if (!isOpen || e.button !== 0) return;
     const pt = toViewportCoords(e);
     if (mode === 'capture-region' || mode === 'edit') {
+      if (busy) return;
       dragStartRef.current = pt;
       if (mode === 'capture-region') {
         setRegionBox({ x: pt.x, y: pt.y, w: 0, h: 0 });
       } else {
+        const inSelected = Boolean(
+          selectedEl &&
+            pt.x >= selectedEl.rect.x &&
+            pt.x <= selectedEl.rect.x + selectedEl.rect.width &&
+            pt.y >= selectedEl.rect.y &&
+            pt.y <= selectedEl.rect.y + selectedEl.rect.height,
+        );
+        dragStartedInSelectedRef.current = inSelected;
         setDragDelta({ dx: 0, dy: 0 });
       }
     }
@@ -253,12 +448,13 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   };
 
   const handleMouseUp = async (e: React.MouseEvent<HTMLDivElement>) => {
-    if (!isOpen || busy || e.button !== 0) return;
+    if (!isOpen || e.button !== 0) return;
     const pt = toViewportCoords(e);
     const start = dragStartRef.current;
     dragStartRef.current = null;
 
     if (mode === 'capture-region' && start) {
+      if (busy) return;
       const rx = Math.min(start.x, pt.x);
       const ry = Math.min(start.y, pt.y);
       const rw = Math.abs(pt.x - start.x);
@@ -288,18 +484,20 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     if (mode === 'edit' && start) {
       const dx = Math.round(pt.x - start.x);
       const dy = Math.round(pt.y - start.y);
+      dragStartedInSelectedRef.current = false;
       setDragDelta(null);
+      if (busy) return;
       setBusy(true);
       setError(null);
       try {
         if (Math.abs(dx) >= 4 || Math.abs(dy) >= 4) {
-          // If no element selected yet, select the one where the drag began first.
-          if (!selectedEl) {
-            await api.browserEditorSelect(sessionId, start.x, start.y);
-          }
+          // Always select the element under drag start so dragging a different
+          // element never moves a previously selected one.
+          const selectedFrame = await api.browserEditorSelect(sessionId, start.x, start.y);
+          const targetSelector = selectedFrame.element?.selector;
           const frame = await api.browserEditorEdit(sessionId, {
             action: 'move',
-            selector: selectedEl?.selector,
+            selector: targetSelector,
             dx,
             dy,
           });
@@ -317,6 +515,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
 
     if (mode === 'capture-element') {
+      if (busy) return;
       setBusy(true);
       setError(null);
       try {
@@ -335,83 +534,50 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       return;
     }
 
-    // Browse mode: forward click directly to the controlled tab.
+    // Browse mode: enqueue click so rapid clicks never drop.
     canvasRef.current?.focus();
-    setBusy(true);
     setError(null);
-    try {
-      const frame = await api.browserInteract(sessionId, { kind: 'click', x: pt.x, y: pt.y });
-      applyFrame(frame);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    enqueueInteraction({ kind: 'click', x: pt.x, y: pt.y });
   };
 
-  const handleWheel = async (e: React.WheelEvent<HTMLDivElement>) => {
-    if (!isOpen || busy || mode !== 'browse') return;
+  const handleWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    if (!isOpen || mode !== 'browse') return;
     const pt = toViewportCoords(e);
-    setBusy(true);
-    try {
-      const frame = await api.browserInteract(sessionId, {
-        kind: 'wheel',
-        x: pt.x,
-        y: pt.y,
-        dx: e.deltaX,
-        dy: e.deltaY,
-      });
-      applyFrame(frame);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setBusy(false);
-    }
+    enqueueInteraction({ kind: 'wheel', x: pt.x, y: pt.y, dx: e.deltaX, dy: e.deltaY });
   };
 
-  const handleKeyDown = async (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!isOpen || busy || mode !== 'browse') return;
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!isOpen || mode !== 'browse') return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const special = ['Enter', 'Backspace', 'Tab', 'Escape', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Delete'];
     if (special.includes(e.key)) {
       e.preventDefault();
-      setBusy(true);
-      try {
-        const frame = await api.browserInteract(sessionId, { kind: 'press', key: e.key });
-        applyFrame(frame);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBusy(false);
-      }
+      enqueueInteraction({ kind: 'press', key: e.key });
     } else if (e.key.length === 1) {
       e.preventDefault();
-      setBusy(true);
-      try {
-        const frame = await api.browserInteract(sessionId, { kind: 'type', text: e.key });
-        applyFrame(frame);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : String(err));
-      } finally {
-        setBusy(false);
-      }
+      enqueueInteraction({ kind: 'type', text: e.key });
     }
   };
 
-  const attachPendingCapture = () => {
+  const submitPendingCapture = (sendNow: boolean) => {
     if (!pendingCapture) return;
     const note = captureNote.trim();
     const ctx = note
       ? `${pendingCapture.context_markdown}\nNote: ${note}`
       : pendingCapture.context_markdown;
-    onAttachCapture({
-      id: `browser-cap-${Date.now()}`,
-      image: pendingCapture.image,
-      contextMarkdown: ctx,
-    });
+    if (sendNow && onSendCapture) {
+      onSendCapture(ctx, [pendingCapture.image]);
+      onNotify?.('Sent captured UI to Luna.', 'info');
+    } else {
+      onAttachCapture({
+        id: `browser-cap-${Date.now()}`,
+        image: pendingCapture.image,
+        contextMarkdown: ctx,
+      });
+      onNotify?.('Captured UI attached to composer.', 'info');
+    }
     setPendingCapture(null);
     setCaptureNote('');
-    onNotify?.('Captured UI attached to composer.', 'info');
   };
 
   const activePresetLabel =
@@ -432,7 +598,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     : undefined;
 
   const dragGhostStyle: React.CSSProperties | undefined =
-    mode === 'edit' && dragDelta && selectedEl
+    mode === 'edit' && dragDelta && selectedEl && dragStartedInSelectedRef.current
       ? (() => {
           const tl = toCssCoords(
             selectedEl.rect.x + dragDelta.dx,
@@ -512,6 +678,17 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           ))}
         </select>
 
+        {isOpen && (
+          <button
+            type="button"
+            className="browser-icon-btn"
+            disabled={busy}
+            onClick={() => void handleCloseTab()}
+            title="Shut down this browser tab"
+          >
+            <Power size={13} />
+          </button>
+        )}
         <button
           type="button"
           className="browser-icon-btn"
@@ -523,8 +700,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         <button
           type="button"
           className="browser-icon-btn"
-          onClick={onClose}
-          title="Close browser panel"
+          onClick={() => void handleClosePanel()}
+          title="Close browser panel and shut down tab"
         >
           <X size={14} />
         </button>
@@ -568,14 +745,27 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           </button>
         </div>
 
-        <label className="browser-public-toggle" title="Allow opening public non-local URLs">
-          <input
-            type="checkbox"
-            checked={allowPublic}
-            onChange={(e) => setAllowPublic(e.target.checked)}
-          />
-          Public sites
-        </label>
+        <div className="browser-mode-group">
+          <label
+            className="browser-public-toggle"
+            title="Continuously poll screenshots every 5s for HMR changes (off by default; Luna tool updates always sync cheaply)"
+          >
+            <input
+              type="checkbox"
+              checked={livePoll}
+              onChange={(e) => setLivePoll(e.target.checked)}
+            />
+            Live (5s)
+          </label>
+          <label className="browser-public-toggle" title="Allow opening public non-local URLs">
+            <input
+              type="checkbox"
+              checked={allowPublic}
+              onChange={(e) => setAllowPublic(e.target.checked)}
+            />
+            Public sites
+          </label>
+        </div>
       </div>
 
       {error && (
@@ -633,8 +823,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
               onMouseDown={handleMouseDown}
               onMouseMove={handleMouseMove}
               onMouseUp={(e) => void handleMouseUp(e)}
-              onWheel={(e) => void handleWheel(e)}
-              onKeyDown={(e) => void handleKeyDown(e)}
+              onWheel={handleWheel}
+              onKeyDown={handleKeyDown}
             >
               <img
                 src={frameImg}
@@ -670,17 +860,26 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                 value={captureNote}
                 onChange={(e) => setCaptureNote(e.target.value)}
                 placeholder="What should Luna change? (e.g. make this bigger)"
-                onKeyDown={(e) => e.key === 'Enter' && attachPendingCapture()}
+                onKeyDown={(e) => e.key === 'Enter' && submitPendingCapture(false)}
                 autoFocus
               />
               <div className="browser-capture-actions">
                 <button
                   type="button"
-                  className="browser-mode-btn primary"
-                  onClick={attachPendingCapture}
+                  className="browser-mode-btn"
+                  onClick={() => submitPendingCapture(false)}
                 >
-                  <Paperclip size={12} /> Attach to chat
+                  <Paperclip size={12} /> Attach
                 </button>
+                {onSendCapture && (
+                  <button
+                    type="button"
+                    className="browser-mode-btn primary"
+                    onClick={() => submitPendingCapture(true)}
+                  >
+                    <Send size={12} /> Send now
+                  </button>
+                )}
                 <button
                   type="button"
                   className="browser-mode-btn"
@@ -702,7 +901,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             changes={changes}
             busy={busy}
             onEdit={(req) => void handleEdit(req)}
-            onApply={(note) => void handleApplyVisualEdits(note)}
+            onApply={(note, sendNow) => void handleApplyVisualEdits(note, sendNow)}
           />
         )}
       </div>
