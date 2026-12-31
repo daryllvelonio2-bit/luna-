@@ -105,9 +105,6 @@ struct SessionSetup {
     todo_scope: TodoScope,
     current_provider: String,
     current_model: String,
-    /// Thinking level the session last ran with, so a reopen restores it
-    /// instead of defaulting to off.
-    reasoning_effort: Option<harness_core::ReasoningEffort>,
     compact_provider: Option<String>,
     compact_model: Option<String>,
     record_pinned_skills: Vec<String>,
@@ -193,7 +190,6 @@ async fn prepare_session(
         todo_scope,
         current_provider,
         current_model,
-        reasoning_effort: record.reasoning_effort,
         compact_provider,
         compact_model,
         record_pinned_skills: record.pinned_skills,
