@@ -25,6 +25,13 @@ struct ActiveTurn {
     prompt_req_id: Option<u64>,
 }
 
+fn cli_err(driver: HeadlessDriver, message: impl Into<String>) -> HarnessError {
+    HarnessError::ProviderError {
+        provider: driver.provider_id().to_string(),
+        message: message.into(),
+    }
+}
+
 pub struct WarmSession {
     driver: HeadlessDriver,
     alive: Arc<AtomicBool>,
@@ -54,19 +61,24 @@ impl WarmSession {
             .kill_on_drop(true);
 
         let mut child = cmd.spawn().map_err(|e| {
-            HarnessError::ProviderError(format!(
-                "failed to launch {} ({}): {e}",
-                driver.display_name(),
-                binary.display()
-            ))
+            cli_err(
+                driver,
+                format!(
+                    "failed to launch {} ({}): {e}",
+                    driver.display_name(),
+                    binary.display()
+                ),
+            )
         })?;
 
-        let stdin = child.stdin.take().ok_or_else(|| {
-            HarnessError::ProviderError("headless CLI missing stdin pipe".to_string())
-        })?;
-        let stdout = child.stdout.take().ok_or_else(|| {
-            HarnessError::ProviderError("headless CLI missing stdout pipe".to_string())
-        })?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| cli_err(driver, "headless CLI missing stdin pipe"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| cli_err(driver, "headless CLI missing stdout pipe"))?;
         let stderr = child.stderr.take();
 
         let alive = Arc::new(AtomicBool::new(true));
@@ -135,10 +147,10 @@ impl WarmSession {
                         let waiter = rpc_r.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
                         if let Some(tx) = waiter {
                             if let Some(err) = error {
-                                let _ = tx.send(Err(HarnessError::ProviderError(format!(
-                                    "{} RPC error: {err}",
-                                    driver.display_name()
-                                ))));
+                                let _ = tx.send(Err(cli_err(
+                                    driver,
+                                    format!("{} RPC error: {err}", driver.display_name()),
+                                )));
                             } else {
                                 let _ = tx.send(Ok(result.unwrap_or(Value::Null)));
                             }
@@ -148,7 +160,8 @@ impl WarmSession {
                             if guard.as_ref().and_then(|t| t.prompt_req_id) == Some(id) {
                                 if let Some(turn) = guard.take() {
                                     if let Some(err) = error {
-                                        let _ = turn.tx.send(Err(HarnessError::ProviderError(
+                                        let _ = turn.tx.send(Err(cli_err(
+                                            driver,
                                             format!("{} error: {err}", driver.display_name()),
                                         )));
                                     }
@@ -179,10 +192,10 @@ impl WarmSession {
             alive_r.store(false, Ordering::SeqCst);
             let mut waiting = rpc_r.lock().unwrap_or_else(|e| e.into_inner());
             for (_, tx) in waiting.drain() {
-                let _ = tx.send(Err(HarnessError::ProviderError(format!(
-                    "{} process exited",
-                    driver.display_name()
-                ))));
+                let _ = tx.send(Err(cli_err(
+                    driver,
+                    format!("{} process exited", driver.display_name()),
+                )));
             }
             let _ = turn_r.lock().unwrap_or_else(|e| e.into_inner()).take();
         });
@@ -279,18 +292,19 @@ impl WarmSession {
             .insert(id, tx);
         self.stdin_tx
             .send(frame.to_string())
-            .map_err(|_| HarnessError::ProviderError("headless CLI stdin closed".to_string()))?;
+            .map_err(|_| cli_err(self.driver, "headless CLI stdin closed"))?;
         tokio::time::timeout(std::time::Duration::from_secs(30), rx)
             .await
             .map_err(|_| {
-                HarnessError::ProviderError(format!(
-                    "{} timed out waiting for handshake",
-                    self.driver.display_name()
-                ))
+                cli_err(
+                    self.driver,
+                    format!(
+                        "{} timed out waiting for handshake",
+                        self.driver.display_name()
+                    ),
+                )
             })?
-            .map_err(|_| {
-                HarnessError::ProviderError("headless CLI RPC channel dropped".to_string())
-            })?
+            .map_err(|_| cli_err(self.driver, "headless CLI RPC channel dropped"))?
     }
 
     pub async fn send_turn(
@@ -361,7 +375,7 @@ impl WarmSession {
 
         self.stdin_tx
             .send(frame.to_string())
-            .map_err(|_| HarnessError::ProviderError("headless CLI stdin closed".to_string()))?;
+            .map_err(|_| cli_err(self.driver, "headless CLI stdin closed"))?;
 
         Ok(unfold(
             rx,
