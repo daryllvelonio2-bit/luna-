@@ -20,6 +20,7 @@ import {
   Minimize2,
 } from 'lucide-react';
 import { TokenHarborUsage } from './TokenHarborUsage';
+import type { BrowserPendingAttachment } from './browser/types';
 
 export interface SlashItem {
   cmd: string;
@@ -114,6 +115,8 @@ interface ComposerProps {
   pluginCommands?: Array<{ pluginId: string; name: string; description: string }>;
   composerPrefill?: string | null;
   onClearComposerPrefill?: () => void;
+  pendingCapture?: BrowserPendingAttachment | null;
+  onConsumePendingCapture?: () => void;
   onSend: (text: string, images?: string[], sendMode?: 'steer' | 'queue' | 'continue') => void;
   onSlashCommand: (raw: string, images?: string[]) => boolean;
   onInterrupt: () => void;
@@ -167,6 +170,8 @@ export const Composer: React.FC<ComposerProps> = React.memo(
     pluginCommands,
     composerPrefill,
     onClearComposerPrefill,
+    pendingCapture,
+    onConsumePendingCapture,
     onSend,
     onSlashCommand,
     onInterrupt,
@@ -239,6 +244,30 @@ export const Composer: React.FC<ComposerProps> = React.memo(
         });
       }
     }, [composerPrefill, onClearComposerPrefill]);
+
+    useEffect(() => {
+      if (!pendingCapture) return;
+      if (pendingCapture.image) {
+        setImages((prev) => [...prev, pendingCapture.image].slice(0, 6));
+      }
+      if (pendingCapture.contextMarkdown) {
+        setInput((prev) => {
+          const trimmed = prev.trimEnd();
+          return trimmed
+            ? `${trimmed}\n\n${pendingCapture.contextMarkdown}\n\n`
+            : `${pendingCapture.contextMarkdown}\n\n`;
+        });
+        setSlashDismissed(true);
+      }
+      onConsumePendingCapture?.();
+      requestAnimationFrame(() => {
+        if (textareaRef.current) {
+          textareaRef.current.focus();
+          const len = textareaRef.current.value.length;
+          textareaRef.current.setSelectionRange(len, len);
+        }
+      });
+    }, [pendingCapture, onConsumePendingCapture]);
 
     useEffect(() => {
       if (!thinkingOpen) return;

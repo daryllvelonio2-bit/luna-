@@ -126,6 +126,8 @@ pub struct WebState {
     /// Shared HTTP client reused across route handlers so TLS state and keep-alive pools are not
     /// rebuilt per request.
     pub http_client: reqwest::Client,
+    /// Per-session controlled browser tabs (`agent-browser`) for UI preview, capture, and visual edits.
+    pub browser: crate::browser::BrowserManager,
     /// `(mtime, len)` of the config file this state last loaded. `/connect` keys and the
     /// approval model are written to that file by the TUI too, so a stale daemon would keep
     /// reporting `auto` as unconfigured after the user had already configured it.
@@ -293,6 +295,7 @@ impl WebState {
             event_tx,
             shutdown_token: CancellationToken::new(),
             http_client,
+            browser: crate::browser::BrowserManager::new(),
             config_stamp: std::sync::Mutex::new(config_stamp()),
         });
         state.install_opencode_ui_bridge();
