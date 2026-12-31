@@ -345,6 +345,15 @@ pub(crate) fn open_dir_scope(st: &mut TuiState, path: String) {
     };
 }
 
+/// Open the full-screen Settings → Providers screen (replaces the old `/connect` popup).
+pub(in crate::commands::chat) async fn open_providers_settings(env: &Env<'_>, st: &mut TuiState) {
+    use crate::commands::chat::tui::settings_view::{
+        build_settings_snapshot_async, SettingsSection, SettingsState,
+    };
+    let snapshot = build_settings_snapshot_async(env, st).await;
+    st.modal = ActiveModal::Settings(SettingsState::new(SettingsSection::Providers, 0, snapshot));
+}
+
 pub(crate) fn open_connect_menu(st: &mut TuiState) {
     const ITEMS: [&str; 9] = [
         "Add provider API key",

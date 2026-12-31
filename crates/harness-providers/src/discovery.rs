@@ -482,6 +482,16 @@ impl ModelDiscovery {
             });
         }
 
+        if let Some(driver) = crate::headless_cli::HeadlessDriver::from_provider_id(provider_id) {
+            return Ok(names_only(
+                driver
+                    .default_models()
+                    .iter()
+                    .map(|m| m.to_string())
+                    .collect(),
+            ));
+        }
+
         if provider_id == "kiro" || provider_id == "kiro-cli" {
             if let Err(error) = crate::kiro::sync_kiro_credential_if_needed(cred_manager).await {
                 warn!("could not sync the Kiro credential before discovery: {error}");

@@ -324,6 +324,26 @@ pub(in crate::commands::chat) async fn run(
         }
     });
 
+    // Bidirectional permission bridge for warm headless CLI drivers (`agy acp`,
+    // `claude stream-json`, `codex app-server`): routes tool requests into Luna's
+    // own approval policy (`ask` modal / `auto` / `yolo` / hard `deny`).
+    let (cli_perm_tx, mut cli_perm_rx) = tokio::sync::mpsc::unbounded_channel::<(
+        harness_providers::CliPermissionRequest,
+        tokio::sync::oneshot::Sender<harness_providers::CliPermissionDecision>,
+    )>();
+    harness_providers::set_permission_bridge(Some(Arc::new(move |req| {
+        let tx = cli_perm_tx.clone();
+        Box::pin(async move {
+            let (resp_tx, resp_rx) = tokio::sync::oneshot::channel();
+            if tx.send((req, resp_tx)).is_err() {
+                return harness_providers::CliPermissionDecision::Deny;
+            }
+            resp_rx
+                .await
+                .unwrap_or(harness_providers::CliPermissionDecision::Deny)
+        })
+    })));
+
     let tui_notifier = env.ui.tui_notifier();
     let mut events = EventStream::new();
 
@@ -975,6 +995,49 @@ pub(in crate::commands::chat) async fn run(
                 if let Some(evt) = maybe_voice_evt {
                     actions::handle_voice_event(&env, &mut st, evt).await;
                     needs_redraw = true;
+                }
+            }
+
+            Some((req, reply_tx)) = cli_perm_rx.recv() => {
+                if env.config.tools.approval == harness_core::ApprovalMode::Deny {
+                    let _ = reply_tx.send(harness_providers::CliPermissionDecision::Deny);
+                } else if env.approval_level() == harness_core::ApprovalLevel::Yolo {
+                    let _ = reply_tx.send(harness_providers::CliPermissionDecision::AllowOnce);
+                } else {
+                    let (ap_tx, ap_rx) = tokio::sync::oneshot::channel();
+                    let target = req
+                        .arguments
+                        .get("command")
+                        .or_else(|| req.arguments.get("path"))
+                        .and_then(|v| v.as_str())
+                        .map(String::from)
+                        .or_else(|| Some(req.title.clone()));
+                    let approval_req = harness_core::ApprovalRequest {
+                        tool: format!("{} · {}", req.driver.binary_name(), req.tool_name),
+                        call_id: req.request_id.to_string(),
+                        target,
+                        diff: None,
+                        arguments: req.arguments,
+                        fallback_reason: None,
+                        context: None,
+                    };
+                    st.pending_modals.push_back(PendingModal::Approval {
+                        request_id: format!("cli-{}", uuid::Uuid::new_v4()),
+                        req: approval_req,
+                        resp_tx: ap_tx,
+                    });
+                    st.promote_pending_modal();
+                    needs_redraw = true;
+                    tokio::spawn(async move {
+                        let decision = match ap_rx.await {
+                            Ok(harness_core::ApprovalDecision::Run)
+                            | Ok(harness_core::ApprovalDecision::RunWithArguments(_)) => {
+                                harness_providers::CliPermissionDecision::AllowOnce
+                            }
+                            _ => harness_providers::CliPermissionDecision::Deny,
+                        };
+                        let _ = reply_tx.send(decision);
+                    });
                 }
             }
 

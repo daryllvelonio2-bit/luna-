@@ -852,7 +852,7 @@ pub async fn run_select_action(
             let mut chose = false;
             if needs_model {
                 if choice == index {
-                    super::open_connect_menu(st);
+                    super::open_providers_settings(env, st).await;
                     chose = true;
                 }
                 index += 1;
@@ -1414,7 +1414,7 @@ pub(crate) async fn finish_connect_action(
     tokio::spawn(async move {
         refresh_provider_status_if_needed(&ui_bg, &prov_bg, &mod_bg, &cred_bg, Some(&sid_bg)).await;
     });
-    open_connect_menu(st);
+    open_providers_settings(env, st).await;
 }
 
 pub(crate) fn create_profile(

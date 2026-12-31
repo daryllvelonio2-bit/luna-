@@ -612,7 +612,19 @@ pub async fn apply_model_target(
     }
 
     match target {
-        ModelTarget::Session => apply_model_selection(env, st, provider, model, true).await,
+        ModelTarget::Session => {
+            if let Some(driver) = harness_providers::HeadlessDriver::from_provider_id(provider) {
+                let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+                harness_providers::WarmPool::global().spawn_warm(
+                    driver,
+                    env.session_id.clone(),
+                    cwd,
+                    Some(model.to_string()),
+                    st.reasoning_effort.map(|e| e.to_string()),
+                );
+            }
+            apply_model_selection(env, st, provider, model, true).await
+        }
         ModelTarget::Default { global } => match global {
             Some(is_global) => apply_default_target(env, st, provider, model, is_global).await,
             None => {

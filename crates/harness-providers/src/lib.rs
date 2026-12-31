@@ -4,6 +4,7 @@ pub mod catalog;
 pub mod client;
 pub mod codex;
 pub mod discovery;
+pub mod headless_cli;
 pub mod ip_segment;
 pub mod kiro;
 pub mod opencode;
@@ -29,6 +30,11 @@ pub use codex::{
     fetch_codex_models, stream_codex_completion, CodexCredentials,
 };
 pub use discovery::{ModelDiscovery, ModelListing};
+pub use headless_cli::{
+    detect_all_drivers, detect_driver, execute_headless_completion, set_permission_bridge,
+    stream_headless_completion, CliDetection, CliPermissionDecision, CliPermissionRequest,
+    HeadlessDriver, PermissionBridge, WarmPool, WarmStatus,
+};
 pub use opencode::{
     detect_opencode_credentials, detect_opencode_credentials_detailed,
     detect_opencode_credentials_detailed_in, detect_opencode_credentials_in, ensure_compat_tools,

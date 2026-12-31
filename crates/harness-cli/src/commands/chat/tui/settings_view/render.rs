@@ -1,14 +1,6 @@
 //! Pure `ratatui` renderer for the full-screen TUI Settings screen.
-//!
-//! Layout closely matches the two-column dark reference:
-//! - Full-viewport canvas (`area`, replacing row 0 tab bar as well)
-//! - Centered shell (`max_width = 116`) with left rail (`24` cols) + gap (`5`)
-//!   + scrollable right content pane (`max ~82` cols)
-//! - Left rail: `← Back to app`, borderless `Search`, grouped icons + pill highlight
-//! - Right pane: Title + subtitle + underlined right link, group subheading,
-//!   rounded bordered card with thin horizontal dividers, mini wireframe preview
-//!   cards with blue checkmark badges, borderless `Value ⌄` selectors, and
-//!   crisp rounded-block blue/gray toggle switches.
+//! Supports rounded cards, tag pills, preview cards, inline dropdowns, toggle
+//! switches, inline model search bar, and collapsible provider model headers.
 
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -20,7 +12,7 @@ use unicode_width::UnicodeWidthStr;
 use super::registry::{build_page, NAV_GROUPS};
 use super::{
     PreviewCardOption, PreviewStyleKind, SettingsFocus, SettingsHitBox, SettingsHitTarget,
-    SettingsPalette, SettingsRowDef, SettingsRowKind, SettingsState,
+    SettingsPalette, SettingsRowDef, SettingsRowKind, SettingsSection, SettingsState,
 };
 
 const NAV_WIDTH: u16 = 24;
@@ -36,7 +28,6 @@ pub(crate) fn render_settings_screen(
     hit_boxes.clear();
     let pal = SettingsPalette::active();
 
-    // Fill the entire terminal viewport with the settings canvas.
     frame.render_widget(
         Block::default().style(Style::default().bg(pal.canvas)),
         area,
@@ -56,7 +47,6 @@ pub(crate) fn render_settings_screen(
         return;
     }
 
-    // Center the two-column shell inside wide terminals, with generous breathing room.
     let shell_w = area.width.saturating_sub(4).min(MAX_SHELL_WIDTH);
     let shell_x = area.x + (area.width.saturating_sub(shell_w)) / 2;
     let top_pad: u16 = if area.height >= 26 { 2 } else { 1 };
@@ -84,13 +74,11 @@ fn render_nav_rail(
 ) {
     let mut y = rect.y;
 
-    // Top "← Back to app" row
     if y < rect.bottom() {
         let back_rect = Rect::new(rect.x, y, rect.width, 1);
-        let text = " ← Back to app";
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                pad_or_clip(text, rect.width as usize),
+                pad_or_clip(" ← Back to app", rect.width as usize),
                 Style::default().fg(pal.nav_fg).bg(pal.canvas),
             ))),
             back_rect,
@@ -102,7 +90,6 @@ fn render_nav_rail(
         y += 2;
     }
 
-    // Borderless Search input (matches screenshot)
     if y < rect.bottom() {
         let search_rect = Rect::new(rect.x, y, rect.width, 1);
         let search_focused = state.focus == SettingsFocus::Search;
@@ -128,7 +115,7 @@ fn render_nav_rail(
             ))),
             search_rect,
         );
-        if search_focused {
+        if search_focused && state.section != SettingsSection::Models {
             let cursor_x = (search_rect.x + 4 + state.query.width() as u16)
                 .min(search_rect.right().saturating_sub(1));
             frame.set_cursor_position((cursor_x, search_rect.y));
@@ -140,7 +127,6 @@ fn render_nav_rail(
         y += 2;
     }
 
-    // Grouped navigation items
     let nav_focused = state.focus == SettingsFocus::Nav;
     for (g_idx, group) in NAV_GROUPS.iter().enumerate() {
         if g_idx > 0 {
@@ -151,23 +137,24 @@ fn render_nav_rail(
                 return;
             }
             let row_rect = Rect::new(rect.x, y, rect.width, 1);
-            let active = state.query.trim().is_empty() && state.section == sec;
+            let active = (state.query.trim().is_empty()
+                || state.section == SettingsSection::Models)
+                && state.section == sec;
             let (bg, fg, bold) = if active {
                 (pal.nav_active, pal.nav_active_fg, true)
             } else {
                 (pal.canvas, pal.nav_fg, false)
             };
             let mut style = Style::default().fg(fg).bg(bg);
-            if bold {
+            if bold || (active && nav_focused) {
                 style = style.add_modifier(Modifier::BOLD);
             }
-            if active && nav_focused {
-                style = style.add_modifier(Modifier::BOLD);
-            }
-            let line_str = format!(" {}  {}", sec.icon(), sec.title());
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
-                    pad_or_clip(&line_str, rect.width as usize),
+                    pad_or_clip(
+                        &format!(" {}  {}", sec.icon(), sec.title()),
+                        rect.width as usize,
+                    ),
                     style,
                 ))),
                 row_rect,
@@ -188,10 +175,15 @@ fn render_main_pane(
     pal: &SettingsPalette,
     hit_boxes: &mut Vec<SettingsHitBox>,
 ) {
-    let page = build_page(state.section, &state.snapshot, &state.query);
+    let page = build_page(
+        state.section,
+        &state.snapshot,
+        &state.query,
+        &state.expanded_providers,
+    );
     let mut y = rect.y;
 
-    // Header: Title on left, underlined right link (e.g. "Summary ↗") on right
+    // Header
     if y < rect.bottom() {
         let title_style = Style::default()
             .fg(pal.text)
@@ -246,7 +238,48 @@ fn render_main_pane(
         y += 2;
     }
 
-    // Bottom hint strip
+    // Inline rounded search bar (for `Settings → Models`, matching reference screenshot)
+    if page.show_inline_search && y + 3 < rect.bottom() {
+        let s_rect = Rect::new(rect.x, y, rect.width, 3);
+        let focused = state.focus == SettingsFocus::Search;
+        let b_color = if focused { pal.accent_blue } else { pal.border };
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(b_color).bg(pal.card))
+            .style(Style::default().bg(pal.card));
+        frame.render_widget(block, s_rect);
+        let inner_w = s_rect.width.saturating_sub(4) as usize;
+        let text = if state.query.is_empty() {
+            "⌕  Search models".to_string()
+        } else {
+            format!("⌕  {}", state.query)
+        };
+        let fg = if state.query.is_empty() && !focused {
+            pal.dim
+        } else {
+            pal.text
+        };
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                pad_or_clip(&text, inner_w),
+                Style::default().fg(fg).bg(pal.card),
+            ))),
+            Rect::new(s_rect.x + 2, s_rect.y + 1, inner_w as u16, 1),
+        );
+        if focused {
+            let cx =
+                (s_rect.x + 5 + state.query.width() as u16).min(s_rect.right().saturating_sub(2));
+            frame.set_cursor_position((cx, s_rect.y + 1));
+        }
+        hit_boxes.push(SettingsHitBox {
+            rect: s_rect,
+            target: SettingsHitTarget::Search,
+        });
+        y += 4;
+    }
+
+    // Footer hint strip
     let footer_h = 1u16;
     let body_bottom = rect.bottom().saturating_sub(footer_h + 1);
     if rect.height >= 8 {
@@ -279,21 +312,25 @@ fn render_main_pane(
         return;
     }
 
-    // Measure card heights to compute vertical scroll cleanly.
+    // Measure virtual height & keep focused row scrolled into view.
     let inner_w = rect.width.saturating_sub(4).max(16) as usize;
-    let mut flat_row_index = 0usize;
-    let mut virtual_y: usize = 0;
-
-    // Auto-scroll to keep the focused row visible inside the viewport.
     let view_h = body_bottom.saturating_sub(y) as usize;
     let mut selected_span: Option<(usize, usize)> = None;
     let mut measure_y = 0usize;
     let mut measure_idx = 0usize;
     for card in &page.cards {
-        if card.heading.is_some() {
-            measure_y += 2; // heading + gap
+        if card.rows.len() == 1 && card.rows[0].standalone {
+            if measure_idx == state.selected_row {
+                selected_span = Some((measure_y, measure_y + 1));
+            }
+            measure_y += 2; // 1 line header + 1 line gap
+            measure_idx += 1;
+            continue;
         }
-        measure_y += 1; // top card border
+        if card.heading.is_some() {
+            measure_y += 2;
+        }
+        measure_y += 1; // top border
         for (ri, row) in card.rows.iter().enumerate() {
             let rh = row_height(row);
             if measure_idx == state.selected_row {
@@ -301,11 +338,11 @@ fn render_main_pane(
             }
             measure_y += rh;
             if ri + 1 < card.rows.len() {
-                measure_y += 1; // divider
+                measure_y += 1;
             }
             measure_idx += 1;
         }
-        measure_y += 2; // bottom border + gap after card
+        measure_y += 2; // bottom border + spacing
     }
     let max_scroll = measure_y.saturating_sub(view_h);
     if state.focus == SettingsFocus::Content {
@@ -320,8 +357,36 @@ fn render_main_pane(
     state.scroll = state.scroll.min(max_scroll);
     let scroll = state.scroll;
 
-    // Render cards clipped to `[y, body_bottom)`
+    let mut flat_row_index = 0usize;
+    let mut virtual_y = 0usize;
+
     for card in &page.cards {
+        // Standalone collapsible header row (`›  ◆ Antigravity CLI      ⋯`)
+        if card.rows.len() == 1 && card.rows[0].standalone {
+            let row = &card.rows[0];
+            if virtual_y >= scroll {
+                let sy = y + (virtual_y - scroll) as u16;
+                if sy < body_bottom {
+                    let is_focused = state.focus == SettingsFocus::Content
+                        && flat_row_index == state.selected_row;
+                    let row_bg = if is_focused {
+                        pal.row_focus
+                    } else {
+                        pal.canvas
+                    };
+                    let h_rect = Rect::new(rect.x, sy, rect.width, 1);
+                    render_group_header(frame, h_rect, row, row_bg, pal);
+                    hit_boxes.push(SettingsHitBox {
+                        rect: h_rect,
+                        target: SettingsHitTarget::Row(flat_row_index),
+                    });
+                }
+            }
+            virtual_y += 2;
+            flat_row_index += 1;
+            continue;
+        }
+
         if let Some(ref heading) = card.heading {
             if virtual_y >= scroll {
                 let sy = y + (virtual_y - scroll) as u16;
@@ -341,7 +406,6 @@ fn render_main_pane(
             virtual_y += 2;
         }
 
-        // Top rounded border of the card
         let card_top_v = virtual_y;
         let card_inner_h: usize = card
             .rows
@@ -355,9 +419,11 @@ fn render_main_pane(
         if card_top_v >= scroll {
             let sy = y + (card_top_v - scroll) as u16;
             if sy < body_bottom {
-                let top_line = format!("╭{}╮", "─".repeat(rect.width.saturating_sub(2) as usize));
                 frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(top_line, border_style))),
+                    Paragraph::new(Line::from(Span::styled(
+                        format!("╭{}╮", "─".repeat(rect.width.saturating_sub(2) as usize)),
+                        border_style,
+                    ))),
                     Rect::new(rect.x, sy, rect.width, 1),
                 );
             }
@@ -370,28 +436,24 @@ fn render_main_pane(
                 state.focus == SettingsFocus::Content && flat_row_index == state.selected_row;
             let row_bg = if is_focused { pal.row_focus } else { pal.card };
 
-            // Determine visible slice of this row
             if virtual_y + rh > scroll && virtual_y < scroll + view_h {
                 let row_screen_top = y as isize + (virtual_y as isize - scroll as isize);
                 let visible_top = (row_screen_top.max(y as isize)) as u16;
                 let visible_bot = (row_screen_top + rh as isize).min(body_bottom as isize) as u16;
                 if visible_bot > visible_top {
-                    // Paint full row background + side borders
                     for sy in visible_top..visible_bot {
-                        let line_bg = Style::default().bg(row_bg);
                         frame.render_widget(
                             Paragraph::new(Line::from(vec![
                                 Span::styled("│", Style::default().fg(pal.border).bg(row_bg)),
                                 Span::styled(
                                     " ".repeat(rect.width.saturating_sub(2) as usize),
-                                    line_bg,
+                                    Style::default().bg(row_bg),
                                 ),
                                 Span::styled("│", Style::default().fg(pal.border).bg(row_bg)),
                             ])),
                             Rect::new(rect.x, sy, rect.width, 1),
                         );
                     }
-                    // Full row hit box
                     hit_boxes.push(SettingsHitBox {
                         rect: Rect::new(
                             rect.x + 1,
@@ -402,15 +464,12 @@ fn render_main_pane(
                         target: SettingsHitTarget::Row(flat_row_index),
                     });
 
-                    // Render row content only when fully visible inside the scroll area
                     if row_screen_top >= y as isize
                         && row_screen_top + rh as isize <= body_bottom as isize
                     {
-                        let row_rect =
-                            Rect::new(rect.x + 2, row_screen_top as u16, inner_w as u16, rh as u16);
                         render_row_content(
                             frame,
-                            row_rect,
+                            Rect::new(rect.x + 2, row_screen_top as u16, inner_w as u16, rh as u16),
                             row,
                             row_bg,
                             pal,
@@ -446,19 +505,85 @@ fn render_main_pane(
             flat_row_index += 1;
         }
 
-        // Bottom rounded border of the card
         if card_bot_v >= scroll {
             let sy = y + (card_bot_v - scroll) as u16;
             if sy < body_bottom {
-                let bot_line = format!("╰{}╯", "─".repeat(rect.width.saturating_sub(2) as usize));
                 frame.render_widget(
-                    Paragraph::new(Line::from(Span::styled(bot_line, border_style))),
+                    Paragraph::new(Line::from(Span::styled(
+                        format!("╰{}╯", "─".repeat(rect.width.saturating_sub(2) as usize)),
+                        border_style,
+                    ))),
                     Rect::new(rect.x, sy, rect.width, 1),
                 );
             }
         }
-        virtual_y += 2; // bottom border + spacing before next card
+        virtual_y += 2;
     }
+}
+
+fn render_group_header(
+    frame: &mut Frame,
+    rect: Rect,
+    row: &SettingsRowDef,
+    row_bg: Color,
+    pal: &SettingsPalette,
+) {
+    let (icon, expanded, badge) = match &row.kind {
+        SettingsRowKind::GroupHeader {
+            icon,
+            expanded,
+            badge,
+        } => (*icon, *expanded, badge.as_deref()),
+        _ => ("", false, None),
+    };
+    let chevron = if expanded { "⌄" } else { "›" };
+    let mut left_spans = vec![
+        Span::styled(
+            format!(" {chevron}  "),
+            Style::default().fg(pal.dim).bg(row_bg),
+        ),
+        Span::styled(
+            format!("{icon}  "),
+            Style::default()
+                .fg(if row.active {
+                    pal.accent_blue
+                } else {
+                    pal.nav_fg
+                })
+                .bg(row_bg),
+        ),
+        Span::styled(
+            row.title.clone(),
+            Style::default()
+                .fg(pal.text)
+                .bg(row_bg)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ];
+    if let Some(ref tag) = row.tag {
+        left_spans.push(Span::styled("  ", Style::default().bg(row_bg)));
+        left_spans.push(Span::styled(
+            format!(" {tag} "),
+            Style::default().fg(pal.tag_fg).bg(pal.tag_bg),
+        ));
+    }
+    let right_text = match badge {
+        Some(b) => format!("{b}   ⋯ "),
+        None => "⋯ ".to_string(),
+    };
+    let right_w = right_text.width() as u16;
+    let left_w = rect.width.saturating_sub(right_w + 1);
+    frame.render_widget(
+        Paragraph::new(Line::from(left_spans)).style(Style::default().bg(row_bg)),
+        Rect::new(rect.x, rect.y, left_w, 1),
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            right_text,
+            Style::default().fg(pal.dim).bg(row_bg),
+        ))),
+        Rect::new(rect.right().saturating_sub(right_w), rect.y, right_w, 1),
+    );
 }
 
 fn row_height(row: &SettingsRowDef) -> usize {
@@ -479,7 +604,6 @@ fn render_row_content(
 ) {
     let text_top = if rect.height >= 5 { rect.y + 1 } else { rect.y };
 
-    // Determine right control width
     let right_w: u16 = match &row.kind {
         SettingsRowKind::PreviewCards(opts) => {
             let card_w = 13u16;
@@ -492,23 +616,38 @@ fn render_row_content(
             b_w + 6
         }
         SettingsRowKind::Action { label, .. } => (label.width() as u16 + 2).min(rect.width / 2),
+        SettingsRowKind::Manage { value } => (value.width() as u16 + 7).min(rect.width / 2),
+        SettingsRowKind::GroupHeader { .. } => 0,
         SettingsRowKind::Info { value } => (value.width() as u16 + 1).min(rect.width / 2),
     };
 
     let left_w = rect.width.saturating_sub(right_w + 3).max(8) as usize;
 
-    // Left: bold title + muted description
+    // Title + optional inline tag pill (`[CLI · warm]`, `[API key]`, `[Recommended]`)
+    let mut title_spans = vec![Span::styled(
+        row.title.clone(),
+        Style::default()
+            .fg(pal.text)
+            .bg(row_bg)
+            .add_modifier(Modifier::BOLD),
+    )];
+    if let Some(ref tag) = row.tag {
+        title_spans.push(Span::styled("  ", Style::default().bg(row_bg)));
+        let tag_fg = if tag.contains("Warm") || tag == "Active" {
+            pal.ok_fg
+        } else {
+            pal.tag_fg
+        };
+        title_spans.push(Span::styled(
+            format!(" {tag} "),
+            Style::default().fg(tag_fg).bg(pal.tag_bg),
+        ));
+    }
     frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            pad_or_clip(&row.title, left_w),
-            Style::default()
-                .fg(pal.text)
-                .bg(row_bg)
-                .add_modifier(Modifier::BOLD),
-        ))),
+        Paragraph::new(Line::from(title_spans)).style(Style::default().bg(row_bg)),
         Rect::new(rect.x, text_top, left_w as u16, 1),
     );
-    if text_top + 1 < rect.bottom() {
+    if !row.desc.is_empty() && text_top + 1 < rect.bottom() {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
                 pad_or_clip(&row.desc, left_w),
@@ -518,7 +657,6 @@ fn render_row_content(
         );
     }
 
-    // Right control
     let right_x = rect.right().saturating_sub(right_w);
     match &row.kind {
         SettingsRowKind::PreviewCards(opts) => {
@@ -528,18 +666,17 @@ fn render_row_content(
         }
         SettingsRowKind::Select { value } => {
             let cy = rect.y + 1;
-            let spans = vec![
-                Span::styled(
-                    value.clone(),
-                    Style::default()
-                        .fg(pal.text)
-                        .bg(row_bg)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(" ⌄", Style::default().fg(pal.dim).bg(row_bg)),
-            ];
             frame.render_widget(
-                Paragraph::new(Line::from(spans)),
+                Paragraph::new(Line::from(vec![
+                    Span::styled(
+                        value.clone(),
+                        Style::default()
+                            .fg(pal.text)
+                            .bg(row_bg)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(" ⌄", Style::default().fg(pal.dim).bg(row_bg)),
+                ])),
                 Rect::new(right_x, cy, right_w, 1),
             );
         }
@@ -554,9 +691,6 @@ fn render_row_content(
                         .bg(row_bg),
                 ));
             }
-            // Crisp rounded-block switch matching the reference screenshot:
-            // ON  -> vibrant blue track + white thumb on right
-            // OFF -> muted dark track + white thumb on left
             if *on {
                 spans.push(Span::styled("   ", Style::default().bg(pal.accent_blue)));
                 spans.push(Span::styled(
@@ -590,6 +724,17 @@ fn render_row_content(
                 Rect::new(right_x, cy, right_w, 1),
             );
         }
+        SettingsRowKind::Manage { value } => {
+            let cy = rect.y + 1;
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(value.clone(), Style::default().fg(pal.text).bg(row_bg)),
+                    Span::styled(" ⌄   ⋯", Style::default().fg(pal.dim).bg(row_bg)),
+                ])),
+                Rect::new(right_x, cy, right_w, 1),
+            );
+        }
+        SettingsRowKind::GroupHeader { .. } => {}
         SettingsRowKind::Info { value } => {
             let cy = rect.y + 1;
             frame.render_widget(
@@ -658,17 +803,14 @@ fn render_preview_cards(
             .style(Style::default().bg(mock_bg));
         frame.render_widget(block, card_rect);
 
-        // Mini wireframe bar inside card
-        let bar_line = Line::from(vec![
-            Span::styled("━━━", Style::default().fg(mock_accent).bg(mock_bg)),
-            Span::styled(" ━━━━━", Style::default().fg(mock_bar).bg(mock_bg)),
-        ]);
         frame.render_widget(
-            Paragraph::new(bar_line),
+            Paragraph::new(Line::from(vec![
+                Span::styled("━━━", Style::default().fg(mock_accent).bg(mock_bg)),
+                Span::styled(" ━━━━━", Style::default().fg(mock_bar).bg(mock_bg)),
+            ])),
             Rect::new(cx + 2, y + 1, card_w.saturating_sub(4), 1),
         );
 
-        // Card label row
         let label_fg = if opt.selected { pal.text } else { pal.desc };
         let label = format!("{:^width$}", opt.label, width = (card_w - 2) as usize);
         frame.render_widget(
@@ -679,7 +821,6 @@ fn render_preview_cards(
             Rect::new(cx + 1, y + 2, card_w - 2, 1),
         );
 
-        // Active blue checkmark badge in top-right corner (matches screenshot)
         if opt.selected {
             frame.render_widget(
                 Paragraph::new(Line::from(Span::styled(
@@ -695,7 +836,7 @@ fn render_preview_cards(
 
         hit_boxes.push(SettingsHitBox {
             rect: card_rect,
-            target: SettingsHitTarget::PreviewCard(row_index, opt.action),
+            target: SettingsHitTarget::PreviewCard(row_index, opt.action.clone()),
         });
     }
 }
@@ -711,7 +852,6 @@ fn pad_or_clip(text: &str, max_width: usize) -> String {
     if w < max_width {
         return format!("{text}{}", " ".repeat(max_width - w));
     }
-    // Truncate cleanly on char boundaries
     let mut out = String::new();
     let mut cur = 0usize;
     let target = max_width.saturating_sub(1);
