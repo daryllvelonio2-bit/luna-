@@ -1261,8 +1261,8 @@ impl GenericProviderClient {
                         // IP actually changed and the persistent reset count
                         // incremented. Flush the Bun sidecar so no pre-toggle
                         // HTTP/2 socket survives, rotate the Zen affinity id,
-                        // and return immediately so the agent layer resends the
-                        // same round in-turn on the fresh bucket.
+                        // and return immediately so the agent layer triggers
+                        // the one-shot stop -> resend -> `/continue` recovery.
                         crate::opencode::reset_zen_transport().await;
                         let fresh = crate::opencode::rotate_opencode_session_id();
                         warn!(
@@ -1415,8 +1415,8 @@ impl GenericProviderClient {
                         // incremented. Kill/flush the persistent Bun sidecar so
                         // no stale pre-toggle HTTP/2 connection survives, rotate
                         // this session's Zen affinity id, and hand control back
-                        // immediately so the agent layer resends the same round
-                        // in-turn on the fresh bucket.
+                        // immediately so the agent layer triggers the one-shot
+                        // stop -> resend -> `/continue` recovery.
                         crate::opencode::reset_zen_transport().await;
                         let fresh = crate::opencode::rotate_session_id_for(
                             self.session_id.as_deref().unwrap_or_default(),
