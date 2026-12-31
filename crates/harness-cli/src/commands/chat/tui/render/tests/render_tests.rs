@@ -1535,6 +1535,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         composer_hit_boxes: Vec::new(),
         hint_hit_boxes: Vec::new(),
         hover_hit_boxes: Vec::new(),
+        settings_hit_boxes: Vec::new(),
         pointer: None,
         last_click: None,
         click_count: 0,

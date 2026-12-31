@@ -444,81 +444,10 @@ pub(crate) fn feature_status_badge(env: &Env<'_>, feature: Feature) -> String {
 }
 
 pub(crate) fn open_settings_menu(env: &Env<'_>, st: &mut TuiState, selected: usize) {
-    let config = &env.config;
-    let image_fallback_label = match (
-        config.model.image_fallback_provider.as_deref(),
-        config.model.image_fallback_model.as_deref(),
-    ) {
-        (Some(provider), Some(model)) => format!("{provider}/{model}"),
-        _ => "none".to_string(),
+    use crate::commands::chat::tui::settings_view::{
+        build_settings_snapshot, SettingsSection, SettingsState,
     };
-    let limit = match config.display.block_limit {
-        None => "uncapped".to_string(),
-        Some(1) => "1 line".to_string(),
-        Some(n) => format!("{n} lines"),
-    };
-    let collapse = if config.display.auto_collapse {
-        "on"
-    } else {
-        "off"
-    };
-    let thinking = if config.display.auto_hide_thinking {
-        "on"
-    } else {
-        "off"
-    };
-    let theme_label = config.display.theme.description();
-    let saver = match config.memory.mode {
-        harness_core::MemoryMode::Session => "Session writer",
-        harness_core::MemoryMode::Background => "Background saver",
-    };
-    let approval_model = format_approval_model_badge(env, st);
-    let voice_label = if config.voice.enabled {
-        format!(
-            "on ({} · {})",
-            config.voice.provider, config.voice.voice_name
-        )
-    } else {
-        format!("off ({})", config.voice.voice_name)
-    };
-    let cards_label = format!("Memory cards per turn · {}", config.memory.cards_per_turn);
-    // Appended at index 13 so indices 0-12 (and the approval-model
-    // return-to-10) never shift; the summary moves to 14.
-    let approval_level = env.approval_level();
-    let approvals_label = format!(
-        "Approvals · {} — {}",
-        approval_level.as_str(),
-        approval_level.description()
-    );
-    // Index 14 is the update row. It morphs in place: "Check for updates" while
-    // no newer release is held, "Download update {tag}" once one is. The summary
-    // moves to 15. No second row ever spawns.
-    let updates_label = match &st.update_status {
-        Some(status) => format!("Download update {}", status.latest_label()),
-        None => "Check for updates".to_string(),
-    };
-    let items = vec![
-        format!("Theme · {theme_label}"),
-        format!("Display block limit · {limit}"),
-        format!("Auto-collapse on turn finish · {collapse}"),
-        format!("Auto-collapse thinking while a tool runs · {thinking}"),
-        format!("MCP · {}", feature_status_badge(env, Feature::Mcp)),
-        format!("Skills · {}", feature_status_badge(env, Feature::Skills)),
-        format!("Memory · {}", feature_status_badge(env, Feature::Memory)),
-        format!("Notes · {}", feature_status_badge(env, Feature::Notes)),
-        format!("Memory saver · {saver}"),
-        cards_label,
-        format!("Approval model · {approval_model}"),
-        format!("Image fallback model · {image_fallback_label}"),
-        format!("Voice mode · {voice_label}"),
-        approvals_label,
-        updates_label,
-        "View current settings summary".to_string(),
-    ];
-    st.modal = ActiveModal::SelectModal {
-        title: "CLI Settings".to_string(),
-        items,
-        selected: selected.min(15),
-        action: SelectAction::SettingsMain,
-    };
+    let (section, row) = SettingsSection::from_legacy_index(selected);
+    let snapshot = build_settings_snapshot(env, st);
+    st.modal = ActiveModal::Settings(SettingsState::new(section, row, snapshot));
 }

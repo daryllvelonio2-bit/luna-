@@ -68,6 +68,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         composer_hit_boxes: Vec::new(),
         hint_hit_boxes: Vec::new(),
         hover_hit_boxes: Vec::new(),
+        settings_hit_boxes: Vec::new(),
         pointer: None,
         last_click: None,
         click_count: 0,

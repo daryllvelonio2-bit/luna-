@@ -54,6 +54,8 @@ pub struct TuiState {
     pub hint_hit_boxes: Vec<HintHitBox>,
     /// Hoverable transcript card runs for the visible window, rebuilt each draw.
     pub hover_hit_boxes: Vec<HoverHitBox>,
+    /// Clickable targets inside the full-screen Settings screen, rebuilt each draw.
+    pub settings_hit_boxes: Vec<crate::commands::chat::tui::settings_view::SettingsHitBox>,
     /// Latest pointer position in screen cells, used for hover-only controls.
     pub pointer: Option<(u16, u16)>,
     /// Last click timestamp and position for double/triple click detection.

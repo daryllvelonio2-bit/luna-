@@ -103,6 +103,15 @@ pub async fn handle_modal_key(
 
     let modal = std::mem::replace(&mut st.modal, ActiveModal::None);
     match modal {
+        ActiveModal::Settings(settings_state) => {
+            return crate::commands::chat::tui::settings_view::handle_settings_key(
+                env,
+                st,
+                settings_state,
+                key,
+            )
+            .await;
+        }
         ActiveModal::None => {}
         ActiveModal::CommandPalette {
             mut query,

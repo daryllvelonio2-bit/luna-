@@ -179,7 +179,7 @@ pub(crate) fn render_composer_card(
     rect: Rect,
     st: &mut TuiState,
     info: &FooterInfo<'_>,
-    snap: &TuiLiveSnapshot,
+    _snap: &TuiLiveSnapshot,
     wrapped: &WrappedComposer,
     is_landing: bool,
 ) {
