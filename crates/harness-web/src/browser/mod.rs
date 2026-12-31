@@ -52,6 +52,15 @@ pub struct BrowserSessionState {
     pub allow_public: bool,
     pub changes_count: usize,
     pub revision: u64,
+    /// Monotonic counter bumped whenever Luna's `browser` tool requests live nav/reload.
+    #[serde(default)]
+    pub nav_seq: u64,
+    /// Last tool-requested navigation action (`"reload"`, `"open"`, `"back"`, `"forward"`).
+    #[serde(default)]
+    pub nav_action: Option<String>,
+    /// Optional target URL for tool-requested `"open"`.
+    #[serde(default)]
+    pub nav_url: Option<String>,
     #[serde(default)]
     pub proxy_origin: Option<String>,
     #[serde(default)]
@@ -69,6 +78,9 @@ impl Default for BrowserSessionState {
             allow_public: allow_public_by_env(),
             changes_count: 0,
             revision: 0,
+            nav_seq: 0,
+            nav_action: None,
+            nav_url: None,
             proxy_origin: None,
             bridge_token: None,
         }

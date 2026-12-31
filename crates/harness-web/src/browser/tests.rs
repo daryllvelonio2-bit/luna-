@@ -256,29 +256,51 @@ async fn browser_tool_reports_state_and_closes_without_spawning_browser() {
     assert_eq!(parsed.get("open").and_then(|v| v.as_bool()), Some(true));
     assert_eq!(parsed.get("revision").and_then(|v| v.as_u64()), Some(7));
 
-    // Unsaved visual preview edits block destructive navigation/close unless force=true.
+    // Navigation (reload/back/forward/open) is non-blocking even with unsaved edits:
+    // it bumps nav_seq so the live 60fps iframe caches edits, drafts, and selection across reload.
     state
         .browser
         .update_state("sess-tool-1", |s| {
             s.changes_count = 2;
         })
         .await;
-    for guarded in ["reload", "back", "forward", "open", "close"] {
-        let mut payload = serde_json::json!({ "action": guarded });
-        if guarded == "open" {
+    let before_seq = state.browser.get_state("sess-tool-1").await.nav_seq;
+    for nonblocking in ["reload", "back", "forward", "open"] {
+        let mut payload = serde_json::json!({ "action": nonblocking });
+        if nonblocking == "open" {
             payload["url"] = serde_json::json!("http://localhost:5173/");
         }
-        let blocked = tool.execute("call-guard", &payload, &cancel).await.unwrap();
+        let res = tool.execute("call-nav", &payload, &cancel).await.unwrap();
         assert!(
-            blocked.is_error,
-            "{guarded} must refuse when unsaved visual edits exist"
+            !res.is_error,
+            "{nonblocking} must not block on unsaved edits: {}",
+            res.content
         );
+        let st = state.browser.get_state("sess-tool-1").await;
         assert!(
-            blocked.content.contains("unsaved visual preview edit"),
-            "unexpected error for {guarded}: {}",
-            blocked.content
+            st.nav_seq > before_seq,
+            "{nonblocking} must bump nav_seq to signal live iframe"
         );
     }
+
+    // Closing still guards unsaved visual preview edits unless force=true.
+    let blocked = tool
+        .execute(
+            "call-close",
+            &serde_json::json!({ "action": "close" }),
+            &cancel,
+        )
+        .await
+        .unwrap();
+    assert!(
+        blocked.is_error,
+        "close must refuse when unsaved edits exist"
+    );
+    assert!(
+        blocked.content.contains("unsaved visual preview edit"),
+        "unexpected error for close: {}",
+        blocked.content
+    );
 
     // force: true explicitly overrides the guard.
     let closed = tool
@@ -507,6 +529,9 @@ fn bridge_injection_places_script_before_body_end_and_escapes_tokens() {
     );
     assert!(script.contains("data-luna-bridge=\"1\""));
     assert!(script.contains("\"tok\\\"123\""));
+    assert!(script.contains("__luna_bridge_cache_v1"));
+    assert!(script.contains("collectInputDrafts"));
+    assert!(script.contains("restoreCache"));
 
     let html = "<html><head><title>App</title></head><body><h1>Hi</h1></BODY></html>";
     let injected = bridge::inject_bridge_into_html(html, &script);
