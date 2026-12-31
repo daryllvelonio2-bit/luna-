@@ -57,6 +57,7 @@ import {
   CircleCheck,
   X,
   Archive,
+  Globe,
 } from 'lucide-react';
 import { copyToClipboard } from './MarkdownContent';
 import { StructuredAssistantContent } from './StructuredAssistantContent';
@@ -64,6 +65,8 @@ import { api } from '../api';
 import type { ContentWidthMode, ParityTab } from './ParityInspectorModal';
 import { Composer } from './Composer';
 import { PluginWorkspace } from './PluginWorkspace';
+import { BrowserPanel } from './browser/BrowserPanel';
+import type { BrowserPendingAttachment } from './browser/types';
 import type { ActiveDrawerTab } from './SessionDrawers';
 
 interface ChatViewProps {
@@ -95,6 +98,10 @@ interface ChatViewProps {
   activePlugin?: PluginSummary | null;
   pluginPanelOpen?: boolean;
   onTogglePluginPanel?: () => void;
+  browserPanelOpen?: boolean;
+  onToggleBrowserPanel?: () => void;
+  browserWide?: boolean;
+  onToggleBrowserWide?: () => void;
   onPluginUpdated?: (updated: PluginSummary) => void;
   onEditPluginWithLuna?: (plugin: PluginSummary) => void;
   onNotify?: (msg: string, kind?: 'info' | 'err') => void;
@@ -1850,6 +1857,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   activePlugin,
   pluginPanelOpen,
   onTogglePluginPanel,
+  browserPanelOpen = false,
+  onToggleBrowserPanel,
+  browserWide = false,
+  onToggleBrowserWide,
   onPluginUpdated,
   onEditPluginWithLuna,
   onNotify,
@@ -1908,6 +1919,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [copiedTurnKey, setCopiedTurnKey] = useState<string | null>(null);
   const [findQuery, setFindQuery] = useState('');
   const [showJumpBottom, setShowJumpBottom] = useState(false);
+  const [pendingBrowserCapture, setPendingBrowserCapture] =
+    useState<BrowserPendingAttachment | null>(null);
+  const consumeBrowserCapture = useCallback(() => setPendingBrowserCapture(null), []);
   const [bookmarks, setBookmarks] = useState<Record<string, boolean>>(() => {
     try {
       const raw = localStorage.getItem('luna.bookmarks.v1');
@@ -2318,6 +2332,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
           {sessionId && (
             <div className="header-actions-group">
+              {onToggleBrowserPanel && (
+                <button
+                  type="button"
+                  className={`header-action-btn ${browserPanelOpen ? 'active' : ''}`}
+                  onClick={onToggleBrowserPanel}
+                  title="Toggle built-in browser & visual editor"
+                  aria-label="Toggle built-in browser"
+                >
+                  <Globe size={14} />
+                  <span style={{ fontSize: '12px', marginLeft: '4px' }}>Browser</span>
+                </button>
+              )}
+
               {activePlugin && onTogglePluginPanel && (
                 <button
                   type="button"
@@ -2443,17 +2470,44 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       </header>
       ) : (
-        !sidebarOpen && (
-          <div className="landing-floating-bar header-sidebar-toggle">
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={onToggleSidebar}
-              title="Open sidebar"
-              aria-label="Open sidebar"
-            >
-              <PanelLeft size={16} />
-            </button>
+        (!sidebarOpen || (sessionId && onToggleBrowserPanel)) && (
+          <div
+            className="landing-floating-bar"
+            style={{
+              left: 14,
+              right: 14,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              pointerEvents: 'none',
+            }}
+          >
+            <div style={{ pointerEvents: 'auto' }}>
+              {!sidebarOpen && (
+                <button
+                  type="button"
+                  className="icon-btn header-sidebar-toggle"
+                  onClick={onToggleSidebar}
+                  title="Open sidebar"
+                  aria-label="Open sidebar"
+                >
+                  <PanelLeft size={16} />
+                </button>
+              )}
+            </div>
+            {sessionId && onToggleBrowserPanel && (
+              <button
+                type="button"
+                className={`header-action-btn ${browserPanelOpen ? 'active' : ''}`}
+                style={{ pointerEvents: 'auto' }}
+                onClick={onToggleBrowserPanel}
+                title="Toggle built-in browser & visual editor"
+                aria-label="Toggle built-in browser"
+              >
+                <Globe size={14} />
+                <span style={{ fontSize: '12px', marginLeft: '4px' }}>Browser</span>
+              </button>
+            )}
           </div>
         )
       )}
@@ -2480,7 +2534,15 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
-      <div className={`chat-split-layout ${activePlugin && pluginPanelOpen ? 'split-open' : ''}`}>
+      <div
+        className={`chat-split-layout ${
+          sessionId && browserPanelOpen
+            ? `browser-open${browserWide ? ' browser-wide' : ''}`
+            : activePlugin && pluginPanelOpen
+              ? 'split-open'
+              : ''
+        }`}
+      >
         <div className="chat-main-pane" style={{ position: 'relative' }}>
           {findOpen && (
             <div className="chat-find-bar">
@@ -2743,6 +2805,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
                     pluginCommands={pluginCommands}
                     composerPrefill={composerPrefill}
                     onClearComposerPrefill={onClearComposerPrefill}
+                    pendingCapture={pendingBrowserCapture}
+                    onConsumePendingCapture={consumeBrowserCapture}
                     onSend={onSendMessage}
                     onSlashCommand={onSlashCommand}
                     onInterrupt={onInterrupt}
@@ -3337,6 +3401,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
               pluginCommands={pluginCommands}
               composerPrefill={composerPrefill}
               onClearComposerPrefill={onClearComposerPrefill}
+              pendingCapture={pendingBrowserCapture}
+              onConsumePendingCapture={consumeBrowserCapture}
               onSend={onSendMessage}
               onSlashCommand={onSlashCommand}
               onInterrupt={onInterrupt}
@@ -3352,19 +3418,32 @@ export const ChatView: React.FC<ChatViewProps> = ({
           )}
         </div>
 
-        {activePlugin && pluginPanelOpen && (
-          <aside className="chat-plugin-pane">
-            <PluginWorkspace
-              plugin={activePlugin}
-              theme={theme}
-              compact={true}
-              onPluginUpdated={(updated) => onPluginUpdated?.(updated)}
-              onBackOrClose={() => onTogglePluginPanel?.()}
-              onEditWithLuna={onEditPluginWithLuna}
-              onSendToChat={(msg) => onSendMessage(msg)}
-              onNotify={(msg, kind) => onNotify?.(msg, kind)}
+        {sessionId && browserPanelOpen ? (
+          <aside className="chat-browser-pane">
+            <BrowserPanel
+              sessionId={sessionId}
+              wide={browserWide}
+              onToggleWide={() => onToggleBrowserWide?.()}
+              onClose={() => onToggleBrowserPanel?.()}
+              onAttachCapture={(attachment) => setPendingBrowserCapture(attachment)}
+              onNotify={onNotify}
             />
           </aside>
+        ) : (
+          activePlugin && pluginPanelOpen && (
+            <aside className="chat-plugin-pane">
+              <PluginWorkspace
+                plugin={activePlugin}
+                theme={theme}
+                compact={true}
+                onPluginUpdated={(updated) => onPluginUpdated?.(updated)}
+                onBackOrClose={() => onTogglePluginPanel?.()}
+                onEditWithLuna={onEditPluginWithLuna}
+                onSendToChat={(msg) => onSendMessage(msg)}
+                onNotify={(msg, kind) => onNotify?.(msg, kind)}
+              />
+            </aside>
+          )
         )}
       </div>
     </div>
