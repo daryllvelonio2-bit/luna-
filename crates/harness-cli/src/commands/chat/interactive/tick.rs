@@ -12,7 +12,7 @@ use super::super::render::{
     format_elapsed_secs, format_job_notification, format_job_system_message,
     format_subagent_system_message, format_tool_call, right_aligned_user_message, TurnProcessItem,
 };
-use super::super::status::{refresh_antigravity_quota_owned, QUOTA_REFRESH_INTERVAL};
+use super::super::status::{refresh_provider_quota_owned, QUOTA_REFRESH_INTERVAL};
 use super::super::turn::{can_auto_resume, drain_queue, launch_internal_turn};
 use super::super::ui::{get_terminal_width, ChatUi, QUOTA_CLOCK_INTERVAL};
 use super::state::{Env, KeyRx, ReplState};
@@ -135,7 +135,7 @@ pub(super) fn animation(env: &mut Env<'_>, st: &mut ReplState) {
     // be something the composer stalls behind.
     if quota_refreshed_at.elapsed() >= QUOTA_REFRESH_INTERVAL {
         *quota_refreshed_at = std::time::Instant::now();
-        tokio::spawn(refresh_antigravity_quota_owned(
+        tokio::spawn(refresh_provider_quota_owned(
             ui.clone(),
             current_provider.clone(),
             current_model.clone(),

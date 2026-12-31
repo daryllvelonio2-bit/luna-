@@ -866,28 +866,6 @@ async fn provider_items(
                     tags.push(primary.label.clone());
                 }
             }
-        } else if p.id.eq_ignore_ascii_case("antigravity") || p.id.eq_ignore_ascii_case("agy") {
-            let agy_creds = cred_manager.get_credentials("antigravity").await;
-            if let Some(primary) = agy_creds
-                .iter()
-                .find(|c| c.is_priority && !c.is_temporarily_disabled)
-                .or_else(|| agy_creds.iter().find(|c| !c.is_temporarily_disabled))
-            {
-                let acc = if !primary.label.is_empty() {
-                    primary.label.clone()
-                } else if let Ok(val) = serde_json::from_str::<serde_json::Value>(&primary.api_key)
-                {
-                    val.get("email")
-                        .and_then(|e| e.as_str())
-                        .unwrap_or("")
-                        .to_string()
-                } else {
-                    String::new()
-                };
-                if !acc.is_empty() {
-                    tags.push(acc);
-                }
-            }
         }
         let tag_str = if tags.is_empty() {
             String::new()

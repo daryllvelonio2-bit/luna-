@@ -336,7 +336,6 @@ pub async fn generate_fast_voice_text(
 
     let fast_model_for = |prov: &str, active_default: &str| -> String {
         match prov.to_ascii_lowercase().as_str() {
-            "antigravity" | "agy" => "gemini-3-flash".to_string(),
             "gemini" => "gemini-3-flash-preview".to_string(),
             "openai" => "gpt-4o-mini".to_string(),
             "groq" => "llama-3.1-8b-instant".to_string(),
@@ -359,8 +358,7 @@ pub async fn generate_fast_voice_text(
     let mut last_err = String::new();
 
     for (prov, model) in candidates {
-        let has_creds = !cred_manager.get_credentials(&prov).await.is_empty()
-            || (prov == "antigravity" && !cred_manager.get_credentials("agy").await.is_empty());
+        let has_creds = !cred_manager.get_credentials(&prov).await.is_empty();
         if !has_creds {
             continue;
         }

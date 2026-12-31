@@ -198,8 +198,8 @@ pub(crate) fn build_antigravity_footer_line(
         let glyph = quota_circle_glyph(line.remaining_fraction);
         let color = quota_circle_color(line.remaining_fraction);
         let window_label = match line.window {
-            harness_providers::QuotaWindow::FiveHour => "5h",
-            harness_providers::QuotaWindow::Weekly => "w",
+            crate::commands::chat::status::QuotaWindow::FiveHour => "5h",
+            crate::commands::chat::status::QuotaWindow::Weekly => "w",
         };
         let pct_val = (line.remaining_fraction.clamp(0.0, 1.0) * 100.0).round();
         let pct_str = format!(" {pct_val:.0}%");

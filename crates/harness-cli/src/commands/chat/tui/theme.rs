@@ -759,7 +759,6 @@ pub fn friendly_provider_name(raw: &str) -> String {
         "groq" => "Groq".to_string(),
         "mistral" => "Mistral".to_string(),
         "codex" => "Codex".to_string(),
-        "antigravity" => "Antigravity".to_string(),
         "openrouter" => "OpenRouter".to_string(),
         "deepseek" => "DeepSeek".to_string(),
         "kilocode" => "KiloCode".to_string(),

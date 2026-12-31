@@ -86,7 +86,7 @@ pub(crate) async fn handle_settings_command(
             }
             _ => {
                 ui.emit_above(&format!(
-                    "{} Unknown settings option: {}\nUsage: /settings [theme <dark|light|transparent> [colourful|default]] [theme-variant <colourful|default>] [limit <1-10|all>] [collapse <on|off>] [thinking <on|off>] [voice <on|off|antigravity|openai|groq>] [show]",
+                    "{} Unknown settings option: {}\nUsage: /settings [theme <dark|light|transparent> [colourful|default]] [theme-variant <colourful|default>] [limit <1-10|all>] [collapse <on|off>] [thinking <on|off>] [voice <on|off|gemini|openai|groq>] [show]",
                     "•".cyan(),
                     arg_str
                 ));
@@ -348,7 +348,6 @@ async fn run_voice_wizard(
         format!("Voice · [{}]", config.voice.voice_name),
         format!("Voice Send Mode · [{send_mode}]"),
         "Provider: Gemini (Gemini 3.5 Transcribe + Live Voice)".to_string(),
-        "Provider: Antigravity (Google Live Voice)".to_string(),
         "Provider: OpenAI (Whisper STT + TTS)".to_string(),
         "Provider: Groq (Whisper STT + Edge TTS)".to_string(),
         format!(
@@ -406,10 +405,9 @@ async fn run_voice_wizard(
             }
         }
         Some(3) => apply_voice_setting("gemini", ui, config)?,
-        Some(4) => apply_voice_setting("antigravity", ui, config)?,
-        Some(5) => apply_voice_setting("openai", ui, config)?,
-        Some(6) => apply_voice_setting("groq", ui, config)?,
-        Some(7) => {
+        Some(4) => apply_voice_setting("openai", ui, config)?,
+        Some(5) => apply_voice_setting("groq", ui, config)?,
+        Some(6) => {
             let next = if config.voice.enable_barge_in {
                 "off"
             } else {
@@ -431,14 +429,13 @@ pub(crate) fn apply_voice_setting(
     let (enabled, provider) = match val.to_ascii_lowercase().as_str() {
         "off" | "false" | "disable" | "disabled" | "0" | "none" => (false, None),
         "on" | "true" | "enable" | "enabled" | "1" => (true, None),
-        "gemini" => (true, Some("gemini")),
-        "antigravity" | "agy" | "google" => (true, Some("antigravity")),
+        "gemini" | "google" => (true, Some("gemini")),
         "openai" | "whisper" => (true, Some("openai")),
         "groq" | "edge" => (true, Some("groq")),
         "custom" => (true, Some("custom")),
         other => {
             return Err(HarnessError::ConfigurationError(format!(
-                "unknown voice option: '{other}'. Expected 'on', 'off', 'gemini', 'antigravity', 'openai', or 'groq'."
+                "unknown voice option: '{other}'. Expected 'on', 'off', 'gemini', 'openai', or 'groq'."
             )));
         }
     };
@@ -895,11 +892,11 @@ mod tests {
         let mut cfg = Config::default();
         assert!(format_settings_summary(&cfg, None).contains("Disabled"));
         cfg.voice.enabled = true;
-        cfg.voice.provider = "antigravity".to_string();
+        cfg.voice.provider = "gemini".to_string();
         cfg.voice.wake_word = "Luna".to_string();
         let summary = format_settings_summary(&cfg, None);
         assert!(summary.contains("Voice Mode:"));
-        assert!(summary.contains("antigravity"));
+        assert!(summary.contains("gemini"));
         assert!(summary.contains("Luna"));
     }
 }

@@ -1,4 +1,5 @@
-use harness_providers::{QuotaLine, TokenHarborPoolUsage};
+use super::super::status::QuotaLine;
+use harness_providers::TokenHarborPoolUsage;
 
 use super::tail::Activity;
 

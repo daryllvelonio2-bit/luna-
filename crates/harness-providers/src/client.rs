@@ -741,9 +741,7 @@ impl GenericProviderClient {
 
         match self.auth_format.clone() {
             AuthHeaderFormat::Bearer => {
-                let token = if self.provider_id == "antigravity" || self.provider_id == "agy" {
-                    crate::antigravity::extract_bearer_token(&api_key).0
-                } else if self.provider_id.starts_with("opencode") {
+                let token = if self.provider_id.starts_with("opencode") {
                     if api_key.trim().is_empty() {
                         "public".to_string()
                     } else {
@@ -1009,27 +1007,6 @@ impl GenericProviderClient {
         self.retire_if_auth_failure(&secret, res).await
     }
 
-    async fn complete_via_antigravity(
-        &self,
-        model: &str,
-        messages: &[Message],
-        tools: &[ToolDefinition],
-        options: &CompletionOptions,
-    ) -> Result<Message, HarnessError> {
-        let (_, _, secret) = self.build_auth_headers().await?;
-        let res = crate::antigravity::execute_antigravity_completion(
-            &self.http_client,
-            secret.expose_secret(),
-            Some(&self.cred_manager),
-            model,
-            messages,
-            tools,
-            options,
-        )
-        .await;
-        self.retire_if_auth_failure(&secret, res).await
-    }
-
     async fn stream_via_supercode(
         &self,
         model: &str,
@@ -1060,27 +1037,6 @@ impl GenericProviderClient {
     ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
         let (_, _, secret) = self.build_auth_headers().await?;
         let res = crate::kiro::stream_kiro_completion(
-            &self.http_client,
-            secret.expose_secret(),
-            Some(&self.cred_manager),
-            model,
-            messages,
-            tools,
-            options,
-        )
-        .await;
-        self.retire_if_auth_failure(&secret, res).await
-    }
-
-    async fn stream_via_antigravity(
-        &self,
-        model: &str,
-        messages: &[Message],
-        tools: &[ToolDefinition],
-        options: &CompletionOptions,
-    ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
-        let (_, _, secret) = self.build_auth_headers().await?;
-        let res = crate::antigravity::stream_antigravity_completion(
             &self.http_client,
             secret.expose_secret(),
             Some(&self.cred_manager),
@@ -1846,12 +1802,6 @@ impl GenericProviderClient {
                 .await;
         }
 
-        if self.provider_id == "antigravity" || self.provider_id == "agy" {
-            return self
-                .complete_via_antigravity(&model, messages, tools, options)
-                .await;
-        }
-
         // Codex speaks the Responses protocol, not chat completions, so it has its own body and
         // its own SSE reader rather than the `/chat/completions` path below.
         if self.provider_id == "codex" {
@@ -1927,14 +1877,6 @@ impl GenericProviderClient {
 
         if self.provider_id == "kiro" || self.provider_id == "kiro-cli" {
             return self.stream_via_kiro(&model, messages, tools, options).await;
-        }
-
-        // Antigravity speaks the Code Assist protocol, not the OpenAI one, so it has its own
-        // SSE reader rather than the `/chat/completions` body below.
-        if self.provider_id == "antigravity" || self.provider_id == "agy" {
-            return self
-                .stream_via_antigravity(&model, messages, tools, options)
-                .await;
         }
 
         if self.provider_id == "codex" {

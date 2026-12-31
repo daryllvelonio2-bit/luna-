@@ -81,7 +81,7 @@ use super::interactive::state::{Env, Flow};
 use super::render::parse_turns_from_history;
 use super::setup::ChatRuntime;
 use super::status::{
-    refresh_antigravity_quota_owned, refresh_antigravity_status_if_needed, QUOTA_REFRESH_INTERVAL,
+    refresh_provider_quota_owned, refresh_provider_status_if_needed, QUOTA_REFRESH_INTERVAL,
 };
 use super::todo;
 use crate::commands::context_window::context_window;
@@ -1125,7 +1125,7 @@ pub(in crate::commands::chat) async fn run(
                 let now = std::time::Instant::now();
                 if st.quota_refreshed_at.elapsed() >= QUOTA_REFRESH_INTERVAL {
                     st.quota_refreshed_at = now;
-                    tokio::spawn(refresh_antigravity_quota_owned(
+                    tokio::spawn(refresh_provider_quota_owned(
                         env.ui.clone(),
                         env.current_provider.clone(),
                         env.current_model.clone(),
@@ -1296,7 +1296,7 @@ async fn init_tui_state(
         let creds = env.cred_manager.clone();
         let session_id = env.session_id.clone();
         tokio::spawn(async move {
-            refresh_antigravity_status_if_needed(
+            refresh_provider_status_if_needed(
                 &ui,
                 provider.as_str(),
                 model.as_str(),

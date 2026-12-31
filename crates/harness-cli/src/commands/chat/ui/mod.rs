@@ -46,13 +46,13 @@ use super::render::reasoning_rows;
 #[cfg(all(test, unix))]
 use super::render::PROMPT;
 #[cfg(all(test, unix))]
+use super::status::QuotaLine;
+#[cfg(all(test, unix))]
 use colored::Colorize;
 #[cfg(all(test, unix))]
 use consts::{HINT_MIN_ROOM, IDLE_HINT};
 #[cfg(all(test, unix))]
 use harness_core::tools::todo::TodoSnapshot;
-#[cfg(all(test, unix))]
-use harness_providers::QuotaLine;
 #[cfg(all(test, unix))]
 use metrics::{humanize_tokens, tool_tail_limit};
 #[cfg(all(test, unix))]

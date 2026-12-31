@@ -1,7 +1,7 @@
 use colored::Colorize;
-use harness_providers::{QuotaLine, TokenHarborPoolUsage};
+use harness_providers::TokenHarborPoolUsage;
 
-use super::super::status::{format_quota_lines, format_tokenharbor_usage};
+use super::super::status::{format_quota_lines, format_tokenharbor_usage, QuotaLine};
 use super::metrics::humanize_tokens;
 use super::panels::ChatStatus;
 use super::view::ChatUi;

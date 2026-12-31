@@ -88,25 +88,6 @@ pub async fn build_provider_items_with_usage(
     .await
     .unwrap_or((false, false));
 
-    let agy_creds = cred_manager.get_credentials("antigravity").await;
-    let agy_primary = agy_creds
-        .iter()
-        .find(|c| c.is_priority && !c.is_temporarily_disabled)
-        .or_else(|| agy_creds.iter().find(|c| !c.is_temporarily_disabled));
-    let antigravity_account: Option<String> = agy_primary.and_then(|primary| {
-        if !primary.label.is_empty() {
-            return Some(primary.label.clone());
-        }
-        serde_json::from_str::<serde_json::Value>(&primary.api_key)
-            .ok()
-            .and_then(|val| {
-                val.get("email")
-                    .and_then(|e| e.as_str())
-                    .map(str::to_string)
-            })
-            .filter(|email| !email.is_empty())
-    });
-
     let catalog = harness_providers::get_provider_catalog();
     // Alias-aware matching: a credential pool stored as `opencode-zen` configures the
     // `opencode` catalog row, it does not configure a second, custom row beside it.
@@ -192,10 +173,6 @@ pub async fn build_provider_items_with_usage(
             tags.push("cli".to_string());
         } else if p.id.eq_ignore_ascii_case("opencode-free") {
             tags.push("direct".to_string());
-        } else if p.id.eq_ignore_ascii_case("antigravity") || p.id.eq_ignore_ascii_case("agy") {
-            if let Some(account) = antigravity_account.clone() {
-                tags.push(account);
-            }
         }
         let key_l = p.id.to_lowercase();
         let score = usage_by_provider
@@ -599,8 +576,7 @@ pub async fn apply_model_selection(
     let cred_bg = env.cred_manager.clone();
     let sid_bg = env.session_id.clone();
     tokio::spawn(async move {
-        refresh_antigravity_status_if_needed(&ui_bg, &prov_bg, &mod_bg, &cred_bg, Some(&sid_bg))
-            .await;
+        refresh_provider_status_if_needed(&ui_bg, &prov_bg, &mod_bg, &cred_bg, Some(&sid_bg)).await;
     });
 
     if persist {

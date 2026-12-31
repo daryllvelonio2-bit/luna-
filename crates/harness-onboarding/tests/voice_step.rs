@@ -46,7 +46,7 @@ fn read_config(file: &Path) -> serde_yaml::Value {
 }
 
 #[test]
-fn default_voice_step_records_antigravity() {
+fn default_voice_step_records_gemini() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let file = tmp.path().join("config.yaml");
     let layers = layers(&file);
@@ -60,12 +60,12 @@ fn default_voice_step_records_antigravity() {
 
     assert_eq!(written_path, file);
     assert!(voice.enabled);
-    assert_eq!(voice.provider, "antigravity");
+    assert_eq!(voice.provider, "gemini");
     assert_eq!(voice.voice_name, "Aoede");
 
     let config = read_config(&file);
     assert_eq!(config["voice"]["enabled"].as_bool(), Some(true));
-    assert_eq!(config["voice"]["provider"].as_str(), Some("antigravity"));
+    assert_eq!(config["voice"]["provider"].as_str(), Some("gemini"));
     assert_eq!(config["voice"]["voice_name"].as_str(), Some("Aoede"));
 }
 
@@ -161,8 +161,8 @@ fn full_onboarding_flow_includes_voice_confirmation() {
     };
 
     assert!(outcome.voice.enabled);
-    assert_eq!(outcome.voice.provider, "antigravity");
+    assert_eq!(outcome.voice.provider, "gemini");
     assert!(rendered.contains("VOICE MODE"));
     assert!(rendered.contains("Voice mode"));
-    assert!(rendered.contains("Antigravity"));
+    assert!(rendered.contains("Gemini"));
 }

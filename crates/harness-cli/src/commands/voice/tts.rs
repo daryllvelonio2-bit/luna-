@@ -55,11 +55,12 @@ pub async fn stream_tts_sentence_to_audio(
                 }
             }
         }
-        "gemini" | "antigravity" | "agy" => {
+        "gemini" => {
             let g_keys = super::stt::resolve_gemini_api_keys(cred_manager).await;
             if g_keys.is_empty() {
-                let msg = "No Gemini / Antigravity API keys configured for voice TTS (run `luna auth add gemini`)"
-                    .to_string();
+                let msg =
+                    "No Gemini API keys configured for voice TTS (run `luna auth add gemini`)"
+                        .to_string();
                 tracing::warn!("{msg}");
                 if let Some(tx) = voice_tx {
                     let _ = tx.send(VoiceEvent::Error(msg));
@@ -93,7 +94,7 @@ pub async fn stream_tts_sentence_to_audio(
         }
         other => {
             let msg = format!(
-                "Unsupported voice provider '{other}' for TTS (supported: 'antigravity', 'gemini', 'openai')"
+                "Unsupported voice provider '{other}' for TTS (supported: 'gemini', 'openai')"
             );
             tracing::warn!("{msg}");
             if let Some(tx) = voice_tx {

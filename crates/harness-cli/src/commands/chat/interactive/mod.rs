@@ -145,7 +145,7 @@ pub(super) async fn run(runtime: &mut ChatRuntime) -> Result<(), HarnessError> {
                 env.ui.refresh_quota_clock();
                 if st.quota_refreshed_at.elapsed() >= QUOTA_REFRESH_INTERVAL {
                     st.quota_refreshed_at = std::time::Instant::now();
-                    tokio::spawn(super::status::refresh_antigravity_quota_owned(
+                    tokio::spawn(super::status::refresh_provider_quota_owned(
                         env.ui.clone(),
                         env.current_provider.clone(),
                         env.current_model.clone(),

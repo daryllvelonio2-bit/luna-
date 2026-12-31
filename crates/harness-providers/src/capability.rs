@@ -222,7 +222,6 @@ mod tests {
     #[test]
     fn every_route_that_reports_cache_reads_is_credited_with_them() {
         for (provider, model) in [
-            ("antigravity", "gemini-3.8-flash"),
             // Supercode serves several families; the point is that the *route* does not deny the
             // claim its own usage payload already made by reporting `cachedTokens`.
             ("supercode", "claude-sonnet-4"),
@@ -240,44 +239,9 @@ mod tests {
 
         // The alias is the same route, so it answers the same way — without a second list entry.
         assert_eq!(
-            resolve("agy", "gemini-2.5-pro").prompt_cache,
-            resolve("antigravity", "gemini-2.5-pro").prompt_cache
-        );
-        assert_eq!(
             resolve("kiro-ai", "claude-sonnet-4").prompt_cache,
             resolve("kiro", "claude-sonnet-4").prompt_cache
         );
-    }
-
-    /// Every model the Antigravity route publishes is served behind the same implicit prefix
-    /// cache, so no entry may be denied the flag its own ledger already proves. `gpt-oss-120b`
-    /// was: a live probe recorded 8,768 cached of 8,790 prompt tokens while the family list knew
-    /// only about Gemini and Claude.
-    #[test]
-    fn every_model_on_the_antigravity_route_is_credited_with_the_cache() {
-        for model in crate::antigravity::ANTIGRAVITY_MODELS {
-            assert!(
-                resolve("antigravity", model).prompt_cache,
-                "{model} is served by Code Assist, which caches the prefix"
-            );
-        }
-    }
-
-    /// The switcher now hands over display names ("Gemini 4 Argon") rather than backend ids
-    /// ("gemini-4-argon"). The family rules have to read both, or a reasoning model silently
-    /// loses its reasoning flag when the picker is corrected.
-    #[test]
-    fn a_display_name_keeps_the_capabilities_its_backend_id_had() {
-        for model in ["Gemini 4 Argon", "Gemini 3.8 Flash"] {
-            let caps = resolve("antigravity", model);
-            assert!(caps.vision, "{model} sees images");
-            assert!(caps.reasoning, "{model} is a reasoning model");
-            assert!(caps.tool_use, "{model} calls tools");
-        }
-        // GPT-OSS is text-only but cached; Claude on Code Assist is multimodal.
-        let gpt = resolve("antigravity", "GPT-OSS 120B (Medium)");
-        assert!(gpt.prompt_cache && !gpt.vision);
-        assert!(resolve("antigravity", "Claude Opus 5.5").vision);
     }
 
     #[test]

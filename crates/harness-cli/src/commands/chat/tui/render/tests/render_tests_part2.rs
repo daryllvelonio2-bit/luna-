@@ -439,13 +439,13 @@ fn antigravity_footer_renders_account_and_circular_quota_windows() {
     ui.set_quota_lines(
         "claude-sonnet-4-6",
         vec![
-            harness_providers::QuotaLine {
-                window: harness_providers::QuotaWindow::FiveHour,
+            crate::commands::chat::status::QuotaLine {
+                window: crate::commands::chat::status::QuotaWindow::FiveHour,
                 remaining_fraction: 0.78,
                 reset_time: Some(reset_5h),
             },
-            harness_providers::QuotaLine {
-                window: harness_providers::QuotaWindow::Weekly,
+            crate::commands::chat::status::QuotaLine {
+                window: crate::commands::chat::status::QuotaWindow::Weekly,
                 remaining_fraction: 0.25,
                 reset_time: Some(reset_weekly),
             },

@@ -519,10 +519,9 @@ pub async fn run_select_action(
                         }
                     }
                     3 => "voice gemini",
-                    4 => "voice antigravity",
-                    5 => "voice openai",
-                    6 => "voice groq",
-                    7 => {
+                    4 => "voice openai",
+                    5 => "voice groq",
+                    6 => {
                         if env.config.voice.enable_barge_in {
                             "voice barge off"
                         } else {
@@ -939,7 +938,7 @@ pub async fn run_select_action(
                     let cred_bg = env.cred_manager.clone();
                     let sid_bg = env.session_id.clone();
                     tokio::spawn(async move {
-                        refresh_antigravity_status_if_needed(
+                        refresh_provider_status_if_needed(
                             &ui_bg,
                             &prov_bg,
                             &mod_bg,
@@ -1027,7 +1026,7 @@ pub async fn run_select_action(
                             let cred_bg = env.cred_manager.clone();
                             let sid_bg = env.session_id.clone();
                             tokio::spawn(async move {
-                                refresh_antigravity_status_if_needed(
+                                refresh_provider_status_if_needed(
                                     &ui_bg,
                                     &prov_bg,
                                     &mod_bg,
@@ -1074,7 +1073,7 @@ pub async fn run_select_action(
                             let cred_bg = env.cred_manager.clone();
                             let sid_bg = env.session_id.clone();
                             tokio::spawn(async move {
-                                refresh_antigravity_status_if_needed(
+                                refresh_provider_status_if_needed(
                                     &ui_bg,
                                     &prov_bg,
                                     &mod_bg,
@@ -1111,7 +1110,7 @@ pub async fn run_select_action(
                             let cred_bg = env.cred_manager.clone();
                             let sid_bg = env.session_id.clone();
                             tokio::spawn(async move {
-                                refresh_antigravity_status_if_needed(
+                                refresh_provider_status_if_needed(
                                     &ui_bg,
                                     &prov_bg,
                                     &mod_bg,
@@ -1175,7 +1174,7 @@ pub async fn run_select_action(
                     let cred_bg = env.cred_manager.clone();
                     let sid_bg = env.session_id.clone();
                     tokio::spawn(async move {
-                        refresh_antigravity_status_if_needed(
+                        refresh_provider_status_if_needed(
                             &ui_bg,
                             &prov_bg,
                             &mod_bg,
@@ -1413,8 +1412,7 @@ pub(crate) async fn finish_connect_action(
     let cred_bg = env.cred_manager.clone();
     let sid_bg = env.session_id.clone();
     tokio::spawn(async move {
-        refresh_antigravity_status_if_needed(&ui_bg, &prov_bg, &mod_bg, &cred_bg, Some(&sid_bg))
-            .await;
+        refresh_provider_status_if_needed(&ui_bg, &prov_bg, &mod_bg, &cred_bg, Some(&sid_bg)).await;
     });
     open_connect_menu(st);
 }
@@ -1531,7 +1529,7 @@ pub async fn run_input_action(
             let cred_bg = env.cred_manager.clone();
             let sid_bg = env.session_id.clone();
             tokio::spawn(async move {
-                refresh_antigravity_status_if_needed(
+                refresh_provider_status_if_needed(
                     &ui_bg,
                     &prov_bg,
                     &mod_bg,
@@ -1917,10 +1915,6 @@ pub(crate) fn open_settings_voice_menu(env: &Env<'_>, st: &mut TuiState, selecte
         format!(
             "Provider: Gemini (Gemini 3.5 Transcribe + Live Voice){}",
             active_mark("gemini")
-        ),
-        format!(
-            "Provider: Antigravity (Google Live Voice){}",
-            active_mark("antigravity")
         ),
         format!(
             "Provider: OpenAI (Whisper STT + TTS){}",
