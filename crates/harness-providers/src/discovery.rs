@@ -183,6 +183,8 @@ impl ModelDiscovery {
         // Canonical so an alias (`opencode-zen`) and its pool (`opencode`) share one cache
         // entry instead of fragmenting into per-alias listings.
         let provider_key = crate::catalog::canonical_provider_key(provider_id);
+        let is_headless_cli =
+            crate::headless_cli::HeadlessDriver::from_provider_id(&provider_key).is_some();
         let cache_key = match credential_id {
             Some(cid) => format!("{provider_key}::{cid}"),
             None => provider_key,
@@ -194,8 +196,6 @@ impl ModelDiscovery {
         }
         let mut cache = self.load_cache();
 
-        let is_headless_cli =
-            crate::headless_cli::HeadlessDriver::from_provider_id(&provider_key).is_some();
         if !force_refresh && !is_headless_cli {
             if let Some(models) = serve_from_cache(&cache, &cache_key, self.ttl, Utc::now()) {
                 debug!("Returning cached models for '{}'", cache_key);
