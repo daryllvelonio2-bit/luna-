@@ -19,8 +19,8 @@ pub use capability::{
 pub use catalog::{
     canonical_provider_key, custom_provider_descriptor, declared_context_window, find_provider,
     get_context_window, get_default_model, get_provider_catalog, is_opencode_agent_route,
-    known_provider_ids, resolve_context_window, resolve_descriptor, AuthHeaderFormat,
-    ProviderDescriptor, DEFAULT_CONTEXT_WINDOW, DEFAULT_TIMEOUT_SECS,
+    is_removed_legacy_provider, known_provider_ids, resolve_context_window, resolve_descriptor,
+    AuthHeaderFormat, ProviderDescriptor, DEFAULT_CONTEXT_WINDOW, DEFAULT_TIMEOUT_SECS,
 };
 pub use client::{
     build_http_client, build_http_client_pool, shared_http_client, GenericProviderClient,

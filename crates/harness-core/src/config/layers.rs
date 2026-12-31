@@ -119,6 +119,7 @@ pub fn resolve(layers: &Layers) -> Result<Resolved, HarnessError> {
     let from_flag = flatten(&flag);
 
     sync_auto_compact(&mut config, &from_file, &from_env, &from_flag);
+    strip_removed_legacy_providers(&mut config);
 
     config.validate()?;
 
@@ -147,6 +148,35 @@ pub fn resolve(layers: &Layers) -> Result<Resolved, HarnessError> {
         sources,
         known,
     })
+}
+
+/// Drop the removed legacy `antigravity` direct HTTP provider entry when loaded from older
+/// `config.yaml` files so it does not masquerade as a generic OpenAI-compatible custom provider.
+fn strip_removed_legacy_providers(config: &mut Config) {
+    config.providers.retain(|id, ov| {
+        if !id.trim().eq_ignore_ascii_case("antigravity") {
+            return true;
+        }
+        match ov
+            .base_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|u| !u.is_empty())
+        {
+            None => false,
+            Some(url) => !url
+                .to_ascii_lowercase()
+                .contains("cloudcode-pa.googleapis.com"),
+        }
+    });
+    if config
+        .voice
+        .provider
+        .trim()
+        .eq_ignore_ascii_case("antigravity")
+    {
+        config.voice.provider = "none".to_string();
+    }
 }
 
 /// Sync auto-compact config between the top-level and `agent` sections.

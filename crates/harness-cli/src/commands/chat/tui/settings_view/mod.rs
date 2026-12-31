@@ -500,6 +500,13 @@ pub(in crate::commands::chat) async fn build_settings_snapshot_async(
     for id in env.config.providers.keys() {
         if connected_providers.iter().any(|p| p.id == *id)
             || HeadlessDriver::from_provider_id(id).is_some()
+            || harness_providers::is_removed_legacy_provider(
+                id,
+                env.config
+                    .providers
+                    .get(id)
+                    .and_then(|o| o.base_url.as_deref()),
+            )
         {
             continue;
         }

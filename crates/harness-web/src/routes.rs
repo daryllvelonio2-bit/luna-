@@ -461,6 +461,9 @@ async fn build_providers_snapshot(
     // pool has no endpoint to resolve against (its accounts stay reachable, and deletable,
     // through the credentials list).
     for (id, ovr) in cfg_providers.iter() {
+        if harness_providers::is_removed_legacy_provider(id, ovr.base_url.as_deref()) {
+            continue;
+        }
         let lower = harness_providers::catalog::canonical_provider_key(id);
         let has_endpoint = ovr
             .base_url

@@ -1000,6 +1000,24 @@ pub fn custom_provider_descriptor(id: &str, base_url: &str) -> ProviderDescripto
     }
 }
 
+/// Whether `id` (with optional configured `base_url`) matches the removed legacy Antigravity
+/// direct HTTP provider (`https://daily-cloudcode-pa.googleapis.com/v1internal`).
+///
+/// Older `config.yaml` files kept that entry after the built-in provider was removed; without
+/// this guard it falls through to the generic OpenAI `/chat/completions` client and fails with
+/// a Google HTML 404 for `/v1internal/chat/completions`.
+pub fn is_removed_legacy_provider(id: &str, base_url: Option<&str>) -> bool {
+    if !canonical_provider_key(id).eq_ignore_ascii_case("antigravity") {
+        return false;
+    }
+    match base_url.map(str::trim).filter(|u| !u.is_empty()) {
+        None => true,
+        Some(url) => url
+            .to_ascii_lowercase()
+            .contains("cloudcode-pa.googleapis.com"),
+    }
+}
+
 /// The catalog entry for `id` with the user's `providers.<id>.*` config applied.
 ///
 /// An unknown id is an error instead of a silent fallback to another vendor: a typo in
@@ -1009,6 +1027,12 @@ pub fn resolve_descriptor(
     id: &str,
     overrides: Option<&ProviderOverride>,
 ) -> Result<ProviderDescriptor, HarnessError> {
+    if is_removed_legacy_provider(id, overrides.and_then(|o| o.base_url.as_deref())) {
+        return Err(HarnessError::ConfigurationError(format!(
+            "provider '{}' was removed (use 'agy-cli' for Antigravity CLI instead); remove the legacy 'providers.antigravity' entry from config.yaml",
+            id
+        )));
+    }
     let mut descriptor = match find_provider(id) {
         Some(d) => d,
         None if overrides.is_some_and(|o| o.base_url.is_some()) => {
@@ -1301,6 +1325,24 @@ mod tests {
             AuthHeaderFormat::Bearer
         ));
         assert_eq!(get_default_model("gemini"), "gemini-3.5-flash-lite");
+    }
+
+    #[test]
+    fn removed_legacy_antigravity_endpoint_is_rejected() {
+        let legacy = ProviderOverride {
+            base_url: Some("https://daily-cloudcode-pa.googleapis.com/v1internal".to_string()),
+            models_endpoint: Some("/fetchAvailableModels".to_string()),
+            timeout_secs: None,
+            context_window: None,
+        };
+        let err = resolve_descriptor("antigravity", Some(&legacy))
+            .expect_err("legacy antigravity v1internal endpoint must not resolve as custom");
+        assert!(err.to_string().contains("agy-cli"), "got: {err}");
+        assert!(is_removed_legacy_provider("antigravity", None));
+        assert!(!is_removed_legacy_provider(
+            "antigravity",
+            Some("https://my-proxy.example/v1")
+        ));
     }
 
     #[test]
