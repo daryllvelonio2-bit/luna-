@@ -700,7 +700,7 @@ class ApiClient {
   }
 
   public async importCredentials(
-    kind: 'antigravity' | 'opencode' | 'codex'
+    kind: 'opencode' | 'codex'
   ): Promise<{ imported: string[] }> {
     return this.request('/api/credentials/import', {
       method: 'POST',

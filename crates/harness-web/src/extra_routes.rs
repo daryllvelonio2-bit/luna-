@@ -26,9 +26,9 @@ use harness_core::{
     ReasoningEffort, SessionStore, Tool,
 };
 use harness_providers::{
-    build_http_client, detect_antigravity_credentials, detect_codex_credentials,
-    detect_opencode_credentials_detailed, fetch_tokenharbor_pool_usage, get_provider_catalog,
-    resolve_descriptor, store_antigravity_credentials, GenericProviderClient, RotationStrategy,
+    build_http_client, detect_codex_credentials, detect_opencode_credentials_detailed,
+    fetch_tokenharbor_pool_usage, get_provider_catalog, resolve_descriptor, GenericProviderClient,
+    RotationStrategy,
 };
 
 use crate::state::{ActiveGoalHandle, WebGoalStatus, WebState};
@@ -640,16 +640,6 @@ async fn import_credentials(
     let mut imported = Vec::new();
     let mut skipped_oauth: Vec<String> = Vec::new();
     match payload.kind.trim().to_ascii_lowercase().as_str() {
-        "antigravity" => {
-            let detected = detect_antigravity_credentials()
-                .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;
-            let http = build_http_client(10)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            let (id, label) = store_antigravity_credentials(&state.cred_manager, &http, detected)
-                .await
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            imported.push(format!("antigravity ({label} · {id})"));
-        }
         "opencode" => {
             let detected = detect_opencode_credentials_detailed()
                 .map_err(|e| (StatusCode::NOT_FOUND, e.to_string()))?;

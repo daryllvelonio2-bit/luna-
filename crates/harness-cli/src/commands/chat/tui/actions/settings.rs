@@ -346,12 +346,11 @@ pub(crate) fn open_dir_scope(st: &mut TuiState, path: String) {
 }
 
 pub(crate) fn open_connect_menu(st: &mut TuiState) {
-    const ITEMS: [&str; 10] = [
+    const ITEMS: [&str; 9] = [
         "Add provider API key",
         "List connected providers",
         "Set priority credential",
         "Remove a credential",
-        "Import Antigravity / Google",
         "Import OpenCode / Shiina",
         "Import Codex / ChatGPT",
         "Set rotation strategy",

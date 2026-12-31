@@ -882,23 +882,17 @@ pub async fn run_select_action(
             3 => open_connect_remove_provider(env, st).await,
             4 => {
                 let result =
-                    crate::commands::chat::connect::import_antigravity(&env.ui, &env.cred_manager)
+                    crate::commands::chat::connect::import_opencode(&env.ui, &env.cred_manager)
                         .await;
                 finish_connect_action(env, st, result).await;
             }
             5 => {
                 let result =
-                    crate::commands::chat::connect::import_opencode(&env.ui, &env.cred_manager)
-                        .await;
-                finish_connect_action(env, st, result).await;
-            }
-            6 => {
-                let result =
                     crate::commands::chat::connect::import_codex(&env.ui, &env.cred_manager).await;
                 finish_connect_action(env, st, result).await;
             }
-            7 => open_connect_strategy_provider(env, st).await,
-            8 => open_connect_reset_cooldowns(env, st).await,
+            6 => open_connect_strategy_provider(env, st).await,
+            7 => open_connect_reset_cooldowns(env, st).await,
             _ => {}
         },
         SelectAction::ConnectAddProvider { ids } => {

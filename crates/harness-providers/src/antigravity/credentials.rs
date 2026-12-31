@@ -19,108 +19,8 @@ pub struct AntigravityCredentials {
     pub expiry: Option<String>,
 }
 
-/// Parse the JSON structure returned by `secret-tool lookup service gemini username antigravity`.
-pub(crate) fn parse_secret_tool_antigravity_json(
-    val: &serde_json::Value,
-) -> Option<AntigravityCredentials> {
-    let tok = val.get("token").unwrap_or(val);
-    let access = tok.get("access_token").and_then(|a| a.as_str())?;
-    let refresh = tok
-        .get("refresh_token")
-        .and_then(|r| r.as_str())
-        .map(|s| s.to_string());
-    let expiry = tok
-        .get("expiry")
-        .and_then(|e| e.as_str())
-        .map(|s| s.to_string());
-    let email = extract_email_from_jwt(val);
-    Some(AntigravityCredentials {
-        access_token: access.to_string(),
-        refresh_token: refresh,
-        email,
-        expiry,
-    })
-}
-
-/// Detect and copy logged-in Antigravity credentials from SecretService or Shiina.
-pub fn detect_antigravity_credentials() -> Result<AntigravityCredentials, HarnessError> {
-    // 1. Try Linux secret-tool (service: gemini, username: antigravity)
-    if let Ok(output) = Command::new("secret-tool")
-        .args(["lookup", "service", "gemini", "username", "antigravity"])
-        .output()
-    {
-        if output.status.success() {
-            let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !stdout.is_empty() {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&stdout) {
-                    if let Some(creds) = parse_secret_tool_antigravity_json(&val) {
-                        return Ok(creds);
-                    }
-                }
-            }
-        }
-    }
-
-    // 2. Try ~/.shiina/auth.json or profile auth.json
-    let home = harness_core::config::home_dir();
-    let mut candidate_paths = vec![home.join(".shiina").join("auth.json")];
-
-    let profiles_dir = PathBuf::from(&home).join(".shiina").join("profiles");
-    if profiles_dir.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(profiles_dir) {
-            for entry in entries.flatten() {
-                candidate_paths.push(entry.path().join("auth.json"));
-            }
-        }
-    }
-
-    for path in candidate_paths {
-        if path.is_file() {
-            if let Ok(content) = std::fs::read_to_string(&path) {
-                if let Ok(data) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if let Some(agy) = data.get("providers").and_then(|p| p.get("antigravity")) {
-                        if let Some(access) = agy.get("access_token").and_then(|a| a.as_str()) {
-                            let refresh = agy
-                                .get("refresh_token")
-                                .and_then(|r| r.as_str())
-                                .map(|s| s.to_string());
-                            let email = extract_email_from_jwt(agy);
-                            return Ok(AntigravityCredentials {
-                                access_token: access.to_string(),
-                                refresh_token: refresh,
-                                email,
-                                expiry: None,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // 3. Try environment variables
-    for var in &[
-        "ANTIGRAVITY_ACCESS_TOKEN",
-        "AGY_ACCESS_TOKEN",
-        "GEMINI_ACCESS_TOKEN",
-    ] {
-        if let Ok(token) = std::env::var(var) {
-            if !token.trim().is_empty() {
-                return Ok(AntigravityCredentials {
-                    access_token: token.trim().to_string(),
-                    refresh_token: None,
-                    email: None,
-                    expiry: None,
-                });
-            }
-        }
-    }
-
-    Err(HarnessError::AuthenticationFailed {
-        provider: "antigravity".to_string(),
-        message: "No Antigravity credentials found in SecretService, ~/.shiina/auth.json, or environment.".to_string(),
-    })
-}
+/// Refresh an Antigravity Google OAuth access token using a refresh token and user-configured
+/// `ANTIGRAVITY_CLIENT_ID`/`ANTIGRAVITY_CLIENT_SECRET` (or `AGY_*`) environment variables.
 
 fn non_empty_str(val: Option<&serde_json::Value>) -> Option<String> {
     val.and_then(|v| v.as_str())
@@ -217,9 +117,17 @@ async fn request_antigravity_token(
     http_client: &reqwest::Client,
     refresh_token: &str,
 ) -> Result<AntigravityRefreshedToken, HarnessError> {
-    let client_secret = super::agy_client_secret();
+    let client_id = super::agy_client_id().ok_or_else(|| HarnessError::AuthenticationFailed {
+        provider: "antigravity".to_string(),
+        message: "OAuth refresh requires ANTIGRAVITY_CLIENT_ID (or AGY_CLIENT_ID) to be set; embedded Antigravity CLI credentials have been removed.".to_string(),
+    })?;
+    let client_secret =
+        super::agy_client_secret().ok_or_else(|| HarnessError::AuthenticationFailed {
+            provider: "antigravity".to_string(),
+            message: "OAuth refresh requires ANTIGRAVITY_CLIENT_SECRET (or AGY_CLIENT_SECRET) to be set; embedded Antigravity CLI credentials have been removed.".to_string(),
+        })?;
     let params = [
-        ("client_id", AGY_CLIENT_ID),
+        ("client_id", client_id.as_str()),
         ("client_secret", client_secret.as_str()),
         ("refresh_token", refresh_token),
         ("grant_type", "refresh_token"),
@@ -313,8 +221,8 @@ pub async fn refresh_and_store_antigravity_credential(
         return Err(HarnessError::AuthenticationFailed {
             provider: "antigravity".to_string(),
             message: "the Antigravity credential has no refresh token, so it cannot renew itself; \
-                      import a fresh login with `luna auth antigravity copy` (or /connect → Import \
-                      Antigravity) once"
+                      add a credential with a refresh token via `luna auth add antigravity` (or \
+                      set ANTIGRAVITY_CLIENT_ID and ANTIGRAVITY_CLIENT_SECRET for OAuth refresh)"
                 .to_string(),
         });
     };
