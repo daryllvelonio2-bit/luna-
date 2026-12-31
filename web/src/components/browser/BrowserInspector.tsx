@@ -1,13 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
   ArrowDown,
   ArrowUp,
+  Bold,
   Eye,
   EyeOff,
+  Italic,
   Redo2,
   RotateCcw,
   Send,
   SlidersHorizontal,
+  Type,
+  Underline,
   Undo2,
   X,
 } from 'lucide-react';
@@ -19,39 +26,54 @@ import type {
 
 interface BrowserInspectorProps {
   element: BrowserElementInfo | null;
+  anchorRect?: { x: number; y: number; width: number; height: number } | null;
+  stageSize?: { width: number; height: number } | null;
   changes: BrowserVisualChange[];
   busy: boolean;
   onEdit: (req: BrowserEditRequest) => void;
   onApply: (note: string, sendNow: boolean) => void;
+  onStartInlineEdit?: () => void;
+}
+
+const FONT_SIZE_PRESETS = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 28, 32, 36, 42, 48, 64];
+
+function parsePx(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
+  const n = parseFloat(raw);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : fallback;
+}
+
+function rgbToHex(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  const trimmed = raw.trim();
+  if (/^#[0-9a-f]{6}$/i.test(trimmed)) return trimmed;
+  const m = trimmed.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+  if (!m) return fallback;
+  const toHex = (v: string) => Math.max(0, Math.min(255, Number(v))).toString(16).padStart(2, '0');
+  return `#${toHex(m[1])}${toHex(m[2])}${toHex(m[3])}`;
 }
 
 export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
   element,
+  anchorRect,
+  stageSize,
   changes,
   busy,
   onEdit,
   onApply,
+  onStartInlineEdit,
 }) => {
-  const [showSliders, setShowSliders] = useState(false);
+  const [showSpacing, setShowSpacing] = useState(false);
   const [widthVal, setWidthVal] = useState('');
   const [heightVal, setHeightVal] = useState('');
   const [marginVal, setMarginVal] = useState('');
   const [paddingVal, setPaddingVal] = useState('');
   const [gapVal, setGapVal] = useState('');
-  const [fontSizeVal, setFontSizeVal] = useState('');
-  const [textVal, setTextVal] = useState('');
   const [noteVal, setNoteVal] = useState('');
 
   useEffect(() => {
     if (!element) {
-      setWidthVal('');
-      setHeightVal('');
-      setMarginVal('');
-      setPaddingVal('');
-      setGapVal('');
-      setFontSizeVal('');
-      setTextVal('');
-      setShowSliders(false);
+      setShowSpacing(false);
       return;
     }
     setWidthVal(String(Math.round(element.rect.width)));
@@ -59,9 +81,7 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
     setMarginVal(element.styles.margin ?? '');
     setPaddingVal(element.styles.padding ?? '');
     setGapVal(element.styles.gap ?? '');
-    setFontSizeVal(element.styles.fontSize ?? '');
-    setTextVal(element.editable_text ?? '');
-  }, [element?.selector, element?.rect.width, element?.rect.height, element?.editable_text]);
+  }, [element?.selector, element?.rect.width, element?.rect.height]);
 
   const applyStyle = (prop: string, value: string) => {
     if (!element) return;
@@ -81,192 +101,253 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
   };
 
   const canReorder = (element?.parent_layout?.sibling_count ?? 0) > 1;
+  const fontSizePx = parsePx(element?.styles.fontSize, 14);
+  const isBold = Number(element?.styles.fontWeight) >= 600 || element?.styles.fontWeight === 'bold';
+  const isItalic = element?.styles.fontStyle === 'italic';
+  const isUnderline = Boolean(element?.styles.textDecoration?.includes('underline'));
+  const textAlign = element?.styles.textAlign ?? 'left';
+  const fgHex = rgbToHex(element?.styles.color, '#e5e7eb');
+  const bgHex = rgbToHex(element?.styles.backgroundColor, '#111827');
+
+  // Position the Word/Docs-style mini toolbar right above the selected element
+  // (auto-flips below when close to the top, clamped inside the preview stage).
+  const miniToolbarStyle: React.CSSProperties | undefined =
+    element && anchorRect && stageSize && stageSize.width > 0
+      ? (() => {
+          const estW = Math.min(460, Math.max(300, stageSize.width - 16));
+          const estH = showSpacing ? 104 : 42;
+          const left = Math.max(
+            8,
+            Math.min(stageSize.width - estW - 8, anchorRect.x),
+          );
+          const aboveTop = anchorRect.y - estH - 10;
+          const top =
+            aboveTop >= 8
+              ? aboveTop
+              : Math.min(
+                  stageSize.height - estH - 8,
+                  Math.max(8, anchorRect.y + anchorRect.height + 10),
+                );
+          return { left, top };
+        })()
+      : undefined;
 
   if (!element && changes.length === 0) {
     return (
       <div className="browser-floating-dock">
-        <div className="browser-floating-hint">Click to select · Drag to move at 60fps</div>
+        <div className="browser-floating-hint">
+          Click to select · Double-click text to edit inline · Drag to move
+        </div>
       </div>
     );
   }
 
   return (
-    <div className="browser-floating-dock">
-      {showSliders && element && (
-        <div className="browser-floating-popover">
-          <div className="browser-popover-head">
-            <span className="browser-inspector-sel" title={element.dom_path}>
-              {element.selector}
-            </span>
-            <button
-              type="button"
-              className="browser-icon-btn"
-              onClick={() => setShowSliders(false)}
-              title="Close style controls"
+    <>
+      {element && (
+        <div
+          className="word-mini-anchor"
+          style={miniToolbarStyle ?? { left: '50%', top: 12, transform: 'translateX(-50%)' }}
+        >
+          <div className="word-mini-toolbar" role="toolbar" aria-label="Visual formatting toolbar">
+            {/* Font size selector + quick A- / A+ */}
+            <select
+              className="word-size-select"
+              value={FONT_SIZE_PRESETS.includes(fontSizePx) ? fontSizePx : fontSizePx}
+              onChange={(e) => applyStyle('fontSize', `${e.target.value}px`)}
+              title="Font size"
+              disabled={busy}
             >
-              <X size={12} />
-            </button>
-          </div>
-          <div className="browser-inspector-grid">
-            <div className="browser-field">
-              <label>Width</label>
-              <input
-                value={widthVal}
-                onChange={(e) => setWidthVal(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && applySize()}
-                onBlur={applySize}
-              />
-            </div>
-            <div className="browser-field">
-              <label>Height</label>
-              <input
-                value={heightVal}
-                onChange={(e) => setHeightVal(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && applySize()}
-                onBlur={applySize}
-              />
-            </div>
-            <div className="browser-field">
-              <label>Padding</label>
-              <input
-                value={paddingVal}
-                placeholder="8px 16px"
-                onChange={(e) => setPaddingVal(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && applyStyle('padding', paddingVal)}
-                onBlur={() =>
-                  paddingVal !== (element.styles.padding ?? '') &&
-                  applyStyle('padding', paddingVal)
-                }
-              />
-            </div>
-            <div className="browser-field">
-              <label>Margin</label>
-              <input
-                value={marginVal}
-                placeholder="0 12px"
-                onChange={(e) => setMarginVal(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && applyStyle('margin', marginVal)}
-                onBlur={() =>
-                  marginVal !== (element.styles.margin ?? '') &&
-                  applyStyle('margin', marginVal)
-                }
-              />
-            </div>
-            <div className="browser-field">
-              <label>Gap</label>
-              <input
-                value={gapVal}
-                placeholder="12px"
-                onChange={(e) => setGapVal(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && applyStyle('gap', gapVal)}
-                onBlur={() =>
-                  gapVal !== (element.styles.gap ?? '') && applyStyle('gap', gapVal)
-                }
-              />
-            </div>
-            <div className="browser-field">
-              <label>Font size</label>
-              <input
-                value={fontSizeVal}
-                placeholder="16px"
-                onChange={(e) => setFontSizeVal(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && applyStyle('fontSize', fontSizeVal)}
-                onBlur={() =>
-                  fontSizeVal !== (element.styles.fontSize ?? '') &&
-                  applyStyle('fontSize', fontSizeVal)
-                }
-              />
-            </div>
-          </div>
-          {element.editable_text !== null && (
-            <div className="browser-field">
-              <label>Text</label>
-              <input
-                value={textVal}
-                onChange={(e) => setTextVal(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    onEdit({ action: 'text', selector: element.selector, text: textVal });
-                  }
-                }}
-                onBlur={() => {
-                  if (textVal !== (element.editable_text ?? '')) {
-                    onEdit({ action: 'text', selector: element.selector, text: textVal });
-                  }
-                }}
-              />
-            </div>
-          )}
-        </div>
-      )}
-
-      <div className="browser-floating-pill">
-        {element && (
-          <div className="browser-pill-row">
-            <span className="browser-pill-sel" title={element.dom_path}>
-              {element.tag}
-              {element.id ? `#${element.id}` : ''} · {element.rect.width}×{element.rect.height}
-            </span>
+              {!FONT_SIZE_PRESETS.includes(fontSizePx) && (
+                <option value={fontSizePx}>{fontSizePx}</option>
+              )}
+              {FONT_SIZE_PRESETS.map((sz) => (
+                <option key={sz} value={sz}>
+                  {sz}
+                </option>
+              ))}
+            </select>
             <button
               type="button"
-              className="browser-pill-btn"
+              className="word-mini-btn word-bump"
+              disabled={busy}
+              onClick={() => applyStyle('fontSize', `${Math.max(8, fontSizePx - 2)}px`)}
+              title="Decrease font size"
+            >
+              A<span className="word-bump-sub">−</span>
+            </button>
+            <button
+              type="button"
+              className="word-mini-btn word-bump"
+              disabled={busy}
+              onClick={() => applyStyle('fontSize', `${Math.min(120, fontSizePx + 2)}px`)}
+              title="Increase font size"
+            >
+              A<span className="word-bump-sub">+</span>
+            </button>
+
+            <span className="word-mini-sep" />
+
+            {/* Bold / Italic / Underline */}
+            <button
+              type="button"
+              className={`word-mini-btn ${isBold ? 'active' : ''}`}
+              disabled={busy}
+              onClick={() => applyStyle('fontWeight', isBold ? '400' : '700')}
+              title="Bold"
+            >
+              <Bold size={13} />
+            </button>
+            <button
+              type="button"
+              className={`word-mini-btn ${isItalic ? 'active' : ''}`}
+              disabled={busy}
+              onClick={() => applyStyle('fontStyle', isItalic ? 'normal' : 'italic')}
+              title="Italic"
+            >
+              <Italic size={13} />
+            </button>
+            <button
+              type="button"
+              className={`word-mini-btn ${isUnderline ? 'active' : ''}`}
+              disabled={busy}
+              onClick={() =>
+                applyStyle('textDecoration', isUnderline ? 'none' : 'underline')
+              }
+              title="Underline"
+            >
+              <Underline size={13} />
+            </button>
+
+            <span className="word-mini-sep" />
+
+            {/* Text & highlight colors */}
+            <label className="word-color-btn" title="Text color">
+              <span className="word-color-a">A</span>
+              <span className="word-color-bar" style={{ background: fgHex }} />
+              <input
+                type="color"
+                value={fgHex}
+                onChange={(e) => applyStyle('color', e.target.value)}
+                aria-label="Text color"
+              />
+            </label>
+            <label className="word-color-btn" title="Background highlight">
+              <span className="word-color-bg" style={{ background: bgHex }} />
+              <input
+                type="color"
+                value={bgHex}
+                onChange={(e) => applyStyle('backgroundColor', e.target.value)}
+                aria-label="Background color"
+              />
+            </label>
+
+            <span className="word-mini-sep" />
+
+            {/* Alignment */}
+            <button
+              type="button"
+              className={`word-mini-btn ${textAlign === 'left' || textAlign === 'start' ? 'active' : ''}`}
+              disabled={busy}
+              onClick={() => applyStyle('textAlign', 'left')}
+              title="Align left"
+            >
+              <AlignLeft size={13} />
+            </button>
+            <button
+              type="button"
+              className={`word-mini-btn ${textAlign === 'center' ? 'active' : ''}`}
+              disabled={busy}
+              onClick={() => applyStyle('textAlign', 'center')}
+              title="Align center"
+            >
+              <AlignCenter size={13} />
+            </button>
+            <button
+              type="button"
+              className={`word-mini-btn ${textAlign === 'right' || textAlign === 'end' ? 'active' : ''}`}
+              disabled={busy}
+              onClick={() => applyStyle('textAlign', 'right')}
+              title="Align right"
+            >
+              <AlignRight size={13} />
+            </button>
+
+            <span className="word-mini-sep" />
+
+            {/* Direct inline text edit, reorder, hide, spacing */}
+            {onStartInlineEdit && (
+              <button
+                type="button"
+                className="word-mini-btn"
+                disabled={busy}
+                onClick={onStartInlineEdit}
+                title="Edit text directly on page (double-click)"
+              >
+                <Type size={13} />
+              </button>
+            )}
+            <button
+              type="button"
+              className="word-mini-btn"
               disabled={busy || !canReorder}
               onClick={() => onEdit({ action: 'reorder', selector: element.selector, delta: -1 })}
-              title="Move earlier among siblings"
+              title="Move earlier ([)"
             >
-              <ArrowUp size={12} />
+              <ArrowUp size={13} />
             </button>
             <button
               type="button"
-              className="browser-pill-btn"
+              className="word-mini-btn"
               disabled={busy || !canReorder}
               onClick={() => onEdit({ action: 'reorder', selector: element.selector, delta: 1 })}
-              title="Move later among siblings"
+              title="Move later (])"
             >
-              <ArrowDown size={12} />
+              <ArrowDown size={13} />
             </button>
             <button
               type="button"
-              className="browser-pill-btn"
+              className="word-mini-btn"
               disabled={busy}
               onClick={() => onEdit({ action: 'toggle_hide', selector: element.selector })}
-              title={element.hidden ? 'Show element' : 'Hide element'}
+              title={element.hidden ? 'Show (H)' : 'Hide (H)'}
             >
-              {element.hidden ? <Eye size={12} /> : <EyeOff size={12} />}
+              {element.hidden ? <Eye size={13} /> : <EyeOff size={13} />}
             </button>
             <button
               type="button"
-              className={`browser-pill-btn ${showSliders ? 'active' : ''}`}
+              className={`word-mini-btn ${showSpacing ? 'active' : ''}`}
               disabled={busy}
-              onClick={() => setShowSliders((v) => !v)}
-              title="Size, spacing, font & text"
+              onClick={() => setShowSpacing((v) => !v)}
+              title="Size & spacing"
             >
-              <SlidersHorizontal size={12} />
+              <SlidersHorizontal size={13} />
             </button>
+
             {changes.length > 0 && (
               <>
-                <span className="browser-pill-sep" />
+                <span className="word-mini-sep" />
                 <button
                   type="button"
-                  className="browser-pill-btn"
+                  className="word-mini-btn"
                   disabled={busy}
                   onClick={() => onEdit({ action: 'undo' })}
-                  title="Undo last edit (Ctrl+Z)"
+                  title="Undo (Ctrl+Z)"
                 >
-                  <Undo2 size={12} />
+                  <Undo2 size={13} />
                 </button>
                 <button
                   type="button"
-                  className="browser-pill-btn"
+                  className="word-mini-btn"
                   disabled={busy}
                   onClick={() => onEdit({ action: 'redo' })}
-                  title="Redo edit (Ctrl+Shift+Z / Ctrl+Y)"
+                  title="Redo (Ctrl+Shift+Z)"
                 >
-                  <Redo2 size={12} />
+                  <Redo2 size={13} />
                 </button>
                 <button
                   type="button"
-                  className="browser-pill-btn"
+                  className="word-mini-btn"
                   disabled={busy}
                   onClick={() => onEdit({ action: 'reset' })}
                   title="Reset all edits"
@@ -276,38 +357,111 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
               </>
             )}
           </div>
-        )}
 
-        {changes.length > 0 && (
-          <div className="browser-pill-comment">
-            <input
-              className="browser-pill-input"
-              value={noteVal}
-              onChange={(e) => setNoteVal(e.target.value)}
-              placeholder={`Comment on ${changes.length} edit${changes.length === 1 ? '' : 's'} — Enter to send…`}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
+          {showSpacing && (
+            <div className="word-spacing-row">
+              <label className="word-dim-field">
+                <span>W</span>
+                <input
+                  value={widthVal}
+                  onChange={(e) => setWidthVal(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && applySize()}
+                  onBlur={applySize}
+                />
+              </label>
+              <label className="word-dim-field">
+                <span>H</span>
+                <input
+                  value={heightVal}
+                  onChange={(e) => setHeightVal(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && applySize()}
+                  onBlur={applySize}
+                />
+              </label>
+              <label className="word-dim-field wide">
+                <span>Pad</span>
+                <input
+                  value={paddingVal}
+                  placeholder="8px 16px"
+                  onChange={(e) => setPaddingVal(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && applyStyle('padding', paddingVal)}
+                  onBlur={() =>
+                    paddingVal !== (element.styles.padding ?? '') &&
+                    applyStyle('padding', paddingVal)
+                  }
+                />
+              </label>
+              <label className="word-dim-field wide">
+                <span>Mar</span>
+                <input
+                  value={marginVal}
+                  placeholder="0 12px"
+                  onChange={(e) => setMarginVal(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && applyStyle('margin', marginVal)}
+                  onBlur={() =>
+                    marginVal !== (element.styles.margin ?? '') &&
+                    applyStyle('margin', marginVal)
+                  }
+                />
+              </label>
+              <label className="word-dim-field">
+                <span>Gap</span>
+                <input
+                  value={gapVal}
+                  placeholder="12px"
+                  onChange={(e) => setGapVal(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && applyStyle('gap', gapVal)}
+                  onBlur={() =>
+                    gapVal !== (element.styles.gap ?? '') && applyStyle('gap', gapVal)
+                  }
+                />
+              </label>
+              <button
+                type="button"
+                className="word-mini-btn"
+                onClick={() => setShowSpacing(false)}
+                title="Close spacing"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {changes.length > 0 && (
+        <div className="browser-floating-dock">
+          <div className="browser-floating-pill">
+            <div className="browser-pill-comment">
+              <input
+                className="browser-pill-input"
+                value={noteVal}
+                onChange={(e) => setNoteVal(e.target.value)}
+                placeholder={`Note on ${changes.length} edit${changes.length === 1 ? '' : 's'} — Enter to send…`}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    onApply(noteVal, true);
+                    setNoteVal('');
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="browser-pill-send"
+                disabled={busy}
+                onClick={() => {
                   onApply(noteVal, true);
                   setNoteVal('');
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="browser-pill-send"
-              disabled={busy}
-              onClick={() => {
-                onApply(noteVal, true);
-                setNoteVal('');
-              }}
-              title="Send edits to Luna now"
-            >
-              <Send size={11} />
-              <span>{changes.length}</span>
-            </button>
+                }}
+                title="Send edits to Luna now (Ctrl+Enter)"
+              >
+                <Send size={11} />
+                <span>{changes.length}</span>
+              </button>
+            </div>
           </div>
-        )}
-      </div>
-    </div>
+        </div>
+      )}
+    </>
   );
 };
