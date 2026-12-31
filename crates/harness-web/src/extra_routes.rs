@@ -862,7 +862,7 @@ async fn get_session_state(
                     &rt.current_model,
                 );
                 (
-                    None,
+                    rt.config.model.reasoning_effort.map(|e| e.to_string()),
                     None,
                     None,
                     0,
@@ -905,10 +905,7 @@ async fn get_session_state(
         .as_ref()
         .map(|r| r.working_mode.as_str())
         .unwrap_or("default");
-    let reasoning_effort = record
-        .as_ref()
-        .and_then(|r| r.reasoning_effort)
-        .map(|e| e.as_str().to_string());
+    let reasoning_effort = cfg.model.reasoning_effort.map(|e| e.as_str().to_string());
     let persisted_policy = record
         .as_ref()
         .map(|r| r.approval_policy)
@@ -1112,8 +1109,14 @@ async fn set_session_reasoning(
         let mut ag = rt.agent.lock().await;
         ag.set_reasoning_effort(parsed);
     }
-    // Persist per session like the model choice, so a reopen restores this
-    // level instead of silently returning to off. Best-effort.
+    // Persist globally as the user's sticky preference so new sessions, switches,
+    // and restarts default to this level until changed again.
+    {
+        let mut cfg = state.config.write().await;
+        cfg.model.reasoning_effort = parsed;
+        let _ = persist_config(&cfg);
+    }
+    // Mirror onto the session row for parity (best-effort).
     let _ = rt.store.set_reasoning_effort(&session_id, parsed).await;
     Ok(Json(serde_json::json!({
         "reasoning_effort": parsed.map(|e| e.to_string()),

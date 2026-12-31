@@ -105,9 +105,6 @@ struct SessionSetup {
     todo_scope: TodoScope,
     current_provider: String,
     current_model: String,
-    /// Thinking level the session last ran with, so a reopen restores it
-    /// instead of defaulting to off.
-    reasoning_effort: Option<harness_core::ReasoningEffort>,
     compact_provider: Option<String>,
     compact_model: Option<String>,
     record_pinned_skills: Vec<String>,
@@ -193,7 +190,6 @@ async fn prepare_session(
         todo_scope,
         current_provider,
         current_model,
-        reasoning_effort: record.reasoning_effort,
         compact_provider,
         compact_model,
         record_pinned_skills: record.pinned_skills,
@@ -334,9 +330,9 @@ pub(super) async fn web_only(
         config.agent.clone(),
     )
     .with_approval(Arc::new(harness_core::DenyAll), ApprovalSettings::default());
-    // Restore the session's last thinking level so the footer shows what the
-    // user actually set last time, not a blanket `off`.
-    stub_agent.set_reasoning_effort(session.reasoning_effort);
+    // Default startup footer/stub agent to the user's sticky thinking
+    // preference so restarts and new sessions keep the last chosen level.
+    stub_agent.set_reasoning_effort(config.model.reasoning_effort);
     let steer_handle = stub_agent.steer_handle();
     let interrupt_handle = stub_agent.interrupt_handle();
 

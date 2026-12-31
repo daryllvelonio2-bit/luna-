@@ -2132,9 +2132,19 @@ pub async fn apply_thinking_selection(
     ag.set_reasoning_effort(effort);
     st.reasoning_effort = effort;
     drop(ag);
-    // Persist like the model choice: a reopened session must resume at this
-    // level, not silently fall back to `off`. Best-effort — the footer
-    // readout is already correct for this run if the write fails.
+    // Persist globally as the user's sticky default so new sessions, switches,
+    // and restarts reuse this level until the user changes it again.
+    if let Ok(layers) =
+        harness_core::config::process_layers(crate::commands::config::catalog_defaults())
+    {
+        if let Some(e) = effort {
+            let _ =
+                harness_core::config::set_in_file(&layers, "model.reasoning_effort", e.as_str());
+        } else {
+            let _ = harness_core::config::unset_in_file(&layers, "model.reasoning_effort");
+        }
+    }
+    // Also mirror onto the session row (best-effort) for session metadata parity.
     let _ = env
         .store
         .set_reasoning_effort(env.session_id.as_str(), effort)

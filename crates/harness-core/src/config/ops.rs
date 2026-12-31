@@ -290,7 +290,10 @@ pub fn coerce(key: &str, raw: &str, default: Option<&Value>) -> Result<Value, Ha
     }
     if matches!(
         key,
-        "tools.approval_provider" | "tools.approval_model" | "tools.approval_reasoning_effort"
+        "model.reasoning_effort"
+            | "tools.approval_provider"
+            | "tools.approval_model"
+            | "tools.approval_reasoning_effort"
     ) {
         return Ok(Value::String(raw.to_string()));
     }
@@ -553,4 +556,28 @@ pub fn to_value<T: Serialize>(value: &T) -> Result<Value, HarnessError> {
 pub fn from_value<T: DeserializeOwned>(value: &Value) -> Result<T, HarnessError> {
     serde_yaml::from_value(value.clone())
         .map_err(|error| HarnessError::SerializationError(error.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::types::ModelSettings;
+    use crate::types::ReasoningEffort;
+
+    #[test]
+    fn model_reasoning_effort_coerces_and_defaults_to_none() {
+        let coerced = coerce("model.reasoning_effort", "high", None).expect("coerce high");
+        assert_eq!(coerced, Value::String("high".to_string()));
+
+        let parsed: ModelSettings = serde_yaml::from_str(
+            "provider: opencode-free\ndefault: test\nreasoning_effort: high\n",
+        )
+        .expect("deserialize with reasoning_effort");
+        assert_eq!(parsed.reasoning_effort, Some(ReasoningEffort::High));
+
+        let omitted: ModelSettings =
+            serde_yaml::from_str("provider: opencode-free\ndefault: test\n")
+                .expect("deserialize without reasoning_effort");
+        assert_eq!(omitted.reasoning_effort, None);
+    }
 }
