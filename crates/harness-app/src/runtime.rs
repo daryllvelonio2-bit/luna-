@@ -731,6 +731,7 @@ impl AppRuntime {
                 }
             }
             available_skills.push(harness_plugins::plugin_skill());
+            available_skills.push(harness_plugins::github_skill());
             agent_config.pinned_skills = combined_pinned.clone();
             agent_config.pinned_skill_instructions = harness_plugins::resolve_pinned_instructions(
                 &combined_pinned,

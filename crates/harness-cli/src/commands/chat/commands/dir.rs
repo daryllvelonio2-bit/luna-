@@ -343,6 +343,12 @@ async fn apply_workspace_change(
     {
         all_skills.push(harness_plugins::plugin_skill());
     }
+    if !all_skills
+        .iter()
+        .any(|s| harness_plugins::names_match(&s.name, harness_plugins::GITHUB_SKILL_NAME))
+    {
+        all_skills.push(harness_plugins::github_skill());
+    }
     if !all_skills.is_empty() {
         let skills_arc = Arc::new(all_skills);
         agent_guard

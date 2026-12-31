@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api';
 import { BrowserInspector } from './BrowserInspector';
+import { RadialToolMenu } from './RadialToolMenu';
 import type {
   BrowserCapturePayload,
   BrowserEditRequest,
@@ -154,6 +155,8 @@ interface BridgeSnapshotMsg {
   token: string;
   type: 'ready' | 'meta' | 'snapshot' | 'captured' | 'shortcut' | 'scroll' | 'error';
   name?: string;
+  x?: number;
+  y?: number;
   url?: string;
   title?: string;
   scrollX?: number;
@@ -193,6 +196,12 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [iframeNavKey, setIframeNavKey] = useState(0);
   const [literalFullscreen, setLiteralFullscreen] = useState(false);
   const [isOsFullscreen, setIsOsFullscreen] = useState(false);
+  const [radialOpen, setRadialOpen] = useState(false);
+  const radialOpenRef = useRef(false);
+  radialOpenRef.current = radialOpen;
+  const [radialAnchor, setRadialAnchor] = useState({ x: 240, y: 240 });
+  const [containerSize, setContainerSize] = useState({ w: 600, h: 500 });
+  const bodyRef = useRef<HTMLDivElement>(null);
   const [frameImg, setFrameImg] = useState<string | null>(null);
   const [mode, setMode] = useState<BrowserMode>('browse');
   const [busy, setBusy] = useState(false);
@@ -510,10 +519,21 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           setMode(msg.mode);
         } else if (msg.name === 'toggleFullscreen') {
           setLiteralFullscreen((v) => !v);
+        } else if (msg.name === 'spawnRadial') {
+          const rect = bodyRef.current?.getBoundingClientRect();
+          setContainerSize({ w: rect?.width ?? 600, h: rect?.height ?? 500 });
+          setRadialAnchor({
+            x: typeof msg.x === 'number' ? msg.x : (rect?.width ?? 600) / 2,
+            y: typeof msg.y === 'number' ? msg.y : (rect?.height ?? 500) / 2,
+          });
+          setRadialOpen(true);
         } else if (msg.name === 'escape') {
-          if (pendingCapture) {
+          if (radialOpenRef.current) {
+            setRadialOpen(false);
+          } else if (pendingCaptureRef.current) {
             setPendingCapture(null);
             setCaptureNote('');
+            setPastedImages([]);
           } else if (literalFullscreen) {
             setLiteralFullscreen(false);
           }
@@ -550,10 +570,14 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       const k = e.key.toLowerCase();
 
       if (e.key === 'Escape' && !typing) {
-        if (pendingCapture) {
+        if (radialOpen) {
+          e.preventDefault();
+          setRadialOpen(false);
+        } else if (pendingCapture) {
           e.preventDefault();
           setPendingCapture(null);
           setCaptureNote('');
+          setPastedImages([]);
         } else if (literalFullscreen) {
           e.preventDefault();
           setLiteralFullscreen(false);
@@ -583,6 +607,34 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       if (e.shiftKey && k === 'f') {
         e.preventDefault();
         setLiteralFullscreen((v) => !v);
+        return;
+      }
+      if (k === 'm') {
+        e.preventDefault();
+        const rect = bodyRef.current?.getBoundingClientRect();
+        setContainerSize({ w: rect?.width ?? 600, h: rect?.height ?? 500 });
+        setRadialAnchor({ x: (rect?.width ?? 600) / 2, y: (rect?.height ?? 500) / 2 });
+        setRadialOpen((v) => !v);
+        return;
+      }
+      if (k === 'v') {
+        e.preventDefault();
+        setMode('browse');
+        return;
+      }
+      if (k === 'p') {
+        e.preventDefault();
+        setMode('capture-element');
+        return;
+      }
+      if (k === 'r') {
+        e.preventDefault();
+        setMode('capture-region');
+        return;
+      }
+      if (k === 'e') {
+        e.preventDefault();
+        setMode('edit');
         return;
       }
       if (mode === 'edit' && selectedEl) {
@@ -619,7 +671,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [isOpen, paused, mode, selectedEl, changes.length, pendingCapture, literalFullscreen]);
+  }, [isOpen, paused, mode, selectedEl, changes.length, pendingCapture, literalFullscreen, radialOpen]);
 
   // Sync mode changes straight to the live iframe bridge (< 1 ms).
   useEffect(() => {
@@ -1550,6 +1602,27 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           ))}
         </select>
 
+        <button
+          type="button"
+          className={`browser-engine-chip ${engine === 'native' ? 'native' : ''}`}
+          onClick={() => void handleToggleEngine()}
+          title={
+            engine === 'native'
+              ? 'Native 60–144fps iframe preview (click to switch to headless CDP stream)'
+              : 'Headless CDP stream fallback (click to switch to native 60fps iframe)'
+          }
+        >
+          <Zap size={10} />
+          {engine === 'native' ? '60fps' : 'CDP'}
+        </button>
+        <label className="browser-public-toggle" title="Allow opening public non-local URLs">
+          <input
+            type="checkbox"
+            checked={allowPublic}
+            onChange={(e) => setAllowPublic(e.target.checked)}
+          />
+          Public
+        </label>
         {isOpen && (
           <button
             type="button"
@@ -1592,60 +1665,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         )}
       </div>
 
-      <div className="browser-modebar">
-        <div className="browser-mode-group">
-          <button
-            type="button"
-            className={`browser-mode-btn ${mode === 'browse' ? 'active' : ''}`}
-            onClick={() => setMode('browse')}
-            title="Browse mode (V / Esc)"
-          >
-            <MousePointer2 size={12} /> Browse
-          </button>
-          <button
-            type="button"
-            className={`browser-mode-btn ${mode === 'capture-element' ? 'active' : ''}`}
-            disabled={!isOpen}
-            onClick={() => setMode('capture-element')}
-            title="Click any element to capture & comment (P)"
-          >
-            <MousePointerClick size={12} /> Pick
-          </button>
-          <button
-            type="button"
-            className={`browser-mode-btn ${mode === 'capture-region' ? 'active' : ''}`}
-            disabled={!isOpen}
-            onClick={() => setMode('capture-region')}
-            title="Drag any rectangle to capture & comment (R)"
-          >
-            <Crop size={12} /> Region
-          </button>
-          <button
-            type="button"
-            className={`browser-mode-btn ${mode === 'edit' ? 'active' : ''}`}
-            disabled={!isOpen}
-            onClick={() => setMode('edit')}
-            title="Edit mode (E) — Ctrl+Z undo, Ctrl+Shift+Z redo, arrows nudge, Shift+arrows 10px, [ ] reorder, H hide, Ctrl+Enter send"
-          >
-            <Move size={12} /> Edit{changes.length > 0 ? ` (${changes.length})` : ''}
-          </button>
-        </div>
-
-        <div className="browser-mode-group">
-          <button
-            type="button"
-            className={`browser-engine-chip ${engine === 'native' ? 'native' : ''}`}
-            onClick={() => void handleToggleEngine()}
-            title={
-              engine === 'native'
-                ? 'Native 60–144fps iframe preview (click to switch to headless CDP stream)'
-                : 'Headless CDP stream fallback (click to switch to native 60fps iframe)'
-            }
-          >
-            <Zap size={10} />
-            {engine === 'native' ? '60fps' : 'CDP'}
-          </button>
-          {engine === 'cdp' && (
+      {engine === 'cdp' && isOpen && (
+        <div className="browser-modebar">
+          <div className="browser-mode-group">
             <label
               className="browser-public-toggle"
               title="Continuously poll screenshots every 5s in CDP mode"
@@ -1657,17 +1679,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
               />
               Live (5s)
             </label>
-          )}
-          <label className="browser-public-toggle" title="Allow opening public non-local URLs">
-            <input
-              type="checkbox"
-              checked={allowPublic}
-              onChange={(e) => setAllowPublic(e.target.checked)}
-            />
-            Public
-          </label>
+          </div>
         </div>
-      </div>
+      )}
 
       {error && (
         <div className="browser-error-bar">
@@ -1683,7 +1697,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         </div>
       )}
 
-      <div className="browser-body">
+      <div ref={bodyRef} className="browser-body">
         {!available && engine === 'cdp' ? (
           <div className="browser-empty">
             <Globe size={28} />
@@ -1899,6 +1913,44 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             onEdit={(req) => void handleEdit(req)}
             onApply={(note, sendNow) => void handleApplyVisualEdits(note, sendNow)}
           />
+        )}
+
+        {isOpen && (
+          <>
+            <button
+              type="button"
+              className={`radial-orb-trigger mode-${mode}`}
+              onClick={() => {
+                const rect = bodyRef.current?.getBoundingClientRect();
+                const w = rect?.width ?? 600;
+                const h = rect?.height ?? 500;
+                setContainerSize({ w, h });
+                setRadialAnchor({ x: w - 108, y: h - 108 });
+                setRadialOpen((v) => !v);
+              }}
+              title="Tools selector (M / Alt+Right-Click)"
+              aria-label="Open tool selector"
+            >
+              {mode === 'browse' && <MousePointer2 size={16} />}
+              {mode === 'capture-element' && <MousePointerClick size={16} />}
+              {mode === 'capture-region' && <Crop size={16} />}
+              {mode === 'edit' && <Move size={16} />}
+              {changes.length > 0 && <span className="radial-orb-badge">{changes.length}</span>}
+            </button>
+
+            <RadialToolMenu
+              open={radialOpen}
+              anchor={radialAnchor}
+              mode={mode}
+              isOpen={isOpen}
+              isFullscreen={literalFullscreen}
+              changesCount={changes.length}
+              containerSize={containerSize}
+              onSelectMode={setMode}
+              onToggleFullscreen={() => setLiteralFullscreen((v) => !v)}
+              onClose={() => setRadialOpen(false)}
+            />
+          </>
         )}
       </div>
     </div>
