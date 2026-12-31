@@ -24,7 +24,8 @@ pub const INSTALL_EDITOR_JS: &str = r#"
     'margin', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
     'padding', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
     'gap', 'rowGap', 'columnGap', 'flexDirection', 'justifyContent', 'alignItems',
-    'fontSize', 'fontWeight', 'lineHeight', 'color', 'backgroundColor',
+    'fontSize', 'fontWeight', 'fontStyle', 'textDecoration', 'fontFamily', 'textAlign',
+    'lineHeight', 'color', 'backgroundColor',
     'border', 'borderRadius', 'opacity', 'visibility', 'zIndex'
   ];
 
