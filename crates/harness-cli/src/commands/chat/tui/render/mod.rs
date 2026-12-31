@@ -223,7 +223,7 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
     // glyphs from the previous frame behind and the transcript looks like two frames are
     // overlaid (the classic "stable system" ghosting).
     frame.render_widget(Clear, area);
-    // Paint the entire frame canvas `#0e0e0f`.
+    // Paint the entire frame canvas with the active theme background.
     frame.render_widget(
         Block::default().style(Style::default().bg(bg_canvas())),
         area,
