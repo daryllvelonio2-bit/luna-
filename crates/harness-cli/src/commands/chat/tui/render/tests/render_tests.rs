@@ -2072,7 +2072,7 @@ fn tool_output_with_tabs_and_diffs_never_exceeds_width() {
 }
 
 #[test]
-fn conversation_uses_full_terminal_width_edge_to_edge() {
+fn conversation_keeps_side_margins() {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -2114,33 +2114,17 @@ fn conversation_uses_full_terminal_width_edge_to_edge() {
         .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
         .collect();
 
-    // The card rail (user card and composer alike) sits in column 0: the
-    // conversation column is not inset from the left edge any more.
-    let bar_row = rows
+    let bar_y = rows
         .iter()
-        .find(|r| r.contains('▎'))
-        .expect("card rail row");
-    assert_eq!(
-        bar_row.find('▎'),
-        Some(0),
-        "card rail must start at the left edge:\n{bar_row}"
-    );
-
-    // The hint row reaches the right edge: its right-hand text ends in the
-    // last column instead of stopping short of it.
-    let hint_row = rows
-        .iter()
-        .find(|r| r.contains("ctrl+p"))
-        .expect("hint row");
-    assert_eq!(
-        hint_row.trim_end().chars().count(),
-        w as usize,
-        "hint row must reach the right edge:\n{hint_row}"
-    );
+        .position(|r| r.contains('▎'))
+        .expect("card rail row") as u16;
+    assert_eq!(buf[(2, bar_y)].symbol(), "▎");
+    assert_eq!(buf[(0, bar_y)].bg, bg_canvas());
+    assert_eq!(buf[(w - 1, bar_y)].bg, bg_canvas());
 }
 
 #[test]
-fn landing_uses_full_terminal_width_edge_to_edge() {
+fn landing_centers_capped_composer_box() {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
 
@@ -2166,29 +2150,12 @@ fn landing_uses_full_terminal_width_edge_to_edge() {
         .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
         .collect();
 
-    // The landing composer card spans the full terminal: its accent rail sits
-    // in column 0 and its card surface reaches the last column, instead of
-    // being clamped to a centered 84-column column.
     let card_y = rows
         .iter()
-        .position(|r| r.starts_with('▎'))
+        .position(|r| r.contains('▎'))
         .expect("landing composer card row") as u16;
-    assert_eq!(buf[(0, card_y)].symbol(), "▎");
-    assert_eq!(
-        buf[(w - 1, card_y)].bg,
-        bg_surface(),
-        "composer card surface must reach the right edge:\n{}",
-        rows[card_y as usize]
-    );
-
-    // The hint row reaches the right edge as well.
-    let hint_row = rows
-        .iter()
-        .find(|r| r.contains("ctrl+p"))
-        .expect("hint row");
-    assert_eq!(
-        hint_row.trim_end().chars().count(),
-        w as usize,
-        "hint row must reach the right edge:\n{hint_row}"
-    );
+    // 100-col frame clamps landing box to 84 cols centered at x = (100 - 84) / 2 = 8.
+    assert_eq!(buf[(8, card_y)].symbol(), "▎");
+    assert_eq!(buf[(0, card_y)].bg, bg_canvas());
+    assert_eq!(buf[(w - 1, card_y)].bg, bg_canvas());
 }

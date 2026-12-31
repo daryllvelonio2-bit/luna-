@@ -824,11 +824,12 @@ pub(crate) fn render_landing(
     info: &FooterInfo<'_>,
     snap: &TuiLiveSnapshot,
 ) -> Rect {
-    // Full terminal width, edge to edge, matching the conversation view: the
-    // landing composer, its hints and chrome span the whole frame instead of
-    // being clamped to a centered column with empty side margins.
-    let box_width = area.width.max(16);
-    let box_x = area.x;
+    let box_width = area
+        .width
+        .saturating_sub(12)
+        .clamp(40, 84)
+        .min(area.width.saturating_sub(2));
+    let box_x = area.x + (area.width.saturating_sub(box_width)) / 2;
 
     let inner_text_w = box_width.saturating_sub(5) as usize;
     let wrapped_input = wrap_composer_lines(&st.composer.text, st.composer.cursor, inner_text_w);
@@ -1111,10 +1112,9 @@ pub(crate) fn render_conversation(
     info: &FooterInfo<'_>,
     pty_pane_open: bool,
 ) -> Rect {
-    // Full terminal width, edge to edge: the transcript and composer span the
-    // whole frame with no side margin, so nothing is inset from either edge.
-    let content_x = area.x;
-    let content_w = area.width.max(16);
+    let margin = if area.width >= 48 { 2 } else { 1 };
+    let content_x = area.x + margin;
+    let content_w = area.width.saturating_sub(margin * 2).max(16);
 
     // Compute composer height
     let inner_text_w = content_w.saturating_sub(5) as usize;
