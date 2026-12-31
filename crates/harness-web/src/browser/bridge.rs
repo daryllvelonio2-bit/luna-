@@ -27,7 +27,8 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     'margin', 'marginTop', 'marginRight', 'marginBottom', 'marginLeft',
     'padding', 'paddingTop', 'paddingRight', 'paddingBottom', 'paddingLeft',
     'gap', 'rowGap', 'columnGap', 'flexDirection', 'justifyContent', 'alignItems',
-    'fontSize', 'fontWeight', 'lineHeight', 'color', 'backgroundColor',
+    'fontSize', 'fontWeight', 'fontStyle', 'textDecoration', 'fontFamily', 'textAlign',
+    'lineHeight', 'color', 'backgroundColor',
     'border', 'borderRadius', 'opacity', 'visibility', 'zIndex'
   ];
 
@@ -40,6 +41,8 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   var hoverEl = null;
   var selectedEl = null;
   var selectedSelector = null;
+  var editingEl = null;
+  var editingPrevText = '';
   var changes = [];
   var undoStack = [];
   var redoStack = [];
@@ -106,6 +109,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     style.setAttribute(EDITOR_ATTR, '1');
     style.textContent =
       '[' + HIDDEN_ATTR + ']{opacity:0.22!important;outline:1.5px dashed rgba(255,116,72,0.85)!important;outline-offset:-1px!important;filter:grayscale(1)!important;}' +
+      '[data-luna-inline-editing="1"]{outline:2px solid #4c8bf5!important;outline-offset:2px!important;border-radius:3px!important;cursor:text!important;min-width:12px!important;}' +
       '#__luna_hover_box{position:fixed;pointer-events:none;z-index:2147483644;border:1.5px dashed rgba(99,102,241,0.9);background:rgba(99,102,241,0.08);border-radius:3px;box-sizing:border-box;display:none;will-change:transform,width,height;}' +
       '#__luna_select_box{position:fixed;pointer-events:none;z-index:2147483645;border:2px solid #ff7448;border-radius:3px;box-shadow:0 0 0 1px rgba(0,0,0,0.45);box-sizing:border-box;display:none;will-change:transform,width,height;}' +
       '#__luna_badge{position:fixed;pointer-events:none;z-index:2147483647;background:#ff7448;color:#0b0c0f;font:600 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;padding:2px 6px;border-radius:3px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.35);display:none;}' +
@@ -566,6 +570,57 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     return true;
   }
 
+  function commitInlineEdit() {
+    if (!editingEl) return;
+    var el = editingEl;
+    var prevText = editingPrevText;
+    editingEl = null;
+    editingPrevText = '';
+    el.removeAttribute('contenteditable');
+    el.removeAttribute('data-luna-inline-editing');
+    var nextText = el.textContent || '';
+    if (nextText !== prevText) {
+      var sel = uniqueSelector(el);
+      redoStack = [];
+      undoStack.push({
+        undo: function() { el.textContent = prevText; },
+        redo: function() { el.textContent = nextText; }
+      });
+      changes.push({
+        kind: 'text', selector: sel, dom_path: domPath(el),
+        summary: 'Change text on ' + el.tagName.toLowerCase() + ': "' + prevText.trim().slice(0, 60) + '" → "' + nextText.trim().slice(0, 60) + '"',
+        before: { text: prevText }, after: { text: nextText }
+      });
+      saveCache();
+    }
+    if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
+      placeBox('__luna_select_box', selectedEl, false);
+    }
+    sendSnapshot();
+  }
+
+  function startInlineEdit(el) {
+    if (!el || el.nodeType !== 1 || isEditorUi(el)) return;
+    if (editingEl === el) return;
+    commitInlineEdit();
+    selectedEl = el;
+    selectedSelector = uniqueSelector(el);
+    editingEl = el;
+    editingPrevText = el.textContent || '';
+    hideAllOverlays();
+    el.setAttribute('data-luna-inline-editing', '1');
+    el.setAttribute('contenteditable', 'true');
+    try {
+      el.focus({ preventScroll: true });
+      var range = document.createRange();
+      range.selectNodeContents(el);
+      range.collapse(false);
+      var sel = window.getSelection();
+      if (sel) { sel.removeAllRanges(); sel.addRange(range); }
+    } catch (_) {}
+    sendSnapshot();
+  }
+
   function applyEdit(payload) {
     var action = payload.action;
     if (action === 'undo') {
@@ -577,7 +632,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
           redoStack.push({ undo: entry.undo, redo: entry.redo, change: poppedChange });
         }
       }
-      placeBox('__luna_select_box', selectedEl, true);
+      placeBox('__luna_select_box', selectedEl, false);
       saveCache();
       sendSnapshot();
       return;
@@ -589,7 +644,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         undoStack.push({ undo: redone.undo, redo: redone.redo });
         if (redone.change) changes.push(redone.change);
       }
-      placeBox('__luna_select_box', selectedEl, true);
+      placeBox('__luna_select_box', selectedEl, false);
       saveCache();
       sendSnapshot();
       return;
@@ -599,7 +654,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       redoStack = [];
       changes = [];
       clearCache();
-      placeBox('__luna_select_box', selectedEl, true);
+      placeBox('__luna_select_box', selectedEl, false);
       sendSnapshot();
       return;
     }
@@ -724,7 +779,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         before: { hidden: wasHidden }, after: { hidden: !wasHidden }
       });
     }
-    placeBox('__luna_select_box', el, true);
+    placeBox('__luna_select_box', el, false);
     saveCache();
     sendSnapshot();
   }
@@ -754,7 +809,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   }
 
   document.addEventListener('pointermove', function(e) {
-    if (mode === 'browse') return;
+    if (mode === 'browse' || editingEl) return;
     if (regionState) {
       var x = Math.min(regionState.startX, e.clientX);
       var y = Math.min(regionState.startY, e.clientY);
@@ -807,6 +862,12 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       return;
     }
     if (mode === 'edit') {
+      if (editingEl && (editingEl === e.target || editingEl.contains(e.target))) {
+        return;
+      }
+      if (editingEl) {
+        commitInlineEdit();
+      }
       e.preventDefault();
       e.stopPropagation();
       var el = pickElement(e.clientX, e.clientY);
@@ -825,7 +886,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         prevTransform: el.style.transform,
         moved: false
       };
-      placeBox('__luna_select_box', el, true);
+      placeBox('__luna_select_box', el, false);
     }
   }, true);
 
@@ -892,14 +953,26 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
           before: { transform: ds.prevTransform || cs.transform, dx: ds.baseDx, dy: ds.baseDy },
           after: { transform: el.style.transform, dx: nextDx, dy: nextDy }
         });
-        placeBox('__luna_select_box', el, true);
+        placeBox('__luna_select_box', el, false);
       }
       saveCache();
       sendSnapshot();
     }
   }, true);
 
+  document.addEventListener('dblclick', function(e) {
+    if (mode !== 'edit' || editingEl) return;
+    var el = pickElement(e.clientX, e.clientY);
+    if (!el || el === document.body) return;
+    e.preventDefault();
+    e.stopPropagation();
+    startInlineEdit(el);
+  }, true);
+
   document.addEventListener('click', function(e) {
+    if (editingEl && (editingEl === e.target || editingEl.contains(e.target))) {
+      return;
+    }
     if (mode !== 'browse') {
       e.preventDefault();
       e.stopPropagation();
@@ -943,6 +1016,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     if (!msg || msg.__lunaBridge !== true || msg.token !== BRIDGE_TOKEN) return;
     switch (msg.type) {
       case 'setMode':
+        commitInlineEdit();
         mode = msg.mode || 'browse';
         hoverEl = null;
         dragState = null;
@@ -950,10 +1024,15 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         hideAllOverlays();
         updateRegionShield();
         if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
-          placeBox('__luna_select_box', selectedEl, true);
+          placeBox('__luna_select_box', selectedEl, false);
         }
         saveCache();
         sendSnapshot();
+        break;
+      case 'startInlineEdit':
+        if (selectedEl && document.contains(selectedEl)) {
+          startInlineEdit(selectedEl);
+        }
         break;
       case 'edit':
         applyEdit(msg.payload || {});
@@ -997,6 +1076,21 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   }
 
   document.addEventListener('keydown', function(e) {
+    if (editingEl) {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        commitInlineEdit();
+      } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        var tag = editingEl.tagName.toLowerCase();
+        if (tag !== 'textarea' && tag !== 'pre') {
+          e.preventDefault();
+          e.stopPropagation();
+          commitInlineEdit();
+        }
+      }
+      return;
+    }
     var typing = isEditableTarget(e.target);
     var mod = e.ctrlKey || e.metaKey;
     var k = (e.key || '').toLowerCase();
