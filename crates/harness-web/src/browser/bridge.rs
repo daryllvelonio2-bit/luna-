@@ -31,12 +31,18 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     'border', 'borderRadius', 'opacity', 'visibility', 'zIndex'
   ];
 
+  var CACHE_KEY = '__luna_bridge_cache_v1';
+  var CACHE_MAX_INPUTS = 40;
+  var CACHE_DEBOUNCE_MS = 180;
+  var inputCacheTimer = 0;
+
   var mode = 'browse';
   var hoverEl = null;
   var selectedEl = null;
   var selectedSelector = null;
   var changes = [];
   var undoStack = [];
+  var redoStack = [];
   var hoverRaf = 0;
   var pendingHoverPt = null;
   var dragState = null;
@@ -45,6 +51,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   var pendingDragPt = null;
   var lastMetaUrl = '';
   var lastMetaTitle = '';
+  var restoring = false;
 
   function realUrl(href) {
     try {
@@ -330,18 +337,268 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     post('snapshot', snapshot());
   }
 
+  function cacheKeyForPage() {
+    try {
+      var u = new URL(realUrl(location.href));
+      return u.origin + u.pathname;
+    } catch (_) {
+      return realUrl(location.href);
+    }
+  }
+
+  function collectInputDrafts() {
+    var drafts = [];
+    var fields = document.querySelectorAll('input, textarea, [contenteditable="true"], [contenteditable=""]');
+    var count = 0;
+    for (var i = 0; i < fields.length && count < CACHE_MAX_INPUTS; i++) {
+      var f = fields[i];
+      if (isEditorUi(f)) continue;
+      var tag = f.tagName.toLowerCase();
+      var type = (f.getAttribute('type') || '').toLowerCase();
+      if (tag === 'input' && (type === 'password' || type === 'hidden' || type === 'file' || type === 'submit' || type === 'button')) {
+        continue;
+      }
+      var sel = uniqueSelector(f);
+      if (!sel) continue;
+      var isCE = tag !== 'input' && tag !== 'textarea';
+      var val = isCE ? (f.innerHTML || '') : String(f.value || '');
+      if (!val && document.activeElement !== f) continue;
+      var item = {
+        selector: sel,
+        ce: isCE,
+        value: val,
+        focused: document.activeElement === f
+      };
+      if (!isCE && typeof f.selectionStart === 'number') {
+        item.selStart = f.selectionStart;
+        item.selEnd = typeof f.selectionEnd === 'number' ? f.selectionEnd : f.selectionStart;
+      }
+      drafts.push(item);
+      count++;
+    }
+    return drafts;
+  }
+
+  function saveCache() {
+    if (restoring) return;
+    try {
+      var payload = {
+        pageKey: cacheKeyForPage(),
+        mode: mode,
+        selectedSelector: selectedEl && document.contains(selectedEl) ? uniqueSelector(selectedEl) : selectedSelector,
+        changes: changes.map(function(c) { return Object.assign({}, c); }),
+        scrollX: Math.round(window.scrollX || 0),
+        scrollY: Math.round(window.scrollY || 0),
+        inputs: collectInputDrafts(),
+        savedAt: Date.now()
+      };
+      sessionStorage.setItem(CACHE_KEY, JSON.stringify(payload));
+    } catch (_) {}
+  }
+
+  function clearCache() {
+    try { sessionStorage.removeItem(CACHE_KEY); } catch (_) {}
+  }
+
+  function replayChange(ch) {
+    if (!ch || !ch.selector) return false;
+    var el = resolveElement(ch.selector);
+    if (!el) return false;
+    var kind = ch.kind;
+    var after = ch.after || {};
+    var before = ch.before || {};
+    if (kind === 'move') {
+      var prevTransform = el.style.transform;
+      var prevDx = el._lunaDx || 0;
+      var prevDy = el._lunaDy || 0;
+      var nextDx = Number(after.dx != null ? after.dx : prevDx);
+      var nextDy = Number(after.dy != null ? after.dy : prevDy);
+      el._lunaDx = nextDx;
+      el._lunaDy = nextDy;
+      el.style.transform = after.transform || ('translate(' + nextDx + 'px, ' + nextDy + 'px)');
+      undoStack.push({
+        undo: function() { el._lunaDx = prevDx; el._lunaDy = prevDy; el.style.transform = prevTransform; },
+        redo: function() { el._lunaDx = nextDx; el._lunaDy = nextDy; el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)'; }
+      });
+      return true;
+    }
+    if (kind === 'resize') {
+      var prevW = el.style.width;
+      var prevH = el.style.height;
+      if (after.width) el.style.width = String(after.width);
+      if (after.height) el.style.height = String(after.height);
+      var nextW = el.style.width;
+      var nextH = el.style.height;
+      undoStack.push({
+        undo: function() { el.style.width = prevW; el.style.height = prevH; },
+        redo: function() { el.style.width = nextW; el.style.height = nextH; }
+      });
+      return true;
+    }
+    if (kind === 'style') {
+      var keys = Object.keys(after);
+      if (!keys.length) return false;
+      var prop = keys[0];
+      if (TRACKED_PROPS.indexOf(prop) === -1) return false;
+      var prevInline = el.style[prop];
+      var nextVal = String(after[prop] || '');
+      el.style[prop] = nextVal;
+      undoStack.push({
+        undo: function() { el.style[prop] = prevInline; },
+        redo: function() { el.style[prop] = nextVal; }
+      });
+      return true;
+    }
+    if (kind === 'text') {
+      var prevText = el.textContent || '';
+      var nextText = String(after.text != null ? after.text : '');
+      el.textContent = nextText;
+      undoStack.push({
+        undo: function() { el.textContent = prevText; },
+        redo: function() { el.textContent = nextText; }
+      });
+      return true;
+    }
+    if (kind === 'visibility') {
+      var wasHidden = Boolean(before.hidden);
+      var nextHidden = Boolean(after.hidden);
+      if (nextHidden) el.setAttribute(HIDDEN_ATTR, '1');
+      else el.removeAttribute(HIDDEN_ATTR);
+      undoStack.push({
+        undo: function() { if (wasHidden) el.setAttribute(HIDDEN_ATTR, '1'); else el.removeAttribute(HIDDEN_ATTR); },
+        redo: function() { if (nextHidden) el.setAttribute(HIDDEN_ATTR, '1'); else el.removeAttribute(HIDDEN_ATTR); }
+      });
+      return true;
+    }
+    if (kind === 'reorder') {
+      var parent = el.parentElement;
+      if (!parent) return false;
+      var siblings = Array.from(parent.children).filter(function(c) { return !isEditorUi(c); });
+      var toIdx = Number(after.sibling_index);
+      var fromIdx = siblings.indexOf(el);
+      if (!isNaN(toIdx) && fromIdx !== -1 && toIdx >= 0 && toIdx < siblings.length && toIdx !== fromIdx) {
+        var prevNext = el.nextSibling;
+        if (toIdx < fromIdx) parent.insertBefore(el, siblings[toIdx]);
+        else parent.insertBefore(el, siblings[toIdx].nextSibling);
+        undoStack.push({
+          undo: function() { parent.insertBefore(el, prevNext); },
+          redo: function() {
+            var sibs = Array.from(parent.children).filter(function(c) { return !isEditorUi(c) && c !== el; });
+            if (toIdx >= sibs.length) parent.appendChild(el);
+            else parent.insertBefore(el, sibs[toIdx]);
+          }
+        });
+      }
+      return true;
+    }
+    return false;
+  }
+
+  var pendingReplay = [];
+
+  function restoreCache(isRetry) {
+    var raw = null;
+    try { raw = sessionStorage.getItem(CACHE_KEY); } catch (_) { return false; }
+    if (!raw) return false;
+    var cached = null;
+    try { cached = JSON.parse(raw); } catch (_) { return false; }
+    if (!cached || cached.pageKey !== cacheKeyForPage()) return false;
+    restoring = true;
+    var missed = [];
+    try {
+      if (!isRetry && Array.isArray(cached.changes) && cached.changes.length > 0 && changes.length === 0) {
+        changes = cached.changes.slice();
+        undoStack = [];
+        for (var i = 0; i < changes.length; i++) {
+          if (!replayChange(changes[i])) missed.push(changes[i]);
+        }
+        pendingReplay = missed;
+      } else if (isRetry && pendingReplay.length > 0) {
+        for (var r = 0; r < pendingReplay.length; r++) {
+          if (!replayChange(pendingReplay[r])) missed.push(pendingReplay[r]);
+        }
+        pendingReplay = missed;
+      }
+      if (cached.mode) {
+        mode = cached.mode;
+        updateRegionShield();
+      }
+      if (cached.selectedSelector) {
+        var found = resolveElement(cached.selectedSelector);
+        if (found) {
+          selectedEl = found;
+          selectedSelector = cached.selectedSelector;
+          if (mode === 'edit') placeBox('__luna_select_box', found, true);
+        }
+      }
+      if (Array.isArray(cached.inputs)) {
+        for (var j = 0; j < cached.inputs.length; j++) {
+          var d = cached.inputs[j];
+          var f = resolveElement(d.selector);
+          if (!f) continue;
+          if (d.ce) {
+            if (f.innerHTML !== d.value) f.innerHTML = d.value;
+          } else {
+            var currentVal = String(f.value || '');
+            if (currentVal !== d.value) {
+              var proto = f.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+              var desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+              if (desc && desc.set) desc.set.call(f, d.value);
+              else f.value = d.value;
+              try { f.dispatchEvent(new Event('input', { bubbles: true })); } catch (_) {}
+            }
+          }
+          if (d.focused) {
+            try { f.focus({ preventScroll: true }); } catch (_) {}
+            if (!d.ce && typeof d.selStart === 'number' && typeof f.setSelectionRange === 'function') {
+              try { f.setSelectionRange(d.selStart, d.selEnd); } catch (_) {}
+            }
+          }
+        }
+      }
+      if (typeof cached.scrollX === 'number' || typeof cached.scrollY === 'number') {
+        try { window.scrollTo(cached.scrollX || 0, cached.scrollY || 0); } catch (_) {}
+      }
+    } finally {
+      restoring = false;
+    }
+    post('snapshot', snapshot());
+    return true;
+  }
+
   function applyEdit(payload) {
     var action = payload.action;
     if (action === 'undo') {
       var entry = undoStack.pop();
-      if (entry) { entry.undo(); changes.pop(); }
+      if (entry) {
+        var poppedChange = changes.pop();
+        entry.undo();
+        if (entry.redo && poppedChange) {
+          redoStack.push({ undo: entry.undo, redo: entry.redo, change: poppedChange });
+        }
+      }
       placeBox('__luna_select_box', selectedEl, true);
+      saveCache();
+      sendSnapshot();
+      return;
+    }
+    if (action === 'redo') {
+      var redone = redoStack.pop();
+      if (redone) {
+        redone.redo();
+        undoStack.push({ undo: redone.undo, redo: redone.redo });
+        if (redone.change) changes.push(redone.change);
+      }
+      placeBox('__luna_select_box', selectedEl, true);
+      saveCache();
       sendSnapshot();
       return;
     }
     if (action === 'reset') {
       while (undoStack.length) undoStack.pop().undo();
+      redoStack = [];
       changes = [];
+      clearCache();
       placeBox('__luna_select_box', selectedEl, true);
       sendSnapshot();
       return;
@@ -351,6 +608,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       post('error', { message: 'No element selected.' });
       return;
     }
+    redoStack = [];
     selectedEl = el;
     selectedSelector = uniqueSelector(el);
     var sel = selectedSelector;
@@ -367,7 +625,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       el._lunaDx = nextDx;
       el._lunaDy = nextDy;
       el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
-      undoStack.push({ undo: function() { el._lunaDx = prevDx; el._lunaDy = prevDy; el.style.transform = prevTransform; } });
+      undoStack.push({
+        undo: function() { el._lunaDx = prevDx; el._lunaDy = prevDy; el.style.transform = prevTransform; },
+        redo: function() { el._lunaDx = nextDx; el._lunaDy = nextDy; el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)'; }
+      });
       changes.push({
         kind: 'move', selector: sel, dom_path: domPath(el),
         summary: 'Move ' + el.tagName.toLowerCase() + ' by (' + (dx >= 0 ? '+' : '') + dx + 'px, ' + (dy >= 0 ? '+' : '') + dy + 'px) — total (' + nextDx + 'px, ' + nextDy + 'px)',
@@ -380,7 +641,12 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var beforeRect = el.getBoundingClientRect();
       if (payload.width != null && Number(payload.width) > 0) el.style.width = Math.round(Number(payload.width)) + 'px';
       if (payload.height != null && Number(payload.height) > 0) el.style.height = Math.round(Number(payload.height)) + 'px';
-      undoStack.push({ undo: function() { el.style.width = prevW; el.style.height = prevH; } });
+      var nextW = el.style.width;
+      var nextH = el.style.height;
+      undoStack.push({
+        undo: function() { el.style.width = prevW; el.style.height = prevH; },
+        redo: function() { el.style.width = nextW; el.style.height = nextH; }
+      });
       changes.push({
         kind: 'resize', selector: sel, dom_path: domPath(el),
         summary: 'Resize ' + el.tagName.toLowerCase() + ' from ' + Math.round(beforeRect.width) + '×' + Math.round(beforeRect.height) + ' to ' + (el.style.width || Math.round(beforeRect.width) + 'px') + '×' + (el.style.height || Math.round(beforeRect.height) + 'px'),
@@ -398,7 +664,14 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         var prevNext = el.nextSibling;
         if (delta < 0) parent.insertBefore(el, siblings[toIdx]);
         else parent.insertBefore(el, siblings[toIdx].nextSibling);
-        undoStack.push({ undo: function() { parent.insertBefore(el, prevNext); } });
+        undoStack.push({
+          undo: function() { parent.insertBefore(el, prevNext); },
+          redo: function() {
+            var sibs = Array.from(parent.children).filter(function(c) { return !isEditorUi(c) && c !== el; });
+            if (toIdx >= sibs.length) parent.appendChild(el);
+            else parent.insertBefore(el, sibs[toIdx]);
+          }
+        });
         changes.push({
           kind: 'reorder', selector: sel, dom_path: domPath(el),
           summary: 'Reorder ' + el.tagName.toLowerCase() + ' among siblings: position ' + (fromIdx + 1) + ' → ' + (toIdx + 1) + ' of ' + siblings.length,
@@ -413,7 +686,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var prevInline = el.style[prop];
       var prevComputed = cs[prop];
       el.style[prop] = value;
-      undoStack.push({ undo: function() { el.style[prop] = prevInline; } });
+      undoStack.push({
+        undo: function() { el.style[prop] = prevInline; },
+        redo: function() { el.style[prop] = value; }
+      });
       var b = {}; b[prop] = prevComputed;
       var a = {}; a[prop] = value;
       changes.push({
@@ -425,7 +701,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var nextText = String(payload.text != null ? payload.text : '');
       var prevText = el.textContent || '';
       el.textContent = nextText;
-      undoStack.push({ undo: function() { el.textContent = prevText; } });
+      undoStack.push({
+        undo: function() { el.textContent = prevText; },
+        redo: function() { el.textContent = nextText; }
+      });
       changes.push({
         kind: 'text', selector: sel, dom_path: domPath(el),
         summary: 'Change text on ' + el.tagName.toLowerCase() + ': "' + prevText.trim().slice(0, 60) + '" → "' + nextText.trim().slice(0, 60) + '"',
@@ -435,7 +714,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var wasHidden = el.hasAttribute(HIDDEN_ATTR);
       if (wasHidden) el.removeAttribute(HIDDEN_ATTR);
       else el.setAttribute(HIDDEN_ATTR, '1');
-      undoStack.push({ undo: function() { if (wasHidden) el.setAttribute(HIDDEN_ATTR, '1'); else el.removeAttribute(HIDDEN_ATTR); } });
+      undoStack.push({
+        undo: function() { if (wasHidden) el.setAttribute(HIDDEN_ATTR, '1'); else el.removeAttribute(HIDDEN_ATTR); },
+        redo: function() { if (wasHidden) el.removeAttribute(HIDDEN_ATTR); else el.setAttribute(HIDDEN_ATTR, '1'); }
+      });
       changes.push({
         kind: 'visibility', selector: sel, dom_path: domPath(el),
         summary: (wasHidden ? 'Show ' : 'Hide ') + el.tagName.toLowerCase() + ' (' + sel + ')',
@@ -443,6 +725,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       });
     }
     placeBox('__luna_select_box', el, true);
+    saveCache();
     sendSnapshot();
   }
 
@@ -590,11 +873,17 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         el._lunaDx = nextDx;
         el._lunaDy = nextDy;
         el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
+        redoStack = [];
         undoStack.push({
           undo: function() {
             el._lunaDx = ds.baseDx;
             el._lunaDy = ds.baseDy;
             el.style.transform = ds.prevTransform;
+          },
+          redo: function() {
+            el._lunaDx = nextDx;
+            el._lunaDy = nextDy;
+            el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
           }
         });
         changes.push({
@@ -605,6 +894,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         });
         placeBox('__luna_select_box', el, true);
       }
+      saveCache();
       sendSnapshot();
     }
   }, true);
@@ -625,9 +915,19 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     } catch (_) {}
   }, true);
 
+  var scrollPostRaf = 0;
   window.addEventListener('scroll', function() {
     if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
       placeBox('__luna_select_box', selectedEl, true);
+    }
+    if (!scrollPostRaf) {
+      scrollPostRaf = window.requestAnimationFrame(function() {
+        scrollPostRaf = 0;
+        post('scroll', {
+          scrollX: Math.round(window.scrollX || 0),
+          scrollY: Math.round(window.scrollY || 0)
+        });
+      });
     }
   }, { passive: true, capture: true });
 
@@ -652,6 +952,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
           placeBox('__luna_select_box', selectedEl, true);
         }
+        saveCache();
         sendSnapshot();
         break;
       case 'edit':
@@ -661,9 +962,13 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         sendSnapshot();
         break;
       case 'nav':
+        saveCache();
         if (msg.action === 'back') history.back();
         else if (msg.action === 'forward') history.forward();
         else if (msg.action === 'reload') location.reload();
+        break;
+      case 'clearCache':
+        clearCache();
         break;
       case 'setOverlay':
         if (msg.visible === false) hideAllOverlays();
@@ -685,9 +990,99 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   window.addEventListener('popstate', function() { postMeta(false); });
   window.addEventListener('hashchange', function() { postMeta(false); });
 
+  function isEditableTarget(target) {
+    if (!target || target.nodeType !== 1) return false;
+    var tag = target.tagName.toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
+  }
+
+  document.addEventListener('keydown', function(e) {
+    var typing = isEditableTarget(e.target);
+    var mod = e.ctrlKey || e.metaKey;
+    var k = (e.key || '').toLowerCase();
+
+    if (mod && k === 'z' && !typing && mode === 'edit') {
+      e.preventDefault();
+      e.stopPropagation();
+      applyEdit({ action: e.shiftKey ? 'redo' : 'undo' });
+      return;
+    }
+    if (mod && k === 'y' && !typing && mode === 'edit') {
+      e.preventDefault();
+      e.stopPropagation();
+      applyEdit({ action: 'redo' });
+      return;
+    }
+    if (mod && e.key === 'Enter' && changes.length > 0 && mode === 'edit') {
+      e.preventDefault();
+      e.stopPropagation();
+      post('shortcut', { name: 'sendEdits' });
+      return;
+    }
+    if (e.key === 'Escape' && !typing) {
+      if (mode !== 'browse') {
+        e.preventDefault();
+        post('shortcut', { name: 'mode', mode: 'browse' });
+      } else {
+        post('shortcut', { name: 'escape' });
+      }
+      return;
+    }
+    if (typing || mod) return;
+
+    if (e.shiftKey && k === 'f') {
+      e.preventDefault();
+      post('shortcut', { name: 'toggleFullscreen' });
+      return;
+    }
+    if (mode !== 'browse') {
+      if (k === 'v') { e.preventDefault(); post('shortcut', { name: 'mode', mode: 'browse' }); return; }
+      if (k === 'p') { e.preventDefault(); post('shortcut', { name: 'mode', mode: 'capture-element' }); return; }
+      if (k === 'r') { e.preventDefault(); post('shortcut', { name: 'mode', mode: 'capture-region' }); return; }
+      if (k === 'e') { e.preventDefault(); post('shortcut', { name: 'mode', mode: 'edit' }); return; }
+    }
+    if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
+      var step = e.shiftKey ? 10 : 1;
+      if (e.key === 'ArrowUp' && e.altKey) {
+        e.preventDefault(); applyEdit({ action: 'reorder', delta: -1 });
+      } else if (e.key === 'ArrowDown' && e.altKey) {
+        e.preventDefault(); applyEdit({ action: 'reorder', delta: 1 });
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault(); applyEdit({ action: 'move', dx: 0, dy: -step });
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault(); applyEdit({ action: 'move', dx: 0, dy: step });
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault(); applyEdit({ action: 'move', dx: -step, dy: 0 });
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault(); applyEdit({ action: 'move', dx: step, dy: 0 });
+      } else if (e.key === '[') {
+        e.preventDefault(); applyEdit({ action: 'reorder', delta: -1 });
+      } else if (e.key === ']') {
+        e.preventDefault(); applyEdit({ action: 'reorder', delta: 1 });
+      } else if (k === 'h' || e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault(); applyEdit({ action: 'toggle_hide' });
+      }
+    }
+  }, true);
+
+  document.addEventListener('input', function() {
+    if (restoring) return;
+    if (inputCacheTimer) window.clearTimeout(inputCacheTimer);
+    inputCacheTimer = window.setTimeout(function() {
+      inputCacheTimer = 0;
+      saveCache();
+    }, CACHE_DEBOUNCE_MS);
+  }, true);
+  window.addEventListener('pagehide', saveCache);
+  window.addEventListener('beforeunload', saveCache);
+
   function init() {
+    var restored = restoreCache(false);
     postMeta(true);
     post('ready', snapshot());
+    if (restored) {
+      window.setTimeout(function() { restoreCache(true); }, 250);
+    }
     var titleEl = document.querySelector('title');
     if (titleEl && typeof MutationObserver !== 'undefined') {
       new MutationObserver(function() { postMeta(false); }).observe(titleEl, { childList: true, characterData: true, subtree: true });

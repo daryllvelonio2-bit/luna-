@@ -60,6 +60,9 @@ export interface BrowserStatePayload {
   allow_public: boolean;
   changes_count: number;
   revision: number;
+  nav_seq?: number;
+  nav_action?: string | null;
+  nav_url?: string | null;
   proxy_origin?: string | null;
   bridge_token?: string | null;
   is_local?: boolean;
@@ -119,7 +122,7 @@ export interface BrowserPendingAttachment {
 export type BrowserMode = 'browse' | 'capture-element' | 'capture-region' | 'edit';
 
 export interface BrowserEditRequest {
-  action: 'move' | 'resize' | 'reorder' | 'style' | 'text' | 'toggle_hide' | 'undo' | 'reset';
+  action: 'move' | 'resize' | 'reorder' | 'style' | 'text' | 'toggle_hide' | 'undo' | 'redo' | 'reset';
   selector?: string;
   dx?: number;
   dy?: number;

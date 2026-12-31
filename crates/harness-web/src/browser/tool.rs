@@ -99,6 +99,8 @@ async fn snapshot_and_maybe_image(
         "allow_public": cached.allow_public,
         "changes_count": cached.changes_count,
         "revision": cached.revision,
+        "nav_seq": cached.nav_seq,
+        "cached_edits_preserved": cached.changes_count > 0,
     });
     (summary, images)
 }
@@ -239,6 +241,9 @@ impl Tool for BrowserTool {
                 "allow_public": cached.allow_public,
                 "changes_count": cached.changes_count,
                 "revision": cached.revision,
+                "nav_seq": cached.nav_seq,
+                "nav_action": cached.nav_action,
+                "nav_url": cached.nav_url,
             });
             return Ok(ToolResult::success(call_id, body.to_string()));
         }
@@ -276,26 +281,94 @@ impl Tool for BrowserTool {
         let _guard = lock.lock().await;
         let maybe_bin = resolve_agent_browser_bin();
 
-        if matches!(action, "open" | "reload" | "back" | "forward") && !force {
-            let pending = count_unsaved_visual_edits(
-                &state,
-                &self.session_id,
-                maybe_bin.as_deref(),
-                &b_session,
-            )
-            .await;
-            if pending > 0 {
-                return Ok(ToolResult::error(
-                    call_id,
-                    format!(
-                        "Refusing to {action}: {pending} unsaved visual preview edit{} would be discarded. Apply them to source code first or pass force: true after confirming with the user.",
-                        if pending == 1 { "" } else { "s" }
-                    ),
-                ));
+        // Non-blocking live iframe signal: reload/back/forward/open never block on
+        // unsaved visual edits or draft typing — the live iframe bridge caches and
+        // restores edits, scroll, focus, selection, and input drafts across reloads.
+        let mut live_nav_triggered = false;
+        let mut validated_open_url: Option<String> = None;
+        if action == "open" {
+            let raw_url = arguments.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let current = state.browser.get_state(&self.session_id).await;
+            let allow_public = arguments
+                .get("allow_public")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(current.allow_public);
+            let url = match validate_browser_url(raw_url, allow_public) {
+                Ok(u) => u,
+                Err(e) => return Ok(ToolResult::error(call_id, e)),
+            };
+            validated_open_url = Some(url.clone());
+            if let Ok(parsed) = url::Url::parse(&url) {
+                if parsed
+                    .host_str()
+                    .is_some_and(super::is_local_or_private_host)
+                {
+                    if let Ok(info) = state.browser.ensure_proxy(&self.session_id, parsed).await {
+                        state
+                            .browser
+                            .update_state(&self.session_id, |s| {
+                                s.open = true;
+                                s.url = url.clone();
+                                s.allow_public = allow_public;
+                                s.proxy_origin = Some(info.proxy_origin);
+                                s.bridge_token = Some(info.bridge_token);
+                                s.nav_seq = s.nav_seq.wrapping_add(1);
+                                s.nav_action = Some("open".to_string());
+                                s.nav_url = Some(url.clone());
+                                s.revision = s.revision.wrapping_add(1);
+                            })
+                            .await;
+                        live_nav_triggered = true;
+                    }
+                }
+            }
+            if !live_nav_triggered {
+                state
+                    .browser
+                    .update_state(&self.session_id, |s| {
+                        s.allow_public = allow_public;
+                        s.url = url.clone();
+                        s.nav_seq = s.nav_seq.wrapping_add(1);
+                        s.nav_action = Some("open".to_string());
+                        s.nav_url = Some(url.clone());
+                        s.revision = s.revision.wrapping_add(1);
+                    })
+                    .await;
+                live_nav_triggered = true;
+            }
+        } else if matches!(action, "reload" | "back" | "forward") {
+            let current = state.browser.get_state(&self.session_id).await;
+            if current.proxy_origin.is_some() || current.open {
+                state
+                    .browser
+                    .update_state(&self.session_id, |s| {
+                        s.nav_seq = s.nav_seq.wrapping_add(1);
+                        s.nav_action = Some(action.to_string());
+                        s.nav_url = None;
+                        s.revision = s.revision.wrapping_add(1);
+                    })
+                    .await;
+                live_nav_triggered = true;
             }
         }
 
         let Some(bin) = maybe_bin else {
+            if live_nav_triggered {
+                let updated = state.browser.get_state(&self.session_id).await;
+                return Ok(ToolResult::success(
+                    call_id,
+                    json!({
+                        "open": updated.open,
+                        "url": updated.url,
+                        "action": action,
+                        "live_iframe_reloaded": true,
+                        "cached_edits_preserved": updated.changes_count > 0,
+                        "nav_seq": updated.nav_seq,
+                        "note": "Live iframe signaled to reload/navigate; edits, drafts, and selection are cached across reload."
+                    })
+                    .to_string(),
+                ));
+            }
             return Ok(ToolResult::error(
                 call_id,
                 "agent-browser CLI was not found. Install it (`npm i -g agent-browser`) or set LUNA_AGENT_BROWSER.",
@@ -304,30 +377,59 @@ impl Tool for BrowserTool {
 
         match action {
             "open" => {
-                let raw_url = arguments.get("url").and_then(|v| v.as_str()).unwrap_or("");
                 let current = state.browser.get_state(&self.session_id).await;
-                let allow_public = arguments
-                    .get("allow_public")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(current.allow_public);
-                let url = match validate_browser_url(raw_url, allow_public) {
-                    Ok(u) => u,
-                    Err(e) => return Ok(ToolResult::error(call_id, e)),
+                let url = match validated_open_url {
+                    Some(u) => u,
+                    None => {
+                        let raw_url = arguments.get("url").and_then(|v| v.as_str()).unwrap_or("");
+                        match validate_browser_url(raw_url, current.allow_public) {
+                            Ok(u) => u,
+                            Err(e) => return Ok(ToolResult::error(call_id, e)),
+                        }
+                    }
                 };
-                state
-                    .browser
-                    .update_state(&self.session_id, |s| s.allow_public = allow_public)
-                    .await;
                 let vw = current.viewport_width.to_string();
                 let vh = current.viewport_height.to_string();
                 let _ =
                     run_agent_browser(&bin, &b_session, &["set", "viewport", &vw, &vh], None).await;
                 if let Err(e) = run_agent_browser(&bin, &b_session, &["open", &url], None).await {
+                    if live_nav_triggered {
+                        let updated = state.browser.get_state(&self.session_id).await;
+                        return Ok(ToolResult::success(
+                            call_id,
+                            json!({
+                                "open": updated.open,
+                                "url": updated.url,
+                                "action": action,
+                                "live_iframe_reloaded": true,
+                                "cached_edits_preserved": updated.changes_count > 0,
+                                "nav_seq": updated.nav_seq,
+                                "headless_warning": e,
+                            })
+                            .to_string(),
+                        ));
+                    }
                     return Ok(ToolResult::error(call_id, e));
                 }
             }
             "reload" | "back" | "forward" => {
                 if let Err(e) = run_agent_browser(&bin, &b_session, &[action], None).await {
+                    if live_nav_triggered {
+                        let updated = state.browser.get_state(&self.session_id).await;
+                        return Ok(ToolResult::success(
+                            call_id,
+                            json!({
+                                "open": updated.open,
+                                "url": updated.url,
+                                "action": action,
+                                "live_iframe_reloaded": true,
+                                "cached_edits_preserved": updated.changes_count > 0,
+                                "nav_seq": updated.nav_seq,
+                                "headless_warning": e,
+                            })
+                            .to_string(),
+                        ));
+                    }
                     return Ok(ToolResult::error(call_id, e));
                 }
             }
