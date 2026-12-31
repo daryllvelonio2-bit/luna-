@@ -835,9 +835,8 @@ pub(crate) fn render_landing(
     let wrapped_input = wrap_composer_lines(&st.composer.text, st.composer.cursor, inner_text_w);
     let input_rows = wrapped_input.lines.len().clamp(1, 5) as u16;
     let preview_h = composer_preview_height(st, box_width.saturating_sub(3));
-    let extra_footer = u16::from(has_antigravity_footer(snap));
-    // Card height: 1 top pad + preview strip + 1 gap + input_rows + 1 blank spacer + footer (+ optional antigravity row).
-    let card_h = input_rows + 3 + preview_h + u16::from(preview_h > 0) + extra_footer;
+    // Card height: 1 top pad + preview strip + 1 gap + input_rows + 1 blank spacer + footer.
+    let card_h = input_rows + 3 + preview_h + u16::from(preview_h > 0);
 
     // Optional chrome strips above composer. Capped for the same reason as in the conversation
     // layout: transient status must never be able to take the pane.
@@ -1121,8 +1120,7 @@ pub(crate) fn render_conversation(
     let wrapped_input = wrap_composer_lines(&st.composer.text, st.composer.cursor, inner_text_w);
     let input_rows = wrapped_input.lines.len().clamp(1, 6) as u16;
     let preview_h = composer_preview_height(st, content_w.saturating_sub(3));
-    let extra_footer = u16::from(has_antigravity_footer(snap));
-    let card_h = input_rows + 3 + preview_h + u16::from(preview_h > 0) + extra_footer;
+    let card_h = input_rows + 3 + preview_h + u16::from(preview_h > 0);
 
     // Optional chrome strips above composer (delegate, memory notices, queue, compaction, error).
     // Todos render inline inside the conversation as clean cards (never sticky above the composer).

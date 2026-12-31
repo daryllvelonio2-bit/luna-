@@ -216,7 +216,7 @@ mod tests {
     }
 
     /// A route that reports cache hits must not be denied the flag for living under a different
-    /// id than the one that was written down. Antigravity reports `cachedContentTokenCount` and
+    /// id than the one that was written down. Gemini reports `cachedContentTokenCount` and
     /// Supercode reports `cachedTokens`; both were absent from the old list, so the status bar
     /// said "no cache" for a provider whose ledger already recorded hits.
     #[test]

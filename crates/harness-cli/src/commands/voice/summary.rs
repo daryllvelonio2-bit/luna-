@@ -445,7 +445,7 @@ pub fn strip_wake_word_and_direct_address(input: &str) -> String {
     text.trim().to_string()
 }
 
-/// Generate an instant, zero-latency natural spoken acknowledgment matching Antigravity voice behavior.
+/// Generate an instant, zero-latency natural spoken acknowledgment.
 pub fn generate_instant_voice_ack(user_query: &str) -> String {
     let stripped = strip_wake_word_and_direct_address(user_query);
     let cleaned = if stripped.is_empty() {

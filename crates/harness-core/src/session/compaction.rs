@@ -196,8 +196,8 @@ pub fn text_content_chars(text: &str) -> usize {
 /// Characters that will be sent for one message: content, reasoning, tool call names, arguments
 /// and thought signatures, and the tool result.
 ///
-/// Every field here reaches the provider. Reasoning is replayed as a thought part by the
-/// Antigravity route and as `reasoning_content` by the OpenAI-compatible one; a Gemini thought
+/// Every field here reaches the provider. Reasoning is replayed as a thought part on native Gemini
+/// routes and as `reasoning_content` on OpenAI-compatible ones; a Gemini thought
 /// signature is opaque, megabytes in a long session, and replayed beside its call. Leaving either
 /// out understated a long transcript badly enough that the fold bar could be crossed without the
 /// estimator noticing.

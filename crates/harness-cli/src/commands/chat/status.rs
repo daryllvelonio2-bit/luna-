@@ -4,61 +4,11 @@ use std::sync::Arc;
 use super::ui::ChatUi;
 use harness_providers::{CredentialManager, TokenHarborPoolUsage};
 
-/// One quota window surfaced in the status bar (e.g. five-hour or weekly allowance).
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum QuotaWindow {
-    FiveHour,
-    Weekly,
-}
-
-/// One formatted quota bucket displayed in the status bar.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) struct QuotaLine {
-    pub(crate) window: QuotaWindow,
-    pub(crate) remaining_fraction: f64,
-    pub(crate) reset_time: Option<String>,
-}
-
 /// How long a quota snapshot is believed.
 ///
-/// The numbers move slowly — a bucket is a share of a five-hour or a weekly window — and each
-/// refresh is two authenticated POSTs to the account's own endpoint, so one snapshot is worth
-/// minutes. This is the interval the provider's own CLI samples its quota on.
+/// The numbers move slowly and each refresh hits authenticated provider endpoints, so one snapshot
+/// is worth minutes.
 pub(crate) const QUOTA_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(300);
-
-/// The account's quota windows as the status bar shows them:
-/// `5h 82% (4h 45m) · w 100% (3d 15h)`.
-///
-/// The countdown is rendered here, against the clock at paint time, rather than stored when the
-/// quota was fetched: the status bar repaints as a turn streams and again whenever a minute of a
-/// countdown passes, and a number computed at fetch time would sit frozen between the two.
-pub(crate) fn format_quota_lines(lines: &[QuotaLine]) -> String {
-    let now = chrono::Utc::now();
-    lines
-        .iter()
-        .map(|line| {
-            let window = match line.window {
-                QuotaWindow::FiveHour => "5h",
-                QuotaWindow::Weekly => "w",
-            };
-            let percent = format!(
-                "{:.0}%",
-                (line.remaining_fraction.clamp(0.0, 1.0) * 100.0).round()
-            );
-            match line
-                .reset_time
-                .as_deref()
-                .map(|reset| format_reset_time_remaining(reset, now))
-                .filter(|remaining| !remaining.is_empty())
-            {
-                Some(remaining) => format!("{} {} {}", window, percent, remaining),
-                None => format!("{} {}", window, percent),
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
-}
 
 pub(crate) fn tokenharbor_circle_glyph(remaining_fraction: f64) -> &'static str {
     let f = remaining_fraction.clamp(0.0, 1.0);
@@ -126,17 +76,15 @@ pub(crate) fn format_reset_time_remaining(
     }
 }
 
-/// Refresh provider-specific status (account/quota/pool usage) if applicable.
+/// Refresh provider-specific status (pool usage) if applicable.
 pub(crate) async fn refresh_provider_status_if_needed(
     ui: &ChatUi,
     current_provider: &str,
-    current_model: &str,
+    _current_model: &str,
     cred_manager: &Arc<CredentialManager>,
     _session_id: Option<&str>,
 ) {
     if is_tokenharbor(current_provider) {
-        ui.set_account_name(None);
-        ui.set_quota_lines(current_model, Vec::new());
         match fetch_tokenharbor_pool(cred_manager).await {
             Some(pool) if !pool.accounts.is_empty() => {
                 ui.set_tokenharbor_usage(Some(pool));
@@ -145,8 +93,6 @@ pub(crate) async fn refresh_provider_status_if_needed(
         }
         return;
     }
-    ui.set_account_name(None);
-    ui.set_quota_lines(current_model, Vec::new());
     ui.set_tokenharbor_usage(None);
 }
 
@@ -211,17 +157,6 @@ async fn fetch_tokenharbor_pool(
 mod tests {
     use super::*;
 
-    fn line(window: QuotaWindow, fraction: f64, secs_until_reset: Option<i64>) -> QuotaLine {
-        QuotaLine {
-            window,
-            remaining_fraction: fraction,
-            reset_time: secs_until_reset.map(|secs| {
-                (chrono::Utc::now() + chrono::Duration::seconds(secs))
-                    .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-            }),
-        }
-    }
-
     /// The countdown is a function of when it is rendered, not of when the quota was fetched: the
     /// status bar repaints as the clock moves, and a readout rendered once and then held still is
     /// the bug that made the numbers look frozen until the session was restarted.
@@ -249,26 +184,6 @@ mod tests {
             "(2h 57m)"
         );
         assert_eq!(format_reset_time_remaining("not a timestamp", now), "");
-    }
-
-    /// Off the minute boundary, so the rendered countdown is stable long enough to assert on.
-    #[test]
-    fn both_windows_are_labelled_and_separated() {
-        let lines = vec![
-            line(QuotaWindow::FiveHour, 0.815, Some(4 * 3600 + 30 * 60 + 30)),
-            line(QuotaWindow::Weekly, 0.46, Some(167 * 3600 + 30)),
-        ];
-        assert_eq!(
-            format_quota_lines(&lines),
-            "5h 82% (4h 30m) · w 46% (6d 23h)"
-        );
-    }
-
-    /// A provider that reports no reset time gets no brackets rather than an empty pair of them.
-    #[test]
-    fn a_window_without_a_reset_time_has_no_countdown() {
-        let lines = vec![line(QuotaWindow::Weekly, 1.0, None)];
-        assert_eq!(format_quota_lines(&lines), "w 100%");
     }
 
     fn th_fixture() -> TokenHarborPoolUsage {

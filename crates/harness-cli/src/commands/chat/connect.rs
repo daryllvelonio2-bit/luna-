@@ -1,8 +1,8 @@
 //! `/connect` — the provider setup flow, inside the chat.
 //!
 //! The same job `luna setup` does, reached without leaving the conversation: add a provider's
-//! API key, see which providers are connected, drop a key, and pull in a local Antigravity or
-//! OpenCode login.
+//! API key, see which providers are connected, drop a key, and pull in a local OpenCode or Codex
+//! login.
 //!
 //! It is built from the chat's own key primitives (`select_from_rx`, `input_from_rx`) rather than
 //! `dialoguer`: the chat owns stdin in raw mode with a key reader thread attached, and a second
