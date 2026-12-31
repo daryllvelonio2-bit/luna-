@@ -131,7 +131,8 @@ type QueuedInteraction =
 interface BridgeSnapshotMsg {
   __lunaBridge: true;
   token: string;
-  type: 'ready' | 'meta' | 'snapshot' | 'captured' | 'error';
+  type: 'ready' | 'meta' | 'snapshot' | 'captured' | 'shortcut' | 'error';
+  name?: string;
   url?: string;
   title?: string;
   scrollX?: number;
@@ -140,7 +141,7 @@ interface BridgeSnapshotMsg {
   element?: BrowserElementInfo | null;
   changes?: BrowserVisualChange[];
   changes_count?: number;
-  mode?: 'element' | 'region';
+  mode?: 'element' | 'region' | BrowserMode;
   rect?: { x: number; y: number; width: number; height: number };
   message?: string;
 }
@@ -225,6 +226,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const refreshingRef = useRef(false);
   const lastRevisionRef = useRef<number>(0);
   const lastNavSeqRef = useRef<number>(0);
+  const handleApplyRef = useRef<(note: string, sendNow: boolean) => Promise<void>>(async () => {});
   const draftCacheKey = `luna-browser-draft-${sessionId}`;
 
   const postToBridge = useCallback((type: string, extra?: Record<string, unknown>) => {
@@ -470,6 +472,29 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           });
         return;
       }
+      if (msg.type === 'shortcut' && msg.name) {
+        if (
+          msg.name === 'mode' &&
+          (msg.mode === 'browse' ||
+            msg.mode === 'capture-element' ||
+            msg.mode === 'capture-region' ||
+            msg.mode === 'edit')
+        ) {
+          setMode(msg.mode);
+        } else if (msg.name === 'toggleFullscreen') {
+          setLiteralFullscreen((v) => !v);
+        } else if (msg.name === 'escape') {
+          if (pendingCapture) {
+            setPendingCapture(null);
+            setCaptureNote('');
+          } else if (literalFullscreen) {
+            setLiteralFullscreen(false);
+          }
+        } else if (msg.name === 'sendEdits') {
+          void handleApplyRef.current('', true);
+        }
+        return;
+      }
       if (msg.type === 'error' && msg.message) {
         setError(msg.message);
       }
@@ -477,6 +502,90 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [engine, currentUrl, pageTitle, postToBridge]);
+
+  // Global edit & navigation shortcuts when focus sits inside the BrowserPanel UI
+  // (floating pill, toolbar, fullscreen overlay) rather than inside the iframe.
+  useEffect(() => {
+    if (!isOpen || paused) return;
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      const typing =
+        tag === 'input' || tag === 'textarea' || tag === 'select' || Boolean(target?.isContentEditable);
+      const mod = e.ctrlKey || e.metaKey;
+      const k = e.key.toLowerCase();
+
+      if (e.key === 'Escape' && !typing) {
+        if (pendingCapture) {
+          e.preventDefault();
+          setPendingCapture(null);
+          setCaptureNote('');
+        } else if (literalFullscreen) {
+          e.preventDefault();
+          setLiteralFullscreen(false);
+          if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+        } else if (mode !== 'browse') {
+          e.preventDefault();
+          setMode('browse');
+        }
+        return;
+      }
+      if (mod && k === 'z' && !typing && mode === 'edit') {
+        e.preventDefault();
+        void handleEdit({ action: e.shiftKey ? 'redo' : 'undo' });
+        return;
+      }
+      if (mod && k === 'y' && !typing && mode === 'edit') {
+        e.preventDefault();
+        void handleEdit({ action: 'redo' });
+        return;
+      }
+      if (mod && e.key === 'Enter' && mode === 'edit' && changes.length > 0) {
+        e.preventDefault();
+        void handleApplyVisualEdits('', true);
+        return;
+      }
+      if (typing || mod) return;
+      if (e.shiftKey && k === 'f') {
+        e.preventDefault();
+        setLiteralFullscreen((v) => !v);
+        return;
+      }
+      if (mode === 'edit' && selectedEl) {
+        const step = e.shiftKey ? 10 : 1;
+        if (e.key === 'ArrowUp' && e.altKey) {
+          e.preventDefault();
+          void handleEdit({ action: 'reorder', selector: selectedEl.selector, delta: -1 });
+        } else if (e.key === 'ArrowDown' && e.altKey) {
+          e.preventDefault();
+          void handleEdit({ action: 'reorder', selector: selectedEl.selector, delta: 1 });
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          void handleEdit({ action: 'move', selector: selectedEl.selector, dx: 0, dy: -step });
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          void handleEdit({ action: 'move', selector: selectedEl.selector, dx: 0, dy: step });
+        } else if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          void handleEdit({ action: 'move', selector: selectedEl.selector, dx: -step, dy: 0 });
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          void handleEdit({ action: 'move', selector: selectedEl.selector, dx: step, dy: 0 });
+        } else if (e.key === '[') {
+          e.preventDefault();
+          void handleEdit({ action: 'reorder', selector: selectedEl.selector, delta: -1 });
+        } else if (e.key === ']') {
+          e.preventDefault();
+          void handleEdit({ action: 'reorder', selector: selectedEl.selector, delta: 1 });
+        } else if (k === 'h' || e.key === 'Delete' || e.key === 'Backspace') {
+          e.preventDefault();
+          void handleEdit({ action: 'toggle_hide', selector: selectedEl.selector });
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen, paused, mode, selectedEl, changes.length, pendingCapture, literalFullscreen]);
 
   // Sync mode changes straight to the live iframe bridge (< 1 ms).
   useEffect(() => {
@@ -1033,6 +1142,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       setBusy(false);
     }
   };
+  handleApplyRef.current = handleApplyVisualEdits;
 
   const handleMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
     if (!isOpen || engine !== 'cdp' || e.button !== 0) return;
@@ -1399,7 +1509,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           className="browser-icon-btn"
           disabled={!isOpen}
           onClick={() => setLiteralFullscreen(true)}
-          title="Literal fullscreen (100% viewport, no Luna headers)"
+          title="Literal fullscreen (Shift+F — 100% viewport, no Luna headers)"
         >
           <Maximize2 size={13} />
         </button>
@@ -1431,6 +1541,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             type="button"
             className={`browser-mode-btn ${mode === 'browse' ? 'active' : ''}`}
             onClick={() => setMode('browse')}
+            title="Browse mode (V / Esc)"
           >
             <MousePointer2 size={12} /> Browse
           </button>
@@ -1439,7 +1550,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             className={`browser-mode-btn ${mode === 'capture-element' ? 'active' : ''}`}
             disabled={!isOpen}
             onClick={() => setMode('capture-element')}
-            title="Click any element to capture its image & styles"
+            title="Click any element to capture & comment (P)"
           >
             <MousePointerClick size={12} /> Pick
           </button>
@@ -1448,7 +1559,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             className={`browser-mode-btn ${mode === 'capture-region' ? 'active' : ''}`}
             disabled={!isOpen}
             onClick={() => setMode('capture-region')}
-            title="Drag any rectangle to capture it"
+            title="Drag any rectangle to capture & comment (R)"
           >
             <Crop size={12} /> Region
           </button>
@@ -1457,7 +1568,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             className={`browser-mode-btn ${mode === 'edit' ? 'active' : ''}`}
             disabled={!isOpen}
             onClick={() => setMode('edit')}
-            title="Select, drag, resize, reorder, tweak spacing, or edit text at 60fps"
+            title="Edit mode (E) — Ctrl+Z undo, Ctrl+Shift+Z redo, arrows nudge, Shift+arrows 10px, [ ] reorder, H hide, Ctrl+Enter send"
           >
             <Move size={12} /> Edit{changes.length > 0 ? ` (${changes.length})` : ''}
           </button>

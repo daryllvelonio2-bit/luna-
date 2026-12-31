@@ -42,6 +42,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   var selectedSelector = null;
   var changes = [];
   var undoStack = [];
+  var redoStack = [];
   var hoverRaf = 0;
   var pendingHoverPt = null;
   var dragState = null;
@@ -415,7 +416,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       el._lunaDx = nextDx;
       el._lunaDy = nextDy;
       el.style.transform = after.transform || ('translate(' + nextDx + 'px, ' + nextDy + 'px)');
-      undoStack.push({ undo: function() { el._lunaDx = prevDx; el._lunaDy = prevDy; el.style.transform = prevTransform; } });
+      undoStack.push({
+        undo: function() { el._lunaDx = prevDx; el._lunaDy = prevDy; el.style.transform = prevTransform; },
+        redo: function() { el._lunaDx = nextDx; el._lunaDy = nextDy; el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)'; }
+      });
       return true;
     }
     if (kind === 'resize') {
@@ -423,7 +427,12 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var prevH = el.style.height;
       if (after.width) el.style.width = String(after.width);
       if (after.height) el.style.height = String(after.height);
-      undoStack.push({ undo: function() { el.style.width = prevW; el.style.height = prevH; } });
+      var nextW = el.style.width;
+      var nextH = el.style.height;
+      undoStack.push({
+        undo: function() { el.style.width = prevW; el.style.height = prevH; },
+        redo: function() { el.style.width = nextW; el.style.height = nextH; }
+      });
       return true;
     }
     if (kind === 'style') {
@@ -432,14 +441,22 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var prop = keys[0];
       if (TRACKED_PROPS.indexOf(prop) === -1) return false;
       var prevInline = el.style[prop];
-      el.style[prop] = String(after[prop] || '');
-      undoStack.push({ undo: function() { el.style[prop] = prevInline; } });
+      var nextVal = String(after[prop] || '');
+      el.style[prop] = nextVal;
+      undoStack.push({
+        undo: function() { el.style[prop] = prevInline; },
+        redo: function() { el.style[prop] = nextVal; }
+      });
       return true;
     }
     if (kind === 'text') {
       var prevText = el.textContent || '';
-      el.textContent = String(after.text != null ? after.text : '');
-      undoStack.push({ undo: function() { el.textContent = prevText; } });
+      var nextText = String(after.text != null ? after.text : '');
+      el.textContent = nextText;
+      undoStack.push({
+        undo: function() { el.textContent = prevText; },
+        redo: function() { el.textContent = nextText; }
+      });
       return true;
     }
     if (kind === 'visibility') {
@@ -447,7 +464,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var nextHidden = Boolean(after.hidden);
       if (nextHidden) el.setAttribute(HIDDEN_ATTR, '1');
       else el.removeAttribute(HIDDEN_ATTR);
-      undoStack.push({ undo: function() { if (wasHidden) el.setAttribute(HIDDEN_ATTR, '1'); else el.removeAttribute(HIDDEN_ATTR); } });
+      undoStack.push({
+        undo: function() { if (wasHidden) el.setAttribute(HIDDEN_ATTR, '1'); else el.removeAttribute(HIDDEN_ATTR); },
+        redo: function() { if (nextHidden) el.setAttribute(HIDDEN_ATTR, '1'); else el.removeAttribute(HIDDEN_ATTR); }
+      });
       return true;
     }
     if (kind === 'reorder') {
@@ -460,7 +480,14 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         var prevNext = el.nextSibling;
         if (toIdx < fromIdx) parent.insertBefore(el, siblings[toIdx]);
         else parent.insertBefore(el, siblings[toIdx].nextSibling);
-        undoStack.push({ undo: function() { parent.insertBefore(el, prevNext); } });
+        undoStack.push({
+          undo: function() { parent.insertBefore(el, prevNext); },
+          redo: function() {
+            var sibs = Array.from(parent.children).filter(function(c) { return !isEditorUi(c) && c !== el; });
+            if (toIdx >= sibs.length) parent.appendChild(el);
+            else parent.insertBefore(el, sibs[toIdx]);
+          }
+        });
       }
       return true;
     }
@@ -543,7 +570,25 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     var action = payload.action;
     if (action === 'undo') {
       var entry = undoStack.pop();
-      if (entry) { entry.undo(); changes.pop(); }
+      if (entry) {
+        var poppedChange = changes.pop();
+        entry.undo();
+        if (entry.redo && poppedChange) {
+          redoStack.push({ undo: entry.undo, redo: entry.redo, change: poppedChange });
+        }
+      }
+      placeBox('__luna_select_box', selectedEl, true);
+      saveCache();
+      sendSnapshot();
+      return;
+    }
+    if (action === 'redo') {
+      var redone = redoStack.pop();
+      if (redone) {
+        redone.redo();
+        undoStack.push({ undo: redone.undo, redo: redone.redo });
+        if (redone.change) changes.push(redone.change);
+      }
       placeBox('__luna_select_box', selectedEl, true);
       saveCache();
       sendSnapshot();
@@ -551,6 +596,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     }
     if (action === 'reset') {
       while (undoStack.length) undoStack.pop().undo();
+      redoStack = [];
       changes = [];
       clearCache();
       placeBox('__luna_select_box', selectedEl, true);
@@ -562,6 +608,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       post('error', { message: 'No element selected.' });
       return;
     }
+    redoStack = [];
     selectedEl = el;
     selectedSelector = uniqueSelector(el);
     var sel = selectedSelector;
@@ -578,7 +625,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       el._lunaDx = nextDx;
       el._lunaDy = nextDy;
       el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
-      undoStack.push({ undo: function() { el._lunaDx = prevDx; el._lunaDy = prevDy; el.style.transform = prevTransform; } });
+      undoStack.push({
+        undo: function() { el._lunaDx = prevDx; el._lunaDy = prevDy; el.style.transform = prevTransform; },
+        redo: function() { el._lunaDx = nextDx; el._lunaDy = nextDy; el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)'; }
+      });
       changes.push({
         kind: 'move', selector: sel, dom_path: domPath(el),
         summary: 'Move ' + el.tagName.toLowerCase() + ' by (' + (dx >= 0 ? '+' : '') + dx + 'px, ' + (dy >= 0 ? '+' : '') + dy + 'px) — total (' + nextDx + 'px, ' + nextDy + 'px)',
@@ -591,7 +641,12 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var beforeRect = el.getBoundingClientRect();
       if (payload.width != null && Number(payload.width) > 0) el.style.width = Math.round(Number(payload.width)) + 'px';
       if (payload.height != null && Number(payload.height) > 0) el.style.height = Math.round(Number(payload.height)) + 'px';
-      undoStack.push({ undo: function() { el.style.width = prevW; el.style.height = prevH; } });
+      var nextW = el.style.width;
+      var nextH = el.style.height;
+      undoStack.push({
+        undo: function() { el.style.width = prevW; el.style.height = prevH; },
+        redo: function() { el.style.width = nextW; el.style.height = nextH; }
+      });
       changes.push({
         kind: 'resize', selector: sel, dom_path: domPath(el),
         summary: 'Resize ' + el.tagName.toLowerCase() + ' from ' + Math.round(beforeRect.width) + '×' + Math.round(beforeRect.height) + ' to ' + (el.style.width || Math.round(beforeRect.width) + 'px') + '×' + (el.style.height || Math.round(beforeRect.height) + 'px'),
@@ -609,7 +664,14 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         var prevNext = el.nextSibling;
         if (delta < 0) parent.insertBefore(el, siblings[toIdx]);
         else parent.insertBefore(el, siblings[toIdx].nextSibling);
-        undoStack.push({ undo: function() { parent.insertBefore(el, prevNext); } });
+        undoStack.push({
+          undo: function() { parent.insertBefore(el, prevNext); },
+          redo: function() {
+            var sibs = Array.from(parent.children).filter(function(c) { return !isEditorUi(c) && c !== el; });
+            if (toIdx >= sibs.length) parent.appendChild(el);
+            else parent.insertBefore(el, sibs[toIdx]);
+          }
+        });
         changes.push({
           kind: 'reorder', selector: sel, dom_path: domPath(el),
           summary: 'Reorder ' + el.tagName.toLowerCase() + ' among siblings: position ' + (fromIdx + 1) + ' → ' + (toIdx + 1) + ' of ' + siblings.length,
@@ -624,7 +686,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var prevInline = el.style[prop];
       var prevComputed = cs[prop];
       el.style[prop] = value;
-      undoStack.push({ undo: function() { el.style[prop] = prevInline; } });
+      undoStack.push({
+        undo: function() { el.style[prop] = prevInline; },
+        redo: function() { el.style[prop] = value; }
+      });
       var b = {}; b[prop] = prevComputed;
       var a = {}; a[prop] = value;
       changes.push({
@@ -636,7 +701,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var nextText = String(payload.text != null ? payload.text : '');
       var prevText = el.textContent || '';
       el.textContent = nextText;
-      undoStack.push({ undo: function() { el.textContent = prevText; } });
+      undoStack.push({
+        undo: function() { el.textContent = prevText; },
+        redo: function() { el.textContent = nextText; }
+      });
       changes.push({
         kind: 'text', selector: sel, dom_path: domPath(el),
         summary: 'Change text on ' + el.tagName.toLowerCase() + ': "' + prevText.trim().slice(0, 60) + '" → "' + nextText.trim().slice(0, 60) + '"',
@@ -646,7 +714,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       var wasHidden = el.hasAttribute(HIDDEN_ATTR);
       if (wasHidden) el.removeAttribute(HIDDEN_ATTR);
       else el.setAttribute(HIDDEN_ATTR, '1');
-      undoStack.push({ undo: function() { if (wasHidden) el.setAttribute(HIDDEN_ATTR, '1'); else el.removeAttribute(HIDDEN_ATTR); } });
+      undoStack.push({
+        undo: function() { if (wasHidden) el.setAttribute(HIDDEN_ATTR, '1'); else el.removeAttribute(HIDDEN_ATTR); },
+        redo: function() { if (wasHidden) el.removeAttribute(HIDDEN_ATTR); else el.setAttribute(HIDDEN_ATTR, '1'); }
+      });
       changes.push({
         kind: 'visibility', selector: sel, dom_path: domPath(el),
         summary: (wasHidden ? 'Show ' : 'Hide ') + el.tagName.toLowerCase() + ' (' + sel + ')',
@@ -802,11 +873,17 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         el._lunaDx = nextDx;
         el._lunaDy = nextDy;
         el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
+        redoStack = [];
         undoStack.push({
           undo: function() {
             el._lunaDx = ds.baseDx;
             el._lunaDy = ds.baseDy;
             el.style.transform = ds.prevTransform;
+          },
+          redo: function() {
+            el._lunaDx = nextDx;
+            el._lunaDy = nextDy;
+            el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
           }
         });
         changes.push({
@@ -902,6 +979,81 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   });
   window.addEventListener('popstate', function() { postMeta(false); });
   window.addEventListener('hashchange', function() { postMeta(false); });
+
+  function isEditableTarget(target) {
+    if (!target || target.nodeType !== 1) return false;
+    var tag = target.tagName.toLowerCase();
+    return tag === 'input' || tag === 'textarea' || tag === 'select' || target.isContentEditable;
+  }
+
+  document.addEventListener('keydown', function(e) {
+    var typing = isEditableTarget(e.target);
+    var mod = e.ctrlKey || e.metaKey;
+    var k = (e.key || '').toLowerCase();
+
+    if (mod && k === 'z' && !typing && mode === 'edit') {
+      e.preventDefault();
+      e.stopPropagation();
+      applyEdit({ action: e.shiftKey ? 'redo' : 'undo' });
+      return;
+    }
+    if (mod && k === 'y' && !typing && mode === 'edit') {
+      e.preventDefault();
+      e.stopPropagation();
+      applyEdit({ action: 'redo' });
+      return;
+    }
+    if (mod && e.key === 'Enter' && changes.length > 0 && mode === 'edit') {
+      e.preventDefault();
+      e.stopPropagation();
+      post('shortcut', { name: 'sendEdits' });
+      return;
+    }
+    if (e.key === 'Escape' && !typing) {
+      if (mode !== 'browse') {
+        e.preventDefault();
+        post('shortcut', { name: 'mode', mode: 'browse' });
+      } else {
+        post('shortcut', { name: 'escape' });
+      }
+      return;
+    }
+    if (typing || mod) return;
+
+    if (e.shiftKey && k === 'f') {
+      e.preventDefault();
+      post('shortcut', { name: 'toggleFullscreen' });
+      return;
+    }
+    if (mode !== 'browse') {
+      if (k === 'v') { e.preventDefault(); post('shortcut', { name: 'mode', mode: 'browse' }); return; }
+      if (k === 'p') { e.preventDefault(); post('shortcut', { name: 'mode', mode: 'capture-element' }); return; }
+      if (k === 'r') { e.preventDefault(); post('shortcut', { name: 'mode', mode: 'capture-region' }); return; }
+      if (k === 'e') { e.preventDefault(); post('shortcut', { name: 'mode', mode: 'edit' }); return; }
+    }
+    if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
+      var step = e.shiftKey ? 10 : 1;
+      if (e.key === 'ArrowUp' && e.altKey) {
+        e.preventDefault(); applyEdit({ action: 'reorder', delta: -1 });
+      } else if (e.key === 'ArrowDown' && e.altKey) {
+        e.preventDefault(); applyEdit({ action: 'reorder', delta: 1 });
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault(); applyEdit({ action: 'move', dx: 0, dy: -step });
+      } else if (e.key === 'ArrowDown') {
+        e.preventDefault(); applyEdit({ action: 'move', dx: 0, dy: step });
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault(); applyEdit({ action: 'move', dx: -step, dy: 0 });
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault(); applyEdit({ action: 'move', dx: step, dy: 0 });
+      } else if (e.key === '[') {
+        e.preventDefault(); applyEdit({ action: 'reorder', delta: -1 });
+      } else if (e.key === ']') {
+        e.preventDefault(); applyEdit({ action: 'reorder', delta: 1 });
+      } else if (k === 'h' || e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault(); applyEdit({ action: 'toggle_hide' });
+      }
+    }
+  }, true);
 
   document.addEventListener('input', function() {
     if (restoring) return;
