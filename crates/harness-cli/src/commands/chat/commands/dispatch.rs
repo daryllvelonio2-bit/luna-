@@ -15,7 +15,7 @@ use crate::commands::chat::clear_on_exit;
 use crate::commands::chat::connect;
 use crate::commands::chat::keys::{self, AppKey};
 use crate::commands::chat::render::TurnRecord;
-use crate::commands::chat::status::refresh_antigravity_status_if_needed;
+use crate::commands::chat::status::refresh_provider_status_if_needed;
 use crate::commands::chat::todo;
 use crate::commands::chat::ui::ChatUi;
 use crate::commands::chat::viewer;

@@ -163,7 +163,7 @@ pub struct TuiLiveSnapshot {
     pub compacting: Option<(bool, f32)>,
     pub model: String,
     pub account_name: Option<String>,
-    pub quota: Vec<harness_providers::QuotaLine>,
+    pub quota: Vec<crate::commands::chat::status::QuotaLine>,
     pub tokenharbor_usage: Option<harness_providers::TokenHarborPoolUsage>,
     pub context_used: u32,
     pub context_max: u32,

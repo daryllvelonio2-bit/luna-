@@ -1,4 +1,3 @@
-pub mod antigravity;
 pub mod auth;
 pub mod capability;
 pub mod catalog;
@@ -12,12 +11,6 @@ pub mod supercode;
 pub mod thought_signature;
 pub mod tokenharbor;
 
-pub use antigravity::{
-    execute_antigravity_completion, extract_bearer_token, fetch_antigravity_models,
-    refresh_antigravity_token, resolve_antigravity_email_strict, retrieve_antigravity_quota,
-    store_antigravity_credentials, AntigravityCredentials, AntigravityModelQuotaInfo,
-    AntigravityQuotaBucket, AntigravityQuotaGroup, AntigravityQuotaSummary, QuotaLine, QuotaWindow,
-};
 pub use auth::{CredentialEntry, CredentialManager, RotationStrategy};
 pub use capability::{
     resolve as resolve_capabilities, resolve_default as resolve_default_capabilities,

@@ -31,7 +31,7 @@ impl<'a> SlashContext<'a> {
                 e
             ));
         }
-        refresh_antigravity_status_if_needed(
+        refresh_provider_status_if_needed(
             self.ui,
             self.current_provider,
             self.current_model,

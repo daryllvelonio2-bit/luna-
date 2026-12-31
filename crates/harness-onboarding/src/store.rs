@@ -139,10 +139,10 @@ impl VoiceSelection {
         }
     }
 
-    pub fn antigravity(voice_name: Option<String>) -> Self {
+    pub fn gemini(voice_name: Option<String>) -> Self {
         Self {
             enabled: true,
-            provider: "antigravity".to_string(),
+            provider: "gemini".to_string(),
             wake_word: "Luna".to_string(),
             voice_name: voice_name.unwrap_or_else(|| "Aoede".to_string()),
             stt_model: String::new(),

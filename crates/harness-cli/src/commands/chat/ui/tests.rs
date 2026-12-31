@@ -2,7 +2,7 @@
 
 use super::test_support::capture_stdout;
 use super::*;
-use harness_providers::QuotaWindow;
+use crate::commands::chat::status::QuotaWindow;
 
 fn a_snapshot() -> TodoSnapshot {
     TodoSnapshot {

@@ -2,9 +2,7 @@
 //!
 //! Configures Luna's hands-free voice interface and audio settings:
 //!
-//! - **Antigravity / Google Live Voice** (default): real-time bidirectional audio streaming over
-//!   WebSocket with sub-second latency and natural barge-in, using your authenticated Google
-//!   Antigravity session.
+//! - **Gemini Voice (API Key)**: real-time audio streaming using `GEMINI_API_KEY` or `GOOGLE_API_KEY`.
 //! - **OpenAI Voice**: Whisper speech-to-text paired with OpenAI high-fidelity text-to-speech.
 //! - **Groq Whisper + Edge TTS**: Free and fast cloud Whisper STT on Groq paired with Microsoft Edge TTS.
 //! - **Custom Voice Setup**: Interactive configuration for custom voice parameters (wake word,
@@ -51,10 +49,10 @@ pub struct Choice {
 pub const CHOICES: [Choice; 5] = [
     Choice {
         id: 1,
-        name: "Antigravity / Google Live Voice",
-        detail: "Real-time bidirectional conversational voice using your authenticated Google \
-                 Antigravity session. Sub-second latency, natural speech, and native barge-in.",
-        provider: "antigravity",
+        name: "Gemini Voice (API Key)",
+        detail: "Real-time bidirectional conversational voice using your GEMINI_API_KEY or \
+                 GOOGLE_API_KEY. Sub-second latency, natural speech, and native barge-in.",
+        provider: "gemini",
         enabled: true,
     },
     Choice {
@@ -104,7 +102,7 @@ pub fn parse_selection(answer: &str) -> Result<Choice, String> {
 
     let lower = trimmed.to_ascii_lowercase();
     match lower.as_str() {
-        "1" | "antigravity" | "agy" | "google" => return Ok(CHOICES[0]),
+        "1" | "gemini" | "google" => return Ok(CHOICES[0]),
         "2" | "openai" | "whisper" => return Ok(CHOICES[1]),
         "3" | "groq" | "edge" => return Ok(CHOICES[2]),
         "4" | "custom" | "customized" => return Ok(CHOICES[3]),
@@ -131,7 +129,7 @@ pub fn summary(selection: &VoiceSelection) -> String {
         return "Disabled (no voice mode)".to_string();
     }
     match selection.provider.as_str() {
-        "antigravity" => format!("Antigravity Google Live (voice: {})", selection.voice_name),
+        "gemini" => format!("Gemini Live (voice: {})", selection.voice_name),
         "openai" => format!(
             "OpenAI Voice (voice: {}, key: {})",
             selection.voice_name,
@@ -222,7 +220,7 @@ pub fn select<R: BufRead, W: Write, P: Pacer>(
     };
 
     match choice.id {
-        1 => finish_antigravity(writer, reader, size),
+        1 => finish_gemini(writer, reader, size),
         2 => finish_openai(writer, reader, size),
         3 => finish_groq(writer, reader, size),
         4 => finish_custom(writer, reader, size),
@@ -267,7 +265,7 @@ fn finish_disabled<W: Write, P: Pacer>(
     Ok(VoiceSelection::disabled())
 }
 
-fn finish_antigravity<R: BufRead, W: Write, P: Pacer>(
+fn finish_gemini<R: BufRead, W: Write, P: Pacer>(
     writer: &mut Typewriter<'_, W, P>,
     reader: &mut R,
     size: Size,
@@ -292,11 +290,11 @@ fn finish_antigravity<R: BufRead, W: Write, P: Pacer>(
     };
 
     writer.write_line(&Line::of(Span::strong(
-        format!("Antigravity voice connected (voice: {voice_name})."),
+        format!("Gemini voice selected (voice: {voice_name})."),
         NAME_COLOR,
     )))?;
 
-    Ok(VoiceSelection::antigravity(Some(voice_name)))
+    Ok(VoiceSelection::gemini(Some(voice_name)))
 }
 
 fn finish_openai<R: BufRead, W: Write, P: Pacer>(
@@ -343,13 +341,13 @@ fn finish_custom<R: BufRead, W: Write, P: Pacer>(
     // 1. Voice provider / backend
     writer.write_prompt_line(&prompt_line(
         size,
-        "Custom voice provider/backend [default: antigravity] ▸ ",
+        "Custom voice provider/backend [default: gemini] ▸ ",
     ))?;
     let mut ans_provider = String::new();
     let provider = if reader.read_line(&mut ans_provider)? > 0 && !ans_provider.trim().is_empty() {
         ans_provider.trim().to_string()
     } else {
-        "antigravity".to_string()
+        "gemini".to_string()
     };
 
     // 2. Wake word

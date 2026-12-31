@@ -868,14 +868,8 @@ pub async fn switch_to_session(
         let cred_bg = env.cred_manager.clone();
         let sid_bg = env.session_id.clone();
         tokio::spawn(async move {
-            refresh_antigravity_status_if_needed(
-                &ui_bg,
-                &prov_bg,
-                &mod_bg,
-                &cred_bg,
-                Some(&sid_bg),
-            )
-            .await;
+            refresh_provider_status_if_needed(&ui_bg, &prov_bg, &mod_bg, &cred_bg, Some(&sid_bg))
+                .await;
         });
         if !st.tabs.iter().any(|t| t.id == *env.session_id) {
             spawn_tabs_refresh(env, st);
@@ -1234,7 +1228,7 @@ pub async fn apply_session_load(
                     let cred_bg = env.cred_manager.clone();
                     let sid_bg = target_id.clone();
                     tokio::spawn(async move {
-                        refresh_antigravity_status_if_needed(
+                        refresh_provider_status_if_needed(
                             &ui_bg,
                             &prov_bg,
                             &mod_bg,
@@ -1482,14 +1476,8 @@ fn install_fresh_session(
         let cred_bg = env.cred_manager.clone();
         let sid_bg = new_id.to_string();
         tokio::spawn(async move {
-            refresh_antigravity_status_if_needed(
-                &ui_bg,
-                &prov_bg,
-                &mod_bg,
-                &cred_bg,
-                Some(&sid_bg),
-            )
-            .await;
+            refresh_provider_status_if_needed(&ui_bg, &prov_bg, &mod_bg, &cred_bg, Some(&sid_bg))
+                .await;
         });
     }
     spawn_tabs_refresh(env, st);

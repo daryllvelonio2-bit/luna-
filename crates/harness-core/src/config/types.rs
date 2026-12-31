@@ -397,7 +397,7 @@ impl Default for GatewaySettings {
 pub struct VoiceSettings {
     /// Enable voice interface. Default `false`.
     pub enabled: bool,
-    /// Active voice provider / engine: "antigravity", "openai", "groq", "custom", or "none".
+    /// Active voice provider / engine: "gemini", "openai", "groq", "custom", or "none".
     pub provider: String,
     /// Wake word to listen for in hands-free mode. Default "Luna".
     pub wake_word: String,
@@ -427,7 +427,7 @@ impl Default for VoiceSettings {
     fn default() -> Self {
         Self {
             enabled: false,
-            provider: "antigravity".to_string(),
+            provider: "none".to_string(),
             wake_word: "Luna".to_string(),
             voice_name: "Aoede".to_string(),
             stt_model: String::new(),

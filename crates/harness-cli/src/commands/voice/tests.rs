@@ -79,16 +79,6 @@ fn test_is_blank_transcript() {
     assert!(!is_blank_transcript("Hello Luna"));
 }
 
-#[test]
-fn test_parse_antigravity_stt_sse_filters_thoughts_and_signatures() {
-    let sse_body = r#"data: {"response": {"candidates": [{"content": {"role": "model","parts": [{"thought": true,"text": "I am thinking about the audio"}]}}]}}
-data: {"response": {"candidates": [{"content": {"role": "model","parts": [{"text": "Hello world"}]}}]}}
-data: {"response": {"candidates": [{"content": {"role": "model","parts": [{"thoughtSignature": "abc123sig"}]}}]}}
-"#;
-    let transcript = super::stt::parse_antigravity_stt_sse(sse_body);
-    assert_eq!(transcript, "Hello world");
-}
-
 #[tokio::test]
 async fn test_lookup_plain_api_key_skips_oauth_json() {
     let tmp = tempfile::tempdir().unwrap();
@@ -125,10 +115,10 @@ fn test_available_voices_includes_gemini_openai_and_edge() {
     let voices = available_voices();
     assert!(voices
         .iter()
-        .any(|v| v.id == "Aoede" && v.provider == "antigravity"));
+        .any(|v| v.id == "Aoede" && v.provider == "gemini"));
     assert!(voices
         .iter()
-        .any(|v| v.id == "Sulafat" && v.provider == "antigravity"));
+        .any(|v| v.id == "Sulafat" && v.provider == "gemini"));
     assert!(voices
         .iter()
         .any(|v| v.id == "alloy" && v.provider == "openai"));

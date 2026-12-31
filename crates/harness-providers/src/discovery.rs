@@ -317,13 +317,7 @@ impl ModelDiscovery {
         for p in &override_ids {
             push_canonical(p, &mut providers);
         }
-        for p in [
-            "opencode",
-            "opencode-cli",
-            "antigravity",
-            "kiro",
-            "supercode",
-        ] {
+        for p in ["opencode", "opencode-cli", "kiro", "supercode"] {
             push_canonical(p, &mut providers);
         }
         for p in crate::catalog::known_provider_ids() {
@@ -394,10 +388,7 @@ impl ModelDiscovery {
                 let has_creds =
                     local_listing || cred_manager.has_usable_credential(&provider).await;
                 let is_auto = local_listing
-                    || matches!(
-                        canonical.as_str(),
-                        "antigravity" | "kiro" | "kiro-cli" | "supercode"
-                    );
+                    || matches!(canonical.as_str(), "kiro" | "kiro-cli" | "supercode");
 
                 if !has_creds && !is_auto {
                     return None;
@@ -505,13 +496,6 @@ impl ModelDiscovery {
 
         let secret = acquire().await?;
         let api_key = secret.expose_secret();
-
-        if provider_id == "antigravity" {
-            let (bearer, _) = crate::antigravity::extract_bearer_token(api_key);
-            return crate::antigravity::fetch_antigravity_models(&http_client, &bearer)
-                .await
-                .map(names_only);
-        }
 
         if provider_id == "codex" {
             // The catalogue lives behind the credential, and its endpoint demands the client

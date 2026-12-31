@@ -79,7 +79,7 @@ pub enum VoiceSubcommand {
     /// Configure hands-free voice interface settings (provider, wake word, models, threshold)
     #[command(name = "setup", alias = "config", alias = "configure")]
     Setup {
-        /// Optional direct value to set (e.g. "antigravity", "openai", "groq", "custom", "off")
+        /// Optional direct value to set (e.g. "gemini", "openai", "groq", "custom", "off")
         #[arg(value_name = "VALUE")]
         value: Option<String>,
     },
@@ -272,9 +272,9 @@ enum Commands {
         #[command(subcommand)]
         subcommand: ModelsCommand,
     },
-    /// Fetch models dynamically for a provider (e.g. `luna fetch opencode`, `luna fetch antigravity`)
+    /// Fetch models dynamically for a provider (e.g. `luna fetch opencode`, `luna fetch nvidia`)
     Fetch {
-        /// Provider name (opencode, antigravity, nvidia, etc.)
+        /// Provider name (opencode, nvidia, gemini, etc.)
         provider: Option<String>,
         /// Force refresh cache from provider
         #[arg(short, long)]
@@ -1429,9 +1429,7 @@ fn setup_voice(
             "off" | "false" | "disable" | "disabled" | "0" | "none" => {
                 harness_onboarding::VoiceSelection::disabled()
             }
-            "antigravity" | "agy" | "google" => {
-                harness_onboarding::VoiceSelection::antigravity(None)
-            }
+            "gemini" | "google" => harness_onboarding::VoiceSelection::gemini(None),
             "openai" | "whisper" => harness_onboarding::VoiceSelection::openai(None, None),
             "groq" | "edge" => harness_onboarding::VoiceSelection::groq(None),
             "custom" => {
@@ -1446,7 +1444,7 @@ fn setup_voice(
             }
             _ => {
                 return Err(harness_core::HarnessError::ConfigurationError(format!(
-                    "unknown voice option: '{val}'. Expected 'antigravity', 'openai', 'groq', 'custom', or 'off'."
+                    "unknown voice option: '{val}'. Expected 'gemini', 'openai', 'groq', 'custom', or 'off'."
                 )));
             }
         };
@@ -1544,14 +1542,14 @@ mod goal_cli_tests {
 
     #[test]
     fn voice_subcommand_parses_setup_and_options() {
-        let cli = Cli::try_parse_from(["luna", "voice", "setup", "antigravity"])
+        let cli = Cli::try_parse_from(["luna", "voice", "setup", "gemini"])
             .expect("luna voice setup parses");
         match cli.command {
             Some(Commands::Voice { subcommand, .. }) => {
                 assert_eq!(
                     subcommand,
                     Some(VoiceSubcommand::Setup {
-                        value: Some("antigravity".to_string())
+                        value: Some("gemini".to_string())
                     })
                 );
             }

@@ -11,7 +11,7 @@ use harness_core::{Config, HarnessError, ReasoningEffort, SessionStore, SqliteSe
 use harness_providers::{CredentialManager, GenericProviderClient, ModelDiscovery};
 
 use crate::commands::chat::keys::AppKey;
-use crate::commands::chat::status::refresh_antigravity_status_if_needed;
+use crate::commands::chat::status::refresh_provider_status_if_needed;
 use crate::commands::chat::ui::ChatUi;
 use crate::commands::chat::ChatAgent;
 use crate::commands::context_window::context_window;
@@ -290,14 +290,8 @@ async fn redraw_model_status(
         .await
         .unwrap_or(0);
     ui.set_model(chosen_model, context_used, context_max);
-    refresh_antigravity_status_if_needed(
-        ui,
-        chosen_provider,
-        chosen_model,
-        cred_manager,
-        session_id,
-    )
-    .await;
+    refresh_provider_status_if_needed(ui, chosen_provider, chosen_model, cred_manager, session_id)
+        .await;
     ui.clear_box_on_exit();
     ui.draw_initial_box();
 }
@@ -616,14 +610,8 @@ async fn apply_default_model_live(
     let cred_bg = cred_manager.clone();
     let sid_bg = session_id.map(str::to_string);
     tokio::spawn(async move {
-        refresh_antigravity_status_if_needed(
-            &ui_bg,
-            &prov_bg,
-            &mod_bg,
-            &cred_bg,
-            sid_bg.as_deref(),
-        )
-        .await;
+        refresh_provider_status_if_needed(&ui_bg, &prov_bg, &mod_bg, &cred_bg, sid_bg.as_deref())
+            .await;
     });
 
     let ui_tokens = ui.clone();

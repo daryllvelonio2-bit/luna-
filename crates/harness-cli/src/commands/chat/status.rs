@@ -2,7 +2,22 @@
 use std::sync::Arc;
 
 use super::ui::ChatUi;
-use harness_providers::{CredentialManager, QuotaLine, QuotaWindow, TokenHarborPoolUsage};
+use harness_providers::{CredentialManager, TokenHarborPoolUsage};
+
+/// One quota window surfaced in the status bar (e.g. five-hour or weekly allowance).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QuotaWindow {
+    FiveHour,
+    Weekly,
+}
+
+/// One formatted quota bucket displayed in the status bar.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct QuotaLine {
+    pub(crate) window: QuotaWindow,
+    pub(crate) remaining_fraction: f64,
+    pub(crate) reset_time: Option<String>,
+}
 
 /// How long a quota snapshot is believed.
 ///
@@ -110,34 +125,13 @@ pub(crate) fn format_reset_time_remaining(
     }
 }
 
-/// Resolve the account and its quota, and show both.
-///
-/// The call sites are the ones that establish which provider a session is spending: start-up,
-/// `/model`, and `/connect`. A running session is not one of them — see
-/// [`refresh_antigravity_quota_owned`].
-pub(crate) async fn refresh_antigravity_status_if_needed(
-    ui: &ChatUi,
-    current_provider: &str,
-    current_model: &str,
-    cred_manager: &Arc<CredentialManager>,
-    session_id: Option<&str>,
-) {
-    refresh_provider_status_if_needed(
-        ui,
-        current_provider,
-        current_model,
-        cred_manager,
-        session_id,
-    )
-    .await
-}
-
+/// Refresh provider-specific status (account/quota/pool usage) if applicable.
 pub(crate) async fn refresh_provider_status_if_needed(
     ui: &ChatUi,
     current_provider: &str,
     current_model: &str,
     cred_manager: &Arc<CredentialManager>,
-    session_id: Option<&str>,
+    _session_id: Option<&str>,
 ) {
     if is_tokenharbor(current_provider) {
         ui.set_account_name(None);
@@ -150,58 +144,18 @@ pub(crate) async fn refresh_provider_status_if_needed(
         }
         return;
     }
-    if !is_antigravity(current_provider) {
-        ui.set_account_name(None);
-        ui.set_quota_lines(current_model, Vec::new());
-        ui.set_tokenharbor_usage(None);
-        return;
-    }
+    ui.set_account_name(None);
+    ui.set_quota_lines(current_model, Vec::new());
     ui.set_tokenharbor_usage(None);
-
-    match primary_credential(cred_manager, session_id).await {
-        Some((client, api_key, label)) => {
-            // The account name follows the credential actually in use, so a label written down
-            // once cannot outlive the key it described.
-            let strict_email =
-                harness_providers::resolve_antigravity_email_strict(&client, &api_key).await;
-            let account_name = strict_email.unwrap_or_else(|| {
-                if !label.is_empty() {
-                    label
-                } else {
-                    "antigravity".to_string()
-                }
-            });
-            ui.set_account_name(Some(account_name));
-            fetch_quota_lines(ui, &client, &api_key, current_model, cred_manager).await;
-        }
-        None => {
-            ui.set_account_name(None);
-            ui.set_quota_lines(current_model, Vec::new());
-        }
-    }
 }
 
-/// The quota half on its own, owned so a task can run it.
-///
-/// The account name is a fact about the credential and does not change under a running session;
-/// the numbers do, and a session can run for hours. The chat loop's tick spawns this, so a slow
-/// quota endpoint is never something the composer waits behind.
-pub(crate) async fn refresh_antigravity_quota_owned(
-    ui: Arc<ChatUi>,
-    provider: String,
-    model: String,
-    cred_manager: Arc<CredentialManager>,
-    session_id: Option<String>,
-) {
-    refresh_provider_quota_owned(ui, provider, model, cred_manager, session_id).await
-}
-
+/// Owned quota refresh spawned on the chat tick so slow endpoints never block the composer.
 pub(crate) async fn refresh_provider_quota_owned(
     ui: Arc<ChatUi>,
     provider: String,
-    model: String,
+    _model: String,
     cred_manager: Arc<CredentialManager>,
-    session_id: Option<String>,
+    _session_id: Option<String>,
 ) {
     if is_tokenharbor(&provider) {
         match fetch_tokenharbor_pool(&cred_manager).await {
@@ -210,15 +164,6 @@ pub(crate) async fn refresh_provider_quota_owned(
             }
             _ => ui.set_tokenharbor_usage(None),
         }
-        return;
-    }
-    if !is_antigravity(&provider) {
-        return;
-    }
-    if let Some((client, api_key, _label)) =
-        primary_credential(&cred_manager, session_id.as_deref()).await
-    {
-        fetch_quota_lines(&ui, &client, &api_key, &model, &cred_manager).await;
     }
 }
 
@@ -259,54 +204,6 @@ async fn fetch_tokenharbor_pool(
             .await;
     }
     Some(pool)
-}
-
-fn is_antigravity(provider: &str) -> bool {
-    provider.eq_ignore_ascii_case("antigravity") || provider.eq_ignore_ascii_case("agy")
-}
-
-/// The credential the account's requests are served by, a client to spend it on, and its label.
-async fn primary_credential(
-    cred_manager: &Arc<CredentialManager>,
-    session_id: Option<&str>,
-) -> Option<(reqwest::Client, String, String)> {
-    let session_override = match session_id {
-        Some(sid) => cred_manager.get_session_priority_credential(sid, "antigravity"),
-        None => None,
-    };
-    let creds = cred_manager.get_credentials("antigravity").await;
-    let primary = if let Some(ref target) = session_override {
-        creds.iter().find(|c| {
-            &c.id == target
-                || &c.label == target
-                || c.id.eq_ignore_ascii_case(target)
-                || c.label.eq_ignore_ascii_case(target)
-        })
-    } else {
-        None
-    }
-    .or_else(|| {
-        creds
-            .iter()
-            .find(|c| c.is_priority && !c.is_temporarily_disabled)
-            .or_else(|| creds.iter().find(|c| !c.is_temporarily_disabled))
-    })?;
-    let client = harness_providers::build_http_client(30).ok()?;
-    Some((client, primary.api_key.clone(), primary.label.clone()))
-}
-
-async fn fetch_quota_lines(
-    ui: &ChatUi,
-    client: &reqwest::Client,
-    api_key: &str,
-    model: &str,
-    cred_manager: &Arc<CredentialManager>,
-) {
-    if let Ok(summary) =
-        harness_providers::retrieve_antigravity_quota(client, api_key, Some(cred_manager)).await
-    {
-        ui.set_quota_lines(model, summary.quota_lines(model).unwrap_or_default());
-    }
 }
 
 #[cfg(test)]

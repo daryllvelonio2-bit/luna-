@@ -1,4 +1,4 @@
-//! Speech-to-text transcription engine (Antigravity, Gemini, Groq, OpenAI Whisper).
+//! Speech-to-text transcription engine (Gemini, Groq, OpenAI Whisper).
 //! Strict credential isolation with zero fallbacks between providers.
 
 use std::sync::Arc;
@@ -37,18 +37,6 @@ pub async fn lookup_plain_api_key(
         .await
         .into_iter()
         .next()
-}
-
-pub async fn lookup_raw_credential(
-    provider: &str,
-    cred_manager: &CredentialManager,
-) -> Option<String> {
-    let creds = cred_manager.get_credentials(provider).await;
-    creds
-        .iter()
-        .find(|c| c.is_priority)
-        .or_else(|| creds.first())
-        .map(|c| c.api_key.clone())
 }
 
 pub async fn resolve_gemini_api_keys(cred_manager: &Arc<CredentialManager>) -> Vec<String> {
@@ -92,22 +80,6 @@ pub async fn transcribe_audio_bytes(
     let stt_model = config.voice.stt_model.trim();
 
     match provider.as_str() {
-        "antigravity" | "agy" => {
-            match transcribe_antigravity_audio(wav_bytes, cred_manager, stt_model).await {
-                Ok(text) => Ok(text),
-                Err(err) => {
-                    let g_keys = resolve_gemini_api_keys(cred_manager).await;
-                    if !g_keys.is_empty() {
-                        tracing::warn!(
-                            "Antigravity STT failed ({err}), falling back to Gemini API keys"
-                        );
-                        transcribe_gemini_audio_with_keys(wav_bytes, &g_keys, stt_model).await
-                    } else {
-                        Err(err)
-                    }
-                }
-            }
-        }
         "gemini" => {
             let g_keys = resolve_gemini_api_keys(cred_manager).await;
             if g_keys.is_empty() {
@@ -134,182 +106,9 @@ pub async fn transcribe_audio_bytes(
             transcribe_openai_whisper(wav_bytes, &key, stt_model).await
         }
         other => Err(HarnessError::VoiceError(format!(
-            "Unsupported voice provider '{other}' for STT (use 'antigravity', 'gemini', 'groq', or 'openai')"
+            "Unsupported voice provider '{other}' for STT (use 'gemini', 'groq', or 'openai')"
         ))),
     }
-}
-
-pub async fn transcribe_antigravity_audio(
-    wav_bytes: &[u8],
-    cred_manager: &Arc<CredentialManager>,
-    model: &str,
-) -> Result<String, HarnessError> {
-    let raw_secret = match lookup_raw_credential("antigravity", cred_manager).await {
-        Some(s) => s,
-        None => lookup_raw_credential("agy", cred_manager)
-            .await
-            .ok_or_else(|| {
-                HarnessError::VoiceError("No Antigravity credentials configured".into())
-            })?,
-    };
-
-    let (mut bearer_token, project_opt) =
-        harness_providers::antigravity::extract_bearer_token(&raw_secret);
-    let project =
-        project_opt.unwrap_or_else(|| harness_providers::antigravity::DEFAULT_PROJECT.to_string());
-    let client = voice_http_client();
-
-    use base64::Engine;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(wav_bytes);
-
-    let chosen_model = if !model.is_empty() {
-        model
-    } else {
-        "gemini-3.8-flash"
-    };
-
-    let payload = serde_json::json!({
-        "project": project,
-        "model": chosen_model,
-        "request": {
-            "contents": [{
-                "parts": [
-                    {
-                        "text": "Transcribe the spoken words in this audio exactly. Output only the transcript text, nothing else. If there is no clear speech, output an empty string."
-                    },
-                    {
-                        "inlineData": {
-                            "mimeType": "audio/wav",
-                            "data": b64
-                        }
-                    }
-                ]
-            }],
-            "generationConfig": {
-                "temperature": 0.0,
-                "maxOutputTokens": 256
-            }
-        }
-    });
-
-    let endpoints = [
-        harness_providers::antigravity::CODE_ASSIST_ENDPOINT,
-        harness_providers::antigravity::FALLBACK_CODE_ASSIST_ENDPOINT,
-    ];
-
-    let mut res = None;
-    for ep in endpoints {
-        let req = client
-            .post(ep)
-            .header(
-                reqwest::header::AUTHORIZATION,
-                format!("Bearer {bearer_token}"),
-            )
-            .header(
-                reqwest::header::USER_AGENT,
-                harness_providers::antigravity::user_agent(),
-            )
-            .json(&payload);
-
-        match req.send().await {
-            Ok(r) => {
-                if r.status().as_u16() == 401 {
-                    if let Ok(new_token) =
-                        harness_providers::antigravity::refresh_and_store_antigravity_credential(
-                            client,
-                            &raw_secret,
-                            Some(cred_manager),
-                        )
-                        .await
-                    {
-                        bearer_token = new_token;
-                        if let Ok(retry_r) = client
-                            .post(ep)
-                            .header(
-                                reqwest::header::AUTHORIZATION,
-                                format!("Bearer {bearer_token}"),
-                            )
-                            .header(
-                                reqwest::header::USER_AGENT,
-                                harness_providers::antigravity::user_agent(),
-                            )
-                            .json(&payload)
-                            .send()
-                            .await
-                        {
-                            res = Some(retry_r);
-                            break;
-                        }
-                    }
-                } else if r.status().is_success() {
-                    res = Some(r);
-                    break;
-                } else if r.status().is_server_error() {
-                    continue;
-                } else {
-                    res = Some(r);
-                    break;
-                }
-            }
-            Err(_) => continue,
-        }
-    }
-
-    let res = res.ok_or_else(|| {
-        HarnessError::VoiceError("Antigravity STT request failed across all endpoints".into())
-    })?;
-
-    if !res.status().is_success() {
-        let status = res.status();
-        let body = res.text().await.unwrap_or_default();
-        return Err(HarnessError::VoiceError(format!(
-            "Antigravity STT HTTP {status}: {}",
-            body.chars().take(160).collect::<String>()
-        )));
-    }
-
-    let body = res
-        .text()
-        .await
-        .map_err(|e| HarnessError::VoiceError(format!("Antigravity STT read failed: {e}")))?;
-    Ok(parse_antigravity_stt_sse(&body))
-}
-
-/// Parse Antigravity Code Assist SSE streaming responses into a clean transcript,
-/// filtering out reasoning thought parts (`thought: true`) and thought signatures.
-pub fn parse_antigravity_stt_sse(body: &str) -> String {
-    let mut transcript = String::new();
-    for line in body.lines() {
-        if let Some(json_str) = line.strip_prefix("data: ") {
-            if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) {
-                let candidates = val
-                    .get("response")
-                    .and_then(|r| r.get("candidates"))
-                    .or_else(|| val.get("candidates"))
-                    .and_then(|c| c.as_array());
-                if let Some(candidates) = candidates {
-                    if let Some(first) = candidates.first() {
-                        if let Some(parts) = first
-                            .get("content")
-                            .and_then(|c| c.get("parts"))
-                            .and_then(|p| p.as_array())
-                        {
-                            for p in parts {
-                                let is_thought =
-                                    p.get("thought").and_then(|t| t.as_bool()).unwrap_or(false);
-                                if !is_thought {
-                                    if let Some(t) = p.get("text").and_then(|t| t.as_str()) {
-                                        transcript.push_str(t);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    transcript.trim().to_string()
 }
 
 pub async fn transcribe_gemini_audio_with_keys(

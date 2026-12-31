@@ -15,7 +15,7 @@ use super::super::history::{load_prompt_history, KittyKeyboardGuard};
 use super::super::keys;
 use super::super::keys::AppKey;
 use super::super::render::{parse_turns_from_history, TurnRecord};
-use super::super::status::refresh_antigravity_status_if_needed;
+use super::super::status::refresh_provider_status_if_needed;
 use super::super::todo;
 use super::super::ui::RawTerminal;
 use super::state::{Env, KeyRx, ReplState};
@@ -168,7 +168,7 @@ async fn seed_status(env: &Env<'_>) {
         let creds = env.cred_manager.clone();
         let session_id = env.session_id.clone();
         tokio::spawn(async move {
-            refresh_antigravity_status_if_needed(
+            refresh_provider_status_if_needed(
                 &ui,
                 provider.as_str(),
                 model.as_str(),

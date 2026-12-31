@@ -88,7 +88,6 @@ pub fn get_provider_catalog() -> Vec<ProviderDescriptor> {
         kilocode_descriptor(),
         ai_gateway_descriptor(),
         custom_descriptor(),
-        antigravity_descriptor(),
         codex_descriptor(),
         xkiro_descriptor(),
         tokenharbor_descriptor(),
@@ -640,35 +639,6 @@ fn custom_descriptor() -> ProviderDescriptor {
     }
 }
 
-fn antigravity_descriptor() -> ProviderDescriptor {
-    ProviderDescriptor {
-        id: "antigravity".to_string(),
-        display_name: "Google Antigravity".to_string(),
-        default_base_url: "https://daily-cloudcode-pa.googleapis.com/v1internal".to_string(),
-        models_endpoint: "/fetchAvailableModels".to_string(),
-        timeout_secs: DEFAULT_TIMEOUT_SECS,
-        auth_header_format: AuthHeaderFormat::Bearer,
-        context_windows: ctx_windows(&[
-            // Every row the endpoint publishes reports 1,048,576 input tokens (its `maxTokens`);
-            // the picker hands over the display name, and a stored session may still hold the
-            // family name or a backend key from an older build.
-            ("Gemini 4 Argon", 1_000_000),
-            ("Gemini 4 Hydrogen", 1_000_000),
-            ("Gemini 3.8 Flash", 1_000_000),
-            ("Claude Opus 5.5", 200_000),
-            ("Claude Sonnet 5.5", 200_000),
-            ("GPT-OSS 120B (Medium)", 128_000),
-            ("gemini-4-argon", 1_000_000),
-            ("gemini-4-hydrogen", 1_000_000),
-            ("gemini-3.8-flash", 1_000_000),
-            ("gemini-3.8-flash-tiered", 1_000_000),
-            ("claude-sonnet-4-6", 200_000),
-            ("claude-opus-4-6", 200_000),
-            ("gpt-oss-120b", 128_000),
-        ]),
-    }
-}
-
 /// The Codex CLI's own backend, reached with the login that CLI already holds.
 ///
 /// The base URL is the ChatGPT backend rather than an OpenAI-compatible `/v1`: this route speaks
@@ -843,7 +813,6 @@ fn supercode_descriptor() -> ProviderDescriptor {
 
 pub fn canonicalize_provider_id(id: &str) -> &str {
     match id.to_lowercase().as_str() {
-        "agy" => "antigravity",
         "opencode-native" | "opencode-zen" | "opencode-local" | "opencode-agent" => "opencode",
         "opencode-cli" | "opencode-headless" | "opencode-bin" => "opencode-cli",
         "kiro-ai" => "kiro",
@@ -880,7 +849,6 @@ pub fn canonical_provider_key(id: &str) -> String {
         }
     }
     match cleaned.as_str() {
-        "agy" => "antigravity".to_string(),
         "opencode-native" | "opencode-zen" | "opencode-local" | "opencode-agent" => {
             "opencode".to_string()
         }
@@ -928,7 +896,6 @@ pub fn route_caches_prompt_prefix(id: &str) -> bool {
             | "copilot"
             | "gemini"
             | "deepseek"
-            | "antigravity"
             | "codex"
             | "supercode"
             | "opencode"
@@ -1025,7 +992,6 @@ pub fn get_default_model(provider: &str) -> &'static str {
         "huggingface" => "meta-llama/Llama-3.1-70B-Instruct",
         "copilot" => "gpt-4o",
         "openai" => "gpt-4o",
-        "antigravity" | "agy" => "Gemini 3.8 Flash",
         "codex" => "gpt-5.6-luna",
         "opencode" | "opencode-zen" => "deepseek-v4.1-flash-free",
         "opencode-cli" => "opencode/deepseek-v4.1-flash-free",
@@ -1203,7 +1169,6 @@ mod tests {
         assert_eq!(canonical_provider_key("OpenCode-Agent"), "opencode");
         assert_eq!(canonical_provider_key("opencode-local"), "opencode");
         assert_eq!(canonical_provider_key("opencode-bin"), "opencode-cli");
-        assert_eq!(canonical_provider_key("AGY"), "antigravity");
         assert_eq!(canonical_provider_key("kiro-ai"), "kiro");
         // Junk keys an older menu-label parser wrote into the credential store itself.
         assert_eq!(canonical_provider_key("opencode) [connected]"), "opencode");
