@@ -3696,6 +3696,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               contextTokens={contextTokens}
               contextWindow={contextWindow}
               runningTaskCount={subagentProgress ? Object.keys(subagentProgress).length : 0}
+              isAgentWorking={turnRunning}
               activePlugin={activePlugin ?? null}
               theme={theme}
               onPluginUpdated={(updated) => onPluginUpdated?.(updated)}

@@ -78,6 +78,7 @@ interface SidePanelProps {
   contextTokens: number;
   contextWindow: number;
   runningTaskCount?: number;
+  isAgentWorking?: boolean;
   // Plugin
   activePlugin: PluginSummary | null;
   theme: 'dark' | 'light';
@@ -234,6 +235,7 @@ export const SidePanel: React.FC<SidePanelProps> = React.memo(({
   contextTokens,
   contextWindow,
   runningTaskCount = 0,
+  isAgentWorking = false,
   activePlugin,
   theme,
   onPluginUpdated,
@@ -433,6 +435,7 @@ export const SidePanel: React.FC<SidePanelProps> = React.memo(({
               onNotify={onNotify}
               embedded={true}
               paused={!showBrowser}
+              isAgentWorking={isAgentWorking}
             />
           </div>
         )}

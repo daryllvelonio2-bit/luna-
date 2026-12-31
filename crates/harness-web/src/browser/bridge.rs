@@ -5,7 +5,7 @@
 //! authenticated with a per-session random bridge token so cross-origin preview
 //! frames never need relaxed browser security policies.
 
-const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
+const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
   if (window.__lunaBridgeInstalled) return;
   window.__lunaBridgeInstalled = true;
 
@@ -43,6 +43,10 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   var selectedSelector = null;
   var editingEl = null;
   var editingPrevText = '';
+  var taskMarkers = [];
+  var cursorHopTimer = 0;
+  var cursorHopIdx = 0;
+  var markerRaf = 0;
   var changes = [];
   var undoStack = [];
   var redoStack = [];
@@ -114,7 +118,22 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       '#__luna_select_box{position:fixed;pointer-events:none;z-index:2147483645;border:2px solid #ff7448;border-radius:3px;box-shadow:0 0 0 1px rgba(0,0,0,0.45);box-sizing:border-box;display:none;will-change:transform,width,height;}' +
       '#__luna_badge{position:fixed;pointer-events:none;z-index:2147483647;background:#ff7448;color:#0b0c0f;font:600 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;padding:2px 6px;border-radius:3px;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.35);display:none;}' +
       '#__luna_region_shield{position:fixed;inset:0;z-index:2147483643;cursor:crosshair;display:none;background:transparent;}' +
-      '#__luna_region_rect{position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #6366f1;background:rgba(99,102,241,0.16);box-sizing:border-box;display:none;}';
+      '#__luna_region_rect{position:fixed;pointer-events:none;z-index:2147483646;border:2px solid #6366f1;background:rgba(99,102,241,0.16);box-sizing:border-box;display:none;}' +
+      '#__luna_markers_layer{position:fixed;inset:0;pointer-events:none;z-index:2147483641;overflow:hidden;}' +
+      '.__luna_marker{position:fixed;left:0;top:0;box-sizing:border-box;border-radius:5px;pointer-events:none;will-change:transform,opacity;transition:opacity 0.28s ease;}' +
+      '.__luna_marker.queued{border:1.5px dashed rgba(245,158,11,0.92);background:rgba(245,158,11,0.06);}' +
+      '.__luna_marker.working{border:2px solid #6366f1;background:rgba(99,102,241,0.09);animation:lunaMarkerPulse 1.4s ease-in-out infinite;}' +
+      '.__luna_marker.done{border:1.5px solid #22c55e;background:rgba(34,197,94,0.08);}' +
+      '.__luna_marker_num{position:absolute;top:-11px;left:-1px;min-width:18px;height:18px;padding:0 5px;border-radius:999px;font:700 10px/18px ui-monospace,SFMono-Regular,Menlo,monospace;text-align:center;color:#0b0c0f;box-shadow:0 2px 6px rgba(0,0,0,0.35);}' +
+      '.__luna_marker.queued .__luna_marker_num{background:#f59e0b;}' +
+      '.__luna_marker.working .__luna_marker_num{background:#6366f1;color:#fff;}' +
+      '.__luna_marker.done .__luna_marker_num{background:#22c55e;color:#0b0c0f;}' +
+      '#__luna_agent_cursor{position:fixed;left:0;top:0;pointer-events:none;z-index:2147483647;opacity:0;will-change:transform,opacity;transition:transform 0.72s cubic-bezier(0.22,1,0.36,1),opacity 0.22s ease;}' +
+      '#__luna_agent_cursor.show{opacity:1;}' +
+      '#__luna_agent_cursor_inner{display:inline-flex;align-items:flex-start;gap:2px;animation:lunaCursorBob 1.3s ease-in-out infinite;}' +
+      '.__luna_cursor_tag{margin-top:11px;margin-left:-2px;padding:2px 7px;border-radius:999px;background:#6366f1;color:#fff;font:600 10px/1.2 ui-sans-serif,system-ui,sans-serif;box-shadow:0 4px 12px rgba(0,0,0,0.4);white-space:nowrap;}' +
+      '@keyframes lunaMarkerPulse{0%,100%{opacity:1;}50%{opacity:0.5;}}' +
+      '@keyframes lunaCursorBob{0%,100%{transform:translateY(0);}50%{transform:translateY(-4px);}}';
     (document.head || document.documentElement).appendChild(style);
   }
 
@@ -296,6 +315,131 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       badge.style.left = Math.max(4, Math.min(window.innerWidth - 200, r.left)) + 'px';
       badge.style.top = Math.max(4, top) + 'px';
     }
+  }
+
+  function ensureMarkersLayer() {
+    ensureStyles();
+    var layer = document.getElementById('__luna_markers_layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = '__luna_markers_layer';
+      layer.setAttribute(EDITOR_ATTR, '1');
+      (document.documentElement || document.body).appendChild(layer);
+    }
+    return layer;
+  }
+
+  function ensureAgentCursor() {
+    ensureStyles();
+    var cur = document.getElementById('__luna_agent_cursor');
+    if (!cur) {
+      cur = document.createElement('div');
+      cur.id = '__luna_agent_cursor';
+      cur.setAttribute(EDITOR_ATTR, '1');
+      cur.innerHTML =
+        '<div id="__luna_agent_cursor_inner" data-luna-editor-ui="1">' +
+        '<svg width="18" height="18" viewBox="0 0 24 24" fill="#6366f1" stroke="#ffffff" stroke-width="1.8" stroke-linejoin="round" data-luna-editor-ui="1">' +
+        '<path d="M4 3l7.2 17 2.6-6.9L20.7 10.5 4 3z" data-luna-editor-ui="1"/></svg>' +
+        '<span class="__luna_cursor_tag" data-luna-editor-ui="1">Luna</span></div>';
+      (document.documentElement || document.body).appendChild(cur);
+    }
+    return cur;
+  }
+
+  function rectForMarker(m) {
+    if (m.selector) {
+      var el = resolveElement(m.selector);
+      if (el) {
+        var r = el.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          return { x: r.left, y: r.top, width: r.width, height: r.height };
+        }
+      }
+    }
+    if (m.rect && typeof m.rect.x === 'number') {
+      return {
+        x: m.rect.x - (window.scrollX - (m.scrollX || 0)),
+        y: m.rect.y - (window.scrollY - (m.scrollY || 0)),
+        width: Math.max(8, m.rect.width || 40),
+        height: Math.max(8, m.rect.height || 24)
+      };
+    }
+    return null;
+  }
+
+  function positionAgentCursor() {
+    var cur = ensureAgentCursor();
+    var working = taskMarkers.filter(function(m) { return m.status === 'working'; });
+    if (!working.length) {
+      cur.classList.remove('show');
+      if (cursorHopTimer) { window.clearInterval(cursorHopTimer); cursorHopTimer = 0; }
+      return;
+    }
+    var target = working[cursorHopIdx % working.length];
+    var r = rectForMarker(target);
+    if (!r) {
+      cur.classList.remove('show');
+      return;
+    }
+    var cx = Math.max(8, Math.min(window.innerWidth - 56, r.x + Math.min(r.width * 0.72, 220)));
+    var cy = Math.max(8, Math.min(window.innerHeight - 36, r.y + Math.min(r.height * 0.55, 120)));
+    cur.style.transform = 'translate3d(' + Math.round(cx) + 'px,' + Math.round(cy) + 'px,0)';
+    cur.classList.add('show');
+    if (working.length > 1 && !cursorHopTimer) {
+      cursorHopTimer = window.setInterval(function() {
+        cursorHopIdx = (cursorHopIdx + 1) % 9999;
+        positionAgentCursor();
+      }, 2200);
+    } else if (working.length <= 1 && cursorHopTimer) {
+      window.clearInterval(cursorHopTimer);
+      cursorHopTimer = 0;
+    }
+  }
+
+  function renderMarkers() {
+    var layer = ensureMarkersLayer();
+    var wanted = {};
+    for (var i = 0; i < taskMarkers.length; i++) {
+      var m = taskMarkers[i];
+      var id = '__luna_m_' + m.id;
+      wanted[id] = true;
+      var node = document.getElementById(id);
+      if (!node) {
+        node = document.createElement('div');
+        node.id = id;
+        node.setAttribute(EDITOR_ATTR, '1');
+        var num = document.createElement('span');
+        num.className = '__luna_marker_num';
+        num.setAttribute(EDITOR_ATTR, '1');
+        node.appendChild(num);
+        layer.appendChild(node);
+      }
+      var r = rectForMarker(m);
+      if (!r) {
+        node.style.opacity = '0';
+        continue;
+      }
+      node.className = '__luna_marker ' + (m.status || 'queued');
+      node.style.opacity = '1';
+      node.style.width = Math.max(8, Math.round(r.width)) + 'px';
+      node.style.height = Math.max(8, Math.round(r.height)) + 'px';
+      node.style.transform = 'translate3d(' + Math.round(r.x) + 'px,' + Math.round(r.y) + 'px,0)';
+      var badge = node.firstChild;
+      if (badge) badge.textContent = m.status === 'done' ? '✓' : String(m.index || (i + 1));
+    }
+    var children = Array.from(layer.children);
+    for (var j = 0; j < children.length; j++) {
+      if (!wanted[children[j].id]) layer.removeChild(children[j]);
+    }
+    positionAgentCursor();
+  }
+
+  function scheduleMarkerRender() {
+    if (!taskMarkers.length || markerRaf) return;
+    markerRaf = window.requestAnimationFrame(function() {
+      markerRaf = 0;
+      renderMarkers();
+    });
   }
 
   function hideAllOverlays() {
@@ -991,8 +1135,9 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   var scrollPostRaf = 0;
   window.addEventListener('scroll', function() {
     if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
-      placeBox('__luna_select_box', selectedEl, true);
+      placeBox('__luna_select_box', selectedEl, false);
     }
+    scheduleMarkerRender();
     if (!scrollPostRaf) {
       scrollPostRaf = window.requestAnimationFrame(function() {
         scrollPostRaf = 0;
@@ -1006,8 +1151,9 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
 
   window.addEventListener('resize', function() {
     if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
-      placeBox('__luna_select_box', selectedEl, true);
+      placeBox('__luna_select_box', selectedEl, false);
     }
+    scheduleMarkerRender();
     postMeta(false);
   }, { passive: true });
 
@@ -1048,6 +1194,11 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
         break;
       case 'clearCache':
         clearCache();
+        break;
+      case 'setMarkers':
+        taskMarkers = Array.isArray(msg.markers) ? msg.markers : [];
+        cursorHopIdx = 0;
+        renderMarkers();
         break;
       case 'setOverlay':
         if (msg.visible === false) hideAllOverlays();
@@ -1200,7 +1351,7 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
   } else {
     init();
   }
-})();"#;
+})();"##;
 
 /// Build the complete `<script>` tag to inject into proxied HTML documents.
 pub fn build_bridge_script(

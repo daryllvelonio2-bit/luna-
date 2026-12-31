@@ -143,6 +143,7 @@ interface BrowserPanelProps {
   onNotify?: (msg: string, kind?: 'info' | 'err') => void;
   embedded?: boolean;
   paused?: boolean;
+  isAgentWorking?: boolean;
 }
 
 type QueuedInteraction =
@@ -155,9 +156,25 @@ interface QueuedComment {
   id: string;
   note: string;
   label: string;
+  selector?: string;
+  rect?: { x: number; y: number; width: number; height: number };
+  scrollX?: number;
+  scrollY?: number;
   contextMarkdown: string;
   images: string[];
 }
+
+interface ActiveTaskMarker {
+  id: string;
+  index: number;
+  selector?: string;
+  rect?: { x: number; y: number; width: number; height: number };
+  scrollX?: number;
+  scrollY?: number;
+  status: 'queued' | 'working' | 'done';
+}
+
+type DeliveryMode = 'queue' | 'auto';
 
 interface BridgeSnapshotMsg {
   __lunaBridge: true;
@@ -189,6 +206,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   onNotify,
   embedded = false,
   paused = false,
+  isAgentWorking = false,
 }) => {
   const [available, setAvailable] = useState(true);
   const [isOpen, setIsOpen] = useState(false);
@@ -222,8 +240,19 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [captureNote, setCaptureNote] = useState('');
   const [pastedImages, setPastedImages] = useState<string[]>([]);
   const [commentQueue, setCommentQueue] = useState<QueuedComment[]>([]);
+  const [activeMarkers, setActiveMarkers] = useState<ActiveTaskMarker[]>([]);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const [deliveryMode, setDeliveryMode] = useState<DeliveryMode>(() => {
+    try {
+      return localStorage.getItem('luna.browserDeliveryMode.v1') === 'auto' ? 'auto' : 'queue';
+    } catch {
+      return 'queue';
+    }
+  });
   const captureNoteRef = useRef('');
+  const prevWorkingRef = useRef(isAgentWorking);
+  const markersPayloadRef = useRef<ActiveTaskMarker[]>([]);
   captureNoteRef.current = captureNote;
   const pendingCaptureRef = useRef<BrowserCapturePayload | null>(null);
   pendingCaptureRef.current = pendingCapture;
@@ -273,10 +302,81 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const lastRevisionRef = useRef<number>(0);
   const lastNavSeqRef = useRef<number>(0);
   const handleApplyRef = useRef<(note: string, sendNow: boolean) => Promise<void>>(async () => {});
+  useEffect(() => {
+    try {
+      localStorage.setItem('luna.browserDeliveryMode.v1', deliveryMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [deliveryMode]);
+
+  // Build and sync lightweight GPU markers + animated Luna cursor to the live iframe.
+  useEffect(() => {
+    const queuedMarkers: ActiveTaskMarker[] = commentQueue.map((item, idx) => ({
+      id: item.id,
+      index: idx + 1,
+      selector: item.selector,
+      rect: item.rect,
+      scrollX: item.scrollX,
+      scrollY: item.scrollY,
+      status: 'queued',
+    }));
+    const combined = [...queuedMarkers, ...activeMarkers];
+    markersPayloadRef.current = combined;
+    if (engine === 'native' && isOpen && bridgeToken) {
+      postToBridge('setMarkers', { markers: combined });
+    }
+  }, [commentQueue, activeMarkers, engine, isOpen, bridgeToken, postToBridge]);
+
+  // Flip working markers to a brief green check flash when Luna finishes her turn.
+  useEffect(() => {
+    const wasWorking = prevWorkingRef.current;
+    prevWorkingRef.current = isAgentWorking;
+    if (wasWorking && !isAgentWorking) {
+      setActiveMarkers((prev) =>
+        prev.some((m) => m.status === 'working')
+          ? prev.map((m) => (m.status === 'working' ? { ...m, status: 'done' } : m))
+          : prev,
+      );
+      const t = window.setTimeout(() => {
+        setActiveMarkers((prev) => prev.filter((m) => m.status !== 'done'));
+      }, 1600);
+      return () => window.clearTimeout(t);
+    }
+    return undefined;
+  }, [isAgentWorking]);
+
   const draftCacheKey = `luna-browser-draft-${sessionId}`;
   const queueCacheKey = `luna-browser-queue-${sessionId}`;
+  const markersCacheKey = `luna-browser-markers-${sessionId}`;
   const draftHydratedKeyRef = useRef<string | null>(null);
   const queueHydratedKeyRef = useRef<string | null>(null);
+  const markersHydratedKeyRef = useRef<string | null>(null);
+
+  // Persist active working markers across Luna-triggered reloads / restarts.
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(markersCacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as ActiveTaskMarker[];
+        if (Array.isArray(parsed)) setActiveMarkers(parsed);
+      } else {
+        setActiveMarkers([]);
+      }
+    } catch {
+      setActiveMarkers([]);
+    }
+    markersHydratedKeyRef.current = markersCacheKey;
+  }, [markersCacheKey]);
+
+  useEffect(() => {
+    if (markersHydratedKeyRef.current !== markersCacheKey) return;
+    try {
+      sessionStorage.setItem(markersCacheKey, JSON.stringify(activeMarkers));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [markersCacheKey, activeMarkers]);
 
   // Restore queued batch comments across reloads and tab switches.
   useEffect(() => {
@@ -476,6 +576,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         setSelectedEl(msg.element ?? null);
         setChanges(msg.changes ?? []);
         postToBridge('setMode', { mode: modeRef.current });
+        if (markersPayloadRef.current.length > 0) {
+          postToBridge('setMarkers', { markers: markersPayloadRef.current });
+        }
         return;
       }
       if (msg.type === 'meta') {
@@ -1502,44 +1605,90 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         id: `q-${Date.now()}-${prev.length}`,
         note: note || '(visual edit)',
         label: shortSel,
+        selector: pendingCapture.element?.selector,
+        rect: pendingCapture.rect,
+        scrollX: scrollPosRef.current.x,
+        scrollY: scrollPosRef.current.y,
         contextMarkdown: pendingCapture.context_markdown,
         images: imgs,
       },
     ]);
-    onNotify?.('Added comment to queue.', 'info');
+    onNotify?.('Added to queue.', 'info');
     setPendingCapture(null);
     setCaptureNote('');
     setPastedImages([]);
   };
 
   const runCommentQueue = useCallback(() => {
-    if (commentQueue.length === 0) return;
-    const count = commentQueue.length;
-    const sections = commentQueue.map((item, idx) => {
-      const body = item.note && item.note !== '(visual edit)'
-        ? `${idx + 1}. ${item.note}\n${item.contextMarkdown}`
-        : `${idx + 1}. ${item.contextMarkdown}`;
-      return body;
-    });
-    const combinedText = `Implement these ${count} UI edit${count === 1 ? '' : 's'} together:\n\n${sections.join('\n\n')}`;
+    const hasComments = commentQueue.length > 0;
+    const hasEdits = changes.length > 0;
+    if (!hasComments && !hasEdits) return;
+
+    const sections: string[] = [];
+    let idx = 1;
+    for (const item of commentQueue) {
+      const body =
+        item.note && item.note !== '(visual edit)'
+          ? `${idx}. ${item.note}\n${item.contextMarkdown}`
+          : `${idx}. ${item.contextMarkdown}`;
+      sections.push(body);
+      idx += 1;
+    }
+    if (hasEdits) {
+      const editLines = changes.map(
+        (c) => `  - ${c.summary}${c.selector ? ` (\`${c.selector}\`)` : ''}`,
+      );
+      sections.push(`${idx}. Apply these visual edits to source code:\n${editLines.join('\n')}`);
+    }
+
+    const total = commentQueue.length + (hasEdits ? changes.length : 0);
+    const combinedText = `Implement these ${total} UI edit${total === 1 ? '' : 's'} together:\n\n${sections.join('\n\n')}`;
     const combinedImages = commentQueue.flatMap((item) => item.images).slice(0, 6);
+
+    // Promote all queued boxes to active `working` state so Luna's cursor animates on them.
+    const working: ActiveTaskMarker[] = commentQueue.map((item, i) => ({
+      id: item.id,
+      index: i + 1,
+      selector: item.selector,
+      rect: item.rect,
+      scrollX: item.scrollX,
+      scrollY: item.scrollY,
+      status: 'working',
+    }));
+    if (hasEdits && selectedEl?.selector) {
+      working.push({
+        id: `edits-${Date.now()}`,
+        index: working.length + 1,
+        selector: selectedEl.selector,
+        rect: selectedEl.rect,
+        scrollX: scrollPosRef.current.x,
+        scrollY: scrollPosRef.current.y,
+        status: 'working',
+      });
+    }
+    setActiveMarkers(working);
+
     if (onSendCapture) {
       onSendCapture(combinedText, combinedImages);
-      onNotify?.(`Sent ${count} queued comment${count === 1 ? '' : 's'} to Luna.`, 'info');
+      onNotify?.(`Sent ${total} queued edit${total === 1 ? '' : 's'} to Luna.`, 'info');
     } else {
       onAttachCapture({
         id: `browser-queue-${Date.now()}`,
         image: combinedImages[0] ?? '',
         contextMarkdown: combinedText,
       });
-      onNotify?.(`Attached ${count} queued comment${count === 1 ? '' : 's'} to composer.`, 'info');
+      onNotify?.(`Attached ${total} queued edit${total === 1 ? '' : 's'} to composer.`, 'info');
     }
     setCommentQueue([]);
     setQueueOpen(false);
-  }, [commentQueue, onSendCapture, onAttachCapture, onNotify]);
+  }, [commentQueue, changes, selectedEl, onSendCapture, onAttachCapture, onNotify]);
 
   const submitPendingCapture = () => {
     if (!pendingCapture) return;
+    if (deliveryMode === 'queue') {
+      queuePendingCapture();
+      return;
+    }
     const note = captureNote.trim();
     const ctx = note
       ? `${note}\n\n${pendingCapture.context_markdown}`
@@ -1548,9 +1697,21 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       ...(pendingCapture.image ? [pendingCapture.image] : []),
       ...pastedImages,
     ];
+    // Mark immediately as active so Luna's animated cursor glides straight to it.
+    setActiveMarkers([
+      {
+        id: `auto-${Date.now()}`,
+        index: 1,
+        selector: pendingCapture.element?.selector,
+        rect: pendingCapture.rect,
+        scrollX: scrollPosRef.current.x,
+        scrollY: scrollPosRef.current.y,
+        status: 'working',
+      },
+    ]);
     if (onSendCapture) {
       onSendCapture(ctx, imgs);
-      onNotify?.('Sent captured UI to Luna.', 'info');
+      onNotify?.('Steered to Luna.', 'info');
     } else {
       onAttachCapture({
         id: `browser-cap-${Date.now()}`,
@@ -2000,19 +2161,19 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                 />
                 <button
                   type="button"
-                  className="browser-pill-queue"
-                  onClick={queuePendingCapture}
-                  title="Add to queue (Shift+Enter)"
-                >
-                  <Plus size={14} strokeWidth={2.2} />
-                </button>
-                <button
-                  type="button"
                   className="browser-pill-send"
                   onClick={submitPendingCapture}
-                  title="Send now (Enter)"
+                  title={
+                    deliveryMode === 'queue'
+                      ? 'Add to queue (Enter)'
+                      : 'Send as steer to Luna (Enter)'
+                  }
                 >
-                  <ArrowUp size={14} strokeWidth={2.4} />
+                  {deliveryMode === 'queue' ? (
+                    <Plus size={14} strokeWidth={2.4} />
+                  ) : (
+                    <ArrowUp size={14} strokeWidth={2.4} />
+                  )}
                 </button>
               </div>
             </div>
@@ -2055,68 +2216,138 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           );
         })()}
 
-        {commentQueue.length > 0 && (
-          <div className="browser-queue-dock">
-            {queueOpen && (
-              <div className="browser-queue-popover">
-                <div className="browser-queue-head">
-                  <span>{commentQueue.length} queued</span>
-                  <button
-                    type="button"
-                    className="browser-queue-clear"
-                    onClick={() => {
-                      setCommentQueue([]);
-                      setQueueOpen(false);
-                    }}
-                  >
-                    Clear
-                  </button>
-                </div>
-                <div className="browser-queue-list">
-                  {commentQueue.map((item, idx) => (
-                    <div key={item.id} className="browser-queue-item">
-                      <div className="browser-queue-item-body">
-                        <span className="browser-queue-item-note">
-                          {idx + 1}. {item.note}
-                        </span>
-                        <span className="browser-queue-item-sel">{item.label}</span>
-                      </div>
+        {isOpen && (() => {
+          const totalQueued = commentQueue.length + changes.length;
+          return (
+            <div className="browser-queue-dock">
+              {queueOpen && (
+                <div className="browser-queue-popover">
+                  <div className="browser-queue-head">
+                    <span>{totalQueued} queued</span>
+                    {totalQueued > 0 && (
                       <button
                         type="button"
-                        className="browser-pill-btn"
-                        onClick={() =>
-                          setCommentQueue((prev) => prev.filter((q) => q.id !== item.id))
-                        }
-                        title="Remove from queue"
+                        className="browser-queue-clear"
+                        onClick={() => {
+                          setCommentQueue([]);
+                          if (changes.length > 0) void handleEdit({ action: 'reset' });
+                          setQueueOpen(false);
+                        }}
                       >
-                        <X size={11} />
+                        Clear
                       </button>
-                    </div>
-                  ))}
+                    )}
+                  </div>
+                  <div className="browser-queue-list">
+                    {totalQueued === 0 ? (
+                      <div className="browser-queue-empty">
+                        Pick, comment, or edit to queue tasks.
+                      </div>
+                    ) : (
+                      <>
+                        {commentQueue.map((item, idx) => (
+                          <div key={item.id} className="browser-queue-item">
+                            <div className="browser-queue-item-body">
+                              <span className="browser-queue-item-note">
+                                {idx + 1}. {item.note}
+                              </span>
+                              <span className="browser-queue-item-sel">{item.label}</span>
+                            </div>
+                            <button
+                              type="button"
+                              className="browser-pill-btn"
+                              onClick={() =>
+                                setCommentQueue((prev) => prev.filter((q) => q.id !== item.id))
+                              }
+                              title="Remove from queue"
+                            >
+                              <X size={11} />
+                            </button>
+                          </div>
+                        ))}
+                        {changes.map((c, idx) => (
+                          <div key={`edit-${idx}`} className="browser-queue-item">
+                            <div className="browser-queue-item-body">
+                              <span className="browser-queue-item-note">
+                                {commentQueue.length + idx + 1}. {c.summary}
+                              </span>
+                              <span className="browser-queue-item-sel">
+                                {c.selector || 'visual edit'}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </>
+                    )}
+                  </div>
                 </div>
+              )}
+
+              {modeMenuOpen && (
+                <div className="browser-mode-popover">
+                  <button
+                    type="button"
+                    className={`browser-mode-opt ${deliveryMode === 'queue' ? 'active' : ''}`}
+                    onClick={() => {
+                      setDeliveryMode('queue');
+                      setModeMenuOpen(false);
+                    }}
+                  >
+                    <strong>Queue edits</strong>
+                    <span>Hold all edits until you click Run all</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`browser-mode-opt ${deliveryMode === 'auto' ? 'active' : ''}`}
+                    onClick={() => {
+                      setDeliveryMode('auto');
+                      setModeMenuOpen(false);
+                    }}
+                  >
+                    <strong>Auto steer</strong>
+                    <span>Send new comments straight to Luna</span>
+                  </button>
+                </div>
+              )}
+
+              <div className="browser-queue-bar">
+                <button
+                  type="button"
+                  className="browser-queue-toggle"
+                  onClick={() => {
+                    setModeMenuOpen(false);
+                    setQueueOpen((v) => !v);
+                  }}
+                  title="View queued comments & visual edits"
+                >
+                  <span>{totalQueued} queued</span>
+                </button>
+                <span className="browser-queue-sep" />
+                <button
+                  type="button"
+                  className={`browser-queue-mode ${deliveryMode === 'auto' ? 'auto' : ''}`}
+                  onClick={() => {
+                    setQueueOpen(false);
+                    setModeMenuOpen((v) => !v);
+                  }}
+                  title="Choose whether edits queue or auto-send to Luna"
+                >
+                  <span>{deliveryMode === 'auto' ? 'Auto' : 'Queue'} ▾</span>
+                </button>
+                <button
+                  type="button"
+                  className="browser-queue-run"
+                  disabled={totalQueued === 0}
+                  onClick={runCommentQueue}
+                  title="Send all queued comments & edits together to Luna"
+                >
+                  <Zap size={12} />
+                  <span>Run all</span>
+                </button>
               </div>
-            )}
-            <div className="browser-queue-bar">
-              <button
-                type="button"
-                className="browser-queue-toggle"
-                onClick={() => setQueueOpen((v) => !v)}
-                title="View queued comments"
-              >
-                <span>{commentQueue.length} queued</span>
-              </button>
-              <button
-                type="button"
-                className="browser-queue-run"
-                onClick={runCommentQueue}
-                title="Send all queued comments together to Luna"
-              >
-                <Zap size={12} />
-                <span>Run all</span>
-              </button>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {isOpen && (
           <>
