@@ -9,7 +9,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 
 use super::{
-    browser_session_name, crop_png, eval_json, format_capture_context,
+    browser_session_name, close_session, crop_png, eval_json, format_capture_context,
     format_visual_changes_context, png_data_url, resolve_agent_browser_bin, run_agent_browser,
     screenshot_png_bytes, scripts, validate_browser_url, MAX_VIEWPORT_HEIGHT, MAX_VIEWPORT_WIDTH,
     MIN_VIEWPORT_DIM,
@@ -167,12 +167,12 @@ async fn browser_open(
     Path(session_id): Path<String>,
     Json(req): Json<OpenReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let bin = require_bin()?;
-    let b_session = browser_session_name(&session_id);
     let current = state.browser.get_state(&session_id).await;
     let allow_public = req.allow_public.unwrap_or(current.allow_public);
     let url =
         validate_browser_url(&req.url, allow_public).map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
 
     let lock = state.browser.session_lock(&session_id).await;
     let _guard = lock.lock().await;
@@ -206,8 +206,6 @@ async fn browser_nav(
     Path(session_id): Path<String>,
     Json(req): Json<NavReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let bin = require_bin()?;
-    let b_session = browser_session_name(&session_id);
     let cmd = match req.action.as_str() {
         "back" => "back",
         "forward" => "forward",
@@ -219,6 +217,8 @@ async fn browser_nav(
             ));
         }
     };
+    let bin = require_bin()?;
+    let b_session = browser_session_name(&session_id);
     let lock = state.browser.session_lock(&session_id).await;
     let _guard = lock.lock().await;
     run_agent_browser(&bin, &b_session, &[cmd], None)
@@ -294,6 +294,15 @@ async fn browser_interact(
     Path(session_id): Path<String>,
     Json(req): Json<InteractReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if !matches!(
+        req.kind.as_str(),
+        "click" | "dblclick" | "wheel" | "type" | "press"
+    ) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!("Unsupported interaction kind: {}", req.kind),
+        ));
+    }
     let bin = require_bin()?;
     let b_session = browser_session_name(&session_id);
     let lock = state.browser.session_lock(&session_id).await;
@@ -390,6 +399,15 @@ async fn browser_capture(
     Path(session_id): Path<String>,
     Json(req): Json<CaptureReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    if !matches!(req.mode.as_str(), "element" | "region") {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            format!(
+                "Capture mode must be 'element' or 'region', got '{}'",
+                req.mode
+            ),
+        ));
+    }
     let bin = require_bin()?;
     let b_session = browser_session_name(&session_id);
     let lock = state.browser.session_lock(&session_id).await;
@@ -599,10 +617,6 @@ async fn browser_close(
     State(state): State<Arc<WebState>>,
     Path(session_id): Path<String>,
 ) -> Json<serde_json::Value> {
-    if let Some(bin) = resolve_agent_browser_bin() {
-        let b_session = browser_session_name(&session_id);
-        let _ = run_agent_browser(&bin, &b_session, &["close"], None).await;
-    }
-    state.browser.remove_state(&session_id).await;
+    close_session(&state.browser, &session_id).await;
     Json(serde_json::json!({ "closed": true }))
 }

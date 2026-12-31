@@ -290,5 +290,7 @@ pub async fn run_web_server(config: Config, options: WebServerOptions) -> Result
         .await
         .map_err(|e| HarnessError::Io(format!("web server error: {}", e)))?;
 
+    crate::browser::close_all(&state.browser).await;
+
     Ok(())
 }

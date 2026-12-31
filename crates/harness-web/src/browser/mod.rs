@@ -7,6 +7,7 @@
 
 pub mod routes;
 pub mod scripts;
+pub mod tool;
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -106,6 +107,26 @@ impl BrowserManager {
     pub async fn remove_state(&self, session_id: &str) {
         self.sessions.lock().await.remove(session_id);
         self.locks.lock().await.remove(session_id);
+    }
+
+    pub async fn session_ids(&self) -> Vec<String> {
+        self.sessions.lock().await.keys().cloned().collect()
+    }
+}
+
+/// Close one session's controlled browser daemon (if any) and drop its cached state.
+pub async fn close_session(manager: &BrowserManager, session_id: &str) {
+    if let Some(bin) = resolve_agent_browser_bin() {
+        let b_session = browser_session_name(session_id);
+        let _ = run_agent_browser(&bin, &b_session, &["close"], None).await;
+    }
+    manager.remove_state(session_id).await;
+}
+
+/// Close every tracked controlled browser session (used on graceful server shutdown).
+pub async fn close_all(manager: &BrowserManager) {
+    for session_id in manager.session_ids().await {
+        close_session(manager, &session_id).await;
     }
 }
 
@@ -416,6 +437,44 @@ pub fn format_capture_context(
         if let Some(path) = el.get("dom_path").and_then(|v| v.as_str()) {
             lines.push(format!("Path: `{path}`"));
         }
+        if let Some(classes) = el
+            .get("classes")
+            .and_then(|v| v.as_array())
+            .filter(|a| !a.is_empty())
+        {
+            let list: Vec<&str> = classes.iter().filter_map(|v| v.as_str()).take(16).collect();
+            if !list.is_empty() {
+                lines.push(format!("Classes: {}", list.join(" ")));
+            }
+        }
+        if let Some(role) = el
+            .get("role")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            lines.push(format!("Role: {role}"));
+        }
+        if let Some(aria) = el
+            .get("aria_label")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            lines.push(format!("Aria-label: \"{aria}\""));
+        }
+        if let Some(src) = el
+            .get("src")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            lines.push(format!("Src: {src}"));
+        }
+        if let Some(href) = el
+            .get("href")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
+            lines.push(format!("Href: {href}"));
+        }
         if let Some(text) = el
             .get("text")
             .and_then(|v| v.as_str())
@@ -435,6 +494,13 @@ pub fn format_capture_context(
                 .collect();
             pairs.sort();
             lines.push(format!("Computed styles: {}", pairs.join("; ")));
+        }
+        if let Some(html) = el
+            .get("outer_html")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            lines.push(format!("HTML:\n```html\n{html}\n```"));
         }
     }
     if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {

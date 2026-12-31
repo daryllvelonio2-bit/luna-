@@ -19,7 +19,7 @@ interface BrowserInspectorProps {
   changes: BrowserVisualChange[];
   busy: boolean;
   onEdit: (req: BrowserEditRequest) => void;
-  onApply: (note: string) => void;
+  onApply: (note: string, sendNow: boolean) => void;
 }
 
 export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
@@ -225,6 +225,12 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
 
       {changes.length > 0 && (
         <div className="browser-changes-list">
+          <div
+            className="browser-unsaved-note"
+            style={{ fontSize: '11px', color: 'var(--warning)' }}
+          >
+            Unsaved preview edits — reloading or navigating discards them until applied to source.
+          </div>
           {changes.map((c, idx) => (
             <div key={idx} className="browser-change-row">
               <span>{idx + 1}.</span>
@@ -239,21 +245,34 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
               placeholder="Optional note for Luna (e.g. keep mobile layout responsive)..."
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
-                  onApply(noteVal);
+                  onApply(noteVal, true);
                   setNoteVal('');
                 }
               }}
             />
             <button
               type="button"
+              className="browser-mode-btn"
+              disabled={busy}
+              onClick={() => {
+                onApply(noteVal, false);
+                setNoteVal('');
+              }}
+              title="Attach visual edits to the chat composer without sending yet"
+            >
+              Attach
+            </button>
+            <button
+              type="button"
               className="browser-mode-btn primary"
               disabled={busy}
               onClick={() => {
-                onApply(noteVal);
+                onApply(noteVal, true);
                 setNoteVal('');
               }}
+              title="Apply visual edits and send immediately to Luna"
             >
-              <Send size={12} /> Apply ({changes.length})
+              <Send size={12} /> Send ({changes.length})
             </button>
           </div>
         </div>
