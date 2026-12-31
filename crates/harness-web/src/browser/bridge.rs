@@ -915,9 +915,19 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
     } catch (_) {}
   }, true);
 
+  var scrollPostRaf = 0;
   window.addEventListener('scroll', function() {
     if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
       placeBox('__luna_select_box', selectedEl, true);
+    }
+    if (!scrollPostRaf) {
+      scrollPostRaf = window.requestAnimationFrame(function() {
+        scrollPostRaf = 0;
+        post('scroll', {
+          scrollX: Math.round(window.scrollX || 0),
+          scrollY: Math.round(window.scrollY || 0)
+        });
+      });
     }
   }, { passive: true, capture: true });
 
