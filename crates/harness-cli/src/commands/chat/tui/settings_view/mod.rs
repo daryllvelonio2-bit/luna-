@@ -548,7 +548,8 @@ pub(in crate::commands::chat) async fn build_settings_snapshot_async(
     for prov in &connected_providers {
         let mut models = cached.get(&prov.id).cloned().unwrap_or_default();
         if models.is_empty() {
-            if let Some(def) = harness_providers::get_default_model(&prov.id) {
+            let def = harness_providers::get_default_model(&prov.id);
+            if !def.is_empty() {
                 models.push(def.to_string());
             }
         }

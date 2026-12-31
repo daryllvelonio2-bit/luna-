@@ -1021,7 +1021,7 @@ pub(in crate::commands::chat) async fn run(
                         fallback_reason: None,
                         context: None,
                     };
-                    st.pending_modals.push_back(PendingModal::Approval {
+                    st.pending_modals.push_back(state::PendingModal::Approval {
                         request_id: format!("cli-{}", uuid::Uuid::new_v4()),
                         req: approval_req,
                         resp_tx: ap_tx,

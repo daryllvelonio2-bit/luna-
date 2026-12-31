@@ -32,12 +32,14 @@ fn cli_err(driver: HeadlessDriver, message: impl Into<String>) -> HarnessError {
     }
 }
 
+type PendingRpcMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HarnessError>>>>>;
+
 pub struct WarmSession {
     driver: HeadlessDriver,
     alive: Arc<AtomicBool>,
     next_id: AtomicU64,
     stdin_tx: mpsc::UnboundedSender<String>,
-    pending_rpc: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HarnessError>>>>>,
+    pending_rpc: PendingRpcMap,
     active_turn: Arc<Mutex<Option<ActiveTurn>>>,
     remote_session_id: Arc<Mutex<Option<String>>>,
     turn_lock: AsyncMutex<()>,
@@ -83,8 +85,7 @@ impl WarmSession {
 
         let alive = Arc::new(AtomicBool::new(true));
         let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
-        let pending_rpc: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HarnessError>>>>> =
-            Arc::new(Mutex::new(HashMap::new()));
+        let pending_rpc: PendingRpcMap = Arc::new(Mutex::new(HashMap::new()));
         let active_turn: Arc<Mutex<Option<ActiveTurn>>> = Arc::new(Mutex::new(None));
         let remote_session_id: Arc<Mutex<Option<String>>> =
             Arc::new(Mutex::new(resume_id.map(String::from)));
