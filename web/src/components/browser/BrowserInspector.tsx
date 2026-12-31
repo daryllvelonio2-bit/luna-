@@ -13,6 +13,7 @@ import {
   RotateCcw,
   Send,
   SlidersHorizontal,
+  Trash2,
   Type,
   Underline,
   Undo2,
@@ -109,13 +110,23 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
   const fgHex = rgbToHex(element?.styles.color, '#e5e7eb');
   const bgHex = rgbToHex(element?.styles.backgroundColor, '#111827');
 
+  const isAnchorOffscreen = Boolean(
+    anchorRect &&
+      stageSize &&
+      stageSize.height > 0 &&
+      (anchorRect.y + anchorRect.height <= 0 ||
+        anchorRect.y >= stageSize.height ||
+        anchorRect.x + anchorRect.width <= 0 ||
+        anchorRect.x >= stageSize.width),
+  );
+
   // Position the Word/Docs-style mini toolbar right above the selected element
   // (auto-flips below when close to the top, clamped inside the preview stage).
   const miniToolbarStyle: React.CSSProperties | undefined =
-    element && anchorRect && stageSize && stageSize.width > 0
+    element && !isAnchorOffscreen && anchorRect && stageSize && stageSize.width > 0
       ? (() => {
           const estW = Math.min(460, Math.max(300, stageSize.width - 16));
-          const estH = showSpacing ? 104 : 42;
+          const estH = showSpacing ? 204 : 42;
           const left = Math.max(
             8,
             Math.min(stageSize.width - estW - 8, anchorRect.x),
@@ -144,7 +155,7 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
 
   return (
     <>
-      {element && (
+      {element && !isAnchorOffscreen && (
         <div
           className="word-mini-anchor"
           style={miniToolbarStyle ?? { left: '50%', top: 12, transform: 'translateX(-50%)' }}
@@ -316,6 +327,15 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
             </button>
             <button
               type="button"
+              className="word-mini-btn danger"
+              disabled={busy}
+              onClick={() => onEdit({ action: 'delete', selector: element.selector })}
+              title="Delete element (Del)"
+            >
+              <Trash2 size={13} />
+            </button>
+            <button
+              type="button"
               className={`word-mini-btn ${showSpacing ? 'active' : ''}`}
               disabled={busy}
               onClick={() => setShowSpacing((v) => !v)}
@@ -359,8 +379,19 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
           </div>
 
           {showSpacing && (
-            <div className="word-spacing-row">
-              <label className="word-dim-field">
+            <div className="word-spacing-popover">
+              <div className="word-spacing-head">
+                <span>Layout</span>
+                <button
+                  type="button"
+                  className="word-mini-btn word-spacing-close"
+                  onClick={() => setShowSpacing(false)}
+                  title="Close layout"
+                >
+                  <X size={12} />
+                </button>
+              </div>
+              <label className="word-dim-row">
                 <span>W</span>
                 <input
                   value={widthVal}
@@ -369,7 +400,7 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
                   onBlur={applySize}
                 />
               </label>
-              <label className="word-dim-field">
+              <label className="word-dim-row">
                 <span>H</span>
                 <input
                   value={heightVal}
@@ -378,7 +409,7 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
                   onBlur={applySize}
                 />
               </label>
-              <label className="word-dim-field wide">
+              <label className="word-dim-row">
                 <span>Pad</span>
                 <input
                   value={paddingVal}
@@ -391,7 +422,7 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
                   }
                 />
               </label>
-              <label className="word-dim-field wide">
+              <label className="word-dim-row">
                 <span>Mar</span>
                 <input
                   value={marginVal}
@@ -404,7 +435,7 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
                   }
                 />
               </label>
-              <label className="word-dim-field">
+              <label className="word-dim-row">
                 <span>Gap</span>
                 <input
                   value={gapVal}
@@ -416,14 +447,6 @@ export const BrowserInspector: React.FC<BrowserInspectorProps> = ({
                   }
                 />
               </label>
-              <button
-                type="button"
-                className="word-mini-btn"
-                onClick={() => setShowSpacing(false)}
-                title="Close spacing"
-              >
-                <X size={12} />
-              </button>
             </div>
           )}
         </div>

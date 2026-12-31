@@ -26,7 +26,9 @@ use futures_util::stream::BoxStream;
 use futures_util::StreamExt;
 use harness_core::{CompletionOptions, HarnessError, Message, Role, StreamEvent};
 
-pub use detect::{detect_all_drivers, detect_driver, CliDetection};
+pub use detect::{
+    detect_all_drivers, detect_driver, fetch_driver_models, parse_agy_models_output, CliDetection,
+};
 pub use protocol::{CliPermissionDecision, CliPermissionRequest};
 pub use session::WarmSession;
 
@@ -88,10 +90,14 @@ impl HeadlessDriver {
     pub fn default_models(self) -> &'static [&'static str] {
         match self {
             Self::Agy => &[
-                "gemini-2.5-pro",
-                "gemini-2.5-flash",
-                "claude-sonnet-4-5",
-                "claude-opus-4-5",
+                "gemini-4-neon-medium",
+                "gemini-4-carbon-medium",
+                "gemini-helium-high",
+                "gemini-4-hydrogen-medium",
+                "gemini-pro-orchestrator-neon",
+                "gemini-pro-orchestrator",
+                "claude-opus-5-5-medium",
+                "claude-sonnet-5-5-medium",
             ],
             Self::Claude => &["sonnet", "opus", "haiku"],
             Self::Codex => &["gpt-5-codex", "gpt-5", "o3", "o4-mini"],
@@ -180,6 +186,7 @@ pub struct WarmPool {
     sessions: Mutex<HashMap<WarmKey, Arc<WarmSession>>>,
     driver_status: Mutex<HashMap<HeadlessDriver, WarmStatus>>,
     remote_session_ids: Mutex<HashMap<(HeadlessDriver, String), String>>,
+    discovered_models: Mutex<HashMap<HeadlessDriver, Vec<String>>>,
 }
 
 impl WarmPool {
@@ -188,7 +195,27 @@ impl WarmPool {
             sessions: Mutex::new(HashMap::new()),
             driver_status: Mutex::new(HashMap::new()),
             remote_session_ids: Mutex::new(HashMap::new()),
+            discovered_models: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn discovered_models(&self, driver: HeadlessDriver) -> Option<Vec<String>> {
+        self.discovered_models
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&driver)
+            .cloned()
+            .filter(|v| !v.is_empty())
+    }
+
+    pub fn record_discovered_models(&self, driver: HeadlessDriver, models: Vec<String>) {
+        if models.is_empty() {
+            return;
+        }
+        self.discovered_models
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(driver, models);
     }
 
     pub fn global() -> &'static Self {

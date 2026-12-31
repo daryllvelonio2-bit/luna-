@@ -345,54 +345,7 @@ fn build_models_page(
     expanded_providers: &HashSet<String>,
 ) -> SettingsPageDef {
     let q = query.trim().to_lowercase();
-    let mut cards = vec![SettingsCardDef {
-        heading: None,
-        rows: vec![
-            SettingsRowDef {
-                title: "Active chat model".to_string(),
-                tag: None,
-                desc: "Current provider & model used for this session".to_string(),
-                kind: SettingsRowKind::Select {
-                    value: if snap.current_model.is_empty() {
-                        "Select model".to_string()
-                    } else {
-                        format!("{} ({})", snap.current_model, snap.current_provider)
-                    },
-                },
-                action: SettingsAction::OpenDefaultModelPicker,
-                step_action: None,
-                keywords: "default active chat model picker",
-                standalone: false,
-                active: false,
-            },
-            SettingsRowDef {
-                title: "Approval model".to_string(),
-                tag: None,
-                desc: "Decision model used when approval mode is set to auto".to_string(),
-                kind: SettingsRowKind::Select {
-                    value: snap.approval_model_badge.clone(),
-                },
-                action: SettingsAction::OpenApprovalModelPicker,
-                step_action: None,
-                keywords: "approval decision model auto",
-                standalone: false,
-                active: false,
-            },
-            SettingsRowDef {
-                title: "Image fallback model".to_string(),
-                tag: None,
-                desc: "Vision model used when the active model cannot read images".to_string(),
-                kind: SettingsRowKind::Select {
-                    value: snap.image_fallback_badge.clone(),
-                },
-                action: SettingsAction::OpenImageFallbackPicker,
-                step_action: None,
-                keywords: "image vision fallback model",
-                standalone: false,
-                active: false,
-            },
-        ],
-    }];
+    let mut cards: Vec<SettingsCardDef> = Vec::new();
 
     // Collapsible provider model groups (exact match to screenshot)
     for group in &snap.model_groups {

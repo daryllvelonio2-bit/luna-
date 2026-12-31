@@ -289,14 +289,22 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
 
   function placeBox(boxId, el, showBadge) {
     var box = ensureEl(boxId);
-    var badge = showBadge ? ensureEl('__luna_badge') : null;
+    var badge = document.getElementById('__luna_badge');
+    if (showBadge) badge = ensureEl('__luna_badge');
     if (!el || el.nodeType !== 1 || !document.contains(el)) {
       box.style.display = 'none';
       if (badge) badge.style.display = 'none';
       return;
     }
     var r = el.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) {
+    if (
+      r.width <= 0 ||
+      r.height <= 0 ||
+      r.bottom <= 0 ||
+      r.top >= window.innerHeight ||
+      r.right <= 0 ||
+      r.left >= window.innerWidth
+    ) {
       box.style.display = 'none';
       if (badge) badge.style.display = 'none';
       return;
@@ -306,7 +314,7 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
     box.style.top = Math.max(0, r.top) + 'px';
     box.style.width = Math.max(2, r.width) + 'px';
     box.style.height = Math.max(2, r.height) + 'px';
-    if (badge) {
+    if (showBadge && badge) {
       var cls = el.classList && el.classList.length ? '.' + Array.from(el.classList).slice(0, 2).join('.') : '';
       var id = el.id ? '#' + el.id : '';
       badge.textContent = el.tagName.toLowerCase() + id + cls + ' · ' + Math.round(r.width) + '×' + Math.round(r.height);
@@ -314,6 +322,8 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
       var top = r.top > 24 ? r.top - 22 : Math.min(window.innerHeight - 22, r.bottom + 4);
       badge.style.left = Math.max(4, Math.min(window.innerWidth - 200, r.left)) + 'px';
       badge.style.top = Math.max(4, top) + 'px';
+    } else if (badge) {
+      badge.style.display = 'none';
     }
   }
 
@@ -448,6 +458,94 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
       var n = document.getElementById(ids[i]);
       if (n) n.style.display = 'none';
     }
+  }
+
+  function clearSelection() {
+    selectedEl = null;
+    selectedSelector = null;
+    hoverEl = null;
+    dragState = null;
+    hideAllOverlays();
+    sendSnapshot();
+  }
+
+  function findMoveChangeIndex(sel) {
+    for (var i = changes.length - 1; i >= 0; i--) {
+      if (changes[i] && changes[i].kind === 'move' && changes[i].selector === sel) return i;
+    }
+    return -1;
+  }
+
+  function cloneChange(c) {
+    if (!c) return null;
+    return {
+      kind: c.kind,
+      selector: c.selector,
+      dom_path: c.dom_path,
+      summary: c.summary,
+      before: Object.assign({}, c.before || {}),
+      after: Object.assign({}, c.after || {})
+    };
+  }
+
+  function recordMove(el, sel, prevDx, prevDy, prevTransform, nextDx, nextDy, nextTransform) {
+    var cs = window.getComputedStyle(el);
+    var idx = findMoveChangeIndex(sel);
+    var prevEntry = idx >= 0 ? cloneChange(changes[idx]) : null;
+    var prevEntryIdx = idx;
+    var origBefore = prevEntry
+      ? prevEntry.before
+      : { transform: prevTransform || cs.transform, dx: prevDx, dy: prevDy };
+    var origDx = Number(origBefore.dx != null ? origBefore.dx : prevDx);
+    var origDy = Number(origBefore.dy != null ? origBefore.dy : prevDy);
+
+    var applyEntry = function(dxVal, dyVal, trVal) {
+      var curIdx = findMoveChangeIndex(sel);
+      if (dxVal === origDx && dyVal === origDy) {
+        if (curIdx >= 0) changes.splice(curIdx, 1);
+        return;
+      }
+      var netDx = dxVal - origDx;
+      var netDy = dyVal - origDy;
+      var entry = {
+        kind: 'move',
+        selector: sel,
+        dom_path: domPath(el),
+        summary: 'Move ' + el.tagName.toLowerCase() + ' to (' + (netDx >= 0 ? '+' : '') + netDx + 'px, ' + (netDy >= 0 ? '+' : '') + netDy + 'px)',
+        before: Object.assign({}, origBefore),
+        after: { transform: trVal, dx: dxVal, dy: dyVal }
+      };
+      if (curIdx >= 0) changes[curIdx] = entry;
+      else changes.push(entry);
+    };
+
+    var restoreEntry = function(snapEntry, snapIdx) {
+      var curIdx = findMoveChangeIndex(sel);
+      if (snapEntry) {
+        if (curIdx >= 0) changes[curIdx] = cloneChange(snapEntry);
+        else changes.splice(Math.min(Math.max(0, snapIdx), changes.length), 0, cloneChange(snapEntry));
+      } else if (curIdx >= 0) {
+        changes.splice(curIdx, 1);
+      }
+    };
+
+    applyEntry(nextDx, nextDy, nextTransform);
+    redoStack = [];
+    undoStack.push({
+      customChanges: true,
+      undo: function() {
+        el._lunaDx = prevDx;
+        el._lunaDy = prevDy;
+        el.style.transform = prevTransform;
+        restoreEntry(prevEntry, prevEntryIdx);
+      },
+      redo: function() {
+        el._lunaDx = nextDx;
+        el._lunaDy = nextDy;
+        el.style.transform = nextTransform;
+        applyEntry(nextDx, nextDy, nextTransform);
+      }
+    });
   }
 
   function updateRegionShield() {
@@ -618,6 +716,17 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
       });
       return true;
     }
+    if (kind === 'delete') {
+      var delParent = el.parentNode;
+      if (!delParent) return false;
+      var delNext = el.nextSibling;
+      delParent.removeChild(el);
+      undoStack.push({
+        undo: function() { delParent.insertBefore(el, delNext); },
+        redo: function() { if (el.parentNode) el.parentNode.removeChild(el); }
+      });
+      return true;
+    }
     if (kind === 'reorder') {
       var parent = el.parentElement;
       if (!parent) return false;
@@ -770,13 +879,17 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
     if (action === 'undo') {
       var entry = undoStack.pop();
       if (entry) {
-        var poppedChange = changes.pop();
+        var poppedChange = entry.customChanges ? null : changes.pop();
         entry.undo();
-        if (entry.redo && poppedChange) {
-          redoStack.push({ undo: entry.undo, redo: entry.redo, change: poppedChange });
+        if (entry.redo && (entry.customChanges || poppedChange)) {
+          redoStack.push({ undo: entry.undo, redo: entry.redo, change: poppedChange, customChanges: entry.customChanges });
         }
       }
-      placeBox('__luna_select_box', selectedEl, false);
+      if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
+        placeBox('__luna_select_box', selectedEl, false);
+      } else {
+        hideAllOverlays();
+      }
       saveCache();
       sendSnapshot();
       return;
@@ -785,10 +898,14 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
       var redone = redoStack.pop();
       if (redone) {
         redone.redo();
-        undoStack.push({ undo: redone.undo, redo: redone.redo });
-        if (redone.change) changes.push(redone.change);
+        undoStack.push({ undo: redone.undo, redo: redone.redo, customChanges: redone.customChanges });
+        if (!redone.customChanges && redone.change) changes.push(redone.change);
       }
-      placeBox('__luna_select_box', selectedEl, false);
+      if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
+        placeBox('__luna_select_box', selectedEl, false);
+      } else {
+        hideAllOverlays();
+      }
       saveCache();
       sendSnapshot();
       return;
@@ -821,19 +938,33 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
       var prevDy = el._lunaDy || 0;
       var nextDx = prevDx + dx;
       var nextDy = prevDy + dy;
+      var nextTransform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
       el._lunaDx = nextDx;
       el._lunaDy = nextDy;
-      el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
+      el.style.transform = nextTransform;
+      recordMove(el, sel, prevDx, prevDy, prevTransform, nextDx, nextDy, nextTransform);
+    } else if (action === 'delete') {
+      var delParent = el.parentNode;
+      if (!delParent || el === document.body || el === document.documentElement) return;
+      var delNext = el.nextSibling;
+      var delSummary = 'Delete ' + el.tagName.toLowerCase() + ' (' + sel + ')';
+      var delPath = domPath(el);
+      delParent.removeChild(el);
       undoStack.push({
-        undo: function() { el._lunaDx = prevDx; el._lunaDy = prevDy; el.style.transform = prevTransform; },
-        redo: function() { el._lunaDx = nextDx; el._lunaDy = nextDy; el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)'; }
+        undo: function() { delParent.insertBefore(el, delNext); },
+        redo: function() { if (el.parentNode) el.parentNode.removeChild(el); }
       });
       changes.push({
-        kind: 'move', selector: sel, dom_path: domPath(el),
-        summary: 'Move ' + el.tagName.toLowerCase() + ' by (' + (dx >= 0 ? '+' : '') + dx + 'px, ' + (dy >= 0 ? '+' : '') + dy + 'px) — total (' + nextDx + 'px, ' + nextDy + 'px)',
-        before: { transform: prevTransform || cs.transform, dx: prevDx, dy: prevDy },
-        after: { transform: el.style.transform, dx: nextDx, dy: nextDy }
+        kind: 'delete', selector: sel, dom_path: delPath,
+        summary: delSummary,
+        before: { deleted: false }, after: { deleted: true }
       });
+      selectedEl = null;
+      selectedSelector = null;
+      hideAllOverlays();
+      saveCache();
+      sendSnapshot();
+      return;
     } else if (action === 'resize') {
       var prevW = el.style.width;
       var prevH = el.style.height;
@@ -1015,7 +1146,10 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
       e.preventDefault();
       e.stopPropagation();
       var el = pickElement(e.clientX, e.clientY);
-      if (!el) return;
+      if (!el || el === document.body || el === document.documentElement) {
+        clearSelection();
+        return;
+      }
       selectedEl = el;
       selectedSelector = uniqueSelector(el);
       hoverEl = null;
@@ -1072,31 +1206,13 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
       if (ds.moved && (Math.abs(dx) >= DRAG_THRESHOLD_PX || Math.abs(dy) >= DRAG_THRESHOLD_PX)) {
         var el = ds.el;
         var sel = uniqueSelector(el);
-        var cs = window.getComputedStyle(el);
         var nextDx = ds.baseDx + dx;
         var nextDy = ds.baseDy + dy;
+        var nextTransform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
         el._lunaDx = nextDx;
         el._lunaDy = nextDy;
-        el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
-        redoStack = [];
-        undoStack.push({
-          undo: function() {
-            el._lunaDx = ds.baseDx;
-            el._lunaDy = ds.baseDy;
-            el.style.transform = ds.prevTransform;
-          },
-          redo: function() {
-            el._lunaDx = nextDx;
-            el._lunaDy = nextDy;
-            el.style.transform = 'translate(' + nextDx + 'px, ' + nextDy + 'px)';
-          }
-        });
-        changes.push({
-          kind: 'move', selector: sel, dom_path: domPath(el),
-          summary: 'Move ' + el.tagName.toLowerCase() + ' by (' + (dx >= 0 ? '+' : '') + dx + 'px, ' + (dy >= 0 ? '+' : '') + dy + 'px) — total (' + nextDx + 'px, ' + nextDy + 'px)',
-          before: { transform: ds.prevTransform || cs.transform, dx: ds.baseDx, dy: ds.baseDy },
-          after: { transform: el.style.transform, dx: nextDx, dy: nextDy }
-        });
+        el.style.transform = nextTransform;
+        recordMove(el, sel, ds.baseDx, ds.baseDy, ds.prevTransform, nextDx, nextDy, nextTransform);
         placeBox('__luna_select_box', el, false);
       }
       saveCache();
@@ -1136,11 +1252,16 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
   window.addEventListener('scroll', function() {
     if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
       placeBox('__luna_select_box', selectedEl, false);
+    } else {
+      hideAllOverlays();
     }
     scheduleMarkerRender();
     if (!scrollPostRaf) {
       scrollPostRaf = window.requestAnimationFrame(function() {
         scrollPostRaf = 0;
+        if (mode === 'edit' && selectedEl) {
+          sendSnapshot();
+        }
         post('scroll', {
           scrollX: Math.round(window.scrollX || 0),
           scrollY: Math.round(window.scrollY || 0)
@@ -1152,10 +1273,19 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
   window.addEventListener('resize', function() {
     if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
       placeBox('__luna_select_box', selectedEl, false);
+      sendSnapshot();
     }
     scheduleMarkerRender();
     postMeta(false);
   }, { passive: true });
+
+  window.addEventListener('blur', function() {
+    hoverEl = null;
+    dragState = null;
+    if (!editingEl) {
+      hideAllOverlays();
+    }
+  });
 
   window.addEventListener('message', function(e) {
     var msg = e.data;
@@ -1167,6 +1297,10 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
         hoverEl = null;
         dragState = null;
         regionState = null;
+        if (mode !== 'edit') {
+          selectedEl = null;
+          selectedSelector = null;
+        }
         hideAllOverlays();
         updateRegionShield();
         if (mode === 'edit' && selectedEl && document.contains(selectedEl)) {
@@ -1265,7 +1399,10 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
       return;
     }
     if (e.key === 'Escape' && !typing) {
-      if (mode !== 'browse') {
+      if (mode === 'edit' && selectedEl) {
+        e.preventDefault();
+        clearSelection();
+      } else if (mode !== 'browse') {
         e.preventDefault();
         post('shortcut', { name: 'mode', mode: 'browse' });
       } else {
@@ -1309,8 +1446,10 @@ const BRIDGE_JS_TEMPLATE: &str = r##"(function(){
         e.preventDefault(); applyEdit({ action: 'reorder', delta: -1 });
       } else if (e.key === ']') {
         e.preventDefault(); applyEdit({ action: 'reorder', delta: 1 });
-      } else if (k === 'h' || e.key === 'Delete' || e.key === 'Backspace') {
+      } else if (k === 'h') {
         e.preventDefault(); applyEdit({ action: 'toggle_hide' });
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        e.preventDefault(); applyEdit({ action: 'delete' });
       }
     }
   }, true);
