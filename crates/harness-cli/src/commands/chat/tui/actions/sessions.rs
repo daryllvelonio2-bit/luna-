@@ -435,6 +435,25 @@ fn reset_session_env_slots(env: &mut Env<'_>) {
     env.compacting = Arc::new(std::sync::atomic::AtomicBool::new(false));
 }
 
+async fn sync_sticky_reasoning_effort(
+    env: &Env<'_>,
+    session_id: &str,
+    previous: Option<harness_core::ReasoningEffort>,
+    sticky: Option<harness_core::ReasoningEffort>,
+) {
+    if previous == sticky {
+        return;
+    }
+    env.agent.lock().await.set_reasoning_effort(sticky);
+    if let Some(bridge) = env.web_bridge.clone() {
+        let sid = session_id.to_string();
+        let eff = sticky.map(|e| e.to_string());
+        tokio::spawn(async move {
+            let _ = bridge.set_session_reasoning(&sid, eff).await;
+        });
+    }
+}
+
 pub(crate) async fn restore_background_session(
     env: &mut Env<'_>,
     st: &mut TuiState,
@@ -446,7 +465,10 @@ pub(crate) async fn restore_background_session(
     env.compacting = slot.compacting;
     *env.current_provider = slot.provider;
     *env.current_model = slot.model;
-    st.reasoning_effort = slot.reasoning_effort;
+    // Keep `st.reasoning_effort` sticky across session switches (like
+    // `process_expanded`): sync the live agents instead of restoring the slot.
+    let sid = env.session_id.clone();
+    sync_sticky_reasoning_effort(env, &sid, slot.reasoning_effort, st.reasoning_effort).await;
     st.mode = slot.mode;
     env.set_approval_level(slot.approval_level);
     env.ui
@@ -986,7 +1008,13 @@ pub async fn apply_session_load(
                 PreparedAction::RefreshSameSession => {
                     *env.current_provider = target_provider;
                     *env.current_model = target_model.clone();
-                    st.reasoning_effort = record.reasoning_effort;
+                    sync_sticky_reasoning_effort(
+                        env,
+                        &target_id,
+                        record.reasoning_effort,
+                        st.reasoning_effort,
+                    )
+                    .await;
                     let persisted_mode = AgentMode::from(record.working_mode);
                     st.mode = persisted_mode;
                     env.plan_mode
@@ -1065,10 +1093,15 @@ pub async fn apply_session_load(
                     *env.current_provider = target_provider.clone();
                     *env.current_model = target_model.clone();
                     // `record` is already loaded for this switch; hydrating
-                    // thinking, working mode, and approval level from it is a
-                    // field copy, not a query or fetch, so it adds nothing to
-                    // load time.
-                    st.reasoning_effort = record.reasoning_effort;
+                    // working mode and approval level from it is a field copy,
+                    // while thinking level stays sticky to the user's preference.
+                    sync_sticky_reasoning_effort(
+                        env,
+                        &target_id,
+                        record.reasoning_effort,
+                        st.reasoning_effort,
+                    )
+                    .await;
                     let persisted_mode = AgentMode::from(record.working_mode);
                     st.mode = persisted_mode;
                     env.plan_mode
