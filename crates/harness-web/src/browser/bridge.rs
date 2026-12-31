@@ -1035,6 +1035,11 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       post('shortcut', { name: 'toggleFullscreen' });
       return;
     }
+    if (k === 'm') {
+      e.preventDefault();
+      post('shortcut', { name: 'spawnRadial', x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2) });
+      return;
+    }
     if (mode !== 'browse') {
       if (k === 'v') { e.preventDefault(); post('shortcut', { name: 'mode', mode: 'browse' }); return; }
       if (k === 'p') { e.preventDefault(); post('shortcut', { name: 'mode', mode: 'capture-element' }); return; }
@@ -1062,6 +1067,14 @@ const BRIDGE_JS_TEMPLATE: &str = r#"(function(){
       } else if (k === 'h' || e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault(); applyEdit({ action: 'toggle_hide' });
       }
+    }
+  }, true);
+
+  document.addEventListener('contextmenu', function(e) {
+    if (e.altKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      post('shortcut', { name: 'spawnRadial', x: Math.round(e.clientX), y: Math.round(e.clientY) });
     }
   }, true);
 

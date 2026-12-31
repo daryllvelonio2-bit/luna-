@@ -1,5 +1,6 @@
 pub mod builder;
 pub mod compiler;
+pub mod github_skill;
 pub mod manager;
 pub mod manifest;
 pub mod plugin_skill;
@@ -13,6 +14,9 @@ pub use builder::{
     BuilderScheduleDef, BuilderToolAction, BuilderToolDef, GeneratedPluginFiles, PluginBuilderSpec,
 };
 pub use compiler::{compile_typescript, CompileError};
+pub use github_skill::{
+    github_skill, GITHUB_SKILL_DESCRIPTION, GITHUB_SKILL_INSTRUCTIONS, GITHUB_SKILL_NAME,
+};
 pub use manager::{command_index, PluginManager, PluginToolBridge};
 pub use manifest::{
     AutoAgentSpec, PluginAgentEntry, PluginCommandSpec, PluginConfigField, PluginManifest,
