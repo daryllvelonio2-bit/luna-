@@ -271,19 +271,19 @@ impl Tool for BrowserTool {
             ));
         }
 
-        let Some(bin) = resolve_agent_browser_bin() else {
-            return Ok(ToolResult::error(
-                call_id,
-                "agent-browser CLI was not found. Install it (`npm i -g agent-browser`) or set LUNA_AGENT_BROWSER.",
-            ));
-        };
         let b_session = browser_session_name(&self.session_id);
         let lock = state.browser.session_lock(&self.session_id).await;
         let _guard = lock.lock().await;
+        let maybe_bin = resolve_agent_browser_bin();
 
         if matches!(action, "open" | "reload" | "back" | "forward") && !force {
-            let pending =
-                count_unsaved_visual_edits(&state, &self.session_id, Some(&bin), &b_session).await;
+            let pending = count_unsaved_visual_edits(
+                &state,
+                &self.session_id,
+                maybe_bin.as_deref(),
+                &b_session,
+            )
+            .await;
             if pending > 0 {
                 return Ok(ToolResult::error(
                     call_id,
@@ -294,6 +294,13 @@ impl Tool for BrowserTool {
                 ));
             }
         }
+
+        let Some(bin) = maybe_bin else {
+            return Ok(ToolResult::error(
+                call_id,
+                "agent-browser CLI was not found. Install it (`npm i -g agent-browser`) or set LUNA_AGENT_BROWSER.",
+            ));
+        };
 
         match action {
             "open" => {
