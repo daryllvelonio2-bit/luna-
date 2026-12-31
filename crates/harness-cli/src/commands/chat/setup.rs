@@ -334,9 +334,9 @@ pub(super) async fn web_only(
         config.agent.clone(),
     )
     .with_approval(Arc::new(harness_core::DenyAll), ApprovalSettings::default());
-    // Restore the session's last thinking level so the footer shows what the
-    // user actually set last time, not a blanket `off`.
-    stub_agent.set_reasoning_effort(session.reasoning_effort);
+    // Default startup footer/stub agent to the user's sticky thinking
+    // preference so restarts and new sessions keep the last chosen level.
+    stub_agent.set_reasoning_effort(config.model.reasoning_effort);
     let steer_handle = stub_agent.steer_handle();
     let interrupt_handle = stub_agent.interrupt_handle();
 

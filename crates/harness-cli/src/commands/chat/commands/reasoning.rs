@@ -215,6 +215,16 @@ async fn handle_reasoning_or_thinking_switch(
     };
 
     agent.lock().await.set_reasoning_effort(chosen_effort);
+    if let Ok(layers) =
+        harness_core::config::process_layers(crate::commands::config::catalog_defaults())
+    {
+        if let Some(e) = chosen_effort {
+            let _ =
+                harness_core::config::set_in_file(&layers, "model.reasoning_effort", e.as_str());
+        } else {
+            let _ = harness_core::config::unset_in_file(&layers, "model.reasoning_effort");
+        }
+    }
     // Same as the model switch: the picker left a box behind, so erase it before redrawing.
     ui.clear_box_on_exit();
     ui.draw_initial_box();
