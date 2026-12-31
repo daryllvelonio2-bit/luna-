@@ -84,7 +84,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [changes, setChanges] = useState<BrowserVisualChange[]>([]);
   const [pendingCapture, setPendingCapture] = useState<BrowserCapturePayload | null>(null);
   const [captureNote, setCaptureNote] = useState('');
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const [livePoll, setLivePoll] = useState(false);
 
   // Drag state for Capture Region and Visual Edit Move.
   const canvasRef = useRef<HTMLDivElement>(null);
@@ -99,6 +99,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const busyRef = useRef(false);
   busyRef.current = busy;
   const refreshingRef = useRef(false);
+  const lastRevisionRef = useRef<number>(0);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
 
@@ -112,6 +113,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     setIsOpen(payload.open);
     setSelectedEl(payload.element);
     setChanges(payload.changes ?? []);
+    if (typeof payload.revision === 'number') {
+      lastRevisionRef.current = payload.revision;
+    }
   }, []);
 
   useEffect(() => {
@@ -128,6 +132,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         setIsOpen(st.open);
         setAllowPublic(st.allow_public);
         setViewport(st.viewport);
+        lastRevisionRef.current = st.revision ?? 0;
         if (st.url) {
           setCurrentUrl(st.url);
           setUrlInput(st.url);
@@ -149,10 +154,13 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     };
   }, [sessionId, applyFrame]);
 
-  // Silent live-preview polling: refreshes screenshot & metadata without reloading
-  // the page, so HMR updates and Luna's `browser` tool actions appear automatically.
+  // Low-cost revision sync: poll only the in-memory `/state` endpoint (zero Chrome
+  // eval or screenshot subprocesses). Fetch a frame screenshot only when `revision`
+  // actually changed (e.g. Luna's `browser` tool acted on the tab), or every 5s when
+  // the user explicitly enables `Live` mode for continuous HMR preview.
   useEffect(() => {
-    if (!isOpen || !autoRefresh) return;
+    if (!isOpen) return;
+    const intervalMs = livePoll ? 5000 : 2500;
     const timer = window.setInterval(() => {
       if (
         document.hidden ||
@@ -166,22 +174,44 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       }
       const sid = sessionIdRef.current;
       refreshingRef.current = true;
-      api
-        .browserFrame(sid)
-        .then((frame) => {
-          if (sessionIdRef.current === sid && !drainingRef.current && !busyRef.current) {
-            applyFrame(frame);
-          }
-        })
+      const task = livePoll
+        ? api.browserFrame(sid).then((frame) => {
+            if (sessionIdRef.current === sid && !drainingRef.current && !busyRef.current) {
+              applyFrame(frame);
+            }
+          })
+        : api.browserState(sid).then((st) => {
+            if (
+              sessionIdRef.current !== sid ||
+              drainingRef.current ||
+              busyRef.current
+            ) {
+              return;
+            }
+            if (!st.open) {
+              setIsOpen(false);
+              setFrameImg(null);
+              lastRevisionRef.current = st.revision ?? 0;
+              return;
+            }
+            if ((st.revision ?? 0) !== lastRevisionRef.current) {
+              return api.browserFrame(sid).then((frame) => {
+                if (sessionIdRef.current === sid && !drainingRef.current && !busyRef.current) {
+                  applyFrame(frame);
+                }
+              });
+            }
+          });
+      task
         .catch(() => {
           // Transient poll failures are ignored; explicit user actions surface errors.
         })
         .finally(() => {
           refreshingRef.current = false;
         });
-    }, 2500);
+    }, intervalMs);
     return () => window.clearInterval(timer);
-  }, [isOpen, autoRefresh, applyFrame]);
+  }, [isOpen, livePoll, applyFrame]);
 
   const confirmDiscardChanges = (actionLabel: string): boolean => {
     if (changes.length === 0) return true;
@@ -718,14 +748,14 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         <div className="browser-mode-group">
           <label
             className="browser-public-toggle"
-            title="Automatically refresh preview every 2.5s without reloading the page"
+            title="Continuously poll screenshots every 5s for HMR changes (off by default; Luna tool updates always sync cheaply)"
           >
             <input
               type="checkbox"
-              checked={autoRefresh}
-              onChange={(e) => setAutoRefresh(e.target.checked)}
+              checked={livePoll}
+              onChange={(e) => setLivePoll(e.target.checked)}
             />
-            Auto
+            Live (5s)
           </label>
           <label className="browser-public-toggle" title="Allow opening public non-local URLs">
             <input

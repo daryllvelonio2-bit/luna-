@@ -77,6 +77,7 @@ async fn snapshot_and_maybe_image(
             s.viewport_width = vw;
             s.viewport_height = vh;
             s.changes_count = changes_count;
+            s.revision = s.revision.wrapping_add(1);
         })
         .await;
 
@@ -97,14 +98,56 @@ async fn snapshot_and_maybe_image(
         "viewport": { "width": cached.viewport_width, "height": cached.viewport_height },
         "allow_public": cached.allow_public,
         "changes_count": cached.changes_count,
+        "revision": cached.revision,
     });
     (summary, images)
+}
+
+async fn count_unsaved_visual_edits(
+    state: &WebState,
+    session_id: &str,
+    bin: Option<&str>,
+    b_session: &str,
+) -> usize {
+    let cached = state.browser.get_state(session_id).await;
+    if let Some(bin) = bin.filter(|_| cached.open) {
+        if let Ok(snap) = eval_json(bin, b_session, scripts::SNAPSHOT_JS).await {
+            if let Some(count) = snap
+                .get("changes")
+                .and_then(|v| v.as_array())
+                .map(|a| a.len())
+            {
+                state
+                    .browser
+                    .update_state(session_id, |s| s.changes_count = count)
+                    .await;
+                return count;
+            }
+        }
+    }
+    cached.changes_count
 }
 
 #[async_trait]
 impl Tool for BrowserTool {
     fn name(&self) -> &str {
         "browser"
+    }
+
+    /// Fail-closed default: browser calls mutate the tab unless explicitly read-only.
+    fn is_mutating(&self) -> bool {
+        true
+    }
+
+    /// Only pure observation actions (`state`, `screenshot`, `inspect`) are read-only;
+    /// navigation, interaction, viewport changes, and closing require normal approval/Plan gating.
+    fn is_mutating_call(&self, arguments: &serde_json::Value) -> bool {
+        let action = arguments
+            .get("action")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim();
+        !matches!(action, "state" | "screenshot" | "inspect")
     }
 
     fn description(&self) -> &str {
@@ -149,6 +192,10 @@ impl Tool for BrowserTool {
                 "include_screenshot": {
                     "type": "boolean",
                     "description": "Attach a screenshot image of the tab after visual actions (default true)."
+                },
+                "force": {
+                    "type": "boolean",
+                    "description": "Allow open/reload/back/forward/close even when unsaved visual preview edits exist (default false)."
                 }
             },
             "required": ["action"]
@@ -176,6 +223,10 @@ impl Tool for BrowserTool {
             .get("include_screenshot")
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
+        let force = arguments
+            .get("force")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
 
         if action == "state" {
             let cached = state.browser.get_state(&self.session_id).await;
@@ -187,11 +238,32 @@ impl Tool for BrowserTool {
                 "viewport": { "width": cached.viewport_width, "height": cached.viewport_height },
                 "allow_public": cached.allow_public,
                 "changes_count": cached.changes_count,
+                "revision": cached.revision,
             });
             return Ok(ToolResult::success(call_id, body.to_string()));
         }
 
         if action == "close" {
+            let b_session = browser_session_name(&self.session_id);
+            let bin = resolve_agent_browser_bin();
+            if !force {
+                let pending = count_unsaved_visual_edits(
+                    &state,
+                    &self.session_id,
+                    bin.as_deref(),
+                    &b_session,
+                )
+                .await;
+                if pending > 0 {
+                    return Ok(ToolResult::error(
+                        call_id,
+                        format!(
+                            "Refusing to close tab: {pending} unsaved visual preview edit{} would be discarded. Apply them to source code first or pass force: true after confirming with the user.",
+                            if pending == 1 { "" } else { "s" }
+                        ),
+                    ));
+                }
+            }
             close_session(&state.browser, &self.session_id).await;
             return Ok(ToolResult::success(
                 call_id,
@@ -208,6 +280,20 @@ impl Tool for BrowserTool {
         let b_session = browser_session_name(&self.session_id);
         let lock = state.browser.session_lock(&self.session_id).await;
         let _guard = lock.lock().await;
+
+        if matches!(action, "open" | "reload" | "back" | "forward") && !force {
+            let pending =
+                count_unsaved_visual_edits(&state, &self.session_id, Some(&bin), &b_session).await;
+            if pending > 0 {
+                return Ok(ToolResult::error(
+                    call_id,
+                    format!(
+                        "Refusing to {action}: {pending} unsaved visual preview edit{} would be discarded. Apply them to source code first or pass force: true after confirming with the user.",
+                        if pending == 1 { "" } else { "s" }
+                    ),
+                ));
+            }
+        }
 
         match action {
             "open" => {

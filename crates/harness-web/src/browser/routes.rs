@@ -80,6 +80,7 @@ async fn capture_frame_payload(
     session_id: &str,
     bin: &str,
     b_session: &str,
+    bump_revision: bool,
 ) -> Result<serde_json::Value, (StatusCode, String)> {
     let snap = eval_json(bin, b_session, scripts::SNAPSHOT_JS)
         .await
@@ -122,6 +123,9 @@ async fn capture_frame_payload(
             s.viewport_width = vw;
             s.viewport_height = vh;
             s.changes_count = changes_count;
+            if bump_revision {
+                s.revision = s.revision.wrapping_add(1);
+            }
         })
         .await;
 
@@ -133,6 +137,7 @@ async fn capture_frame_payload(
         "allow_public": cached.allow_public,
         "open": cached.open,
         "changes_count": cached.changes_count,
+        "revision": cached.revision,
         "element": snap.get("element").cloned().unwrap_or(serde_json::Value::Null),
         "changes": snap.get("changes").cloned().unwrap_or_else(|| serde_json::json!([])),
     }))
@@ -152,6 +157,7 @@ async fn browser_state(
         "viewport": { "width": cached.viewport_width, "height": cached.viewport_height },
         "allow_public": cached.allow_public,
         "changes_count": cached.changes_count,
+        "revision": cached.revision,
     }))
 }
 
@@ -192,7 +198,7 @@ async fn browser_open(
         .map_err(map_err)?;
 
     Ok(Json(
-        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+        capture_frame_payload(&state, &session_id, &bin, &b_session, true).await?,
     ))
 }
 
@@ -225,7 +231,7 @@ async fn browser_nav(
         .await
         .map_err(map_err)?;
     Ok(Json(
-        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+        capture_frame_payload(&state, &session_id, &bin, &b_session, true).await?,
     ))
 }
 
@@ -255,7 +261,7 @@ async fn browser_viewport(
     .await
     .map_err(map_err)?;
     Ok(Json(
-        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+        capture_frame_payload(&state, &session_id, &bin, &b_session, true).await?,
     ))
 }
 
@@ -268,7 +274,7 @@ async fn browser_frame(
     let lock = state.browser.session_lock(&session_id).await;
     let _guard = lock.lock().await;
     Ok(Json(
-        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+        capture_frame_payload(&state, &session_id, &bin, &b_session, false).await?,
     ))
 }
 
@@ -377,7 +383,7 @@ async fn browser_interact(
     }
 
     Ok(Json(
-        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+        capture_frame_payload(&state, &session_id, &bin, &b_session, true).await?,
     ))
 }
 
@@ -499,7 +505,7 @@ async fn browser_editor_select(
         .await
         .map_err(map_err)?;
     Ok(Json(
-        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+        capture_frame_payload(&state, &session_id, &bin, &b_session, true).await?,
     ))
 }
 
@@ -549,7 +555,7 @@ async fn browser_editor_edit(
         return Err((StatusCode::BAD_REQUEST, err.to_string()));
     }
     Ok(Json(
-        capture_frame_payload(&state, &session_id, &bin, &b_session).await?,
+        capture_frame_payload(&state, &session_id, &bin, &b_session, true).await?,
     ))
 }
 
