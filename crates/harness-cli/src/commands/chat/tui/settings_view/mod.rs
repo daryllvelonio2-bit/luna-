@@ -22,7 +22,7 @@ use super::super::interactive::state::Env;
 use super::state::TuiState;
 use super::theme;
 
-pub(crate) use input::{handle_settings_click, handle_settings_key};
+pub(in crate::commands::chat) use input::{handle_settings_click, handle_settings_key};
 pub(crate) use render::render_settings_screen;
 
 /// Which region of the full-screen settings view owns keyboard input.
@@ -376,7 +376,10 @@ impl SettingsPalette {
 }
 
 /// Snapshot current live values from `Env` and `TuiState`.
-pub(crate) fn build_settings_snapshot(env: &Env<'_>, st: &TuiState) -> SettingsSnapshot {
+pub(in crate::commands::chat) fn build_settings_snapshot(
+    env: &Env<'_>,
+    st: &TuiState,
+) -> SettingsSnapshot {
     use super::actions::{feature_status_badge, format_approval_model_badge};
     use crate::commands::chat::commands::Feature;
 
