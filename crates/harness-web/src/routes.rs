@@ -60,6 +60,12 @@ pub struct GuiProviderInfo {
     pub usage_count: u64,
     /// Most recent account `last_used`, for recency tie-breaks.
     pub last_used: Option<String>,
+    /// True for local headless CLI providers (`agy-cli`, `claude-cli`, `codex-cli`).
+    pub is_cli: bool,
+    pub cli_installed: bool,
+    pub cli_status: Option<String>,
+    pub protocol_label: Option<String>,
+    pub install_hint: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -181,6 +187,7 @@ pub fn create_router(state: Arc<WebState>) -> Router {
             "/api/providers/{provider_id}/refresh",
             post(refresh_provider_models),
         )
+        .route("/api/providers/{provider_id}/warm", post(warm_provider))
         .route("/api/models/default", post(set_default_model))
         .route("/api/workspace/browse", get(browse_workspace))
         .route("/api/workspace", post(set_workspace))
@@ -425,9 +432,51 @@ async fn build_providers_snapshot(
     let mut providers = Vec::with_capacity(catalog.len() + cfg_providers.len());
     let mut seen_ids = std::collections::HashSet::new();
 
+    let pool = harness_providers::WarmPool::global();
     for p in catalog {
         let lower = harness_providers::catalog::canonical_provider_key(&p.id);
         seen_ids.insert(lower.clone());
+        if let Some(driver) = harness_providers::HeadlessDriver::from_provider_id(&p.id) {
+            let det = harness_providers::detect_driver(driver);
+            let status = pool.status(driver);
+            let models: Vec<String> = pool
+                .discovered_models(driver)
+                .or_else(|| cached_models.get(driver.provider_id()).cloned())
+                .filter(|v| !v.is_empty())
+                .unwrap_or_else(|| {
+                    driver
+                        .default_models()
+                        .iter()
+                        .map(|m| m.to_string())
+                        .collect()
+                });
+            if det.installed
+                && pool.discovered_models(driver).is_none()
+                && driver == harness_providers::HeadlessDriver::Agy
+            {
+                tokio::spawn(async move {
+                    let _ = harness_providers::fetch_driver_models(driver).await;
+                });
+            }
+            providers.push(GuiProviderInfo {
+                id: p.id,
+                display_name: p.display_name,
+                configured: det.installed,
+                models,
+                accounts: Vec::new(),
+                rotation_strategy: "never".to_string(),
+                is_custom: false,
+                base_url: Some(p.default_base_url),
+                usage_count: 0,
+                last_used: None,
+                is_cli: true,
+                cli_installed: det.installed,
+                cli_status: Some(status.badge().to_string()),
+                protocol_label: Some(driver.protocol_label().to_string()),
+                install_hint: Some(driver.install_hint().to_string()),
+            });
+            continue;
+        }
         let configured = configured_set.contains(&lower);
         let mut models = cached_models.get(&p.id).cloned().unwrap_or_default();
         if models.is_empty() && !p.context_windows.is_empty() {
@@ -453,6 +502,11 @@ async fn build_providers_snapshot(
             base_url,
             usage_count,
             last_used,
+            is_cli: false,
+            cli_installed: false,
+            cli_status: None,
+            protocol_label: None,
+            install_hint: None,
         });
     }
 
@@ -489,6 +543,11 @@ async fn build_providers_snapshot(
                 base_url: ovr.base_url.clone(),
                 usage_count,
                 last_used,
+                is_cli: false,
+                cli_installed: false,
+                cli_status: None,
+                protocol_label: None,
+                install_hint: None,
             });
         }
     }
@@ -1810,6 +1869,39 @@ async fn refresh_provider_models(
     }
     .map_err(|e| (StatusCode::BAD_GATEWAY, e.to_string()))?;
     Ok(Json(models))
+}
+
+#[derive(Deserialize)]
+struct WarmProviderReq {
+    model: Option<String>,
+    session_id: Option<String>,
+}
+
+async fn warm_provider(
+    State(state): State<Arc<WebState>>,
+    Path(provider_id): Path<String>,
+    body: Option<Json<WarmProviderReq>>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let driver =
+        harness_providers::HeadlessDriver::from_provider_id(&provider_id).ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                format!("'{provider_id}' is not a headless CLI provider"),
+            )
+        })?;
+    let req = body.map(|Json(r)| r);
+    let sid = req
+        .as_ref()
+        .and_then(|r| r.session_id.clone())
+        .unwrap_or_else(|| "default".to_string());
+    let model = req.and_then(|r| r.model).filter(|m| !m.trim().is_empty());
+    let cwd = state.config.read().await.paths.workspace_root.clone();
+    let pool = harness_providers::WarmPool::global();
+    pool.spawn_warm(driver, sid, cwd, model, None);
+    Ok(Json(serde_json::json!({
+        "provider_id": provider_id,
+        "status": pool.status(driver).badge(),
+    })))
 }
 
 #[derive(Deserialize)]

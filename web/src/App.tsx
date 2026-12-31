@@ -2711,8 +2711,12 @@ export const App: React.FC = () => {
         onClose={() => setIsSettingsOpen(false)}
         sessionId={activeSessionId}
         providers={providers}
+        activeProvider={activeProvider}
+        activeModel={activeModel}
         defaultProvider={defaultProvider}
         defaultModel={defaultModel}
+        onSelectModel={handleSelectModel}
+        onRefreshProvider={handleRefreshProvider}
         compactProvider={compactProvider}
         compactModel={compactModel}
         backgroundProvider={backgroundProvider}

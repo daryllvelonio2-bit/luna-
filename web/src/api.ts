@@ -594,6 +594,20 @@ class ApiClient {
     );
   }
 
+  public async warmProvider(
+    providerId: string,
+    model?: string,
+    sessionId?: string | null
+  ): Promise<{ provider_id: string; status: string }> {
+    return this.request<{ provider_id: string; status: string }>(
+      `/api/providers/${encodeURIComponent(providerId)}/warm`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ model, session_id: sessionId || undefined }),
+      }
+    );
+  }
+
   public async setDefaultModel(
     provider: string,
     model: string,

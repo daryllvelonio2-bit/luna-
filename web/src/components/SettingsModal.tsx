@@ -6,6 +6,7 @@ import type {
   DisplaySettings,
   FeatureFlags,
   McpServerSummary,
+  ModelScope,
   ModelTarget,
   ProfileItem,
   ProviderInfo,
@@ -32,8 +33,10 @@ import {
   RotateCcw,
   Sparkles,
   ChevronRight,
+  ChevronDown,
   RefreshCw,
   ArrowUpCircle,
+  Terminal,
 } from 'lucide-react';
 import { useModalA11y } from '../hooks/useModalA11y';
 
@@ -51,8 +54,21 @@ interface SettingsModalProps {
   onClose: () => void;
   sessionId: string | null;
   providers: ProviderInfo[];
+  activeProvider?: string;
+  activeModel?: string;
   defaultProvider: string;
   defaultModel: string;
+  onSelectModel?: (
+    provider: string,
+    model: string,
+    scope: ModelScope,
+    target: ModelTarget
+  ) => Promise<void>;
+  onRefreshProvider?: (
+    providerId: string,
+    credentialId?: string,
+    force?: boolean
+  ) => Promise<string[]>;
   compactProvider?: string | null;
   compactModel?: string | null;
   backgroundProvider?: string | null;
@@ -111,8 +127,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onClose,
   sessionId,
   providers,
+  activeProvider,
+  activeModel,
   defaultProvider,
   defaultModel,
+  onSelectModel,
+  onRefreshProvider,
   compactProvider,
   compactModel,
   backgroundProvider,
@@ -150,6 +170,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [selectedProvider, setSelectedProvider] = useState(defaultProvider);
   const [providerQuery, setProviderQuery] = useState('');
+  const [modelQuery, setModelQuery] = useState('');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [refreshingId, setRefreshingId] = useState<string | null>(null);
+  const [warmingId, setWarmingId] = useState<string | null>(null);
   const [accLabel, setAccLabel] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [isSaving, setIsSaving] = useState(false);
@@ -209,17 +233,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     memoryProjectFilter,
   ]);
 
-  // Default the editor to the most-used configured provider (not merely the
-  // global default), falling back to the default when nothing is configured.
+  // Default the editor to the most-used configured API provider (never a CLI).
   useEffect(() => {
     if (!isOpen) return;
-    const configured = providers.filter(isProviderConfigured);
-    if (configured.length === 0) return;
-    const ranked = [...configured].sort((a, b) => compareProvidersMostUsed(a, b, defaultProvider));
-    if (!configured.some((p) => p.id === selectedProvider)) {
+    const apiOnly = providers.filter((p) => !p.is_cli);
+    const configured = apiOnly.filter(isProviderConfigured);
+    const pool = configured.length > 0 ? configured : apiOnly;
+    if (pool.length === 0) return;
+    const ranked = [...pool].sort((a, b) => compareProvidersMostUsed(a, b, defaultProvider));
+    if (!apiOnly.some((p) => p.id === selectedProvider)) {
       setSelectedProvider(ranked[0].id);
     }
-    if (!configured.some((p) => p.id === newWorkerProvider)) {
+    if (!configured.some((p) => p.id === newWorkerProvider) && configured.length > 0) {
       setNewWorkerProvider(ranked[0].id);
     }
     // Only on open: user selection thereafter is theirs.
@@ -245,11 +270,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     }
   }, [isOpen, tab, sessionId, loadProfiles, loadInstructions]);
 
+  const cliProviders = useMemo(
+    () => providers.filter((p) => p.is_cli),
+    [providers]
+  );
+
+  const apiProviders = useMemo(
+    () => providers.filter((p) => !p.is_cli),
+    [providers]
+  );
+
   const filteredProviders = useMemo(() => {
     const q = providerQuery.trim().toLowerCase();
-    // Most-used first (configured providers lead; unconfigured catalog rows
+    // Most-used first (configured API providers lead; unconfigured catalog rows
     // remain listed here only so a key can be added, ranked last).
-    return [...providers]
+    return [...apiProviders]
       .sort((a, b) => compareProvidersMostUsed(a, b, selectedProvider))
       .filter(
         (p) =>
@@ -257,7 +292,30 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           p.display_name.toLowerCase().includes(q) ||
           p.id.toLowerCase().includes(q)
       );
-  }, [providers, providerQuery, selectedProvider]);
+  }, [apiProviders, providerQuery, selectedProvider]);
+
+  const modelGroups = useMemo(() => {
+    const q = modelQuery.trim().toLowerCase();
+    const usable = [
+      ...cliProviders.filter((p) => p.cli_installed),
+      ...apiProviders
+        .filter(isProviderConfigured)
+        .sort((a, b) => compareProvidersMostUsed(a, b, activeProvider || defaultProvider)),
+    ];
+    return usable
+      .map((p) => {
+        const models = !q
+          ? p.models
+          : p.models.filter(
+              (m) =>
+                m.toLowerCase().includes(q) ||
+                p.display_name.toLowerCase().includes(q) ||
+                p.id.toLowerCase().includes(q)
+            );
+        return { provider: p, models };
+      })
+      .filter((g) => !q || g.models.length > 0);
+  }, [cliProviders, apiProviders, modelQuery, activeProvider, defaultProvider]);
 
   const configuredProviders = useMemo(
     () => providers.filter(isProviderConfigured).sort((a, b) => compareProvidersMostUsed(a, b, selectedProvider)),
@@ -376,12 +434,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const NAV_TABS: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'general', label: 'General', icon: <Sliders size={14} /> },
-    { id: 'models', label: 'Models & Compact', icon: <Cpu size={14} /> },
-    { id: 'accounts', label: 'Accounts & Keys', icon: <Key size={14} /> },
+    { id: 'models', label: 'Models', icon: <Cpu size={14} /> },
+    { id: 'accounts', label: 'Providers', icon: <Key size={14} /> },
     { id: 'features', label: 'Features & Memory', icon: <Shield size={14} /> },
     { id: 'workers', label: 'Workers & Profiles', icon: <Users size={14} /> },
     { id: 'usage', label: 'Usage & Cost', icon: <BarChart3 size={14} /> },
   ];
+
+  const handleWarmCli = async (providerId: string) => {
+    setWarmingId(providerId);
+    setStatusMsg(null);
+    try {
+      await api.warmProvider(providerId, undefined, sessionId);
+      await onRefreshProviders();
+      setStatusMsg({ kind: 'ok', text: `Warming ${providerId} in background.` });
+    } catch (e) {
+      setStatusMsg({ kind: 'err', text: String(e) });
+    } finally {
+      setWarmingId(null);
+    }
+  };
+
+  const handleRefreshOne = async (providerId: string) => {
+    setRefreshingId(providerId);
+    setStatusMsg(null);
+    try {
+      if (onRefreshProvider) {
+        await onRefreshProvider(providerId, undefined, true);
+      } else {
+        await api.refreshProviderModels(providerId, undefined, true);
+      }
+      await onRefreshProviders();
+      setStatusMsg({ kind: 'ok', text: `Refreshed models for ${providerId}.` });
+    } catch (e) {
+      setStatusMsg({ kind: 'err', text: String(e) });
+    } finally {
+      setRefreshingId(null);
+    }
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -559,6 +649,125 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {tab === 'models' && (
               <div className="settings-group">
+                <div className="model-search-bar">
+                  <Search size={13} className="cred-search-icon" />
+                  <input
+                    type="text"
+                    className="form-input"
+                    placeholder="Search models across providers…"
+                    value={modelQuery}
+                    onChange={(e) => setModelQuery(e.target.value)}
+                  />
+                </div>
+
+                {modelGroups.length === 0 ? (
+                  <div className="setting-row">
+                    <div className="setting-row-info">
+                      <div className="setting-row-label">No matching models</div>
+                      <div className="setting-row-desc">
+                        Connect an API provider or install a local CLI (agy / claude / codex) under Providers.
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="cli-driver-list">
+                    {modelGroups.map(({ provider: p, models }, idx) => {
+                      const isSearching = modelQuery.trim().length > 0;
+                      const currentProv = activeProvider || defaultProvider;
+                      const currentMod = activeModel || defaultModel;
+                      const isExpanded =
+                        isSearching ||
+                        (expandedGroups[p.id] ?? (p.id === currentProv || idx === 0));
+                      const isWarm = p.is_cli && p.cli_status === 'Warm';
+                      return (
+                        <div key={p.id} className="model-group-card">
+                          <div className="model-group-head">
+                            <button
+                              type="button"
+                              className="model-group-head-left"
+                              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'inherit' }}
+                              onClick={() =>
+                                setExpandedGroups((prev) => ({ ...prev, [p.id]: !isExpanded }))
+                              }
+                            >
+                              {isExpanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+                              {p.is_cli && <Terminal size={13} className="text-muted" />}
+                              <span className="cli-driver-name">{p.display_name}</span>
+                              {p.is_cli && p.cli_status && (
+                                <span className={`cli-status-pill ${isWarm ? 'warm' : ''}`}>
+                                  {p.cli_status}
+                                </span>
+                              )}
+                            </button>
+                            <div className="model-group-head-right">
+                              <span className="picker-count tabular-nums">{models.length}</span>
+                              <button
+                                type="button"
+                                className="picker-mini-btn"
+                                disabled={refreshingId === p.id}
+                                title={`Refresh models for ${p.display_name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleRefreshOne(p.id);
+                                }}
+                              >
+                                <RefreshCw
+                                  size={11}
+                                  className={refreshingId === p.id ? 'spin' : ''}
+                                />
+                              </button>
+                            </div>
+                          </div>
+                          {isExpanded && (
+                            <div className="model-group-body">
+                              {models.length === 0 ? (
+                                <div className="setting-row-desc" style={{ padding: '6px 10px' }}>
+                                  No models cached yet. Click refresh to fetch.
+                                </div>
+                              ) : (
+                                models.slice(0, 120).map((m) => {
+                                  const isActive = p.id === currentProv && m === currentMod;
+                                  return (
+                                    <button
+                                      key={m}
+                                      type="button"
+                                      className={`model-group-row ${isActive ? 'active' : ''}`}
+                                      onClick={() => {
+                                        if (onSelectModel) {
+                                          void onSelectModel(
+                                            p.id,
+                                            m,
+                                            sessionId ? 'session' : 'global',
+                                            sessionId ? 'session' : 'default'
+                                          )
+                                            .then(() =>
+                                              setStatusMsg({
+                                                kind: 'ok',
+                                                text: `Selected ${p.display_name} / ${m}.`,
+                                              })
+                                            )
+                                            .catch((e) =>
+                                              setStatusMsg({ kind: 'err', text: String(e) })
+                                            );
+                                        }
+                                      }}
+                                    >
+                                      <span className="model-group-row-name">{m}</span>
+                                      {isActive && <Check size={13} className="text-accent" />}
+                                    </button>
+                                  );
+                                })
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="settings-section-label">Routing &amp; Compaction</div>
+
                 <button
                   type="button"
                   className="setting-row setting-row-clickable"
@@ -766,7 +975,70 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             )}
 
             {tab === 'accounts' && (
-              <div className="settings-group">
+              <div className="settings-group settings-group-fill">
+                {cliProviders.length > 0 && (
+                  <>
+                    <div className="settings-section-label">Local CLIs</div>
+                    <div className="cli-driver-list">
+                      {cliProviders.map((cli) => {
+                        const isWarm = cli.cli_status === 'Warm';
+                        return (
+                          <div key={cli.id} className="cli-driver-card">
+                            <div className="cli-driver-main">
+                              <div className="cli-driver-title-row">
+                                <Terminal size={13} className="text-muted" />
+                                <span className="cli-driver-name">{cli.display_name}</span>
+                                {cli.protocol_label && (
+                                  <span className="cli-protocol-tag">{cli.protocol_label}</span>
+                                )}
+                                <span
+                                  className={`cli-status-pill ${
+                                    isWarm ? 'warm' : !cli.cli_installed ? 'missing' : ''
+                                  }`}
+                                >
+                                  {cli.cli_status || (cli.cli_installed ? 'Detected' : 'Not installed')}
+                                </span>
+                              </div>
+                              <div className="cli-driver-sub">
+                                {cli.cli_installed
+                                  ? `${cli.models.length} models · Uses your official local CLI login`
+                                  : cli.install_hint || 'Not found on PATH'}
+                              </div>
+                            </div>
+                            {cli.cli_installed && (
+                              <div className="inline-row">
+                                <button
+                                  type="button"
+                                  className="picker-mini-btn"
+                                  disabled={warmingId === cli.id}
+                                  onClick={() => void handleWarmCli(cli.id)}
+                                >
+                                  <Sparkles size={11} />
+                                  <span>{warmingId === cli.id ? 'Warming…' : 'Warm'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="picker-mini-btn"
+                                  disabled={refreshingId === cli.id}
+                                  onClick={() => void handleRefreshOne(cli.id)}
+                                  title="Refresh models"
+                                >
+                                  <RefreshCw
+                                    size={11}
+                                    className={refreshingId === cli.id ? 'spin' : ''}
+                                  />
+                                  <span>Models</span>
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                )}
+
+                <div className="settings-section-label">API Providers</div>
                 <div className="connect-imports-bar">
                   <span className="connect-imports-label">Import local logins:</span>
                   <button
@@ -862,9 +1134,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <span className="picker-provider-name">{p.display_name}</span>
                           </span>
                           {used > 0 ? (
-                            <span className="picker-count">{used}× used</span>
+                            <span className="picker-count">{used}×</span>
                           ) : p.accounts.length > 0 ? (
-                            <span className="picker-count">{p.accounts.length}</span>
+                            <span className="picker-count">{p.accounts.length}a</span>
                           ) : null}
                         </button>
                         );
@@ -996,11 +1268,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                     <div className="form-group">
                       <label className="form-label">Add account / API key</label>
-                      <div className="inline-row">
+                      <div className="cred-add-row">
                         <input
                           type="text"
                           className="form-input"
-                          style={{ width: 120 }}
+                          style={{ width: 130 }}
                           placeholder="Label"
                           value={accLabel}
                           onChange={(e) => setAccLabel(e.target.value)}

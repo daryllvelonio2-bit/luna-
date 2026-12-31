@@ -83,6 +83,12 @@ export interface ProviderInfo {
   usage_count?: number;
   /** Most recent account activity (ISO timestamp), or derived client-side. */
   last_used?: string | null;
+  /** True for local headless CLI providers (`agy-cli`, `claude-cli`, `codex-cli`). */
+  is_cli?: boolean;
+  cli_installed?: boolean;
+  cli_status?: string | null;
+  protocol_label?: string | null;
+  install_hint?: string | null;
 }
 
 /** Provider usage aggregates for “most used first” ordering. */
@@ -109,8 +115,9 @@ export function compareProvidersMostUsed(a: ProviderInfo, b: ProviderInfo, activ
   return a.display_name.localeCompare(b.display_name);
 }
 
-/** A provider is usable when configured or it has at least one account. */
+/** A provider is usable when it's an installed CLI, configured, or has an account. */
 export function isProviderConfigured(p: ProviderInfo): boolean {
+  if (p.is_cli) return Boolean(p.cli_installed);
   return p.configured || p.accounts.length > 0;
 }
 

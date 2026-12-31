@@ -6,6 +6,7 @@ import type {
   ProviderInfo,
   RotationStrategy,
 } from '../types';
+import { api } from '../api';
 import { compareProvidersMostUsed, isProviderConfigured, providerUsage } from '../types';
 import {
   Search,
@@ -207,8 +208,7 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
   }, [isOpen, activeProvider, initialTarget, initialScope, sessionId]);
 
   const sortedProviders = useMemo(() => {
-    // Only providers the user can actually use: configured (has credentials).
-    // Most-used first; unconfigured catalog entries never list here.
+    // Only providers the user can actually use: installed CLIs or configured API providers.
     return providers
       .filter(isProviderConfigured)
       .sort((a, b) => compareProvidersMostUsed(a, b, activeProvider));
@@ -230,9 +230,19 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     return sortedProviders.filter(
       (p) =>
         p.display_name.toLowerCase().includes(normalizedQuery) ||
-        p.id.toLowerCase().includes(normalizedQuery)
+        p.id.toLowerCase().includes(normalizedQuery) ||
+        (p.protocol_label || '').toLowerCase().includes(normalizedQuery)
     );
   }, [sortedProviders, normalizedQuery]);
+
+  const cliProviders = useMemo(
+    () => filteredProviders.filter((p) => p.is_cli),
+    [filteredProviders]
+  );
+  const apiProviders = useMemo(
+    () => filteredProviders.filter((p) => !p.is_cli),
+    [filteredProviders]
+  );
 
   const rawModelsForStep = useMemo(() => {
     if (accountModels !== null) return accountModels;
@@ -318,7 +328,11 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
     setShowCustomProvider(false);
     setErrorMsg(null);
     setQuery('');
-    if (accs.length <= 1) {
+    if (prov?.is_cli) {
+      void api.warmProvider(providerId, undefined, sessionId).catch(() => {});
+      setSelectedAccountId(null);
+      setStep('model');
+    } else if (accs.length <= 1) {
       setSelectedAccountId(accs.length === 1 ? accs[0].id : null);
       setStep('model');
     } else {
@@ -591,49 +605,98 @@ export const ModelPickerModal: React.FC<ModelPickerModalProps> = ({
             <div className="popover-list">
               {filteredProviders.length === 0 ? (
                 <div className="popover-empty-block text-muted">
-                  No configured providers yet. Add a key for a provider, or use Custom to add an endpoint.
+                  No configured providers yet. Add a key for a provider, install a local CLI (agy / claude / codex), or use Custom to add an endpoint.
                 </div>
-              ) : filteredProviders.map((p) => {
-                const isActive = p.id === activeProvider;
-                const used = providerUsage(p).used;
-                return (
-                  <div key={p.id} className={`popover-row-wrap ${isActive ? 'active' : ''}`}>
-                    <button
-                      type="button"
-                      className="popover-row-btn"
-                      onClick={() => handleSelectProvider(p.id)}
-                    >
-                      <span className="picker-provider-left">
-                        <span className="picker-status-dot configured" />
-                        <span className="picker-provider-name">{p.display_name}</span>
-                      </span>
-                      <span className="popover-row-right">
-                        {used > 0 && <span className="picker-count">{used}× used</span>}
-                        <span className="picker-count">
-                          {p.accounts.length > 0 ? `${p.accounts.length}a` : `${p.models.length}m`}
-                        </span>
-                        <ChevronRight size={13} className="text-muted" />
-                      </span>
-                    </button>
-                    {p.is_custom && onRemoveCustomProvider && (
-                      <button
-                        type="button"
-                        className="popover-del-btn"
-                        title={`Remove custom provider ${p.display_name}`}
-                        aria-label={`Remove custom provider ${p.display_name}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (window.confirm(`Remove custom provider "${p.display_name}"? This deletes its config and saved keys.`)) {
-                            void onRemoveCustomProvider(p.id).catch((err) => setErrorMsg(String(err)));
-                          }
-                        }}
-                      >
-                        <Trash2 size={12} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+              ) : (
+                <>
+                  {cliProviders.length > 0 && (
+                    <>
+                      <div className="popover-section-label">Local CLIs</div>
+                      {cliProviders.map((p) => {
+                        const isActive = p.id === activeProvider;
+                        const statusText = p.cli_status || 'Detected';
+                        const isWarm = statusText === 'Warm';
+                        return (
+                          <div key={p.id} className={`popover-row-wrap ${isActive ? 'active' : ''}`}>
+                            <button
+                              type="button"
+                              className="popover-row-btn"
+                              onClick={() => handleSelectProvider(p.id)}
+                            >
+                              <span className="picker-provider-left">
+                                <span
+                                  className={`picker-status-dot ${isWarm ? 'configured' : 'cli'}`}
+                                />
+                                <span className="picker-provider-meta">
+                                  <span className="picker-provider-name">{p.display_name}</span>
+                                  {p.protocol_label && (
+                                    <span className="picker-provider-sub">{p.protocol_label}</span>
+                                  )}
+                                </span>
+                              </span>
+                              <span className="popover-row-right">
+                                <span className={`cli-status-pill ${isWarm ? 'warm' : ''}`}>
+                                  {statusText}
+                                </span>
+                                <span className="picker-count">{p.models.length}m</span>
+                                <ChevronRight size={13} className="text-muted" />
+                              </span>
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+                  {apiProviders.length > 0 && (
+                    <>
+                      {cliProviders.length > 0 && (
+                        <div className="popover-section-label">API Providers</div>
+                      )}
+                      {apiProviders.map((p) => {
+                        const isActive = p.id === activeProvider;
+                        const used = providerUsage(p).used;
+                        return (
+                          <div key={p.id} className={`popover-row-wrap ${isActive ? 'active' : ''}`}>
+                            <button
+                              type="button"
+                              className="popover-row-btn"
+                              onClick={() => handleSelectProvider(p.id)}
+                            >
+                              <span className="picker-provider-left">
+                                <span className="picker-status-dot configured" />
+                                <span className="picker-provider-name">{p.display_name}</span>
+                              </span>
+                              <span className="popover-row-right">
+                                {used > 0 && <span className="picker-count">{used}×</span>}
+                                <span className="picker-count">
+                                  {p.accounts.length > 0 ? `${p.accounts.length}a` : `${p.models.length}m`}
+                                </span>
+                                <ChevronRight size={13} className="text-muted" />
+                              </span>
+                            </button>
+                            {p.is_custom && onRemoveCustomProvider && (
+                              <button
+                                type="button"
+                                className="popover-del-btn"
+                                title={`Remove custom provider ${p.display_name}`}
+                                aria-label={`Remove custom provider ${p.display_name}`}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  if (window.confirm(`Remove custom provider "${p.display_name}"? This deletes its config and saved keys.`)) {
+                                    void onRemoveCustomProvider(p.id).catch((err) => setErrorMsg(String(err)));
+                                  }
+                                }}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </>
+                  )}
+                </>
+              )}
             </div>
           )}
         </>
