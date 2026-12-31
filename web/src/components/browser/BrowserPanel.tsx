@@ -275,6 +275,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const handleApplyRef = useRef<(note: string, sendNow: boolean) => Promise<void>>(async () => {});
   const draftCacheKey = `luna-browser-draft-${sessionId}`;
   const queueCacheKey = `luna-browser-queue-${sessionId}`;
+  const draftHydratedKeyRef = useRef<string | null>(null);
+  const queueHydratedKeyRef = useRef<string | null>(null);
 
   // Restore queued batch comments across reloads and tab switches.
   useEffect(() => {
@@ -289,9 +291,11 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     } catch {
       setCommentQueue([]);
     }
+    queueHydratedKeyRef.current = queueCacheKey;
   }, [queueCacheKey]);
 
   useEffect(() => {
+    if (queueHydratedKeyRef.current !== queueCacheKey) return;
     try {
       sessionStorage.setItem(queueCacheKey, JSON.stringify(commentQueue));
     } catch {
@@ -326,34 +330,45 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   }, []);
 
-  // Restore cached draft comment/capture across tab switches and page reloads.
+  // Restore cached draft comment/capture, mode, viewport preset, and fullscreen across reloads.
   useEffect(() => {
     try {
       const raw = sessionStorage.getItem(draftCacheKey);
-      if (!raw) return;
-      const parsed = JSON.parse(raw) as {
-        captureNote?: string;
-        pendingCapture?: BrowserCapturePayload | null;
-        mode?: BrowserMode;
-      };
-      if (typeof parsed.captureNote === 'string') setCaptureNote(parsed.captureNote);
-      if (parsed.pendingCapture) setPendingCapture(parsed.pendingCapture);
-      if (parsed.mode) setMode(parsed.mode);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          captureNote?: string;
+          pendingCapture?: BrowserCapturePayload | null;
+          mode?: BrowserMode;
+          literalFullscreen?: boolean;
+          viewportPreset?: string;
+        };
+        if (typeof parsed.captureNote === 'string') setCaptureNote(parsed.captureNote);
+        if (parsed.pendingCapture) setPendingCapture(parsed.pendingCapture);
+        if (parsed.mode) setMode(parsed.mode);
+        if (typeof parsed.literalFullscreen === 'boolean') {
+          setLiteralFullscreen(parsed.literalFullscreen);
+        }
+        if (typeof parsed.viewportPreset === 'string' && parsed.viewportPreset) {
+          setViewportPreset(parsed.viewportPreset);
+        }
+      }
     } catch {
       // ignore corrupted sessionStorage entry
     }
+    draftHydratedKeyRef.current = draftCacheKey;
   }, [draftCacheKey]);
 
   useEffect(() => {
+    if (draftHydratedKeyRef.current !== draftCacheKey) return;
     try {
       sessionStorage.setItem(
         draftCacheKey,
-        JSON.stringify({ captureNote, pendingCapture, mode }),
+        JSON.stringify({ captureNote, pendingCapture, mode, literalFullscreen, viewportPreset }),
       );
     } catch {
       // ignore storage quota errors
     }
-  }, [draftCacheKey, captureNote, pendingCapture, mode]);
+  }, [draftCacheKey, captureNote, pendingCapture, mode, literalFullscreen, viewportPreset]);
 
   // Toggle literal 100vw x 100vh fullscreen on <body> so no ancestor `contain`/`backdrop-filter`
   // traps `position: fixed`, and zero Luna headers/toolbars remain visible.

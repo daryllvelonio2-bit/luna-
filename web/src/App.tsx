@@ -318,9 +318,55 @@ export const App: React.FC = () => {
   const [schedules, setSchedules] = useState<ScheduleTask[]>([]);
   const [plugins, setPlugins] = useState<PluginSummary[]>([]);
   const [activeChatPluginId, setActiveChatPluginId] = useState<string | null>(null);
-  const [sidePanelOpen, setSidePanelOpen] = useState(false);
-  const [sidePanelTab, setSidePanelTab] = useState<SidePanelTab>('browser');
-  const [sidePanelWide, setSidePanelWide] = useState(false);
+  const [sidePanelOpen, setSidePanelOpen] = useState<boolean>(() => {
+    try {
+      const raw = sessionStorage.getItem('luna.sidePanel.v1');
+      if (!raw) return false;
+      return Boolean((JSON.parse(raw) as { open?: boolean }).open);
+    } catch {
+      return false;
+    }
+  });
+  const [sidePanelTab, setSidePanelTab] = useState<SidePanelTab>(() => {
+    try {
+      const raw = sessionStorage.getItem('luna.sidePanel.v1');
+      const tab = raw ? (JSON.parse(raw) as { tab?: SidePanelTab }).tab : undefined;
+      return tab === 'browser' || tab === 'tasks' || tab === 'diffs' || tab === 'media' || tab === 'ui'
+        ? tab
+        : 'browser';
+    } catch {
+      return 'browser';
+    }
+  });
+  const [sidePanelWide, setSidePanelWide] = useState<boolean>(() => {
+    try {
+      const raw = sessionStorage.getItem('luna.sidePanel.v1');
+      if (!raw) return false;
+      return Boolean((JSON.parse(raw) as { wide?: boolean }).wide);
+    } catch {
+      return false;
+    }
+  });
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(
+        'luna.sidePanel.v1',
+        JSON.stringify({ open: sidePanelOpen, tab: sidePanelTab, wide: sidePanelWide }),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [sidePanelOpen, sidePanelTab, sidePanelWide]);
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    try {
+      sessionStorage.setItem('luna.activeSessionId.v1', activeSessionId);
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [activeSessionId]);
   const [sidePanelWidth, setSidePanelWidth] = useState<number | null>(() => {
     try {
       const n = Number(localStorage.getItem('luna.sidePanelWidth.v1'));
@@ -695,9 +741,17 @@ export const App: React.FC = () => {
         if (data.pinned_skills) setGlobalPinnedSkills(data.pinned_skills);
 
         if (data.sessions.length > 0) {
-          const firstId = data.sessions[0].record.id;
-          setActiveSessionId(firstId);
-          loadTranscript(firstId);
+          let targetId = data.sessions[0].record.id;
+          try {
+            const saved = sessionStorage.getItem('luna.activeSessionId.v1');
+            if (saved && data.sessions.some((s) => s.record.id === saved)) {
+              targetId = saved;
+            }
+          } catch {
+            // ignore storage errors
+          }
+          setActiveSessionId(targetId);
+          loadTranscript(targetId);
         }
       })
       .catch((e) => showError(`Failed to initialize: ${String(e)}`));
