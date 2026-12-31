@@ -85,26 +85,48 @@ function formatBridgeCaptureMarkdown(
   rect: { x: number; y: number; width: number; height: number },
   element: BrowserElementInfo | null,
 ): string {
+  const MAX_TEXT = 120;
+  const MAX_HTML = 320;
+  const page = url || title;
+  const sel = element?.selector || '';
   const lines: string[] = [
-    `[UI Capture — ${mode}]`,
-    `Page: ${title} (${url})`,
-    `Region: x=${Math.round(rect.x)}, y=${Math.round(rect.y)}, w=${Math.round(rect.width)}, h=${Math.round(rect.height)}`,
+    sel
+      ? `[${mode}] \`${sel}\` (${Math.round(rect.width)}×${Math.round(rect.height)}) — ${page}`
+      : `[${mode}] (${Math.round(rect.width)}×${Math.round(rect.height)}) — ${page}`,
   ];
   if (element) {
-    if (element.selector) lines.push(`Selector: \`${element.selector}\``);
-    if (element.dom_path) lines.push(`Path: \`${element.dom_path}\``);
-    if (element.classes?.length) lines.push(`Classes: ${element.classes.slice(0, 16).join(' ')}`);
-    if (element.role) lines.push(`Role: ${element.role}`);
-    if (element.aria_label) lines.push(`Aria-label: "${element.aria_label}"`);
-    if (element.src) lines.push(`Src: ${element.src}`);
-    if (element.href) lines.push(`Href: ${element.href}`);
-    if (element.text) lines.push(`Text: "${element.text}"`);
-    const styleEntries = Object.entries(element.styles ?? {}).slice(0, 18).sort(([a], [b]) => a.localeCompare(b));
-    if (styleEntries.length) {
-      lines.push(`Computed styles: ${styleEntries.map(([k, v]) => `${k}: ${v}`).join('; ')}`);
+    const meta: string[] = [];
+    if (element.src) meta.push(`Src: ${element.src}`);
+    if (element.href) meta.push(`Href: ${element.href}`);
+    if (element.aria_label) meta.push(`Aria-label: "${element.aria_label}"`);
+    if (meta.length) lines.push(meta.join(' · '));
+    if (element.text) {
+      const t = element.text.trim();
+      lines.push(`Text: "${t.length > MAX_TEXT ? `${t.slice(0, MAX_TEXT)}…` : t}"`);
+    }
+    const styles = element.styles ?? {};
+    const skip = new Set(['0px', '0', 'none', 'normal', 'auto', 'static', 'visible', 'rgba(0, 0, 0, 0)']);
+    const useful = Object.entries(styles)
+      .filter(([k, v]) => {
+        if (!v || skip.has(v.trim())) return false;
+        if (k === 'opacity' && v.trim() === '1') return false;
+        if (/^margin(Top|Right|Bottom|Left)$/.test(k) && 'margin' in styles) return false;
+        if (/^padding(Top|Right|Bottom|Left)$/.test(k) && 'padding' in styles) return false;
+        if ((k === 'rowGap' || k === 'columnGap') && 'gap' in styles) return false;
+        return true;
+      })
+      .slice(0, 8)
+      .sort(([a], [b]) => a.localeCompare(b));
+    if (useful.length) {
+      lines.push(`Styles: ${useful.map(([k, v]) => `${k}: ${v}`).join('; ')}`);
     }
     if (element.outer_html) {
-      lines.push(`HTML:\n\`\`\`html\n${element.outer_html}\n\`\`\``);
+      const compact = element.outer_html.replace(/\s+/g, ' ').trim();
+      const isIcon = element.tag === 'svg' || element.tag === 'img' || compact.includes('<svg');
+      if (isIcon || compact.length <= MAX_HTML) {
+        const clipped = compact.length > MAX_HTML ? `${compact.slice(0, MAX_HTML)}…` : compact;
+        lines.push(`\`\`\`html\n${clipped}\n\`\`\``);
+      }
     }
   }
   return lines.join('\n');
@@ -1334,7 +1356,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     if (!pendingCapture) return;
     const note = captureNote.trim();
     const ctx = note
-      ? `${pendingCapture.context_markdown}\nNote: ${note}`
+      ? `${note}\n\n${pendingCapture.context_markdown}`
       : pendingCapture.context_markdown;
     const imgs = pendingCapture.image ? [pendingCapture.image] : [];
     if (sendNow && onSendCapture) {
