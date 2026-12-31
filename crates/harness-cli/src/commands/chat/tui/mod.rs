@@ -93,8 +93,11 @@ use state::{
 };
 use theme::shorten_cwd;
 
-/// Ensures raw mode, mouse capture, bracketed paste, and the alternate screen are always restored.
-struct TuiTerminalGuard;
+/// Ensures raw mode, mouse capture, bracketed paste, terminal background sync,
+/// and the alternate screen are always restored.
+struct TuiTerminalGuard {
+    last_terminal_bg: Option<ratatui::style::Color>,
+}
 
 impl TuiTerminalGuard {
     fn enter() -> Result<Self, HarnessError> {
@@ -121,12 +124,34 @@ impl TuiTerminalGuard {
                 crossterm::event::KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES,
             )
         );
-        Ok(Self)
+        Ok(Self {
+            last_terminal_bg: None,
+        })
+    }
+
+    /// Sync the terminal emulator's default background (OSC 11/111) to `bg` so
+    /// padding, fractional-cell edges, and gutters match the active canvas.
+    /// Best-effort: terminals that ignore dynamic color sequences keep working.
+    fn sync_background(&mut self, bg: ratatui::style::Color) {
+        if let Some(seq) = theme::terminal_bg_sync_sequence(self.last_terminal_bg, bg) {
+            use std::io::Write;
+            let mut out = io::stdout();
+            let _ = out.write_all(seq.as_bytes());
+            let _ = out.flush();
+            self.last_terminal_bg = Some(bg);
+        }
     }
 }
 
 impl Drop for TuiTerminalGuard {
     fn drop(&mut self) {
+        // Restore the terminal profile's default background only if we changed it.
+        if matches!(self.last_terminal_bg, Some(ratatui::style::Color::Rgb(..))) {
+            use std::io::Write;
+            let mut out = io::stdout();
+            let _ = out.write_all(theme::OSC_RESET_BACKGROUND.as_bytes());
+            let _ = out.flush();
+        }
         // Separate best-effort pop (unsupported on the legacy Windows
         // console, as in `enter`) so its failure cannot skip teardown.
         let _ = crossterm::execute!(io::stdout(), crossterm::event::PopKeyboardEnhancementFlags);
@@ -187,13 +212,14 @@ pub(in crate::commands::chat) async fn run(
     // Web-only: the system prompt is built per turn on the daemon, so the
     // rich-output block is enabled there via the bridge (best-effort at
     // startup; `WebBridge::set_session_tui_output`).
-    let _term_guard = TuiTerminalGuard::enter()?;
+    let mut term_guard = TuiTerminalGuard::enter()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
     terminal.clear()?;
 
     let mut env = Env::new(runtime);
     theme::set_active_theme(env.config.display.theme, env.config.display.theme_variant);
+    term_guard.sync_background(theme::bg_canvas());
     crate::startup_trace::mark("tui_terminal_entered");
     let mut st = init_tui_state(&mut env, open_team).await?;
     st.session_lock = Some(initial_lock);
@@ -387,6 +413,7 @@ pub(in crate::commands::chat) async fn run(
                 animation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             }
             theme::set_active_theme(env.config.display.theme, env.config.display.theme_variant);
+            term_guard.sync_background(theme::bg_canvas());
             let w = terminal.size().map(|s| s.width as usize).unwrap_or(100);
             // Skip the snapshot clone when nothing the snapshot contains has
             // changed since the last frame (e.g. a redraw forced by the 1 Hz
@@ -1190,7 +1217,7 @@ pub(in crate::commands::chat) async fn run(
 
     let session_record = env.store.get(env.session_id).await.ok();
     let session_id_copy = env.session_id.clone();
-    drop(_term_guard);
+    drop(term_guard);
     runtime.ui.set_tui_mode(false);
 
     if let Some(record) = session_record {
