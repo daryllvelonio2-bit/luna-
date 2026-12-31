@@ -584,44 +584,26 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
   z-index: 30;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border-radius: 10px;
+  gap: 8px;
+  padding: 10px 10px 10px 12px;
+  border-radius: 14px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-elevated);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.04);
 }
 
 .browser-float-comment-head {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
   min-width: 0;
 }
 
-.browser-float-thumb {
-  width: 24px;
-  height: 24px;
-  object-fit: cover;
-  border-radius: 5px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-code);
-  flex-shrink: 0;
-}
-
-.browser-float-thumb-fallback {
-  width: 24px;
-  height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 5px;
-  border: 1px solid var(--border-subtle);
-  background: var(--bg-code);
-  color: var(--text-muted);
-  font-family: var(--font-mono);
-  font-size: 9px;
-  font-weight: 600;
+.browser-float-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #ff7448;
   flex-shrink: 0;
 }
 
@@ -639,7 +621,28 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
 .browser-float-comment-row {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
+}
+
+.browser-float-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-code);
+  color: var(--text-primary);
+  font-size: 12.5px;
+  outline: none !important;
+  box-shadow: none !important;
+  transition: border-color 0.14s ease;
+}
+
+.browser-float-input:focus {
+  border-color: var(--border-strong);
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 .browser-floating-dock {
@@ -774,11 +777,14 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
   background: var(--bg-code);
   color: var(--text-primary);
   font-size: 12px;
-  outline: none;
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 .browser-pill-input:focus {
-  border-color: var(--accent);
+  border-color: var(--border-strong);
+  outline: none !important;
+  box-shadow: none !important;
 }
 
 .browser-pill-send {
@@ -786,16 +792,18 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
   align-items: center;
   justify-content: center;
   gap: 4px;
+  min-width: 28px;
   height: 28px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid var(--accent);
+  padding: 0 8px;
+  border-radius: 999px;
+  border: none;
   background: var(--accent);
-  color: #fff;
+  color: var(--bg-canvas);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
   flex-shrink: 0;
+  transition: background 0.14s ease, transform 0.1s ease;
 }
 
 .browser-pill-send:hover:not(:disabled) {
@@ -803,7 +811,7 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
 }
 
 .browser-pill-send:disabled {
-  opacity: 0.45;
+  opacity: 0.42;
   cursor: default;
 }
 

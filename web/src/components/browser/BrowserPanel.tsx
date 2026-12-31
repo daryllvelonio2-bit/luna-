@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   Crop,
   Globe,
   LoaderCircle,
@@ -14,7 +15,6 @@ import {
   Paperclip,
   Power,
   RotateCw,
-  Send,
   X,
   Zap,
 } from 'lucide-react';
@@ -153,7 +153,7 @@ type QueuedInteraction =
 interface BridgeSnapshotMsg {
   __lunaBridge: true;
   token: string;
-  type: 'ready' | 'meta' | 'snapshot' | 'captured' | 'shortcut' | 'error';
+  type: 'ready' | 'meta' | 'snapshot' | 'captured' | 'shortcut' | 'scroll' | 'error';
   name?: string;
   url?: string;
   title?: string;
@@ -203,6 +203,10 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [changes, setChanges] = useState<BrowserVisualChange[]>([]);
   const [pendingCapture, setPendingCapture] = useState<BrowserCapturePayload | null>(null);
   const [captureNote, setCaptureNote] = useState('');
+  const captureNoteRef = useRef('');
+  captureNoteRef.current = captureNote;
+  const pendingCaptureRef = useRef<BrowserCapturePayload | null>(null);
+  pendingCaptureRef.current = pendingCapture;
   const [livePoll, setLivePoll] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [wsHasFrame, setWsHasFrame] = useState(false);
@@ -514,6 +518,13 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           }
         } else if (msg.name === 'sendEdits') {
           void handleApplyRef.current('', true);
+        }
+        return;
+      }
+      if (msg.type === 'scroll') {
+        if (pendingCaptureRef.current && !captureNoteRef.current.trim()) {
+          setPendingCapture(null);
+          setCaptureNote('');
         }
         return;
       }
@@ -1706,7 +1717,16 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             )}
           </div>
         ) : (
-          <div ref={stageRef} className="browser-stage">
+          <div
+            ref={stageRef}
+            className="browser-stage"
+            onScroll={() => {
+              if (pendingCaptureRef.current && !captureNoteRef.current.trim()) {
+                setPendingCapture(null);
+                setCaptureNote('');
+              }
+            }}
+          >
             <div
               ref={canvasRef}
               className={`browser-canvas-wrap mode-${mode}`}
@@ -1750,8 +1770,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
         {pendingCapture && (() => {
           const stageRect = stageRef.current?.getBoundingClientRect();
-          const boxW = 276;
-          const boxH = 92;
+          const boxW = 296;
+          const boxH = 88;
           let left = 12;
           let top = 12;
           if (stageRect) {
@@ -1771,37 +1791,29 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                       height: br.top - tl.top,
                     };
                   })();
-            const preferRight = targetRect.x + targetRect.width + 10 + boxW <= stageRect.width - 8;
+            const preferRight = targetRect.x + targetRect.width + 12 + boxW <= stageRect.width - 10;
             left = preferRight
-              ? targetRect.x + targetRect.width + 10
-              : Math.max(8, Math.min(stageRect.width - boxW - 8, targetRect.x));
-            top = Math.max(8, Math.min(stageRect.height - boxH - 8, targetRect.y));
+              ? targetRect.x + targetRect.width + 12
+              : Math.max(10, Math.min(stageRect.width - boxW - 10, targetRect.x));
+            top = Math.max(10, Math.min(stageRect.height - boxH - 10, targetRect.y));
           }
+          const rawSel =
+            pendingCapture.element?.selector ||
+            `Region ${Math.round(pendingCapture.rect.width)}×${Math.round(pendingCapture.rect.height)}`;
+          const shortSel = rawSel.split(' > ').slice(-1)[0] || rawSel;
           return (
             <div
               className="browser-float-comment"
               style={{ left, top, width: boxW }}
             >
               <div className="browser-float-comment-head">
-                {pendingCapture.image ? (
-                  <img
-                    src={pendingCapture.image}
-                    alt="Captured"
-                    className="browser-float-thumb"
-                  />
-                ) : (
-                  <span className="browser-float-thumb-fallback">
-                    {capturePendingShot ? (
-                      <LoaderCircle size={12} className="browser-spin" />
-                    ) : (
-                      'UI'
-                    )}
-                  </span>
-                )}
-                <span className="browser-float-sel">
-                  {pendingCapture.element?.selector ||
-                    `${Math.round(pendingCapture.rect.width)}×${Math.round(pendingCapture.rect.height)}`}
+                <span className="browser-float-dot" />
+                <span className="browser-float-sel" title={rawSel}>
+                  {shortSel}
                 </span>
+                {capturePendingShot && (
+                  <LoaderCircle size={11} className="browser-spin" style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
+                )}
                 <button
                   type="button"
                   className="browser-pill-btn"
@@ -1809,14 +1821,14 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                     setPendingCapture(null);
                     setCaptureNote('');
                   }}
-                  title="Cancel"
+                  title="Dismiss (Esc)"
                 >
                   <X size={12} />
                 </button>
               </div>
               <div className="browser-float-comment-row">
                 <input
-                  className="browser-pill-input"
+                  className="browser-float-input"
                   value={captureNote}
                   onChange={(e) => setCaptureNote(e.target.value)}
                   placeholder="Tell Luna what to change…"
@@ -1835,7 +1847,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                   type="button"
                   className="browser-pill-btn"
                   onClick={() => submitPendingCapture(false)}
-                  title="Attach to composer without sending"
+                  title="Attach without sending"
                 >
                   <Paperclip size={12} />
                 </button>
@@ -1843,9 +1855,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                   type="button"
                   className="browser-pill-send"
                   onClick={() => submitPendingCapture(Boolean(onSendCapture))}
-                  title="Send to Luna now (Enter)"
+                  title="Send to Luna (Enter)"
                 >
-                  <Send size={11} />
+                  <ArrowUp size={13} strokeWidth={2.4} />
                 </button>
               </div>
             </div>
