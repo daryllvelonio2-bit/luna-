@@ -12,7 +12,6 @@ import {
   MousePointer2,
   MousePointerClick,
   Move,
-  Paperclip,
   Power,
   RotateCw,
   X,
@@ -203,6 +202,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [changes, setChanges] = useState<BrowserVisualChange[]>([]);
   const [pendingCapture, setPendingCapture] = useState<BrowserCapturePayload | null>(null);
   const [captureNote, setCaptureNote] = useState('');
+  const [pastedImages, setPastedImages] = useState<string[]>([]);
   const captureNoteRef = useRef('');
   captureNoteRef.current = captureNote;
   const pendingCaptureRef = useRef<BrowserCapturePayload | null>(null);
@@ -456,6 +456,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         const capEl = msg.element ?? null;
         const capRect = msg.rect;
         const immediateMd = formatBridgeCaptureMarkdown(capMode, capUrl, capTitle, capRect, capEl);
+        setPastedImages([]);
         setPendingCapture({
           image: null,
           rect: capRect,
@@ -1363,26 +1364,49 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   };
 
-  const submitPendingCapture = (sendNow: boolean) => {
+  const handleCapturePaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (!item.type.startsWith('image/')) continue;
+      const file = item.getAsFile();
+      if (!file) continue;
+      e.preventDefault();
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setPastedImages((prev) => [...prev, reader.result as string].slice(0, 4));
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const submitPendingCapture = () => {
     if (!pendingCapture) return;
     const note = captureNote.trim();
     const ctx = note
       ? `${note}\n\n${pendingCapture.context_markdown}`
       : pendingCapture.context_markdown;
-    const imgs = pendingCapture.image ? [pendingCapture.image] : [];
-    if (sendNow && onSendCapture) {
+    const imgs = [
+      ...(pendingCapture.image ? [pendingCapture.image] : []),
+      ...pastedImages,
+    ];
+    if (onSendCapture) {
       onSendCapture(ctx, imgs);
       onNotify?.('Sent captured UI to Luna.', 'info');
     } else {
       onAttachCapture({
         id: `browser-cap-${Date.now()}`,
-        image: pendingCapture.image ?? '',
+        image: imgs[0] ?? '',
         contextMarkdown: ctx,
       });
       onNotify?.('Captured UI attached to composer.', 'info');
     }
     setPendingCapture(null);
     setCaptureNote('');
+    setPastedImages([]);
   };
 
   const activePreset = VIEWPORT_PRESETS.find((p) => p.label === viewportPreset) ?? VIEWPORT_PRESETS[0];
@@ -1770,8 +1794,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
 
         {pendingCapture && (() => {
           const stageRect = stageRef.current?.getBoundingClientRect();
-          const boxW = 296;
-          const boxH = 88;
+          const boxW = 300;
+          const approxH = pendingCapture.image || capturePendingShot ? 220 : 52;
           let left = 12;
           let top = 12;
           if (stageRect) {
@@ -1795,69 +1819,72 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             left = preferRight
               ? targetRect.x + targetRect.width + 12
               : Math.max(10, Math.min(stageRect.width - boxW - 10, targetRect.x));
-            top = Math.max(10, Math.min(stageRect.height - boxH - 10, targetRect.y));
+            top = Math.max(10, Math.min(stageRect.height - approxH - 10, targetRect.y));
           }
-          const rawSel =
-            pendingCapture.element?.selector ||
-            `Region ${Math.round(pendingCapture.rect.width)}×${Math.round(pendingCapture.rect.height)}`;
-          const shortSel = rawSel.split(' > ').slice(-1)[0] || rawSel;
           return (
-            <div
-              className="browser-float-comment"
-              style={{ left, top, width: boxW }}
-            >
-              <div className="browser-float-comment-head">
-                <span className="browser-float-dot" />
-                <span className="browser-float-sel" title={rawSel}>
-                  {shortSel}
-                </span>
-                {capturePendingShot && (
-                  <LoaderCircle size={11} className="browser-spin" style={{ color: 'var(--text-muted)', flexShrink: 0 }} />
-                )}
-                <button
-                  type="button"
-                  className="browser-pill-btn"
-                  onClick={() => {
-                    setPendingCapture(null);
-                    setCaptureNote('');
-                  }}
-                  title="Dismiss (Esc)"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-              <div className="browser-float-comment-row">
+            <div className="browser-float-anchor" style={{ left, top, width: boxW }}>
+              {(pendingCapture.image || capturePendingShot) && (
+                <div className="browser-float-preview">
+                  {pendingCapture.image ? (
+                    <img
+                      src={pendingCapture.image}
+                      alt="Captured preview"
+                      className="browser-float-preview-img"
+                    />
+                  ) : (
+                    <div className="browser-float-preview-loading">
+                      <LoaderCircle size={18} className="browser-spin" />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {pastedImages.length > 0 && (
+                <div className="browser-float-refs">
+                  {pastedImages.map((src, idx) => (
+                    <div key={idx} className="browser-float-ref">
+                      <img src={src} alt={`Reference ${idx + 1}`} />
+                      <button
+                        type="button"
+                        className="browser-float-ref-x"
+                        onClick={() =>
+                          setPastedImages((prev) => prev.filter((_, i) => i !== idx))
+                        }
+                        title="Remove image"
+                      >
+                        <X size={10} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="browser-float-comment">
                 <input
                   className="browser-float-input"
                   value={captureNote}
                   onChange={(e) => setCaptureNote(e.target.value)}
+                  onPaste={handleCapturePaste}
                   placeholder="Tell Luna what to change…"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') {
                       e.preventDefault();
-                      submitPendingCapture(Boolean(onSendCapture));
+                      submitPendingCapture();
                     } else if (e.key === 'Escape') {
                       setPendingCapture(null);
                       setCaptureNote('');
+                      setPastedImages([]);
                     }
                   }}
                   autoFocus
                 />
                 <button
                   type="button"
-                  className="browser-pill-btn"
-                  onClick={() => submitPendingCapture(false)}
-                  title="Attach without sending"
-                >
-                  <Paperclip size={12} />
-                </button>
-                <button
-                  type="button"
                   className="browser-pill-send"
-                  onClick={() => submitPendingCapture(Boolean(onSendCapture))}
-                  title="Send to Luna (Enter)"
+                  onClick={submitPendingCapture}
+                  title="Send (Enter)"
                 >
-                  <ArrowUp size={13} strokeWidth={2.4} />
+                  <ArrowUp size={14} strokeWidth={2.4} />
                 </button>
               </div>
             </div>
