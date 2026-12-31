@@ -88,6 +88,9 @@ pub async fn handle_mouse(
                         }
                     }
                 }
+                ActiveModal::Settings(ref mut s) => {
+                    s.scroll = s.scroll.saturating_sub(3);
+                }
                 ActiveModal::SubagentsModal {
                     selected,
                     selected_sub,
@@ -230,6 +233,9 @@ pub async fn handle_mouse(
                         }
                     }
                 }
+                ActiveModal::Settings(ref mut s) => {
+                    s.scroll = s.scroll.saturating_add(3);
+                }
                 ActiveModal::Help { scroll } => {
                     *scroll += 3;
                 }
@@ -261,6 +267,17 @@ pub async fn handle_mouse(
                 if matches!(st.modal, ActiveModal::TeamGrid) =>
             {
                 super::super::actions::team_grid_click(st, mouse.column, mouse.row);
+            }
+            MouseEventKind::Down(MouseButton::Left)
+                if matches!(st.modal, ActiveModal::Settings(_)) =>
+            {
+                crate::commands::chat::tui::settings_view::handle_settings_click(
+                    env,
+                    st,
+                    mouse.column,
+                    mouse.row,
+                )
+                .await;
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 if let Some(r) = st.modal_rect {
@@ -956,9 +973,6 @@ pub async fn apply_transcript_click(
         TranscriptClickTarget::JumpToLatest => {
             st.jump_to_latest();
             clear_selection(st);
-        }
-        TranscriptClickTarget::OpenCredentialPriority(provider) => {
-            super::super::actions::open_connect_priority_credential(env, st, provider).await;
         }
         TranscriptClickTarget::CopyCodeBlock(code) => {
             let line_noun = {

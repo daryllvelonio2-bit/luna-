@@ -544,6 +544,8 @@ pub enum ActiveModal {
         selected: usize,
         scroll: usize,
     },
+    /// Full-screen two-column Settings screen (replaces tab bar + conversation).
+    Settings(crate::commands::chat::tui::settings_view::SettingsState),
 }
 
 /// Which tab of the background-work drawer is showing.

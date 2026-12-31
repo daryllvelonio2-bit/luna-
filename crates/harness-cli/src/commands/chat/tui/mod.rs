@@ -14,6 +14,7 @@ mod input;
 mod markdown;
 mod render;
 pub(in crate::commands::chat::tui) mod session_lock;
+pub(crate) mod settings_view;
 pub(crate) mod state;
 pub(in crate::commands::chat) mod theme;
 pub(crate) mod web_bridge;
@@ -1371,6 +1372,7 @@ async fn init_tui_state(
         composer_hit_boxes: Vec::new(),
         hint_hit_boxes: Vec::new(),
         hover_hit_boxes: Vec::new(),
+        settings_hit_boxes: Vec::new(),
         pointer: None,
         last_click: None,
         click_count: 0,

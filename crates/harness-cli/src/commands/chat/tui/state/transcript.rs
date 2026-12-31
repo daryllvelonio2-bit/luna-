@@ -134,7 +134,6 @@ pub enum TranscriptClickTarget {
     JumpToLatest,
     OpenSubagents,
     OpenSubagent(String),
-    OpenCredentialPriority(String),
     /// Copy a fenced code block; the payload is the raw code text.
     CopyCodeBlock(String),
     /// Right-click on a held mid-turn user card: open its Interrupt/Edit menu.
