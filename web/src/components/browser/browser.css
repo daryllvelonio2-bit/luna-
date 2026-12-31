@@ -1215,6 +1215,93 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
   padding: 0 4px;
 }
 
+.browser-queue-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.browser-queue-mode {
+  height: 28px;
+  padding: 0 9px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.browser-queue-mode:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.browser-queue-mode.auto {
+  color: #818cf8;
+}
+
+.browser-queue-run:disabled {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  cursor: default;
+  transform: none;
+}
+
+.browser-queue-empty {
+  padding: 12px 10px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.browser-mode-popover {
+  width: 244px;
+  padding: 5px;
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.5);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.browser-mode-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+
+.browser-mode-opt:hover {
+  background: var(--bg-hover);
+}
+
+.browser-mode-opt.active {
+  background: var(--accent-soft);
+  border-color: var(--border-strong);
+}
+
+.browser-mode-opt strong {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.browser-mode-opt span {
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
 .browser-queue-list {
   display: flex;
   flex-direction: column;
