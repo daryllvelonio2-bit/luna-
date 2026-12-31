@@ -483,7 +483,10 @@ pub fn crop_png(
     Ok(out.into_inner())
 }
 
-/// Format structured element capture context for attaching to a chat message.
+/// Format concise element capture context for attaching to a chat message.
+///
+/// Drops zero/default CSS noise and redundant longhand duplicates so Luna gets
+/// exact targeting context (and compact icon markup) without bloating the prompt.
 pub fn format_capture_context(
     mode: &str,
     url: &str,
@@ -492,31 +495,36 @@ pub fn format_capture_context(
     element: Option<&serde_json::Value>,
     note: Option<&str>,
 ) -> String {
+    const MAX_STYLES: usize = 8;
+    const MAX_TEXT_CHARS: usize = 120;
+    const MAX_HTML_CHARS: usize = 320;
+
     let mut lines = Vec::new();
-    lines.push(format!("[UI Capture — {mode}]"));
-    lines.push(format!("Page: {title} ({url})"));
-    let rx = rect.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let ry = rect.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        lines.push(n.to_string());
+    }
     let rw = rect.get("width").and_then(|v| v.as_f64()).unwrap_or(0.0);
     let rh = rect.get("height").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    lines.push(format!(
-        "Region: x={rx:.0}, y={ry:.0}, w={rw:.0}, h={rh:.0}"
-    ));
+    let sel = element
+        .and_then(|el| el.get("selector").and_then(|v| v.as_str()))
+        .unwrap_or("");
+    let page_label = if !url.is_empty() { url } else { title };
+    if !sel.is_empty() {
+        lines.push(format!("[{mode}] `{sel}` ({rw:.0}×{rh:.0}) — {page_label}"));
+    } else {
+        lines.push(format!("[{mode}] ({rw:.0}×{rh:.0}) — {page_label}"));
+    }
+
     if let Some(el) = element {
-        if let Some(sel) = el.get("selector").and_then(|v| v.as_str()) {
-            lines.push(format!("Selector: `{sel}`"));
-        }
-        if let Some(path) = el.get("dom_path").and_then(|v| v.as_str()) {
-            lines.push(format!("Path: `{path}`"));
-        }
+        let mut meta = Vec::new();
         if let Some(classes) = el
             .get("classes")
             .and_then(|v| v.as_array())
             .filter(|a| !a.is_empty())
         {
-            let list: Vec<&str> = classes.iter().filter_map(|v| v.as_str()).take(16).collect();
+            let list: Vec<&str> = classes.iter().filter_map(|v| v.as_str()).take(8).collect();
             if !list.is_empty() {
-                lines.push(format!("Classes: {}", list.join(" ")));
+                meta.push(format!("Classes: {}", list.join(" ")));
             }
         }
         if let Some(role) = el
@@ -524,59 +532,128 @@ pub fn format_capture_context(
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
         {
-            lines.push(format!("Role: {role}"));
+            meta.push(format!("Role: {role}"));
         }
         if let Some(aria) = el
             .get("aria_label")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
         {
-            lines.push(format!("Aria-label: \"{aria}\""));
+            meta.push(format!("Aria-label: \"{aria}\""));
         }
         if let Some(src) = el
             .get("src")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
         {
-            lines.push(format!("Src: {src}"));
+            meta.push(format!("Src: {src}"));
         }
         if let Some(href) = el
             .get("href")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
         {
-            lines.push(format!("Href: {href}"));
+            meta.push(format!("Href: {href}"));
         }
+        if !meta.is_empty() {
+            lines.push(meta.join(" · "));
+        }
+
+        let compact_html = el
+            .get("outer_html")
+            .and_then(|v| v.as_str())
+            .map(|h| h.split_whitespace().collect::<Vec<_>>().join(" "))
+            .filter(|h| !h.is_empty());
+        let is_icon = el
+            .get("tag")
+            .and_then(|v| v.as_str())
+            .is_some_and(|t| matches!(t, "svg" | "img" | "icon"))
+            || compact_html
+                .as_deref()
+                .is_some_and(|h| h.contains("<svg") || h.contains("<img"));
+
         if let Some(text) = el
             .get("text")
             .and_then(|v| v.as_str())
+            .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            lines.push(format!("Text: \"{text}\""));
+            let short = if text.chars().count() > MAX_TEXT_CHARS {
+                let prefix: String = text.chars().take(MAX_TEXT_CHARS).collect();
+                format!("{prefix}…")
+            } else {
+                text.to_string()
+            };
+            lines.push(format!("Text: \"{short}\""));
         }
+
         if let Some(styles) = el
             .get("styles")
             .and_then(|v| v.as_object())
             .filter(|m| !m.is_empty())
         {
+            let has_shorthand = |k: &str| styles.contains_key(k);
             let mut pairs: Vec<String> = styles
                 .iter()
-                .take(18)
+                .filter(|(k, v)| {
+                    let val = v.as_str().unwrap_or("").trim();
+                    if val.is_empty()
+                        || matches!(
+                            val,
+                            "0px"
+                                | "0"
+                                | "none"
+                                | "normal"
+                                | "auto"
+                                | "static"
+                                | "visible"
+                                | "rgba(0, 0, 0, 0)"
+                        )
+                    {
+                        return false;
+                    }
+                    if k.as_str() == "opacity" && val == "1" {
+                        return false;
+                    }
+                    // Skip redundant longhand properties when shorthand is present.
+                    if matches!(
+                        k.as_str(),
+                        "marginTop" | "marginRight" | "marginBottom" | "marginLeft"
+                    ) && has_shorthand("margin")
+                    {
+                        return false;
+                    }
+                    if matches!(
+                        k.as_str(),
+                        "paddingTop" | "paddingRight" | "paddingBottom" | "paddingLeft"
+                    ) && has_shorthand("padding")
+                    {
+                        return false;
+                    }
+                    if matches!(k.as_str(), "rowGap" | "columnGap") && has_shorthand("gap") {
+                        return false;
+                    }
+                    true
+                })
+                .take(MAX_STYLES)
                 .map(|(k, v)| format!("{k}: {}", v.as_str().unwrap_or("")))
                 .collect();
             pairs.sort();
-            lines.push(format!("Computed styles: {}", pairs.join("; ")));
+            if !pairs.is_empty() {
+                lines.push(format!("Styles: {}", pairs.join("; ")));
+            }
         }
-        if let Some(html) = el
-            .get("outer_html")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
+
+        if let Some(html) = compact_html.filter(|h| is_icon || h.chars().count() <= MAX_HTML_CHARS)
         {
-            lines.push(format!("HTML:\n```html\n{html}\n```"));
+            let trimmed = if html.chars().count() > MAX_HTML_CHARS {
+                let prefix: String = html.chars().take(MAX_HTML_CHARS).collect();
+                format!("{prefix}…")
+            } else {
+                html
+            };
+            lines.push(format!("```html\n{trimmed}\n```"));
         }
-    }
-    if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
-        lines.push(format!("Note: {n}"));
     }
     lines.join("\n")
 }
