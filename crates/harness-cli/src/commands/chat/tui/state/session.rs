@@ -37,6 +37,7 @@ pub struct ApprovalReply {
 /// A choice a generic TUI select modal hands back to the action layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SelectAction {
+    #[allow(dead_code)]
     SettingsMain,
     SettingsBlockLimit,
     SettingsTheme,

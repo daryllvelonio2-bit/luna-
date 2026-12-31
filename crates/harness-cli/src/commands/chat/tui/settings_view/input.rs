@@ -18,7 +18,7 @@ use super::{
 use crate::commands::chat::commands::{format_settings_summary, handle_settings_command};
 
 /// Handle one keystroke while `ActiveModal::Settings` owns input.
-pub(crate) async fn handle_settings_key(
+pub(in crate::commands::chat) async fn handle_settings_key(
     env: &mut Env<'_>,
     st: &mut TuiState,
     mut state: SettingsState,
@@ -72,7 +72,7 @@ pub(crate) async fn handle_settings_key(
                 _ => {}
             }
             st.modal = ActiveModal::Settings(state);
-            return Ok(Flow::Continue);
+            Ok(Flow::Continue)
         }
         SettingsFocus::Nav => {
             let sections = all_sections();
@@ -113,7 +113,7 @@ pub(crate) async fn handle_settings_key(
                 _ => {}
             }
             st.modal = ActiveModal::Settings(state);
-            return Ok(Flow::Continue);
+            Ok(Flow::Continue)
         }
         SettingsFocus::Content => {
             let page = build_page(state.section, &state.snapshot, &state.query);
@@ -192,7 +192,12 @@ pub(crate) async fn handle_settings_key(
 }
 
 /// Handle a left mouse click inside `ActiveModal::Settings`.
-pub(crate) async fn handle_settings_click(env: &mut Env<'_>, st: &mut TuiState, x: u16, y: u16) {
+pub(in crate::commands::chat) async fn handle_settings_click(
+    env: &mut Env<'_>,
+    st: &mut TuiState,
+    x: u16,
+    y: u16,
+) {
     let hit = st
         .settings_hit_boxes
         .iter()
@@ -255,7 +260,7 @@ pub(crate) async fn handle_settings_click(env: &mut Env<'_>, st: &mut TuiState, 
 
 /// Apply one settings action and keep `ActiveModal::Settings` updated in place
 /// (unless the action intentionally opens a sub-picker or closes Settings).
-pub(crate) async fn execute_settings_action(
+pub(in crate::commands::chat) async fn execute_settings_action(
     env: &mut Env<'_>,
     st: &mut TuiState,
     action: SettingsAction,
