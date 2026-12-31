@@ -12,6 +12,7 @@ import {
   MousePointer2,
   MousePointerClick,
   Move,
+  Plus,
   Power,
   RotateCw,
   X,
@@ -150,6 +151,14 @@ type QueuedInteraction =
   | { kind: 'press'; key: string }
   | { kind: 'type'; text: string };
 
+interface QueuedComment {
+  id: string;
+  note: string;
+  label: string;
+  contextMarkdown: string;
+  images: string[];
+}
+
 interface BridgeSnapshotMsg {
   __lunaBridge: true;
   token: string;
@@ -212,6 +221,8 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [pendingCapture, setPendingCapture] = useState<BrowserCapturePayload | null>(null);
   const [captureNote, setCaptureNote] = useState('');
   const [pastedImages, setPastedImages] = useState<string[]>([]);
+  const [commentQueue, setCommentQueue] = useState<QueuedComment[]>([]);
+  const [queueOpen, setQueueOpen] = useState(false);
   const captureNoteRef = useRef('');
   captureNoteRef.current = captureNote;
   const pendingCaptureRef = useRef<BrowserCapturePayload | null>(null);
@@ -263,6 +274,30 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const lastNavSeqRef = useRef<number>(0);
   const handleApplyRef = useRef<(note: string, sendNow: boolean) => Promise<void>>(async () => {});
   const draftCacheKey = `luna-browser-draft-${sessionId}`;
+  const queueCacheKey = `luna-browser-queue-${sessionId}`;
+
+  // Restore queued batch comments across reloads and tab switches.
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(queueCacheKey);
+      if (raw) {
+        const parsed = JSON.parse(raw) as QueuedComment[];
+        if (Array.isArray(parsed)) setCommentQueue(parsed);
+      } else {
+        setCommentQueue([]);
+      }
+    } catch {
+      setCommentQueue([]);
+    }
+  }, [queueCacheKey]);
+
+  useEffect(() => {
+    try {
+      sessionStorage.setItem(queueCacheKey, JSON.stringify(commentQueue));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [queueCacheKey, commentQueue]);
 
   const postToBridge = useCallback((type: string, extra?: Record<string, unknown>) => {
     const win = iframeRef.current?.contentWindow;
@@ -1435,6 +1470,59 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   };
 
+  const queuePendingCapture = () => {
+    if (!pendingCapture) return;
+    const note = captureNote.trim();
+    const rawSel =
+      pendingCapture.element?.selector ||
+      `Region ${Math.round(pendingCapture.rect.width)}×${Math.round(pendingCapture.rect.height)}`;
+    const shortSel = rawSel.split(' > ').slice(-1)[0] || rawSel;
+    const imgs = [
+      ...(pendingCapture.image ? [pendingCapture.image] : []),
+      ...pastedImages,
+    ];
+    setCommentQueue((prev) => [
+      ...prev,
+      {
+        id: `q-${Date.now()}-${prev.length}`,
+        note: note || '(visual edit)',
+        label: shortSel,
+        contextMarkdown: pendingCapture.context_markdown,
+        images: imgs,
+      },
+    ]);
+    onNotify?.('Added comment to queue.', 'info');
+    setPendingCapture(null);
+    setCaptureNote('');
+    setPastedImages([]);
+  };
+
+  const runCommentQueue = useCallback(() => {
+    if (commentQueue.length === 0) return;
+    const count = commentQueue.length;
+    const sections = commentQueue.map((item, idx) => {
+      const body = item.note && item.note !== '(visual edit)'
+        ? `${idx + 1}. ${item.note}\n${item.contextMarkdown}`
+        : `${idx + 1}. ${item.contextMarkdown}`;
+      return body;
+    });
+    const combinedText = `Implement these ${count} UI edit${count === 1 ? '' : 's'} together:\n\n${sections.join('\n\n')}`;
+    const combinedImages = commentQueue.flatMap((item) => item.images).slice(0, 6);
+    if (onSendCapture) {
+      onSendCapture(combinedText, combinedImages);
+      onNotify?.(`Sent ${count} queued comment${count === 1 ? '' : 's'} to Luna.`, 'info');
+    } else {
+      onAttachCapture({
+        id: `browser-queue-${Date.now()}`,
+        image: combinedImages[0] ?? '',
+        contextMarkdown: combinedText,
+      });
+      onNotify?.(`Attached ${count} queued comment${count === 1 ? '' : 's'} to composer.`, 'info');
+    }
+    setCommentQueue([]);
+    setQueueOpen(false);
+  }, [commentQueue, onSendCapture, onAttachCapture, onNotify]);
+
   const submitPendingCapture = () => {
     if (!pendingCapture) return;
     const note = captureNote.trim();
@@ -1881,7 +1969,10 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                   onPaste={handleCapturePaste}
                   placeholder="Tell Luna what to change…"
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
+                    if (e.key === 'Enter' && e.shiftKey) {
+                      e.preventDefault();
+                      queuePendingCapture();
+                    } else if (e.key === 'Enter') {
                       e.preventDefault();
                       submitPendingCapture();
                     } else if (e.key === 'Escape') {
@@ -1894,9 +1985,17 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                 />
                 <button
                   type="button"
+                  className="browser-pill-queue"
+                  onClick={queuePendingCapture}
+                  title="Add to queue (Shift+Enter)"
+                >
+                  <Plus size={14} strokeWidth={2.2} />
+                </button>
+                <button
+                  type="button"
                   className="browser-pill-send"
                   onClick={submitPendingCapture}
-                  title="Send (Enter)"
+                  title="Send now (Enter)"
                 >
                   <ArrowUp size={14} strokeWidth={2.4} />
                 </button>
@@ -1913,6 +2012,69 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             onEdit={(req) => void handleEdit(req)}
             onApply={(note, sendNow) => void handleApplyVisualEdits(note, sendNow)}
           />
+        )}
+
+        {commentQueue.length > 0 && (
+          <div className="browser-queue-dock">
+            {queueOpen && (
+              <div className="browser-queue-popover">
+                <div className="browser-queue-head">
+                  <span>{commentQueue.length} queued</span>
+                  <button
+                    type="button"
+                    className="browser-queue-clear"
+                    onClick={() => {
+                      setCommentQueue([]);
+                      setQueueOpen(false);
+                    }}
+                  >
+                    Clear
+                  </button>
+                </div>
+                <div className="browser-queue-list">
+                  {commentQueue.map((item, idx) => (
+                    <div key={item.id} className="browser-queue-item">
+                      <div className="browser-queue-item-body">
+                        <span className="browser-queue-item-note">
+                          {idx + 1}. {item.note}
+                        </span>
+                        <span className="browser-queue-item-sel">{item.label}</span>
+                      </div>
+                      <button
+                        type="button"
+                        className="browser-pill-btn"
+                        onClick={() =>
+                          setCommentQueue((prev) => prev.filter((q) => q.id !== item.id))
+                        }
+                        title="Remove from queue"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="browser-queue-bar">
+              <button
+                type="button"
+                className="browser-queue-toggle"
+                onClick={() => setQueueOpen((v) => !v)}
+                title="View queued comments"
+              >
+                <span>{commentQueue.length} queued</span>
+              </button>
+              <button
+                type="button"
+                className="browser-queue-run"
+                onClick={runCommentQueue}
+                title="Send all queued comments together to Luna"
+              >
+                <Zap size={12} />
+                <span>Run all</span>
+              </button>
+            </div>
+          </div>
         )}
 
         {isOpen && (
