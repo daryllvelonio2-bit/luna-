@@ -500,7 +500,7 @@ pub(in crate::commands::chat) async fn build_settings_snapshot_async(
             });
         }
     }
-    for (id, _ov) in &env.config.providers {
+    for id in env.config.providers.keys() {
         if connected_providers.iter().any(|p| p.id == *id)
             || HeadlessDriver::from_provider_id(id).is_some()
         {
