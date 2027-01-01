@@ -431,7 +431,7 @@ fn pause_prompt() {
     let _ = std::io::stdin().read_line(&mut buf);
 }
 
-/// Interactive credential pool management when `luna auth` or `luna setup` is called.
+/// Interactive credential pool management when `luna auth` is called.
 pub async fn handle_interactive_auth(
     cred_manager: Arc<CredentialManager>,
 ) -> Result<(), HarnessError> {

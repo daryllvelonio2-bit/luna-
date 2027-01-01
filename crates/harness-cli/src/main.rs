@@ -262,6 +262,11 @@ enum Commands {
         #[command(subcommand)]
         subcommand: SkillCommand,
     },
+    /// Optional GitHub login (via the official `gh` CLI) for git push/pull and GitHub tools
+    Github {
+        #[command(subcommand)]
+        subcommand: Option<GithubCommand>,
+    },
     /// Manage multi-provider credentials and key rotation
     Auth {
         #[command(subcommand)]
@@ -326,16 +331,6 @@ enum Commands {
         #[arg(long)]
         web: bool,
     },
-    /// Run the setup / onboarding flow, or target a specific subsystem
-    #[command(name = "setup", alias = "onboard", alias = "onboarding")]
-    Setup {
-        /// Subsystem to configure: memory, notes, compact, gateway, web, auth, or all
-        #[arg(value_name = "TARGET")]
-        target: Option<String>,
-        /// Optional direct value to set without interactive prompts (e.g. "background", "session")
-        #[arg(value_name = "VALUE")]
-        value: Option<String>,
-    },
     /// Connect Luna to external chat platforms (Telegram, Discord, WhatsApp)
     Gateway {
         /// Platform to run: telegram, discord, whatsapp, or all
@@ -385,6 +380,17 @@ enum Commands {
         #[arg(long)]
         force: bool,
     },
+}
+
+/// Subcommands for the optional GitHub login.
+#[derive(Subcommand, Debug, Clone, PartialEq)]
+enum GithubCommand {
+    /// Log in to GitHub through your browser (optional; opens `gh auth login`)
+    Login,
+    /// Show whether Luna is logged in to GitHub
+    Status,
+    /// Remove the stored GitHub login
+    Logout,
 }
 
 /// Everything the profile selector and clap resolve before config-dependent work begins.
@@ -516,46 +522,6 @@ fn resolve_chat_config(
     Ok(config)
 }
 
-fn interactive_chat(cli: &Cli) -> bool {
-    match &cli.command {
-        None | Some(Commands::Chat { .. }) | Some(Commands::Tui { .. }) => {
-            dialoguer::console::Term::stdout().features().is_attended()
-        }
-        _ => false,
-    }
-}
-
-/// First-run onboarding.
-///
-/// It runs before credentials or a session are touched, so a user who has never
-/// configured Luna gets the briefing instead of an agent loop that fails on a missing provider. It
-/// only ever runs on an attended `luna`/`luna chat`: `exec`, pipes and CI stay headless, and
-/// `LUNA_FIRST_RUN=false` or `luna config set first_run false` skips it. It configures the built-in
-/// default; a named profile is opened by invocation, never onboarded.
-async fn maybe_run_first_run_onboarding(
-    config: &mut Config,
-    layers: &harness_core::config::Layers,
-    profile_name: &str,
-    is_interactive_chat: bool,
-) -> Result<bool, HarnessError> {
-    if is_interactive_chat
-        && profile_name == harness_core::profiles::DEFAULT_PROFILE
-        && harness_onboarding::needs_onboarding(layers)?
-    {
-        let outcome = harness_onboarding::run_interactive(layers)?;
-        tracing::info!(
-            profile = outcome.profile,
-            config = %outcome.config_path.display(),
-            "first-run onboarding complete"
-        );
-        // Re-resolve so this same run uses the settings it just wrote.
-        *config = config::resolve(layers)?.into_config();
-        commands::profile::activate(config, profile_name)?;
-        return Ok(true);
-    }
-    Ok(false)
-}
-
 /// Build the credential manager for the launch.
 ///
 /// The launch-time release-update question deliberately does **not** happen here: it used to
@@ -565,23 +531,11 @@ async fn maybe_run_first_run_onboarding(
 /// with `/update` to install it (`luna update` remains the standalone path). The check
 /// needs no GitHub token or `gh` login: a fresh install has neither, and the public
 /// release endpoint answers anonymously.
-async fn prepare_credentials(
-    config: &mut Config,
-    layers: &harness_core::config::Layers,
-    is_interactive_chat: bool,
-    ran_first_run_onboarding: bool,
-) -> Result<Arc<CredentialManager>, HarnessError> {
+async fn prepare_credentials(config: &Config) -> Result<Arc<CredentialManager>, HarnessError> {
     // The credential manager's own error (unreadable/corrupt store) must reach the user: the
     // corrupt-store defect this fixes is exactly a `CredentialManager::new` that used to
     // silently fall back to an empty store. It now reads the config-resolved path.
-    let cred_manager = CredentialManager::new(Some(config.paths.credentials.clone()))?;
-
-    if is_interactive_chat && ran_first_run_onboarding {
-        commands::auth::handle_interactive_auth(cred_manager.clone()).await?;
-        *config = config::resolve(layers)?.into_config();
-    }
-
-    Ok(cred_manager)
+    CredentialManager::new(Some(config.paths.credentials.clone()))
 }
 
 /// Create the model-discovery cache and fill in the provider/model defaults it implies.
@@ -705,20 +659,8 @@ async fn main_async() -> Result<(), HarnessError> {
 
     let mut config = resolve_chat_config(&layers, &profile_name)?;
     startup_trace::mark("config_resolved");
-    let is_interactive_chat = interactive_chat(&cli);
 
-    let ran_first_run_onboarding =
-        maybe_run_first_run_onboarding(&mut config, &layers, &profile_name, is_interactive_chat)
-            .await?;
-    startup_trace::mark("onboarding_checked");
-
-    let cred_manager = prepare_credentials(
-        &mut config,
-        &layers,
-        is_interactive_chat,
-        ran_first_run_onboarding,
-    )
-    .await?;
+    let cred_manager = prepare_credentials(&config).await?;
     startup_trace::mark("credentials_loaded");
 
     let discovery = resolve_discovery_and_defaults(&mut config, &cred_manager).await;
@@ -919,6 +861,9 @@ async fn dispatch_command(
         Some(Commands::Skill { subcommand }) => {
             handle_skill_command(subcommand, &config).await?;
         }
+        Some(Commands::Github { subcommand }) => {
+            handle_github_command(subcommand.unwrap_or(GithubCommand::Login)).await?;
+        }
         Some(Commands::Supervisor { args }) => {
             run_supervisor_loop(args).await?;
         }
@@ -930,11 +875,6 @@ async fn dispatch_command(
         }
         Some(Commands::Team { args, web }) => {
             commands::team::run_team_command(config, cred_manager, discovery, args, web).await?;
-        }
-        // Explicitly re-runnable: the `first_run` gate is bypassed because asking for the flow is
-        // itself the intent. Recalibrating a core later is a config edit, not a memory wipe.
-        Some(Commands::Setup { target, value }) => {
-            handle_setup_command(target, value, layers, cred_manager).await?;
         }
         Some(Commands::Gateway {
             platform,
@@ -1213,258 +1153,48 @@ async fn run_mcp_selection(
     .await
 }
 
-async fn handle_setup_command(
-    target: Option<String>,
-    value: Option<String>,
-    layers: &harness_core::config::Layers,
-    cred_manager: std::sync::Arc<harness_providers::CredentialManager>,
-) -> Result<(), harness_core::HarnessError> {
-    let target_norm = target
-        .as_deref()
-        .map(str::trim)
-        .map(str::to_ascii_lowercase);
-    match target_norm.as_deref() {
-        None | Some("all") => setup_all(layers, cred_manager).await?,
-        Some(
-            "memory" | "mem" | "saver" | "memory-saving" | "memory_saving" | "memory-mode"
-            | "memory_mode" | "mode",
-        ) => setup_memory(layers, value)?,
-        Some("notes" | "note" | "notes-dir" | "notes_dir" | "dir") => setup_notes(layers, value)?,
-        Some("compact" | "compaction" | "auto-compact" | "auto_compact" | "autocompact") => {
-            setup_compact(layers, value)?
+async fn github_login_and_report() -> Result<(), HarnessError> {
+    let outcome = tokio::task::spawn_blocking(crate::commands::github::login_interactive)
+        .await
+        .map_err(|e| HarnessError::ConfigurationError(format!("GitHub login task failed: {e}")))?;
+    match outcome {
+        Ok(status) => {
+            println!("✔ {}", crate::commands::github::describe(&status));
+            Ok(())
         }
-        Some("gateway" | "gw") => setup_gateway(layers)?,
-        Some("web" | "search" | "fetch" | "browser") => setup_web(layers, value)?,
-        Some("voice" | "audio" | "mic" | "speech" | "talk") => setup_voice(layers, value)?,
-        Some("auth" | "credentials" | "creds" | "keys" | "provider" | "providers") => {
-            handle_interactive_auth(cred_manager).await?;
-        }
-        Some(other) => {
-            return Err(harness_core::HarnessError::ConfigurationError(format!(
-                "unknown setup target: '{other}'. Available targets: memory, notes, compact, gateway, web, voice, auth, all"
-            )));
+        Err(message) => {
+            eprintln!("✖ {message}");
+            Err(HarnessError::ConfigurationError(message))
         }
     }
-    Ok(())
 }
 
-async fn setup_all(
-    layers: &harness_core::config::Layers,
-    cred_manager: std::sync::Arc<harness_providers::CredentialManager>,
-) -> Result<(), harness_core::HarnessError> {
-    let outcome = harness_onboarding::run_interactive(layers)?;
-    println!(
-        "profile = {} (built-in) written to {}",
-        outcome.profile,
-        outcome.config_path.display()
-    );
-    handle_interactive_auth(cred_manager).await?;
-    Ok(())
-}
-
-fn setup_memory(
-    layers: &harness_core::config::Layers,
-    value: Option<String>,
-) -> Result<(), harness_core::HarnessError> {
-    if let Some(val) = value {
-        let trimmed = val.trim().to_ascii_lowercase();
-        let mode = match trimmed.as_str() {
-            "session" | "1" => harness_core::MemoryMode::Session,
-            "background" | "bg" | "2" => harness_core::MemoryMode::Background,
-            _ => {
-                return Err(harness_core::HarnessError::ConfigurationError(format!(
-                    "unknown memory mode: '{val}'. Expected 'session' or 'background'."
-                )));
-            }
-        };
-        let path = harness_onboarding::persist_memory(layers, mode)?;
-        println!(
-            "memory.mode = {} written to {}",
-            mode.as_str(),
-            path.display()
-        );
-    } else {
-        let (mode, path) = harness_onboarding::run_memory_interactive(layers)?;
-        println!(
-            "memory.mode = {} written to {}",
-            mode.as_str(),
-            path.display()
-        );
-    }
-    Ok(())
-}
-
-fn setup_notes(
-    layers: &harness_core::config::Layers,
-    value: Option<String>,
-) -> Result<(), harness_core::HarnessError> {
-    if let Some(val) = value {
-        let p = std::path::PathBuf::from(val.trim());
-        let path = harness_onboarding::persist_notes(layers, &p)?;
-        println!(
-            "paths.notes_dir = {} written to {}",
-            p.display(),
-            path.display()
-        );
-    } else {
-        let (notes_dir, path) = harness_onboarding::run_notes_interactive(layers)?;
-        println!(
-            "paths.notes_dir = {} written to {}",
-            notes_dir.display(),
-            path.display()
-        );
-    }
-    Ok(())
-}
-
-fn setup_compact(
-    layers: &harness_core::config::Layers,
-    value: Option<String>,
-) -> Result<(), harness_core::HarnessError> {
-    if let Some(val) = value {
-        let trimmed = val.trim().to_ascii_lowercase();
-        let enabled = match trimmed.as_str() {
-            "on" | "true" | "enable" | "enabled" | "1" => true,
-            "off" | "false" | "disable" | "disabled" | "0" => false,
-            _ => {
-                return Err(harness_core::HarnessError::ConfigurationError(format!(
-                    "unknown compact value: '{val}'. Expected 'on' or 'off'."
-                )));
-            }
-        };
-        let sel = harness_onboarding::AutoCompactSelection {
-            enabled,
-            ..Default::default()
-        };
-        let path = harness_onboarding::persist_auto_compact(layers, &sel)?;
-        println!(
-            "auto_compact_enabled = {} written to {}",
-            enabled,
-            path.display()
-        );
-    } else {
-        let (compact, path) = harness_onboarding::run_compact_interactive(layers)?;
-        println!(
-            "auto_compact_enabled = {} written to {}",
-            compact.enabled,
-            path.display()
-        );
-    }
-    Ok(())
-}
-
-fn setup_gateway(layers: &harness_core::config::Layers) -> Result<(), harness_core::HarnessError> {
-    let (gateway, path) = harness_onboarding::run_gateway_interactive(layers)?;
-    println!(
-        "gateway.platform = {} (enabled = {}) written to {}",
-        gateway.platform,
-        gateway.enabled,
-        path.display()
-    );
-    Ok(())
-}
-
-fn setup_web(
-    layers: &harness_core::config::Layers,
-    value: Option<String>,
-) -> Result<(), harness_core::HarnessError> {
-    if let Some(val) = value {
-        let trimmed = val.trim().to_ascii_lowercase();
-        let sel = match trimmed.as_str() {
-            "off" | "false" | "disabled" | "none" => harness_onboarding::WebSelection::disabled(),
-            "duckduckgo" | "ddg" => harness_onboarding::WebSelection {
-                enabled: true,
-                backend: harness_core::config::SearchBackend::DuckDuckGo,
-                api_key_env: None,
-            },
-            "agent-reach" | "agent_reach" | "agentreach" | "exa" | "reach" => {
-                harness_onboarding::WebSelection {
-                    enabled: true,
-                    backend: harness_core::config::SearchBackend::AgentReach,
-                    api_key_env: None,
+async fn handle_github_command(subcommand: GithubCommand) -> Result<(), HarnessError> {
+    use crate::commands::github;
+    match subcommand {
+        GithubCommand::Status => {
+            println!("{}", github::describe(&github::status().await));
+            Ok(())
+        }
+        GithubCommand::Login => github_login_and_report().await,
+        GithubCommand::Logout => {
+            let outcome = tokio::task::spawn_blocking(github::logout_interactive)
+                .await
+                .map_err(|e| {
+                    HarnessError::ConfigurationError(format!("GitHub logout task failed: {e}"))
+                })?;
+            match outcome {
+                Ok(()) => {
+                    println!("✔ Logged out of GitHub.");
+                    Ok(())
+                }
+                Err(message) => {
+                    eprintln!("✖ {message}");
+                    Err(HarnessError::ConfigurationError(message))
                 }
             }
-            "brave" => harness_onboarding::WebSelection {
-                enabled: true,
-                backend: harness_core::config::SearchBackend::Brave,
-                api_key_env: Some("BRAVE_SEARCH_API_KEY".to_string()),
-            },
-            "tavily" => harness_onboarding::WebSelection {
-                enabled: true,
-                backend: harness_core::config::SearchBackend::Tavily,
-                api_key_env: Some("TAVILY_API_KEY".to_string()),
-            },
-            _ => {
-                return Err(harness_core::HarnessError::ConfigurationError(format!(
-                    "unknown web option: '{val}'. Expected 'off', 'duckduckgo', 'agent-reach', 'brave', or 'tavily'."
-                )));
-            }
-        };
-        let path = harness_onboarding::persist_web(layers, &sel)?;
-        println!(
-            "tools.web.enabled = {}, search_backend = {} written to {}",
-            sel.enabled,
-            sel.backend.as_str(),
-            path.display()
-        );
-    } else {
-        let (web, path) = harness_onboarding::run_web_interactive(layers)?;
-        println!(
-            "tools.web.enabled = {}, search_backend = {} written to {}",
-            web.enabled,
-            web.backend.as_str(),
-            path.display()
-        );
+        }
     }
-    Ok(())
-}
-
-fn setup_voice(
-    layers: &harness_core::config::Layers,
-    value: Option<String>,
-) -> Result<(), harness_core::HarnessError> {
-    if let Some(val) = value {
-        let trimmed = val.trim().to_ascii_lowercase();
-        let sel = match trimmed.as_str() {
-            "off" | "false" | "disable" | "disabled" | "0" | "none" => {
-                harness_onboarding::VoiceSelection::disabled()
-            }
-            "gemini" | "google" => harness_onboarding::VoiceSelection::gemini(None),
-            "openai" | "whisper" => harness_onboarding::VoiceSelection::openai(None, None),
-            "groq" | "edge" => harness_onboarding::VoiceSelection::groq(None),
-            "custom" => {
-                let (voice, path) = harness_onboarding::run_voice_interactive(layers)?;
-                println!(
-                    "voice.provider = {} (enabled = {}) written to {}",
-                    voice.provider,
-                    voice.enabled,
-                    path.display()
-                );
-                return Ok(());
-            }
-            _ => {
-                return Err(harness_core::HarnessError::ConfigurationError(format!(
-                    "unknown voice option: '{val}'. Expected 'gemini', 'openai', 'groq', 'custom', or 'off'."
-                )));
-            }
-        };
-        let path = harness_onboarding::persist_voice(layers, &sel)?;
-        println!(
-            "voice.provider = {} (enabled = {}) written to {}",
-            sel.provider,
-            sel.enabled,
-            path.display()
-        );
-    } else {
-        let (voice, path) = harness_onboarding::run_voice_interactive(layers)?;
-        println!(
-            "voice.provider = {} (enabled = {}) written to {}",
-            voice.provider,
-            voice.enabled,
-            path.display()
-        );
-    }
-    Ok(())
 }
 
 /// Rebuild the clap command so `--help` reports the *resolved* provider and model defaults.

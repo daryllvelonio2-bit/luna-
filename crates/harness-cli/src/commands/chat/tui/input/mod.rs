@@ -87,6 +87,13 @@ pub fn handle_paste(env: &Env<'_>, st: &mut TuiState, text: &str) {
             st.composer.paste_text(&cleaned);
             sync_slash_popup(env, st);
         }
+        ActiveModal::Onboarding(onboarding) => {
+            if onboarding.editing {
+                onboarding
+                    .input
+                    .push_str(cleaned.trim_end_matches(|c| c == '\r' || c == '\n'));
+            }
+        }
         ActiveModal::CommandPalette { query, selected } => {
             query.push_str(cleaned.trim());
             *selected = 0;

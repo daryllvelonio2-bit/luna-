@@ -7,8 +7,9 @@ use harness_core::{MemoryMode, ThemeMode, ThemeVariant};
 use harness_providers::{HeadlessDriver, RotationStrategy};
 
 use super::{
-    cli_icon, PreviewCardOption, PreviewStyleKind, SettingsAction, SettingsCardDef,
-    SettingsPageDef, SettingsRowDef, SettingsRowKind, SettingsSection, SettingsSnapshot,
+    cli_icon, GithubStatusBadge, PreviewCardOption, PreviewStyleKind, SettingsAction,
+    SettingsCardDef, SettingsPageDef, SettingsRowDef, SettingsRowKind, SettingsSection,
+    SettingsSnapshot,
 };
 
 /// Ordered groups rendered in the left navigation rail (blank line between groups).
@@ -25,7 +26,7 @@ pub(crate) const NAV_GROUPS: &[&[SettingsSection]] = &[
         SettingsSection::Memory,
         SettingsSection::Voice,
     ],
-    &[SettingsSection::Permissions],
+    &[SettingsSection::Socials, SettingsSection::Permissions],
     &[SettingsSection::About],
 ];
 
@@ -431,6 +432,61 @@ fn build_models_page(
     }
 }
 
+fn build_socials_page(snap: &SettingsSnapshot) -> SettingsPageDef {
+    let (tag, desc, label, emphasize, active) = match &snap.github_status {
+        GithubStatusBadge::SignedIn(login) => (
+            Some("Signed in".to_string()),
+            format!("Logged in as @{login} · git push/pull, repositories, and PRs are ready"),
+            "Signed in".to_string(),
+            true,
+            true,
+        ),
+        GithubStatusBadge::SignedOut => (
+            None,
+            "Optional — sign in with your browser to enable push/pull, repos, PRs, and GitHub tools"
+                .to_string(),
+            "Sign in".to_string(),
+            true,
+            false,
+        ),
+        GithubStatusBadge::NotInstalled => (
+            Some("gh missing".to_string()),
+            "Install GitHub CLI (gh) from https://cli.github.com, then press Sign in"
+                .to_string(),
+            "Sign in".to_string(),
+            false,
+            false,
+        ),
+        GithubStatusBadge::Unknown => (
+            None,
+            "Checking GitHub login…".to_string(),
+            "Sign in".to_string(),
+            false,
+            false,
+        ),
+    };
+    SettingsPageDef {
+        title: "Socials".to_string(),
+        subtitle: "Connect optional accounts; nothing here is required to chat".to_string(),
+        right_link: None,
+        show_inline_search: false,
+        cards: vec![SettingsCardDef {
+            heading: Some("Accounts".to_string()),
+            rows: vec![SettingsRowDef {
+                title: "GitHub".to_string(),
+                tag,
+                desc,
+                kind: SettingsRowKind::Action { label, emphasize },
+                action: SettingsAction::GithubSignIn,
+                step_action: None,
+                keywords: "socials social github account sign in login gh push pull pr",
+                standalone: false,
+                active,
+            }],
+        }],
+    }
+}
+
 fn build_section_page(
     section: SettingsSection,
     snap: &SettingsSnapshot,
@@ -440,6 +496,7 @@ fn build_section_page(
     match section {
         SettingsSection::Providers => build_providers_page(snap),
         SettingsSection::Models => build_models_page(snap, query, expanded_providers),
+        SettingsSection::Socials => build_socials_page(snap),
         SettingsSection::Preferences => SettingsPageDef {
             title: section.title().to_string(),
             subtitle: section.subtitle().to_string(),

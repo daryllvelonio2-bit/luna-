@@ -43,7 +43,7 @@ pub use ops::{
 };
 pub use types::{
     expand_tilde, home_dir, validate_worker_name, CheckpointSettings, DisplaySettings,
-    FeatureSettings, GatewaySettings, GoalSettings, HooksSettings, IpResetSettings,
+    FeatureSettings, GatewaySettings, GithubSettings, GoalSettings, HooksSettings, IpResetSettings,
     LspServerConfig, LspSettings, McpOAuthConfig, McpServerConfig, McpSettings, McpTransportKind,
     MemoryMode, MemorySettings, MemoryStoreSettings, ModelSettings, PathsSettings,
     ProviderOverride, SessionSettings, Source, SubagentModelSpec, TelemetrySettings, ThemeMode,
@@ -74,6 +74,9 @@ pub struct Config {
     /// Whether a launch asks GitHub for a newer build of this binary. See [`UpdateSettings`].
     #[serde(default)]
     pub update: UpdateSettings,
+    /// Optional GitHub login prompt in the TUI. See [`GithubSettings`].
+    #[serde(default)]
+    pub github: GithubSettings,
     /// Who writes durable memory, and with what budget. See [`MemorySettings`].
     pub memory: MemorySettings,
     /// Deprecated persona field.
@@ -170,6 +173,7 @@ impl Default for Config {
             telemetry: TelemetrySettings::default(),
             usage: UsageSettings::default(),
             update: UpdateSettings::default(),
+            github: GithubSettings::default(),
             memory: MemorySettings::default(),
             persona: serde_yaml::Value::Null,
             first_run: true,

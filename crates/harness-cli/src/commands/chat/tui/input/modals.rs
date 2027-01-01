@@ -103,6 +103,27 @@ pub async fn handle_modal_key(
 
     let modal = std::mem::replace(&mut st.modal, ActiveModal::None);
     match modal {
+        ActiveModal::Onboarding(mut onboarding_state) => {
+            return match crate::commands::chat::tui::onboarding::handle_onboarding_key(
+                env,
+                st,
+                &mut onboarding_state,
+                key,
+            )
+            .await
+            {
+                Ok(keep_open) => {
+                    if keep_open {
+                        st.modal = ActiveModal::Onboarding(onboarding_state);
+                    }
+                    Ok(Flow::Continue)
+                }
+                Err(error) => {
+                    st.modal = ActiveModal::Onboarding(onboarding_state);
+                    Err(error)
+                }
+            };
+        }
         ActiveModal::Settings(settings_state) => {
             return crate::commands::chat::tui::settings_view::handle_settings_key(
                 env,
@@ -460,6 +481,9 @@ pub async fn handle_modal_key(
             action,
         } => {
             if key.code == KeyCode::Esc {
+                if let state::SelectAction::GithubLoginPrompt { prompted } = &action {
+                    actions::skip_github_login_prompt(env, st, *prompted);
+                }
                 return Ok(Flow::Continue);
             }
             match key.code {
@@ -504,7 +528,14 @@ pub async fn handle_modal_key(
                 }
                 KeyCode::Enter => {
                     let choice = selected.min(items.len().saturating_sub(1));
-                    actions::run_select_action(env, st, action, choice).await;
+                    match action {
+                        state::SelectAction::GithubLoginPrompt { prompted } => {
+                            actions::run_github_login_choice(env, st, prompted, choice).await;
+                        }
+                        other => {
+                            actions::run_select_action(env, st, other, choice).await;
+                        }
+                    }
                 }
                 KeyCode::Backspace => match action {
                     state::SelectAction::SettingsVoiceList => {
@@ -623,6 +654,20 @@ pub async fn handle_modal_key(
                     action,
                     selected,
                 };
+            }
+        },
+        ActiveModal::GithubLogin { code, url } => match key.code {
+            KeyCode::Esc => {
+                actions::cancel_github_login(st);
+            }
+            KeyCode::Enter => {
+                if let Some(target) = &url {
+                    crate::commands::github::open_browser(target);
+                }
+                st.modal = ActiveModal::GithubLogin { code, url };
+            }
+            _ => {
+                st.modal = ActiveModal::GithubLogin { code, url };
             }
         },
         ActiveModal::TextModal {
@@ -2395,6 +2440,11 @@ pub fn close_modal_with_cancel(st: &mut TuiState) {
         }
         ActiveModal::Sudo { resp_tx, .. } => {
             let _ = resp_tx.send(None);
+        }
+        ActiveModal::Onboarding(_) => {
+            if let Some(run) = st.github_login.take() {
+                run.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
         }
         _ => {}
     }

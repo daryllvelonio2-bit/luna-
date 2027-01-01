@@ -164,6 +164,61 @@ pub(super) fn render_modal(
             }
             frame.render_widget(Paragraph::new(rows), inner);
         }
+        ActiveModal::GithubLogin { code, url } => {
+            let inner = open_modal_frame(
+                frame,
+                screen,
+                &mut st.modal_rect,
+                ModalSize {
+                    margin_x: 6,
+                    margin_y: 4,
+                    pref_min_w: 56,
+                    max_w: 76,
+                    pref_min_h: 11,
+                    max_h: 16,
+                },
+                "Sign in to GitHub",
+                "enter open browser · esc cancel",
+            );
+            let width = inner.width as usize;
+            let url_text = url
+                .as_deref()
+                .unwrap_or(crate::commands::github::DEVICE_LOGIN_URL);
+            let code_text = code
+                .clone()
+                .unwrap_or_else(|| "Starting gh auth login…".to_string());
+            let rows = vec![
+                Line::from(Span::styled(
+                    " 1. Open this page in your browser:",
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                )),
+                Line::from(Span::styled(
+                    format!("    {}", truncate_str(url_text, width.saturating_sub(5))),
+                    Style::default().fg(text_primary()).bg(bg_elevated()),
+                )),
+                Line::default(),
+                Line::from(Span::styled(
+                    " 2. Enter this one-time code:",
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                )),
+                Line::from(Span::styled(
+                    format!(
+                        "    {}  ",
+                        truncate_str(&code_text, width.saturating_sub(7))
+                    ),
+                    Style::default()
+                        .fg(accent_coral())
+                        .add_modifier(ratatui::style::Modifier::BOLD)
+                        .bg(bg_elevated()),
+                )),
+                Line::default(),
+                Line::from(Span::styled(
+                    " Waiting for authorization — Luna returns automatically.",
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                )),
+            ];
+            frame.render_widget(Paragraph::new(rows), inner);
+        }
         ActiveModal::TextModal {
             title,
             lines,

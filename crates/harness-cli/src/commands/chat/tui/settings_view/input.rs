@@ -12,13 +12,13 @@ use super::super::super::interactive::state::{Env, Flow};
 use super::super::actions::{
     apply_memory_mode_choice, apply_model_target, apply_update_from_popup, finish_connect_action,
     open_connect_priority_credential, open_memory_cards_submenu, open_provider_picker_for,
-    open_settings_voice_menu, show_text_modal, toggle_settings_main_item,
+    open_settings_voice_menu, show_text_modal, start_github_login, toggle_settings_main_item,
 };
 use super::super::state::{ActiveModal, InputAction, ModelTarget, SelectAction, TuiState};
 use super::registry::{all_sections, build_page, page_row_at, page_row_count};
 use super::{
-    build_settings_snapshot_async, SettingsAction, SettingsFocus, SettingsHitTarget,
-    SettingsSection, SettingsState,
+    build_settings_snapshot_async, GithubStatusBadge, SettingsAction, SettingsFocus,
+    SettingsHitTarget, SettingsSection, SettingsState,
 };
 use crate::commands::chat::commands::{format_settings_summary, handle_settings_command};
 
@@ -99,10 +99,7 @@ pub(in crate::commands::chat) async fn handle_settings_key(
                     state.query.clear();
                     state.selected_row = 0;
                     state.scroll = 0;
-                    if matches!(
-                        state.section,
-                        SettingsSection::Providers | SettingsSection::Models
-                    ) {
+                    if section_needs_live_snapshot(state.section) {
                         state.snapshot = build_settings_snapshot_async(env, st).await;
                     }
                 }
@@ -111,10 +108,7 @@ pub(in crate::commands::chat) async fn handle_settings_key(
                     state.query.clear();
                     state.selected_row = 0;
                     state.scroll = 0;
-                    if matches!(
-                        state.section,
-                        SettingsSection::Providers | SettingsSection::Models
-                    ) {
+                    if section_needs_live_snapshot(state.section) {
                         state.snapshot = build_settings_snapshot_async(env, st).await;
                     }
                 }
@@ -246,7 +240,7 @@ pub(in crate::commands::chat) async fn handle_settings_click(
                 s.scroll = 0;
                 s.focus = SettingsFocus::Nav;
             }
-            if matches!(sec, SettingsSection::Providers | SettingsSection::Models) {
+            if section_needs_live_snapshot(sec) {
                 let snap = build_settings_snapshot_async(env, st).await;
                 if let ActiveModal::Settings(ref mut s) = st.modal {
                     s.snapshot = snap;
@@ -294,6 +288,13 @@ type SavedView = (
     usize,
     HashSet<String>,
 );
+
+fn section_needs_live_snapshot(section: SettingsSection) -> bool {
+    matches!(
+        section,
+        SettingsSection::Providers | SettingsSection::Models | SettingsSection::Socials
+    )
+}
 
 async fn restore_view(env: &Env<'_>, st: &mut TuiState, saved: Option<SavedView>) {
     if let Some((section, focus, query, selected_row, scroll, expanded_providers)) = saved {
@@ -548,6 +549,30 @@ pub(in crate::commands::chat) async fn execute_settings_action(
                 st.reasoning_effort.map(|e| e.to_string()),
             );
             restore_view(env, st, saved).await;
+        }
+        SettingsAction::GithubSignIn => {
+            let signed_in = match &st.modal {
+                ActiveModal::Settings(s) => match &s.snapshot.github_status {
+                    GithubStatusBadge::SignedIn(login) => Some(login.clone()),
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(login) = signed_in {
+                env.ui.emit_above(&format!(
+                    "{} Already signed in to GitHub as {} — run `luna github logout` to sign out.",
+                    "✔".green().bold(),
+                    format!("@{login}").bold()
+                ));
+                restore_view(env, st, saved).await;
+            } else {
+                start_github_login(
+                    env,
+                    st,
+                    crate::commands::chat::tui::state::GithubLoginOrigin::Settings,
+                )
+                .await;
+            }
         }
         SettingsAction::ConnectApiProvider(provider) => {
             if provider == "custom" {

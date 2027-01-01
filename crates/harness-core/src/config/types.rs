@@ -912,6 +912,21 @@ impl Default for UpdateSettings {
     }
 }
 
+/// Optional GitHub login prompt for the interactive TUI.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GithubSettings {
+    /// Offer the optional GitHub login popup when `gh` is installed but not logged in.
+    /// Answering "Not now" writes `false` here so the popup stops asking.
+    pub login_prompt: bool,
+}
+
+impl Default for GithubSettings {
+    fn default() -> Self {
+        Self { login_prompt: true }
+    }
+}
+
 /// Session replay bounds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

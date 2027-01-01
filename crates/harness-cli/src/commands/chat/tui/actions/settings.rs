@@ -332,7 +332,7 @@ pub(in crate::commands::chat) async fn open_providers_settings(env: &Env<'_>, st
 }
 
 pub(crate) fn open_connect_menu(st: &mut TuiState) {
-    const ITEMS: [&str; 9] = [
+    const ITEMS: [&str; 10] = [
         "Add provider API key",
         "List connected providers",
         "Set priority credential",
@@ -341,6 +341,7 @@ pub(crate) fn open_connect_menu(st: &mut TuiState) {
         "Import Codex / ChatGPT",
         "Set rotation strategy",
         "Reset cooldowns",
+        "Log in to GitHub (optional)",
         "Back to chat",
     ];
     st.modal = ActiveModal::SelectModal {

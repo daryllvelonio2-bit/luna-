@@ -45,6 +45,7 @@ pub enum SettingsSection {
     Extensions,
     Memory,
     Voice,
+    Socials,
     Permissions,
     About,
 }
@@ -84,6 +85,7 @@ impl SettingsSection {
             Self::Extensions => "Extensions",
             Self::Memory => "Memory",
             Self::Voice => "Voice",
+            Self::Socials => "Socials",
             Self::Permissions => "Permissions",
             Self::About => "About",
         }
@@ -99,6 +101,7 @@ impl SettingsSection {
             Self::Extensions => "Enable or disable MCP servers and installed skills",
             Self::Memory => "Control saved memory, workspace notes, and distillation",
             Self::Voice => "Configure voice mode, provider, auto-send, and barge-in",
+            Self::Socials => "Connect optional accounts like GitHub",
             Self::Permissions => "Manage session approval level and safety behavior",
             Self::About => "Version details, updates, and full configuration summary",
         }
@@ -114,6 +117,7 @@ impl SettingsSection {
             Self::Extensions => "◫",
             Self::Memory => "◎",
             Self::Voice => "♪",
+            Self::Socials => "♡",
             Self::Permissions => "⊘",
             Self::About => "ⓘ",
         }
@@ -150,6 +154,15 @@ pub struct ProviderModelsGroup {
     pub models: Vec<String>,
 }
 
+/// GitHub connection state shown in `Settings → Socials`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GithubStatusBadge {
+    Unknown,
+    SignedIn(String),
+    SignedOut,
+    NotInstalled,
+}
+
 /// Self-contained snapshot of live settings values consumed by the pure renderer.
 #[derive(Debug, Clone)]
 pub struct SettingsSnapshot {
@@ -180,6 +193,7 @@ pub struct SettingsSnapshot {
     pub approval_hard_deny: bool,
     pub update_available_label: Option<String>,
     pub current_version: String,
+    pub github_status: GithubStatusBadge,
     pub cli_drivers: Vec<CliDriverEntry>,
     pub connected_providers: Vec<ConnectedProviderEntry>,
     pub model_groups: Vec<ProviderModelsGroup>,
@@ -248,6 +262,7 @@ pub enum SettingsAction {
     ManageProvider(String),
     ImportOpenCode,
     ImportCodex,
+    GithubSignIn,
     // Models collapsible group actions
     ToggleProviderModels(String),
     SelectModel(String, String),
@@ -576,6 +591,11 @@ pub(in crate::commands::chat) async fn build_settings_snapshot_async(
     snap.cli_drivers = cli_drivers;
     snap.connected_providers = connected_providers;
     snap.model_groups = model_groups;
+    snap.github_status = match crate::commands::github::status().await {
+        crate::commands::github::GhStatus::LoggedIn { login } => GithubStatusBadge::SignedIn(login),
+        crate::commands::github::GhStatus::LoggedOut => GithubStatusBadge::SignedOut,
+        crate::commands::github::GhStatus::NotInstalled => GithubStatusBadge::NotInstalled,
+    };
     snap
 }
 
@@ -596,13 +616,19 @@ pub(in crate::commands::chat) fn build_settings_snapshot(
     use super::actions::{feature_status_badge, format_approval_model_badge};
     use crate::commands::chat::commands::Feature;
 
-    let (prev_cli, prev_conn, prev_groups) = match &st.modal {
+    let (prev_cli, prev_conn, prev_groups, prev_github) = match &st.modal {
         super::state::ActiveModal::Settings(s) => (
             s.snapshot.cli_drivers.clone(),
             s.snapshot.connected_providers.clone(),
             s.snapshot.model_groups.clone(),
+            s.snapshot.github_status.clone(),
         ),
-        _ => (Vec::new(), Vec::new(), Vec::new()),
+        _ => (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            GithubStatusBadge::Unknown,
+        ),
     };
 
     let cfg = &env.config;
@@ -634,6 +660,7 @@ pub(in crate::commands::chat) fn build_settings_snapshot(
         approval_hard_deny: cfg.tools.approval == harness_core::ApprovalMode::Deny,
         update_available_label: st.update_status.as_ref().map(|u| u.latest_label()),
         current_version: crate::commands::update::CURRENT_DISPLAY.to_string(),
+        github_status: prev_github,
         cli_drivers: prev_cli,
         connected_providers: prev_conn,
         model_groups: prev_groups,
@@ -675,6 +702,7 @@ mod tests {
             approval_hard_deny: false,
             update_available_label: None,
             current_version: "0.4.78".to_string(),
+            github_status: GithubStatusBadge::SignedOut,
             cli_drivers: vec![
                 CliDriverEntry {
                     driver: HeadlessDriver::Agy,

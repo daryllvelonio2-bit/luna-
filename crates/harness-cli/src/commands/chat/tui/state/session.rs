@@ -149,6 +149,11 @@ pub enum SelectAction {
     HeldMessageEditConfirm {
         key: HeldMessageKey,
     },
+    /// The optional GitHub login popup. `prompted` is true when it appeared
+    /// automatically on launch, so choosing "Not now" stops future prompts.
+    GithubLoginPrompt {
+        prompted: bool,
+    },
 }
 
 /// Which held message a right-click menu acts on.

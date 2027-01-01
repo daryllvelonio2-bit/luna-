@@ -873,8 +873,12 @@ pub async fn run_select_action(
             }
             6 => open_connect_strategy_provider(env, st).await,
             7 => open_connect_reset_cooldowns(env, st).await,
+            8 => open_github_login_popup(st, false),
             _ => {}
         },
+        SelectAction::GithubLoginPrompt { .. } => {
+            // Handled directly by the modal key handler, which owns terminal access.
+        }
         SelectAction::ConnectAddProvider { ids } => {
             if let Some(provider) = ids.get(choice) {
                 if provider == "custom" {

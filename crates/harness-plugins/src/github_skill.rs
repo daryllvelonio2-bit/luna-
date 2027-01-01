@@ -31,9 +31,10 @@ All GitHub work in Luna goes through **`gh`**, the official GitHub CLI, invoked 
 
 2. **If not logged in:**
    - Do **not** run interactive `gh auth login` without the user's involvement and **never** ask the user to paste a token into chat.
-   - Tell the user to authenticate in their own terminal with `gh auth login` (or configure `GH_TOKEN` in their environment), then re-run `gh auth status` to confirm.
+   - Tell the user Luna can log in for them: the optional GitHub popup in the TUI, `/connect` → "Log in to GitHub (optional)", Settings → Socials → GitHub → "Sign in", or `luna github login` in their terminal. Luna runs `gh auth login` in the browser and shows the one-time code on screen, after which `gh auth status` is green for the rest of the session.
+   - If `gh` is missing, tell the user how to install it (`winget install --id GitHub.cli` on Windows, `brew install gh` on macOS, or the official package for Linux), then run `luna github login`.
    - Never print, echo, or log `GH_TOKEN` or the output of `gh auth token`.
-   - If `gh` fails with `HTTP 401` (`Bad credentials`), tell the user their token expired or was revoked and ask them to re-run `gh auth login` (or update `GH_TOKEN`).
+   - If `gh` fails with `HTTP 401` (`Bad credentials`), tell the user their token expired or was revoked and ask them to re-run `luna github login` (or `gh auth login`, or update `GH_TOKEN`).
 
 3. **Git over HTTPS (clone, fetch, push):**
    - Before cloning, check if the repository already exists in the current workspace.

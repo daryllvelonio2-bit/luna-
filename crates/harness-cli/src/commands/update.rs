@@ -47,21 +47,14 @@ fn update_check_disabled_by_env() -> bool {
     }
 }
 
-/// GitHub token for API calls, from the environment only.
+/// GitHub token for API calls: the environment (`GITHUB_TOKEN`/`GH_TOKEN`) first, then the
+/// optional `gh` CLI login via `gh auth token`.
 ///
-/// The launch path must never spawn `gh` (a subprocess + credential lookup on every cold
-/// start); the public release endpoint needs no token at all, and a token when present
-/// only raises the rate limit.
-fn env_github_token() -> Option<String> {
-    for key in ["GITHUB_TOKEN", "GH_TOKEN"] {
-        if let Ok(value) = std::env::var(key) {
-            let value = value.trim();
-            if !value.is_empty() {
-                return Some(value.to_string());
-            }
-        }
-    }
-    None
+/// The public release endpoint needs no token at all, so this is only consulted inside the
+/// background check/install paths (never before the first frame), and its absence is never an
+/// error. `api_token_async` runs the bounded `gh` lookup off the async worker.
+async fn github_token() -> Option<String> {
+    crate::commands::github::api_token_async().await
 }
 
 /// A launch check may not feel like a stall. Two seconds is longer than a healthy request and
@@ -677,7 +670,7 @@ fn box_inner_bottom(total: usize) -> String {
 /// Download one small text asset (a `.sha256` file) from a release, capped.
 async fn download_small_text(client: &reqwest::Client, url: &str) -> Option<String> {
     let mut req = client.get(url).header("User-Agent", USER_AGENT);
-    if let Some(tok) = env_github_token() {
+    if let Some(tok) = github_token().await {
         req = req.bearer_auth(tok);
     }
     let resp = req.send().await.ok()?;
@@ -713,7 +706,7 @@ async fn download_release_asset(
         .get(&release_url)
         .header("Accept", GITHUB_ACCEPT)
         .header("User-Agent", USER_AGENT);
-    if let Some(tok) = env_github_token() {
+    if let Some(tok) = github_token().await {
         req = req.bearer_auth(tok);
     }
 
@@ -797,7 +790,7 @@ async fn download_release_asset(
     }
 
     let mut dl_req = client.get(&download_url).header("User-Agent", USER_AGENT);
-    if let Some(tok) = env_github_token() {
+    if let Some(tok) = github_token().await {
         dl_req = dl_req.bearer_auth(tok);
     }
     let mut dl_res = dl_req
@@ -1221,7 +1214,7 @@ async fn fetch_latest_release(
     if let Some(etag) = if_none_match.filter(|etag| !etag.is_empty()) {
         req = req.header("If-None-Match", etag);
     }
-    if let Some(token) = env_github_token() {
+    if let Some(token) = github_token().await {
         req = req.bearer_auth(token);
     }
     let resp = match tokio::time::timeout(CHECK_TIMEOUT, req.send()).await {

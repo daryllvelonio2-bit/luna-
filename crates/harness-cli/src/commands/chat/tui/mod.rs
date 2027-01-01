@@ -12,6 +12,7 @@ pub(in crate::commands::chat) mod actions;
 pub(crate) mod appearance;
 mod input;
 mod markdown;
+pub(crate) mod onboarding;
 mod render;
 pub(in crate::commands::chat::tui) mod session_lock;
 pub(crate) mod settings_view;
@@ -222,6 +223,7 @@ pub(in crate::commands::chat) async fn run(
     theme::set_active_theme(env.config.display.theme, env.config.display.theme_variant);
     term_guard.sync_background(theme::bg_canvas());
     crate::startup_trace::mark("tui_terminal_entered");
+    let onboarding_allowed = open_team.is_none();
     let mut st = init_tui_state(&mut env, open_team).await?;
     st.session_lock = Some(initial_lock);
     // Shared bridge: `setup::web_only` already connected the mandatory
@@ -230,6 +232,12 @@ pub(in crate::commands::chat) async fn run(
     st.web_bridge = env.web_bridge.clone();
     st.remote_event_rx = env.remote_event_rx.take();
     actions::hydrate_remote_active_turn(&env, &mut st).await;
+
+    // First-run onboarding runs directly in the TUI, before any GitHub popup.
+    if env.config.first_run && onboarding_allowed {
+        st.modal = ActiveModal::Onboarding(Box::new(state::OnboardingState::new(&env.config)));
+        st.modal_rect = None;
+    }
 
     // Provider picker rows in the background (see the `provider_items` field): the modal
     // opens from cached rows and `apply_picker_load` folds these in when they land.
@@ -323,6 +331,18 @@ pub(in crate::commands::chat) async fn run(
             let _ = update_tx.send(status);
         }
     });
+
+    // Optional GitHub login check: never blocks the first frame, and never runs when the
+    // user chose "Not now" before (`github.login_prompt: false`).
+    let (github_tx, mut github_rx) =
+        tokio::sync::mpsc::unbounded_channel::<crate::commands::github::GhStatus>();
+    let mut github_rx_open = env.config.github.login_prompt;
+    if github_rx_open {
+        tokio::spawn(async move {
+            let status = crate::commands::github::status().await;
+            let _ = github_tx.send(status);
+        });
+    }
 
     // Bidirectional permission bridge for warm headless CLI drivers (`agy acp`,
     // `claude stream-json`, `codex app-server`): routes tool requests into Luna's
@@ -1059,6 +1079,33 @@ pub(in crate::commands::chat) async fn run(
                 }
             }
 
+            maybe_github = github_rx.recv(), if github_rx_open => {
+                github_rx_open = false;
+                if let Some(status) = maybe_github {
+                    // Only ask when gh is installed but logged out, nothing else is
+                    // on screen, and the user has not turned the prompt off.
+                    if matches!(status, crate::commands::github::GhStatus::LoggedOut)
+                        && env.config.github.login_prompt
+                        && st.modal_is_none()
+                        && !st.is_turn_active()
+                        && !st.remote_turn_active
+                    {
+                        actions::open_github_login_popup(&mut st, true);
+                        needs_redraw = true;
+                    }
+                }
+            }
+
+            github_login_event = async {
+                match st.github_login.as_mut() {
+                    Some(run) => run.events.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                actions::handle_github_login_event(&mut env, &mut st, github_login_event).await;
+                needs_redraw = true;
+            }
+
             _ = async {
                 match st.voice_pending_autosend_at {
                     Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -1486,6 +1533,7 @@ async fn init_tui_state(
         startup_session_name: None,
         version: env!("CARGO_PKG_VERSION").to_string(),
         update_status: None,
+        github_login: None,
         last_rendered_rect: (120, 34),
         // Filled in by a background task right after init (see `run`): the picker rows need
         // a credential-file re-read and a usage-ledger aggregation, neither of which should

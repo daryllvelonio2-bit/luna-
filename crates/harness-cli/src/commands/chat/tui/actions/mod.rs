@@ -26,9 +26,9 @@ use super::super::status::refresh_provider_status_if_needed;
 use super::super::todo;
 use super::super::turn::handle_composer_command;
 use super::state::{
-    ActiveModal, AgentMode, ApprovalReply, BackgroundSession, InputAction, LiveThinkingView,
-    ModelPickerItem, ModelTarget, PaletteAction, ProviderPickerItem, SelectAction, SessionTab,
-    SubagentUiEntry, TuiState, TurnMeta,
+    ActiveModal, AgentMode, ApprovalReply, BackgroundSession, GithubLoginOrigin, GithubLoginRun,
+    InputAction, LiveThinkingView, ModelPickerItem, ModelTarget, PaletteAction, ProviderPickerItem,
+    SelectAction, SessionTab, SubagentUiEntry, TuiState, TurnMeta,
 };
 use super::theme::{friendly_model_name, friendly_provider_name};
 use super::trace_event;
@@ -38,6 +38,7 @@ pub mod approval;
 pub mod bans;
 pub mod composer;
 pub mod decision_gate;
+pub mod github_login;
 pub mod mcp;
 pub mod modals_dispatch;
 pub mod pickers;
@@ -59,6 +60,7 @@ pub use approval::*;
 pub use bans::*;
 pub use composer::*;
 pub(crate) use decision_gate::*;
+pub(crate) use github_login::*;
 pub use mcp::*;
 pub use modals_dispatch::*;
 pub use pickers::*;

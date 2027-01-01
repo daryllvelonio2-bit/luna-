@@ -1581,6 +1581,7 @@ fn ensure_settled_transcript_caches_and_appends_incrementally() {
         startup_session_name: None,
         version: "0.1.8".to_string(),
         update_status: None,
+        github_login: None,
         last_rendered_rect: (100, 30),
         provider_items: Vec::new(),
         picker_loading: None,

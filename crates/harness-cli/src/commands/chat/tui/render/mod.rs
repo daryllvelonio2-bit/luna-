@@ -260,6 +260,23 @@ pub fn draw(frame: &mut Frame, st: &mut TuiState, snap: &TuiLiveSnapshot, info: 
         return;
     }
 
+    // Full-screen first-run onboarding: replaces all chrome and conversation.
+    if matches!(st.modal, ActiveModal::Onboarding(_)) {
+        st.transcript_hit_boxes.clear();
+        st.transcript_area = (0, 0, 0, 0);
+        st.transcript_start = 0;
+        st.transcript_visible_text.clear();
+        st.selection = None;
+        st.pending_transcript_click = None;
+        st.modal_rect = None;
+        if let ActiveModal::Onboarding(ref onboarding) = st.modal {
+            crate::commands::chat::tui::onboarding::render_onboarding_screen(
+                frame, area, onboarding,
+            );
+        }
+        return;
+    }
+
     // Full-screen Settings screen: replaces row 0 tab bar and conversation entirely.
     if matches!(st.modal, ActiveModal::Settings(_)) {
         st.transcript_hit_boxes.clear();

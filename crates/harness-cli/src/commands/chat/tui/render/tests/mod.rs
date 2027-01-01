@@ -114,6 +114,7 @@ pub(crate) fn test_dummy_tui_state() -> TuiState {
         startup_session_name: None,
         version: "0.1.8".to_string(),
         update_status: None,
+        github_login: None,
         last_rendered_rect: (100, 30),
         provider_items: Vec::new(),
         picker_loading: None,

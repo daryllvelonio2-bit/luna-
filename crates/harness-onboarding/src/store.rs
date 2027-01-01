@@ -72,6 +72,8 @@ pub const VOICE_API_KEY_ENV_KEY: &str = "voice.api_key_env";
 pub const VOICE_SILENCE_THRESHOLD_MS_KEY: &str = "voice.silence_threshold_ms";
 /// The config key holding whether speech barge-in is enabled.
 pub const VOICE_ENABLE_BARGE_IN_KEY: &str = "voice.enable_barge_in";
+/// The config key holding whether the one-time GitHub login popup is still armed.
+pub const GITHUB_LOGIN_PROMPT_KEY: &str = "github.login_prompt";
 /// The config key that switches the first-run flow off.
 pub const FIRST_RUN_KEY: &str = "first_run";
 
@@ -443,6 +445,77 @@ pub fn persist_gateway(
 
 /// Write the web access selection, returning the config file path that was written.
 pub fn persist_web(layers: &Layers, web: &WebSelection) -> Result<PathBuf, HarnessError> {
+    config::set_in_file(
+        layers,
+        WEB_ENABLED_KEY,
+        if web.enabled { "true" } else { "false" },
+    )?;
+    config::set_in_file(layers, WEB_BACKEND_KEY, web.backend.as_str())?;
+    config::set_in_file(
+        layers,
+        WEB_API_KEY_ENV_KEY,
+        web.api_key_env.as_deref().unwrap_or(""),
+    )?;
+    config::set_in_file(layers, FIRST_RUN_KEY, "false")?;
+    config_file(layers)
+}
+
+/// Write the in-TUI onboarding selections (memory, auto-compact, gateway, notes, web) and
+/// close the first-run gate. Voice is left untouched: the TUI onboarding does not ask for it.
+#[allow(clippy::too_many_arguments)]
+pub fn persist_tui_onboarding(
+    layers: &Layers,
+    memory: MemoryMode,
+    notes_dir: &std::path::Path,
+    auto_compact: &AutoCompactSelection,
+    gateway: &GatewaySelection,
+    web: &WebSelection,
+) -> Result<PathBuf, HarnessError> {
+    config::set_in_file(layers, MEMORY_MODE_KEY, memory.as_str())?;
+    config::set_in_file(layers, NOTES_DIR_KEY, &notes_dir.to_string_lossy())?;
+    config::set_in_file(
+        layers,
+        AUTO_COMPACT_ENABLED_KEY,
+        if auto_compact.enabled {
+            "true"
+        } else {
+            "false"
+        },
+    )?;
+    config::set_in_file(
+        layers,
+        AUTO_COMPACT_THRESHOLD_KEY,
+        &auto_compact.threshold.to_string(),
+    )?;
+    config::set_in_file(
+        layers,
+        AUTO_COMPACT_PERCENT_KEY,
+        &auto_compact.percent.to_string(),
+    )?;
+    config::set_in_file(
+        layers,
+        AUTO_COMPACT_TURNS_KEY,
+        &auto_compact.turns.to_string(),
+    )?;
+    config::set_in_file(
+        layers,
+        GATEWAY_ENABLED_KEY,
+        if gateway.enabled { "true" } else { "false" },
+    )?;
+    config::set_in_file(layers, GATEWAY_PLATFORM_KEY, &gateway.platform)?;
+    if let Some(token) = &gateway.token {
+        if !token.is_empty() {
+            let key = match gateway.platform.as_str() {
+                "telegram" => GATEWAY_TELEGRAM_BOT_TOKEN_KEY,
+                "discord" => GATEWAY_DISCORD_BOT_TOKEN_KEY,
+                "whatsapp" => GATEWAY_WHATSAPP_TOKEN_KEY,
+                _ => "",
+            };
+            if !key.is_empty() {
+                config::set_in_file(layers, key, token)?;
+            }
+        }
+    }
     config::set_in_file(
         layers,
         WEB_ENABLED_KEY,

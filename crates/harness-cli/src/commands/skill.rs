@@ -486,8 +486,17 @@ async fn install(
 /// Resolve the source, pick a branch, and download the repository tarball.
 async fn fetch_archive(source: &str) -> Result<(SkillSource, Vec<u8>), HarnessError> {
     let parsed = parse_source(source)?;
+    // Optional GitHub login: raises the anonymous API rate limit and lets private repos
+    // install when the user has logged in with `gh` / `luna github login`.
+    let mut headers = reqwest::header::HeaderMap::new();
+    if let Some(token) = crate::commands::github::api_token_async().await {
+        if let Ok(value) = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}")) {
+            headers.insert(reqwest::header::AUTHORIZATION, value);
+        }
+    }
     let client = reqwest::Client::builder()
         .user_agent(USER_AGENT)
+        .default_headers(headers)
         .timeout(Duration::from_secs(ARCHIVE_FETCH_TIMEOUT_SECS))
         .build()
         .map_err(|e| refuse(&format!("could not build an HTTP client: {e}")))?;

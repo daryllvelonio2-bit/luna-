@@ -93,6 +93,8 @@ pub struct TuiState {
     /// Check → Download and so `/update dismiss` knows the offered tag.
     /// Replaced, never cleared, by later checks; cleared on install/dismiss.
     pub update_status: Option<crate::commands::update::UpdateStatus>,
+    /// Running GitHub login (launch popup, /connect, or Settings → Socials).
+    pub github_login: Option<GithubLoginRun>,
     pub slash_popup: SlashPopupState,
     pub queue: VecDeque<String>,
     /// A message held by the `auto` setup gate: `auto` is on but no decision model (or no

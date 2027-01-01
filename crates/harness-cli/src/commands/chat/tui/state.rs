@@ -7,6 +7,7 @@
 pub mod composer;
 pub mod diff;
 pub mod modals;
+pub mod onboarding;
 pub mod session;
 pub mod subagent;
 pub mod transcript;
@@ -19,6 +20,7 @@ mod tests;
 pub use composer::*;
 pub use diff::*;
 pub use modals::*;
+pub use onboarding::*;
 pub use session::*;
 pub use subagent::*;
 pub use transcript::*;

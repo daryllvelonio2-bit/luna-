@@ -14,7 +14,8 @@ use super::super::super::helpers::IdleMemoryPass;
 use super::super::super::render::{TurnProcessItem, TurnRecord};
 use super::super::super::ui::ChatUi;
 use super::{
-    AgentMode, InputAction, LiveThinkingView, ModelTarget, SelectAction, SettledTranscriptCache,
+    AgentMode, InputAction, LiveThinkingView, ModelTarget, OnboardingState, SelectAction,
+    SettledTranscriptCache,
 };
 use crate::commands::clarify::{ClarifyRequest, ClarifyResponse};
 
@@ -237,6 +238,21 @@ pub enum PaletteAction {
     Quit,
 }
 
+/// Where the running GitHub login should return when it finishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GithubLoginOrigin {
+    Prompt,
+    Settings,
+    Onboarding,
+}
+
+/// Background `gh auth login --web` run owned by the TUI event loop.
+pub struct GithubLoginRun {
+    pub events: tokio::sync::mpsc::UnboundedReceiver<crate::commands::github::LoginEvent>,
+    pub cancel: Arc<AtomicBool>,
+    pub origin: GithubLoginOrigin,
+}
+
 /// Provider entry shown in the first step of `/models` / `/model`.
 #[derive(Debug, Clone)]
 pub struct ProviderPickerItem {
@@ -387,6 +403,13 @@ pub enum ActiveModal {
         lines: Vec<String>,
         scroll: usize,
     },
+    /// GitHub browser sign-in in progress, showing the one-time code to enter.
+    GithubLogin {
+        code: Option<String>,
+        url: Option<String>,
+    },
+    /// First-run onboarding, rendered as a full-screen TUI flow.
+    Onboarding(Box<OnboardingState>),
     /// Bypass setup guide with a Done row: lines plus a single selectable action.
     /// `action` is the [`crate::commands::chat::tui::state::SelectAction`] run on
     /// Enter; Esc dismisses.

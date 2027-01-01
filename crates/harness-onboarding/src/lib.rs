@@ -40,8 +40,9 @@ pub use gateway_step::Choice as GatewayChoice;
 pub use memory_step::Choice as MemoryChoice;
 pub use screen::Size;
 pub use store::{
-    persist, persist_auto_compact, persist_gateway, persist_memory, persist_notes, persist_voice,
-    persist_web, AutoCompactSelection, GatewaySelection, VoiceSelection, WebSelection,
+    persist, persist_auto_compact, persist_gateway, persist_memory, persist_notes,
+    persist_tui_onboarding, persist_voice, persist_web, AutoCompactSelection, GatewaySelection,
+    VoiceSelection, WebSelection,
 };
 pub use style::Line;
 pub use typewriter::{InstantPacer, Pacer, RealPacer};
