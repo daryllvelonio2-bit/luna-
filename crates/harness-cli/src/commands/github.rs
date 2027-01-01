@@ -56,12 +56,9 @@ pub fn gh_program() -> Option<PathBuf> {
             }
         }
     }
-    for candidate in fallback_locations(exe_name) {
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-    }
-    None
+    fallback_locations(exe_name)
+        .into_iter()
+        .find(|candidate| candidate.is_file())
 }
 
 fn fallback_locations(exe_name: &str) -> Vec<PathBuf> {

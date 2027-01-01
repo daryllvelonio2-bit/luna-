@@ -381,7 +381,7 @@ fn start_onboarding_github_login(state: &mut OnboardingState, st: &mut TuiState)
 
 /// Persist the onboarding selections, update the live config, and close the flow.
 /// Returns `true` when persistence succeeded and the modal can close.
-pub(crate) async fn finish_onboarding(
+pub(in crate::commands::chat) async fn finish_onboarding(
     env: &mut Env<'_>,
     st: &mut TuiState,
     state: &mut OnboardingState,
@@ -527,7 +527,7 @@ pub(crate) async fn finish_onboarding(
 }
 
 /// Called by the GitHub login event handler after a successful onboarding sign-in.
-pub(crate) async fn complete_onboarding(env: &mut Env<'_>, st: &mut TuiState) {
+pub(in crate::commands::chat) async fn complete_onboarding(env: &mut Env<'_>, st: &mut TuiState) {
     let mut state = match std::mem::replace(&mut st.modal, ActiveModal::None) {
         ActiveModal::Onboarding(state) => *state,
         other => {
@@ -542,7 +542,7 @@ pub(crate) async fn complete_onboarding(env: &mut Env<'_>, st: &mut TuiState) {
 
 /// Handle one key press inside the full-screen onboarding flow.
 /// Returns `true` while the onboarding modal should stay open.
-pub(crate) async fn handle_onboarding_key(
+pub(in crate::commands::chat) async fn handle_onboarding_key(
     env: &mut Env<'_>,
     st: &mut TuiState,
     state: &mut OnboardingState,

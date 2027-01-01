@@ -154,7 +154,7 @@ pub fn handle_paste(env: &Env<'_>, st: &mut TuiState, text: &str) {
             if onboarding.editing {
                 onboarding
                     .input
-                    .push_str(cleaned.trim_end_matches(|c| c == '\r' || c == '\n'));
+                    .push_str(cleaned.trim_end_matches(['\r', '\n']));
             }
         }
         ActiveModal::CommandPalette { query, selected } => {

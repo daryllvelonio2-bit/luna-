@@ -397,7 +397,7 @@ async fn open_diff_viewer(env: &mut Env<'_>, st: &mut TuiState, arg: Option<&str
     let result = crate::commands::chat::commands::handle_diff_command(
         &env.ui,
         &env.agent,
-        &env.session_id,
+        env.session_id,
         arg,
     )
     .await;

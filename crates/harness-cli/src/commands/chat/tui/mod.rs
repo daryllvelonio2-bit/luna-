@@ -234,7 +234,7 @@ pub(in crate::commands::chat) async fn run(
 
     // First-run onboarding runs directly in the TUI, before any GitHub popup.
     if env.config.first_run && onboarding_allowed {
-        st.modal = ActiveModal::Onboarding(Box::new(state::OnboardingState::new(&env.config)));
+        st.modal = ActiveModal::Onboarding(Box::new(state::OnboardingState::new(env.config)));
         st.modal_rect = None;
     }
 
