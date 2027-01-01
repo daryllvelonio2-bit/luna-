@@ -2187,6 +2187,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const [showJumpTop, setShowJumpTop] = useState(false);
   const [turnDurations, setTurnDurations] = useState<Record<string, number>>({});
   const [draggingSidePanel, setDraggingSidePanel] = useState(false);
+  const splitLayoutRef = useRef<HTMLDivElement>(null);
   const liveTurnStartRef = useRef<number | null>(null);
   const [pendingBrowserCapture, setPendingBrowserCapture] =
     useState<BrowserPendingAttachment | null>(null);
@@ -2200,7 +2201,10 @@ export const ChatView: React.FC<ChatViewProps> = ({
   useEffect(() => {
     if (!draggingSidePanel || !onResizeSidePanel) return;
     const onMove = (e: MouseEvent) => {
-      const w = Math.max(320, Math.min(window.innerWidth - 320, window.innerWidth - e.clientX));
+      const layoutWidth =
+        splitLayoutRef.current?.getBoundingClientRect().width ?? window.innerWidth;
+      const maxW = Math.max(320, layoutWidth - 320);
+      const w = Math.max(320, Math.min(maxW, window.innerWidth - e.clientX));
       onResizeSidePanel(w);
     };
     const onUp = () => setDraggingSidePanel(false);
@@ -2814,6 +2818,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
       )}
 
       <div
+        ref={splitLayoutRef}
         className={`chat-split-layout ${
           sessionId && sidePanelOpen
             ? `side-open${sidePanelWide ? ' side-wide' : ''}`

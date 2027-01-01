@@ -228,7 +228,8 @@
 
 .chat-split-layout.side-open {
   display: grid;
-  grid-template-columns: minmax(320px, 1fr) var(--side-panel-width, 46%);
+  grid-template-columns: minmax(320px, 1fr)
+    minmax(320px, min(var(--side-panel-width, 46%), calc(100% - 320px)));
 }
 
 .chat-split-layout.side-open.side-wide {
