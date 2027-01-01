@@ -176,6 +176,25 @@ pub fn read_key() -> io::Result<AppKey> {
     read_key_fd(libc::STDIN_FILENO)
 }
 
+#[cfg(windows)]
+thread_local! {
+    static WINDOWS_PASTE: std::cell::RefCell<super::windows_paste::WindowsPasteAssembler> =
+        std::cell::RefCell::new(super::windows_paste::WindowsPasteAssembler::new());
+    static WINDOWS_KEY_QUEUE: std::cell::RefCell<std::collections::VecDeque<AppKey>> =
+        std::cell::RefCell::new(std::collections::VecDeque::new());
+}
+
+#[cfg(windows)]
+fn win_event_to_appkey(event: crossterm::event::Event) -> Option<AppKey> {
+    use crossterm::event::{Event, KeyEventKind};
+    match event {
+        Event::Paste(text) => Some(AppKey::Paste(text)),
+        Event::Key(key) if key.kind != KeyEventKind::Release => Some(from_crossterm(key)),
+        Event::Resize(_, _) => Some(AppKey::Resize),
+        _ => None,
+    }
+}
+
 /// Read one key press from the terminal.
 #[cfg(windows)]
 pub fn read_key() -> io::Result<AppKey> {
@@ -191,26 +210,51 @@ pub fn read_key() -> io::Result<AppKey> {
         }
     };
     loop {
-        if !event::poll(READ_SLICE)? {
+        if let Some(key) = WINDOWS_KEY_QUEUE.with(|queue| queue.borrow_mut().pop_front()) {
+            return Ok(key);
+        }
+        let now = std::time::Instant::now();
+        let flushed = WINDOWS_PASTE.with(|paste| paste.borrow_mut().flush_expired(now));
+        if !flushed.is_empty() {
+            WINDOWS_KEY_QUEUE.with(|queue| {
+                let mut queue = queue.borrow_mut();
+                for event in flushed {
+                    if let Some(key) = win_event_to_appkey(event) {
+                        queue.push_back(key);
+                    }
+                }
+            });
+            continue;
+        }
+        let wait = WINDOWS_PASTE
+            .with(|paste| paste.borrow().deadline())
+            .map(|deadline| deadline.saturating_duration_since(now).min(READ_SLICE))
+            .unwrap_or(READ_SLICE)
+            .max(Duration::from_millis(1));
+        if !event::poll(wait)? {
             if input_paused() {
                 return Err(io::Error::from(io::ErrorKind::Interrupted));
             }
             continue;
         }
-        match event::read()? {
-            // Bracketed paste arrives as one crossterm event on the console
-            // input reader; the Unix decoder is byte-oriented and mirrors this
-            // with `AppKey::Paste` between the `ESC[200~`/`ESC[201~` markers.
-            Event::Paste(text) => return Ok(AppKey::Paste(text)),
-            Event::Key(key) if key.kind != KeyEventKind::Release => {
-                return Ok(from_crossterm(key));
-            }
-            // The console reports a resize as an event, not a signal. Hand it to the event
-            // loop, which reflows the transcript the same way SIGWINCH does on Unix.
-            Event::Resize(_, _) => return Ok(AppKey::Resize),
-            // Mouse and focus events are not key presses; the chat ignores them here.
-            _ => continue,
+        let event = event::read()?;
+        if matches!(event, Event::Key(ref key) if key.kind == KeyEventKind::Release) {
+            continue;
         }
+        // ConPTY feeds bracketed-paste markers character by character on Windows;
+        // reassemble them so a multi-line paste is one AppKey::Paste, not Enter per line.
+        let produced = WINDOWS_PASTE.with(|paste| paste.borrow_mut().feed(event));
+        if produced.is_empty() {
+            continue;
+        }
+        WINDOWS_KEY_QUEUE.with(|queue| {
+            let mut queue = queue.borrow_mut();
+            for event in produced {
+                if let Some(key) = win_event_to_appkey(event) {
+                    queue.push_back(key);
+                }
+            }
+        });
     }
 }
 

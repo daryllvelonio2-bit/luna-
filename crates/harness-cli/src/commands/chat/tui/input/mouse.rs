@@ -73,6 +73,7 @@ pub async fn handle_mouse(
                     *selected = selected.saturating_sub(1);
                 }
                 ActiveModal::TextModal { scroll, .. }
+                | ActiveModal::DiffViewer { scroll, .. }
                 | ActiveModal::SubagentInspector { scroll, .. }
                 | ActiveModal::Help { scroll } => {
                     *scroll = scroll.saturating_sub(3);
@@ -215,7 +216,8 @@ pub async fn handle_mouse(
                 ActiveModal::SkillsList { entries, selected } => {
                     *selected = (*selected + 1).min(entries.len().saturating_sub(1));
                 }
-                ActiveModal::TextModal { lines, scroll, .. } => {
+                ActiveModal::TextModal { lines, scroll, .. }
+                | ActiveModal::DiffViewer { lines, scroll, .. } => {
                     let max_s = lines.len().saturating_sub(1);
                     *scroll = (*scroll + 3).min(max_s);
                 }

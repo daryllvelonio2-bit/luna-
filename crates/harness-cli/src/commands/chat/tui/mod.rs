@@ -365,7 +365,7 @@ pub(in crate::commands::chat) async fn run(
     })));
 
     let tui_notifier = env.ui.tui_notifier();
-    let mut events = EventStream::new();
+    let mut events = input::EventReader::new(EventStream::new());
 
     let mut animation_period = appearance::animation_interval();
     let mut animation = tokio::time::interval(animation_period);

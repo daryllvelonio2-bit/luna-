@@ -533,19 +533,35 @@ function diffPatchLines(oldStr: string, newStr: string): Array<{ kind: 'add' | '
   return rows;
 }
 
+type PatchEditPreview = { oldStr: string; newStr: string };
+
 /**
  * Patch preview: the actual change first (~70% of the block), metadata as a
  * single compact header row (~30%), after the diff. No tall header stack.
  */
-const PatchPreview: React.FC<{ path: string; oldStr: string; newStr: string; output: string; isError?: boolean }> = ({
+const PatchPreview: React.FC<{
+  path: string;
+  oldStr: string;
+  newStr: string;
+  edits?: PatchEditPreview[];
+  output: string;
+  isError?: boolean;
+}> = ({
   path,
   oldStr,
   newStr,
+  edits,
   output,
   isError,
 }) => {
   const [copied, setCopied] = useState(false);
-  const rows = diffPatchLines(oldStr, newStr);
+  const hunks = edits && edits.length > 0 ? edits : [{ oldStr, newStr }];
+  const rows = hunks.flatMap((hunk, index) => {
+    const hunkRows = diffPatchLines(hunk.oldStr, hunk.newStr);
+    return index === 0
+      ? hunkRows
+      : [{ kind: 'ctx' as const, text: `── edit ${index + 1} ──` }, ...hunkRows];
+  });
   const adds = rows.filter((r) => r.kind === 'add').length;
   const dels = rows.filter((r) => r.kind === 'del').length;
   const visible = rows.slice(0, 80);
@@ -712,6 +728,36 @@ function firstString(rec: Record<string, unknown> | null | undefined, ...keys: s
     if (typeof v === 'string' && v.trim()) return v.trim();
   }
   return null;
+}
+
+function rawFirstString(rec: Record<string, unknown>, ...keys: string[]): string | null {
+  for (const k of keys) {
+    const v = rec[k];
+    if (typeof v === 'string') return v;
+  }
+  return null;
+}
+
+function patchEditsFromArgs(name: string, args: unknown): PatchEditPreview[] {
+  if (!args || typeof args !== 'object') return [];
+  const obj = args as Record<string, unknown>;
+  if (name.toLowerCase() === 'multi_patch') {
+    const rawList = Array.isArray(obj.edits)
+      ? obj.edits
+      : Array.isArray(obj.patches)
+        ? obj.patches
+        : [];
+    return rawList.flatMap((item) => {
+      if (!item || typeof item !== 'object') return [];
+      const rec = item as Record<string, unknown>;
+      const oldStr = rawFirstString(rec, 'old_string', 'oldString', 'oldText', 'Target', 'target') ?? '';
+      const newStr = rawFirstString(rec, 'new_string', 'newString', 'newText', 'Replacement', 'replacement') ?? '';
+      return oldStr || newStr ? [{ oldStr, newStr }] : [];
+    });
+  }
+  const oldStr = rawFirstString(obj, 'old_string', 'oldString', 'oldText', 'Target', 'target') ?? '';
+  const newStr = rawFirstString(obj, 'new_string', 'newString', 'newText', 'Replacement', 'replacement') ?? '';
+  return oldStr || newStr ? [{ oldStr, newStr }] : [];
 }
 
 function getToolIcon(name: string) {
@@ -1531,9 +1577,10 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                       }
 
                       if (isEdit && rawPath) {
-                        const oldStr = argsString(tc.arguments, 'old_string', 'oldString', 'oldText', 'Target', 'target') ?? '';
-                        const newStr = argsString(tc.arguments, 'new_string', 'newString', 'newText', 'Replacement', 'replacement') ?? '';
-                        const hasDiff = Boolean(oldStr || newStr);
+                        const patchEdits = patchEditsFromArgs(tc.name, tc.arguments);
+                        const oldStr = patchEdits[0]?.oldStr ?? argsString(tc.arguments, 'old_string', 'oldString', 'oldText', 'Target', 'target') ?? '';
+                        const newStr = patchEdits[0]?.newStr ?? argsString(tc.arguments, 'new_string', 'newString', 'newText', 'Replacement', 'replacement') ?? '';
+                        const hasDiff = Boolean(patchEdits.length > 0 || oldStr || newStr);
                         const openFile = () => {
                           if (onOpenSideDoc) {
                             onOpenSideDoc({
@@ -1555,6 +1602,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                               path: rawPath,
                               oldStr,
                               newStr,
+                              hunks: patchEdits.length > 1 ? patchEdits : undefined,
                               output: tc.output,
                               isError: tc.isError,
                             });
@@ -1728,11 +1776,12 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                               </button>
                             </div>
                           )}
-                          {tc.name === 'patch' || tc.name === 'replace_string' ? (
+                          {(tc.name === 'patch' || tc.name === 'replace_string' || tc.name === 'multi_patch') ? (
                             <PatchPreview
                               path={primary?.raw && typeof primary.raw === 'string' ? primary.raw : shortenPath(primary?.value ?? '', workspaceRoot)}
                               oldStr={argsString(tc.arguments, 'old_string', 'oldString', 'oldText') ?? ''}
                               newStr={argsString(tc.arguments, 'new_string', 'newString', 'newText') ?? ''}
+                              edits={patchEditsFromArgs(tc.name, tc.arguments)}
                               output={tc.output ?? ''}
                               isError={tc.isError}
                             />

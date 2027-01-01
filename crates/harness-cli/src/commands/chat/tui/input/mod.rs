@@ -1,8 +1,11 @@
 //! Keyboard, mouse, and paste event handling for the TUI.
 
+#[cfg(windows)]
+use std::collections::VecDeque;
 use std::io;
 
-use crossterm::event::{Event, KeyEventKind};
+use crossterm::event::{Event, EventStream, KeyEventKind};
+use futures_util::StreamExt;
 use harness_core::HarnessError;
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
@@ -23,6 +26,66 @@ pub use keys::handle_key;
 pub use modals::{close_modal_with_cancel, handle_modal_key};
 #[allow(unused_imports)]
 pub use mouse::{clear_selection, handle_mouse};
+
+/// Terminal event reader shared by the TUI loop.
+///
+/// On Windows, crossterm delivers ConPTY bracketed-paste markers as individual key
+/// events, so this reassembles them into one `Event::Paste`. Other platforms receive
+/// the ready-made event and pass it straight through.
+pub struct EventReader {
+    events: EventStream,
+    #[cfg(windows)]
+    pending: VecDeque<Event>,
+    #[cfg(windows)]
+    paste: crate::commands::chat::windows_paste::WindowsPasteAssembler,
+}
+
+impl EventReader {
+    pub fn new(events: EventStream) -> Self {
+        Self {
+            events,
+            #[cfg(windows)]
+            pending: VecDeque::new(),
+            #[cfg(windows)]
+            paste: crate::commands::chat::windows_paste::WindowsPasteAssembler::new(),
+        }
+    }
+
+    pub async fn next(&mut self) -> Option<io::Result<Event>> {
+        #[cfg(not(windows))]
+        {
+            self.events.next().await
+        }
+        #[cfg(windows)]
+        {
+            loop {
+                if let Some(event) = self.pending.pop_front() {
+                    return Some(Ok(event));
+                }
+                let deadline = self.paste.deadline();
+                let next = if let Some(deadline) = deadline {
+                    tokio::select! {
+                        event = self.events.next() => event,
+                        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
+                            let flushed = self.paste.flush_expired(std::time::Instant::now());
+                            self.pending.extend(flushed);
+                            continue;
+                        }
+                    }
+                } else {
+                    self.events.next().await
+                };
+                match next {
+                    Some(Ok(event)) => {
+                        let produced = self.paste.feed(event);
+                        self.pending.extend(produced);
+                    }
+                    other => return other,
+                }
+            }
+        }
+    }
+}
 
 /// Dispatch one terminal event (`Key`, `Mouse`, `Paste`, `Resize`).
 pub async fn handle_event(

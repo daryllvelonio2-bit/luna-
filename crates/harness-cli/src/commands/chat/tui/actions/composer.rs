@@ -392,6 +392,37 @@ fn slash_command_safe_mid_turn(
     }
 }
 
+async fn open_diff_viewer(env: &mut Env<'_>, st: &mut TuiState, arg: Option<&str>) {
+    env.ui.begin_command_capture();
+    let result = crate::commands::chat::commands::handle_diff_command(
+        &env.ui,
+        &env.agent,
+        &env.session_id,
+        arg,
+    )
+    .await;
+    let lines = env.ui.end_command_capture().unwrap_or_default();
+    match result {
+        Ok(()) => {
+            let title = match arg.map(str::trim).filter(|value| !value.is_empty()) {
+                Some("--all") | Some("all") => "File diffs · all turns".to_string(),
+                Some(seq) if seq.parse::<u32>().is_ok() => {
+                    format!("File diffs · turn {seq}")
+                }
+                _ => "File diffs · latest turn".to_string(),
+            };
+            st.modal = ActiveModal::DiffViewer {
+                title,
+                lines,
+                scroll: 0,
+            };
+        }
+        Err(error) => env
+            .ui
+            .set_transient_error(Some(format!("Failed to diff: {error}"))),
+    }
+}
+
 pub async fn run_slash_command(
     env: &mut Env<'_>,
     st: &mut TuiState,
@@ -412,6 +443,10 @@ pub async fn run_slash_command(
     match name {
         "/help" | "/?" if arg.is_none() => {
             st.modal = ActiveModal::Help { scroll: 0 };
+            return Ok(Flow::Continue);
+        }
+        "/diff" if !st.is_turn_active() && agent_is_free(&env.agent) => {
+            open_diff_viewer(env, st, arg).await;
             return Ok(Flow::Continue);
         }
         // `/mcp` and `/mcp list` open the interactive list in a popup. `/mcp on|off|tools` and

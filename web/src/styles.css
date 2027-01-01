@@ -13,7 +13,9 @@
   --text-muted: #7b8290;
   --accent: #4c6ef5;
   --accent-hover: #3e5ce0;
+  --accent-fg: #ffffff;
   --accent-soft: rgba(76, 110, 245, 0.18);
+  --bg-overlay-solid: #14161c;
   --bg-gradient-canvas:
     radial-gradient(62% 52% at 52% 38%, rgba(76, 110, 245, 0.12) 0%, rgba(124, 58, 237, 0.06) 44%, transparent 76%),
     radial-gradient(45% 40% at 86% 84%, rgba(45, 212, 191, 0.07) 0%, transparent 65%),
@@ -71,7 +73,9 @@
   --text-muted: #6c7486;
   --accent: #3b5bdb;
   --accent-hover: #2f4cc4;
+  --accent-fg: #ffffff;
   --accent-soft: rgba(59, 91, 219, 0.13);
+  --bg-overlay-solid: #ffffff;
   --bg-gradient-canvas:
     radial-gradient(62% 52% at 52% 38%, rgba(76, 110, 245, 0.09) 0%, rgba(168, 85, 247, 0.045) 45%, transparent 76%),
     radial-gradient(45% 40% at 86% 84%, rgba(20, 184, 166, 0.06) 0%, transparent 65%),
@@ -171,6 +175,17 @@ textarea,
 select {
   font-family: inherit;
   color: inherit;
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+select option {
+  background-color: var(--bg-elevated);
+  color: var(--text-primary);
 }
 
 :focus-visible {
@@ -1829,7 +1844,7 @@ select {
   border-radius: 50%;
   border: none;
   background-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2075,7 +2090,7 @@ select {
 
 .btn-primary {
   background-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-fg);
 }
 
 .btn-primary:hover:not(:disabled) {
@@ -2288,7 +2303,7 @@ select {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.5;
-  background-color: #0a0b0e;
+  background-color: var(--bg-code);
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   padding: 12px;
@@ -2304,7 +2319,7 @@ select {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.55;
-  background-color: #0a0b0e;
+  background-color: var(--bg-code);
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   padding: 6px 0;
@@ -2333,12 +2348,12 @@ select {
 
 .diff-code { white-space: pre; color: var(--text-primary); }
 
-.diff-row.is-add { background: rgba(74, 214, 128, 0.13); }
-.diff-row.is-add .diff-sign, .diff-row.is-add .diff-code { color: #4ad680; }
-.diff-row.is-del { background: rgba(248, 92, 108, 0.13); }
-.diff-row.is-del .diff-sign, .diff-row.is-del .diff-code { color: #f85c6c; text-decoration: line-through; text-decoration-color: rgba(248, 92, 108, 0.55); }
-.diff-row.is-hunk { background: rgba(76, 110, 245, 0.12); }
-.diff-row.is-hunk .diff-sign, .diff-row.is-hunk .diff-code { color: #8ea2ff; }
+.diff-row.is-add { background: var(--syntax-add-bg); }
+.diff-row.is-add .diff-sign, .diff-row.is-add .diff-code { color: var(--syntax-add); }
+.diff-row.is-del { background: var(--syntax-del-bg); }
+.diff-row.is-del .diff-sign, .diff-row.is-del .diff-code { color: var(--syntax-del); text-decoration: line-through; text-decoration-color: var(--syntax-del); }
+.diff-row.is-hunk { background: var(--accent-soft); }
+.diff-row.is-hunk .diff-sign, .diff-row.is-hunk .diff-code { color: var(--accent); }
 .diff-row.is-ctx .diff-code { color: var(--text-secondary); }
 
 /* Patch preview in tool drawers: diff owns ~70% of the block height;
@@ -2355,7 +2370,7 @@ select {
   font-family: var(--font-mono);
   font-size: 12px;
   line-height: 1.55;
-  background-color: #0a0b0e;
+  background-color: var(--bg-code);
   border: 1px solid var(--border-subtle);
   border-radius: 8px;
   padding: 6px 0;
@@ -2383,8 +2398,8 @@ select {
 }
 
 .patch-stat { display: inline-flex; gap: 6px; flex-shrink: 0; font-variant-numeric: tabular-nums; }
-.patch-add { color: #4ad680; font-weight: 600; }
-.patch-del { color: #f85c6c; font-weight: 600; }
+.patch-add { color: var(--syntax-add); font-weight: 600; }
+.patch-del { color: var(--syntax-del); font-weight: 600; }
 .patch-error {
   min-width: 0;
   overflow: hidden;
@@ -2901,8 +2916,8 @@ select {
 
 .cli-status-pill.warm {
   border-color: rgba(52, 211, 153, 0.35);
-  background: rgba(16, 185, 129, 0.14);
-  color: #6ee7b7;
+  background: var(--success-bg);
+  color: var(--success);
 }
 
 .cli-status-pill.missing {
@@ -3708,7 +3723,7 @@ select {
   border-radius: 7px;
   border: 1px solid var(--border-subtle);
   background-color: var(--bg-canvas);
-  color: var(--text-secondary);
+  color: var(--text-primary);
   font-size: 11.5px;
   outline: none;
 }
@@ -3739,7 +3754,7 @@ select {
   max-height: min(84dvh, calc(100dvh - 24px));
   /* Opaque in every theme (incl. transparent-glass): --bg-sidebar is
      translucent there and chat text bled through the popup. */
-  background-color: #14161c;
+  background-color: var(--bg-overlay-solid);
   background-image: none;
   color: var(--text-primary);
   border: 1px solid var(--border-strong);
@@ -3764,7 +3779,7 @@ select {
   padding: 18px;
   overflow-y: auto;
   flex: 1;
-  background-color: #14161c;
+  background-color: var(--bg-overlay-solid);
 }
 
 .drawer-section {

@@ -241,7 +241,7 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
 .browser-mode-btn.primary {
   background: var(--accent);
   border-color: var(--accent);
-  color: #fff;
+  color: var(--accent-fg);
 }
 
 .browser-mode-btn.primary:hover:not(:disabled) {
@@ -840,7 +840,7 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
   border-radius: 999px;
   border: none;
   background: var(--accent);
-  color: var(--bg-canvas);
+  color: var(--accent-fg);
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
@@ -922,7 +922,7 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
 
 .word-mini-btn.active {
   background: var(--accent);
-  color: var(--bg-canvas);
+  color: var(--accent-fg);
 }
 
 .word-mini-btn.danger:hover:not(:disabled) {
@@ -1411,7 +1411,7 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
 .radial-orb-trigger.mode-capture-region,
 .radial-orb-trigger.mode-edit {
   background: var(--accent);
-  color: var(--bg-canvas);
+  color: var(--accent-fg);
   border-color: var(--accent);
   opacity: 1;
 }
@@ -1512,7 +1512,7 @@ body.luna-browser-fullscreen .browser-panel.literal-fullscreen .browser-stage {
 
 .radial-node.active {
   background: var(--accent);
-  color: var(--bg-canvas);
+  color: var(--accent-fg);
   border-color: var(--accent);
 }
 

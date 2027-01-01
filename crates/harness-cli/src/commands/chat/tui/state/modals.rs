@@ -403,6 +403,12 @@ pub enum ActiveModal {
         lines: Vec<String>,
         scroll: usize,
     },
+    /// Scrollable `/diff` review rendered with diff colours inside the TUI.
+    DiffViewer {
+        title: String,
+        lines: Vec<String>,
+        scroll: usize,
+    },
     /// GitHub browser sign-in in progress, showing the one-time code to enter.
     GithubLogin {
         code: Option<String>,

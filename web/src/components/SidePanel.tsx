@@ -43,6 +43,7 @@ export type SidePanelDoc =
       path: string;
       oldStr: string;
       newStr: string;
+      hunks?: Array<{ oldStr: string; newStr: string }>;
       output?: string;
       isError?: boolean;
     }
@@ -493,7 +494,12 @@ export const SidePanel: React.FC<SidePanelProps> = React.memo(({
                   type="button"
                   className="side-doc-btn"
                   onClick={() => {
-                    const text = activeDoc.output || `${activeDoc.oldStr}\n---\n${activeDoc.newStr}`;
+                    const hunks = activeDoc.hunks?.length
+                      ? activeDoc.hunks
+                      : [{ oldStr: activeDoc.oldStr, newStr: activeDoc.newStr }];
+                    const text = activeDoc.output || hunks
+                      .map((h) => `${h.oldStr}\n---\n${h.newStr}`)
+                      .join('\n===\n');
                     void copyToClipboard(text).then(() => {
                       setCopiedId(activeDoc.id);
                       window.setTimeout(() => setCopiedId(null), 1500);
@@ -506,7 +512,15 @@ export const SidePanel: React.FC<SidePanelProps> = React.memo(({
               </div>
               <div className="side-doc-scroll">
                 <div className={`patch-diff ${activeDoc.isError ? 'is-error' : ''}`}>
-                  {diffLines(activeDoc.oldStr, activeDoc.newStr).map((r, i) => (
+                  {(activeDoc.hunks?.length
+                    ? activeDoc.hunks
+                    : [{ oldStr: activeDoc.oldStr, newStr: activeDoc.newStr }]
+                  ).flatMap((hunk, hunkIndex) => {
+                    const rows = diffLines(hunk.oldStr, hunk.newStr);
+                    return hunkIndex === 0
+                      ? rows
+                      : [{ kind: 'ctx' as const, text: `── edit ${hunkIndex + 1} ──` }, ...rows];
+                  }).map((r, i) => (
                     <div key={i} className={`diff-row is-${r.kind}`}>
                       <span className="diff-sign">
                         {r.kind === 'add' ? '+' : r.kind === 'del' ? '−' : ''}

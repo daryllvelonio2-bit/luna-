@@ -219,6 +219,54 @@ pub(super) fn render_modal(
             ];
             frame.render_widget(Paragraph::new(rows), inner);
         }
+        ActiveModal::DiffViewer {
+            title,
+            lines,
+            scroll,
+        } => {
+            let inner = open_modal_frame(
+                frame,
+                screen,
+                &mut st.modal_rect,
+                ModalSize {
+                    margin_x: 4,
+                    margin_y: 3,
+                    pref_min_w: 56,
+                    max_w: 110,
+                    pref_min_h: 12,
+                    max_h: 34,
+                },
+                title,
+                "↑/↓ · pgup/pgdn · esc",
+            );
+            let visible = (inner.height as usize).max(1);
+            let max_scroll = lines.len().saturating_sub(visible);
+            let clamped_scroll = (*scroll).min(max_scroll);
+            *scroll = clamped_scroll;
+            let width = (inner.width as usize).max(1);
+            let mut rows: Vec<Line<'static>> = Vec::new();
+            for line in lines.iter().skip(clamped_scroll) {
+                for row in render_verbatim(line, width) {
+                    if rows.len() >= visible {
+                        break;
+                    }
+                    rows.push(row);
+                }
+                if rows.len() >= visible {
+                    break;
+                }
+            }
+            if rows.is_empty() {
+                rows.push(Line::from(Span::styled(
+                    "  (empty)",
+                    Style::default().fg(text_muted()).bg(bg_elevated()),
+                )));
+            }
+            frame.render_widget(
+                Paragraph::new(rows).style(Style::default().bg(bg_elevated())),
+                inner,
+            );
+        }
         ActiveModal::TextModal {
             title,
             lines,

@@ -35,6 +35,8 @@ pub(crate) mod tui;
 pub(crate) mod turn;
 pub mod ui;
 pub mod viewer;
+#[cfg(any(windows, test))]
+pub(crate) mod windows_paste;
 
 #[cfg(test)]
 mod tests;

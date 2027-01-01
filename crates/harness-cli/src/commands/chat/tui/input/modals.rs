@@ -731,6 +731,67 @@ pub async fn handle_modal_key(
                 };
             }
         },
+        ActiveModal::DiffViewer {
+            title,
+            lines,
+            mut scroll,
+        } => match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => {}
+            KeyCode::Up | KeyCode::Char('k') => {
+                scroll = scroll.saturating_sub(1);
+                st.modal = ActiveModal::DiffViewer {
+                    title,
+                    lines,
+                    scroll,
+                };
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                scroll = (scroll + 1).min(lines.len().saturating_sub(1));
+                st.modal = ActiveModal::DiffViewer {
+                    title,
+                    lines,
+                    scroll,
+                };
+            }
+            KeyCode::PageUp => {
+                scroll = scroll.saturating_sub(10);
+                st.modal = ActiveModal::DiffViewer {
+                    title,
+                    lines,
+                    scroll,
+                };
+            }
+            KeyCode::PageDown => {
+                scroll = (scroll + 10).min(lines.len().saturating_sub(1));
+                st.modal = ActiveModal::DiffViewer {
+                    title,
+                    lines,
+                    scroll,
+                };
+            }
+            KeyCode::Home => {
+                st.modal = ActiveModal::DiffViewer {
+                    title,
+                    lines,
+                    scroll: 0,
+                };
+            }
+            KeyCode::End => {
+                let last = lines.len().saturating_sub(1);
+                st.modal = ActiveModal::DiffViewer {
+                    title,
+                    lines,
+                    scroll: last,
+                };
+            }
+            _ => {
+                st.modal = ActiveModal::DiffViewer {
+                    title,
+                    lines,
+                    scroll,
+                };
+            }
+        },
         ActiveModal::ThinkingPicker {
             current,
             mut selected,
