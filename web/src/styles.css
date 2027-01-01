@@ -1824,7 +1824,7 @@ select option {
   /* One compact toolbar row at normal widths. Wrap is only a narrow-width
      fallback; without nowrap the two groups could split rows needlessly. */
   flex-wrap: nowrap;
-  overflow: hidden;
+  overflow: visible;
   max-width: 100%;
 }
 
