@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { MessageSquare, PanelLeft, RefreshCw, Send, X } from 'lucide-react';
+import { MessageSquare, RefreshCw, Send, X } from 'lucide-react';
+import { SidebarToggleIcon } from './SidebarToggleIcon';
 import { api } from '../api';
 import type { TeamDetailPayload, TeamManifest } from '../types';
 
@@ -166,7 +167,7 @@ export const TeamView: React.FC<TeamViewProps> = ({ sidebarOpen, onToggleSidebar
                 onClick={onToggleSidebar}
                 title="Open sidebar"
               >
-                <PanelLeft size={16} />
+                <SidebarToggleIcon side="left" open={false} size={16} />
               </button>
             )}
             {teams.length > 0 && (

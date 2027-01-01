@@ -6,13 +6,13 @@ import {
   ToggleRight,
   Sparkles,
   Layers,
-  PanelLeft,
   RefreshCw,
   Trash2,
   AlertCircle,
   AppWindow,
   Bot,
 } from 'lucide-react';
+import { SidebarToggleIcon } from './SidebarToggleIcon';
 
 interface PluginsViewProps {
   plugins: PluginSummary[];
@@ -85,7 +85,7 @@ export const PluginsView: React.FC<PluginsViewProps> = ({
               title="Open sidebar"
               aria-label="Open sidebar"
             >
-              <PanelLeft size={16} />
+              <SidebarToggleIcon side="left" open={false} size={16} />
             </button>
           )}
           <span className="chat-header-title">Plugins</span>

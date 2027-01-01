@@ -26,7 +26,6 @@ import {
   Sparkles,
   Copy,
   Check,
-  PanelLeft,
   Plus,
   GitBranch,
   Layers,
@@ -57,7 +56,6 @@ import {
   OctagonX,
   CircleCheck,
   X,
-  PanelRight,
   ExternalLink,
 } from 'lucide-react';
 import { copyToClipboard } from './MarkdownContent';
@@ -65,6 +63,7 @@ import { StructuredAssistantContent } from './StructuredAssistantContent';
 import { api } from '../api';
 import { Composer } from './Composer';
 import { SidePanel, type SidePanelDoc, type SidePanelTab } from './SidePanel';
+import { SidebarToggleIcon } from './SidebarToggleIcon';
 import type { BrowserPendingAttachment } from './browser/types';
 import type { ActiveDrawerTab } from './SessionDrawers';
 
@@ -2562,7 +2561,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
               title="Open sidebar"
               aria-label="Open sidebar"
             >
-              <PanelLeft size={16} />
+              <SidebarToggleIcon side="left" open={false} size={16} />
             </button>
           )}
           {renamingTitle && sessionId ? (
@@ -2641,7 +2640,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   title="Toggle side panel (Browser, Tasks, Diffs, Files, Media)"
                   aria-label="Toggle side panel"
                 >
-                  <PanelRight size={15} />
+                  <SidebarToggleIcon side="right" open={sidePanelOpen} size={15} />
                   {subagentProgress && Object.keys(subagentProgress).length > 0 && (
                     <span className="header-badge-num tabular-nums">
                       {Object.keys(subagentProgress).length}
@@ -2777,7 +2776,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   title="Open sidebar"
                   aria-label="Open sidebar"
                 >
-                  <PanelLeft size={16} />
+                  <SidebarToggleIcon side="left" open={false} size={16} />
                 </button>
               )}
             </div>
@@ -2790,7 +2789,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 title="Toggle side panel"
                 aria-label="Toggle side panel"
               >
-                <PanelRight size={15} />
+                <SidebarToggleIcon side="right" open={sidePanelOpen} size={15} />
               </button>
             )}
           </div>

@@ -13,7 +13,6 @@ import {
   GitFork,
   Edit2,
   Bot,
-  PanelLeftClose,
   Check,
   X,
   FolderOpen,
@@ -23,6 +22,7 @@ import {
   ChevronRight,
   ChevronDown,
 } from 'lucide-react';
+import { SidebarToggleIcon } from './SidebarToggleIcon';
 
 interface SidebarProps {
   isOpen: boolean;
@@ -531,7 +531,7 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
               title="Collapse sidebar"
               aria-label="Collapse sidebar"
             >
-              <PanelLeftClose size={15} />
+              <SidebarToggleIcon side="left" size={16} />
             </button>
           </div>
         </div>

@@ -20,7 +20,6 @@ import {
 } from './brainLayouts';
 import { MemoryDetailScreen, type DetailTarget } from './MemoryDetailScreen';
 import {
-  PanelLeft,
   Maximize2,
   Minimize2,
   X,
@@ -30,6 +29,7 @@ import {
   List,
   Camera,
 } from 'lucide-react';
+import { SidebarToggleIcon } from './SidebarToggleIcon';
 
 interface MemoryNotesViewProps {
   sidebarOpen: boolean;
@@ -561,7 +561,7 @@ export const MemoryNotesView: React.FC<MemoryNotesViewProps> = ({
             title="Open sidebar"
             aria-label="Open sidebar"
           >
-            <PanelLeft size={14} />
+            <SidebarToggleIcon side="left" open={false} size={15} />
           </button>
         )}
         <span className="mind-wordmark">Memory</span>

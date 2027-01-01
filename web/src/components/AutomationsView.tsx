@@ -5,7 +5,6 @@ import {
   Clock,
   Plus,
   Trash2,
-  PanelLeft,
   Sparkles,
   Play,
   Pencil,
@@ -28,6 +27,7 @@ import {
   Infinity as InfinityIcon,
   Zap,
 } from 'lucide-react';
+import { SidebarToggleIcon } from './SidebarToggleIcon';
 
 interface AutomationsViewProps {
   tasks: ScheduleTask[];
@@ -533,7 +533,7 @@ export const AutomationsView: React.FC<AutomationsViewProps> = ({
               title="Open sidebar"
               aria-label="Open sidebar"
             >
-              <PanelLeft size={16} />
+              <SidebarToggleIcon side="left" open={false} size={16} />
             </button>
           )}
           <div className="auto-header-title">
