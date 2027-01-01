@@ -528,10 +528,9 @@ fn compaction_turn_renders_divider_and_compacted_footer() {
 }
 
 #[test]
-fn auto_compaction_checkpoint_renders_inside_process_block() {
-    // A replayed auto-compaction checkpoint: lone marker turn, empty query
-    // and reply. It must render inside the turn's Process collapse (visible
-    // when expanded), with only the marker line — never the summary body.
+fn auto_compaction_checkpoint_is_hidden_from_transcript() {
+    // A replayed auto-compaction checkpoint is internal context bookkeeping,
+    // not a turn: it must not emit a Process block, marker, or footer text.
     let turn = TurnRecord {
         user_query: String::new(),
         reasoning: None,
@@ -564,24 +563,13 @@ fn auto_compaction_checkpoint_renders_inside_process_block() {
         80,
         76,
     );
-    let all_text = out.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(
-        all_text.contains("Process"),
-        "checkpoint turn keeps a Process header: {all_text}"
+        out.is_empty(),
+        "checkpoint turn must render nothing: {out:?}"
     );
-    assert!(
-        all_text.contains("Context compacted ·"),
-        "footer names the checkpoint: {all_text}"
-    );
-    assert!(
-        !all_text.contains("the earlier turns, folded"),
-        "the folded summary body never renders: {all_text}"
-    );
-    assert!(
-        !all_text.contains("⊘"),
-        "no standalone marker outside the Process block: {all_text}"
-    );
-    // Expanded (Ctrl+O): the marker line joins the Process block's rows.
+    assert!(hits.is_empty(), "checkpoint turn must add no click targets");
+
+    // Expanded (Ctrl+O) must stay hidden too.
     let expanded_turns: std::collections::HashSet<usize> = [0].into_iter().collect();
     let mut expanded_out = Vec::new();
     render_single_settled_turn(
@@ -608,13 +596,11 @@ fn auto_compaction_checkpoint_renders_inside_process_block() {
         .collect::<Vec<_>>()
         .join("\n");
     assert!(
-        expanded_text.contains("⊘ Context compacted"),
-        "expanded Process shows the marker line: {expanded_text}"
+        expanded_text.is_empty(),
+        "expanded Process must not expose a checkpoint: {expanded_text}"
     );
-    assert!(
-        !expanded_text.contains("the earlier turns, folded"),
-        "expanded Process still hides the folded summary: {expanded_text}"
-    );
+    assert!(!expanded_text.contains("Context compacted"));
+    assert!(!expanded_text.contains("the earlier turns, folded"));
 }
 
 #[test]
