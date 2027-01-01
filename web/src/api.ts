@@ -5,6 +5,7 @@ import type {
   GoalStatus,
   GuiSessionItem,
   HeartbeatPayload,
+  JobPollResult,
   JobSummary,
   KnowledgeGraphResponse,
   MemoryFact,
@@ -475,6 +476,16 @@ class ApiClient {
     sessionId: string
   ): Promise<{ subagents: SubagentTaskRecord[]; jobs: JobSummary[]; goal: GoalStatus | null }> {
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/tasks`);
+  }
+
+  public async pollJob(
+    sessionId: string,
+    jobId: string,
+    tailLines = 200
+  ): Promise<JobPollResult> {
+    return this.request(
+      `/api/sessions/${encodeURIComponent(sessionId)}/jobs/${encodeURIComponent(jobId)}/poll?tail_lines=${tailLines}`
+    );
   }
 
   public async killTask(

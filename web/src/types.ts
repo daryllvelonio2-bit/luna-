@@ -548,6 +548,16 @@ export interface JobSummary {
   log_path: string;
 }
 
+export interface JobPollResult {
+  id: string;
+  command: string;
+  status: string;
+  elapsed_secs: number;
+  log_path: string;
+  output_tail: string;
+  already_delivered?: boolean;
+}
+
 /** Live subagent activity pushed over the event stream (`subagent_progress`). */
 export interface SubagentProgressInfo {
   activity: string;

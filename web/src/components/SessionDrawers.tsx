@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { api } from '../api';
 import type { SubagentProgressSnapshot } from '../api';
 import type {
@@ -22,7 +22,6 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronLeft,
-  Square,
   Play,
   Pause,
   Activity,
@@ -61,6 +60,29 @@ const DrawerStatusPill: React.FC<{ status: string }> = ({ status }) => {
     : st.startsWith('queued') ? 'Queued'
     : status;
   return <span className={`status-pill ${cls}`}>{label}</span>;
+};
+
+/** How often the Tasks panel refreshes running jobs and their output. */
+const JOB_POLL_INTERVAL_MS = 2000;
+/** Tail length requested from the job poll endpoint (lines). */
+const JOB_LOG_TAIL_LINES = 200;
+
+function isRunningJob(job: JobSummary): boolean {
+  return job.status.trim().toLowerCase().startsWith('running');
+}
+
+const BgJobLog: React.FC<{ text: string }> = ({ text }) => {
+  const ref = useRef<HTMLPreElement | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [text]);
+  const body = text.trim();
+  return (
+    <pre ref={ref} className={`bg-job-log${body ? '' : ' is-empty'}`}>
+      {body ? text.trimEnd() : 'Waiting for output\u2026'}
+    </pre>
+  );
 };
 
 function statusDetail(status: SubagentTaskRecord['status']): { label: string; reply?: string; error?: string; finishedAt?: string; since?: string } {
@@ -115,7 +137,6 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
   artifacts,
   onArtifactsChange,
   latestTodos = [],
-  goal,
   onGoalChange,
   workers,
   contextTokens,
@@ -132,8 +153,8 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
 
   const [subagents, setSubagents] = useState<SubagentTaskRecord[]>([]);
   const [jobs, setJobs] = useState<JobSummary[]>([]);
-  const [goalObjective, setGoalObjective] = useState('');
-  const [goalMaxIter, setGoalMaxIter] = useState(10);
+  const [jobOutputs, setJobOutputs] = useState<Record<string, string>>({});
+  const [showFinishedJobs, setShowFinishedJobs] = useState(false);
   const [workerName, setWorkerName] = useState('');
   const [workerTask, setWorkerTask] = useState('');
 
@@ -166,14 +187,40 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
     }
   }, [sessionId, onError]);
 
+  const refreshJobOutputs = useCallback(
+    async (ids: string[]) => {
+      if (!sessionId || ids.length === 0) return;
+      const results = await Promise.all(
+        ids.map(async (id) => {
+          try {
+            const r = await api.pollJob(sessionId, id, JOB_LOG_TAIL_LINES);
+            return [id, r.output_tail] as const;
+          } catch {
+            return null;
+          }
+        }),
+      );
+      setJobOutputs((prev) => {
+        const next = { ...prev };
+        for (const item of results) {
+          if (item) next[item[0]] = item[1];
+        }
+        return next;
+      });
+    },
+    [sessionId],
+  );
+
   const refreshTasks = useCallback(async () => {
     if (!sessionId) return;
     try {
       const res = await api.listTasks(sessionId);
       const subs = res.subagents || [];
+      const nextJobs = res.jobs || [];
       setSubagents(subs);
-      setJobs(res.jobs || []);
+      setJobs(nextJobs);
       onGoalChange(res.goal || null);
+      void refreshJobOutputs(nextJobs.filter(isRunningJob).map((j) => j.id));
       // Best-effort live snapshots (activity/tools/pending/paused). Finished
       // agents retain controls, so this also answers after a leg ends; any
       // per-task failure just leaves that row without the extra line.
@@ -193,7 +240,16 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
     } catch (e) {
       onError(String(e));
     }
-  }, [sessionId, onGoalChange, onError]);
+  }, [sessionId, onGoalChange, onError, refreshJobOutputs]);
+
+  const hasRunningJobs = jobs.some(isRunningJob);
+  useEffect(() => {
+    if (activeTab !== 'tasks' || !sessionId || !hasRunningJobs) return;
+    const timer = window.setInterval(() => {
+      void refreshTasks();
+    }, JOB_POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [activeTab, sessionId, hasRunningJobs, refreshTasks]);
 
   const refreshUsageAndHeartbeat = useCallback(async () => {
     try {
@@ -263,35 +319,6 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
         `Rewound turn ${seq}: ${rep.restored.length} restored, ${rep.deleted.length} removed.`
       );
       refreshCheckpoints();
-    } catch (err) {
-      onError(String(err));
-    }
-  };
-
-  const handleStartGoal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!sessionId || !goalObjective.trim()) return;
-    try {
-      const res = await api.manageGoal(
-        sessionId,
-        'start',
-        goalObjective.trim(),
-        goalMaxIter
-      );
-      if (res.goal) onGoalChange(res.goal);
-      setGoalObjective('');
-      onClose();
-    } catch (err) {
-      onError(String(err));
-    }
-  };
-
-  const handleStopGoal = async () => {
-    if (!sessionId) return;
-    try {
-      await api.manageGoal(sessionId, 'stop');
-      onGoalChange(null);
-      onNotify('Goal loop stop requested.');
     } catch (err) {
       onError(String(err));
     }
@@ -417,9 +444,56 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
 
   const titles: Record<Exclude<ActiveDrawerTab, null>, string> = {
     checkpoints: 'File Changes & Rewind',
-    tasks: 'Goal Loop, Subagents & Jobs',
+    tasks: 'Tasks, Subagents & Jobs',
     usage: 'Usage, Cost & System Health',
     artifacts: 'Screenshots & Images',
+  };
+
+  const runningJobs = jobs.filter(isRunningJob);
+  const finishedJobs = jobs.filter((j) => !isRunningJob(j));
+
+  const handleKillJob = async (jobId: string) => {
+    if (!sessionId) return;
+    try {
+      await api.killTask(sessionId, jobId, 'job');
+      await refreshTasks();
+    } catch (err) {
+      onError(String(err));
+    }
+  };
+
+  const handleKillAllJobs = async () => {
+    if (!sessionId || runningJobs.length === 0) return;
+    try {
+      await Promise.all(runningJobs.map((j) => api.killTask(sessionId, j.id, 'job')));
+      await refreshTasks();
+      onNotify(
+        `Kill requested for ${runningJobs.length} running job${runningJobs.length === 1 ? '' : 's'}.`
+      );
+    } catch (err) {
+      onError(String(err));
+    }
+  };
+
+  const handleCopyJobLog = async (job: JobSummary) => {
+    const text = jobOutputs[job.id] ?? '';
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify(`Copied logs for ${job.command}.`);
+    } catch {
+      onError('Could not copy logs to the clipboard.');
+    }
+  };
+
+  const toggleFinishedJob = (jobId: string) => {
+    const nextOpen = !expandedJobs[jobId];
+    setExpandedJobs((prev) => ({ ...prev, [jobId]: nextOpen }));
+    if (nextOpen && sessionId) {
+      void api
+        .pollJob(sessionId, jobId, JOB_LOG_TAIL_LINES)
+        .then((r) => setJobOutputs((prev) => ({ ...prev, [jobId]: r.output_tail })))
+        .catch(() => {});
+    }
   };
 
   const ctxPct =
@@ -551,51 +625,6 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                 <div className="empty-inline-flat">No tasks tracked in this session yet.</div>
               ) : (
                 <TodoListCard rows={latestTodos} />
-              )}
-              <div className="drawer-subhead">Autonomous Goal Loop</div>
-              {goal && goal.running ? (
-                <div className="goal-active-bar">
-                  <div className="goal-active-info">
-                    <span className="pulse-dot" />
-                    <div>
-                      <div className="goal-active-title">{goal.objective}</div>
-                      <div className="goal-active-meta tabular-nums">
-                        Iteration {goal.iteration} of {goal.max_iterations}
-                      </div>
-                    </div>
-                  </div>
-                  <button type="button" className="btn btn-danger btn-xs" onClick={handleStopGoal}>
-                    <Square size={12} />
-                    <span>Stop</span>
-                  </button>
-                </div>
-              ) : (
-                <form className="goal-form" onSubmit={handleStartGoal}>
-                  <input
-                    type="text"
-                    className="form-input flex-1"
-                    placeholder="Objective for autonomous multi-turn loop…"
-                    value={goalObjective}
-                    onChange={(e) => setGoalObjective(e.target.value)}
-                  />
-                  <input
-                    type="number"
-                    className="form-input goal-iter-input tabular-nums"
-                    min={1}
-                    max={50}
-                    value={goalMaxIter}
-                    onChange={(e) => setGoalMaxIter(Number(e.target.value) || 10)}
-                    title="Max iterations"
-                  />
-                  <button
-                    type="submit"
-                    className="btn btn-primary"
-                    disabled={!goalObjective.trim()}
-                  >
-                    <Play size={13} />
-                    <span>Start</span>
-                  </button>
-                </form>
               )}
 
               {Object.keys(workers).length > 0 && (
@@ -765,53 +794,117 @@ export const SessionDrawers: React.FC<SessionDrawersProps> = ({
                 </div>
               )}
 
-              <div className="drawer-subhead">
-                Background Shell Jobs <span className="tabular-nums">({jobs.length})</span>
+              <div className="bg-jobs-head">
+                <div className="drawer-subhead bg-jobs-title">
+                  Background Jobs
+                  {runningJobs.length > 0 && (
+                    <span className="bg-jobs-count tabular-nums">
+                      {runningJobs.length} running
+                    </span>
+                  )}
+                </div>
+                <div className="bg-jobs-head-actions">
+                  <button
+                    type="button"
+                    className="bg-jobs-link"
+                    disabled={runningJobs.length === 0}
+                    onClick={() => void handleKillAllJobs()}
+                  >
+                    Kill all
+                  </button>
+                  <button
+                    type="button"
+                    className="bg-jobs-link"
+                    disabled={finishedJobs.length === 0}
+                    onClick={() => setShowFinishedJobs((v) => !v)}
+                  >
+                    {showFinishedJobs ? 'Hide finished' : 'View all'}
+                  </button>
+                </div>
               </div>
-              {jobs.length === 0 ? (
-                <div className="empty-inline-flat">No background shell jobs.</div>
+
+              {runningJobs.length === 0 ? (
+                <div className="empty-inline-flat">No running background shell jobs.</div>
               ) : (
-                <div className="subagent-card-list">
-                  {jobs.map((j) => {
-                    const expanded = Boolean(expandedJobs[j.id]);
-                    return (
-                      <div key={j.id} className={`subagent-drawer-card is-${j.status.trim().toLowerCase().split(/[\s(:]/)[0]}`}>
-                        <button
-                          type="button"
-                          className="subagent-drawer-head"
-                          onClick={() => setExpandedJobs((p) => ({ ...p, [j.id]: !p[j.id] }))}
-                          aria-expanded={expanded}
-                        >
-                          <span className="subagent-drawer-icon"><Activity size={14} /></span>
-                          <span className="subagent-drawer-title mono-text" title={j.command}>{j.command}</span>
-                          <DrawerStatusPill status={j.status} />
-                          {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-                        </button>
-                        <div className="subagent-drawer-meta tabular-nums">
-                          <span className="mono-text">{j.id}</span>
-                         {j.elapsed_secs ? <span> · {j.elapsed_secs}s</span> : null}
-                          {j.status === 'running' && sessionId && (
-                            <button type="button" className="btn btn-danger btn-xs"
-                              onClick={(e) => { e.stopPropagation(); void api.killTask(sessionId, j.id, 'job').then(refreshTasks).catch((err) => onError(String(err))); }}>
-                              Kill
-                            </button>
-                          )}
+                <div className="bg-jobs-list">
+                  {runningJobs.map((j) => (
+                    <div key={j.id} className="bg-job-card">
+                      <div className="bg-job-line">
+                        <span className="bg-job-status">
+                          <span className="bg-job-dot" aria-hidden="true" />
+                          Running
+                        </span>
+                        <code className="bg-job-cmd" title={j.command}>
+                          {j.command}
+                        </code>
+                        <span className="bg-job-elapsed tabular-nums">{j.elapsed_secs}s</span>
+                        <div className="bg-job-actions">
+                          <button
+                            type="button"
+                            className="bg-job-action"
+                            onClick={() => void handleCopyJobLog(j)}
+                          >
+                            <Copy size={12} aria-hidden="true" />
+                            <span>Copy logs</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="bg-job-action is-kill"
+                            onClick={() => void handleKillJob(j.id)}
+                          >
+                            <Trash2 size={12} aria-hidden="true" />
+                            <span>Kill</span>
+                          </button>
                         </div>
-                        {expanded && (
-                          <div className="subagent-drawer-body">
-                            <div className="subagent-detail-grid tabular-nums">
-                              <span>id <b className="mono-text">{j.id}</b></span>
-                              <span>status <b>{j.status}</b></span>
-                              <span>elapsed <b>{j.elapsed_secs}s</b></span>
-                              {j.workdir && <span>workdir <b className="mono-text">{j.workdir}</b></span>}
-                              {j.log_path && <span>log <b className="mono-text" title={j.log_path}>{j.log_path}</b></span>}
-                            </div>
-                            <div className="subagent-drawer-goal mono-text" title={j.command}>{j.command}</div>
-                          </div>
-                        )}
                       </div>
-                    );
-                  })}
+                      <BgJobLog text={jobOutputs[j.id] ?? ''} />
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {finishedJobs.length > 0 && (
+                <div className="bg-jobs-finished">
+                  <button
+                    type="button"
+                    className="bg-jobs-finished-toggle"
+                    aria-expanded={showFinishedJobs}
+                    onClick={() => setShowFinishedJobs((v) => !v)}
+                  >
+                    {showFinishedJobs ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                    <span>
+                      Finished Jobs <span className="tabular-nums">({finishedJobs.length})</span>
+                    </span>
+                  </button>
+                  {showFinishedJobs && (
+                    <div className="bg-job-finished-list">
+                      {finishedJobs.map((j) => {
+                        const open = Boolean(expandedJobs[j.id]);
+                        return (
+                          <div key={j.id} className="bg-job-finished-card">
+                            <button
+                              type="button"
+                              className="bg-job-finished-head"
+                              onClick={() => toggleFinishedJob(j.id)}
+                              aria-expanded={open}
+                            >
+                              {open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                              <span className="bg-job-finished-cmd" title={j.command}>
+                                {j.command}
+                              </span>
+                              <span className="bg-job-finished-meta tabular-nums">
+                                {j.elapsed_secs}s
+                              </span>
+                              <DrawerStatusPill status={j.status} />
+                            </button>
+                            {open && (
+                              <BgJobLog text={jobOutputs[j.id] ?? ''} />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>

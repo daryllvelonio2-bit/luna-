@@ -743,9 +743,10 @@ impl BackgroundTaskQueue {
                     tool: "process".to_string(),
                     reason: format!("Background job '{}' not found", id),
                 })?;
+            let status = job.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
             (
                 job.command.clone(),
-                job.status.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                status,
                 job.started_at,
                 job.log_path.clone(),
             )
