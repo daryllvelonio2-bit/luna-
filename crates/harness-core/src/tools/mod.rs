@@ -111,6 +111,10 @@ pub async fn register_core_tools_shared_queue(
     // The sandbox's reach, in one place: every filesystem and shell tool gets the same roots, so
     // `read_file` and `terminal` cannot disagree about what "outside the workspace" means.
     let extra_roots = config.paths.extra_roots.clone();
+    // Harness-owned state that read tools may inspect but never otherwise reach: Luna's own job
+    // logs (background shell jobs and subagents) live outside the workspace, yet tool results
+    // point the model straight at those paths.
+    let read_roots = vec![config.paths.jobs_dir.clone()];
     let lsp_manager = LspManager::new(ws.clone(), config.tools.lsp.clone());
     // A ban must stop queued jobs too, including ones already detached past
     // their per-call guard: register this queue with the shared ban list.
@@ -126,14 +130,17 @@ pub async fn register_core_tools_shared_queue(
                             config.tools.read_max_chars,
                             read_cache.clone(),
                         )
-                        .with_extra_roots(extra_roots.clone()),
+                        .with_extra_roots(extra_roots.clone())
+                        .with_read_roots(read_roots.clone()),
                     ))
                     .await?;
             }
             "view_image" => {
                 registry
                     .register(Arc::new(
-                        ViewImageTool::new(ws.clone()).with_extra_roots(extra_roots.clone()),
+                        ViewImageTool::new(ws.clone())
+                            .with_extra_roots(extra_roots.clone())
+                            .with_read_roots(read_roots.clone()),
                     ))
                     .await?;
             }
@@ -175,14 +182,18 @@ pub async fn register_core_tools_shared_queue(
             "search_files" => {
                 registry
                     .register(Arc::new(
-                        SearchFilesTool::new(ws.clone()).with_extra_roots(extra_roots.clone()),
+                        SearchFilesTool::new(ws.clone())
+                            .with_extra_roots(extra_roots.clone())
+                            .with_read_roots(read_roots.clone()),
                     ))
                     .await?;
             }
             "list_files" => {
                 registry
                     .register(Arc::new(
-                        ListFilesTool::new(ws.clone()).with_extra_roots(extra_roots.clone()),
+                        ListFilesTool::new(ws.clone())
+                            .with_extra_roots(extra_roots.clone())
+                            .with_read_roots(read_roots.clone()),
                     ))
                     .await?;
             }

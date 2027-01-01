@@ -193,10 +193,31 @@ macro_rules! sandboxed_tool {
     };
 }
 
+/// Read-only tools additionally reach harness-owned state (`read_roots`, e.g. the jobs dir where
+/// Luna's own job logs live). Writes still resolve through [`Sandbox::resolve`], which ignores
+/// read roots, so a log is readable but never mutable through filesystem tools.
+macro_rules! read_reachable_tool {
+    ($tool:ty) => {
+        sandboxed_tool!($tool);
+        impl $tool {
+            pub fn with_read_roots(mut self, read_roots: Vec<PathBuf>) -> Self {
+                self.read_roots = read_roots;
+                self
+            }
+
+            fn read_sandbox(&self) -> Sandbox {
+                self.sandbox().with_read_roots(self.read_roots.clone())
+            }
+        }
+    };
+}
+
 pub struct ReadFileTool {
     workspace_root: PathBuf,
     /// Additional roots the operator allowed (`paths.extra_roots`).
     extra_roots: Vec<PathBuf>,
+    /// Harness-owned state readable by this tool only (`read_reachable_tool!`).
+    read_roots: Vec<PathBuf>,
     max_chars: usize,
     read_cache: ReadCache,
 }
@@ -206,6 +227,7 @@ impl ReadFileTool {
         Self {
             workspace_root,
             extra_roots: Vec::new(),
+            read_roots: Vec::new(),
             max_chars,
             read_cache,
         }
@@ -254,7 +276,7 @@ impl Tool for ReadFileTool {
             }
         };
 
-        let resolved = match self.sandbox().resolve(path_str) {
+        let resolved = match self.read_sandbox().resolve_read(path_str) {
             Ok(p) => p,
             Err(e) => return Ok(ToolResult::error(call_id, e)),
         };
@@ -391,6 +413,8 @@ pub struct ViewImageTool {
     workspace_root: PathBuf,
     /// Additional roots the operator allowed (`paths.extra_roots`).
     extra_roots: Vec<PathBuf>,
+    /// Harness-owned state readable by this tool only (`read_reachable_tool!`).
+    read_roots: Vec<PathBuf>,
 }
 
 impl ViewImageTool {
@@ -398,11 +422,12 @@ impl ViewImageTool {
         Self {
             workspace_root,
             extra_roots: Vec::new(),
+            read_roots: Vec::new(),
         }
     }
 }
 
-sandboxed_tool!(ViewImageTool);
+read_reachable_tool!(ViewImageTool);
 
 /// The MIME type an image extension names, or `None` for a file that is not an image.
 fn image_mime_for_extension(path: &Path) -> Option<&'static str> {
@@ -479,7 +504,7 @@ impl Tool for ViewImageTool {
             }
         };
 
-        let resolved = match self.sandbox().resolve(path_str) {
+        let resolved = match self.read_sandbox().resolve_read(path_str) {
             Ok(p) => p,
             Err(e) => return Ok(ToolResult::error(call_id, e)),
         };
@@ -978,6 +1003,8 @@ pub struct SearchFilesTool {
     workspace_root: PathBuf,
     /// Additional roots the operator allowed (`paths.extra_roots`).
     extra_roots: Vec<PathBuf>,
+    /// Harness-owned state readable by this tool only (`read_reachable_tool!`).
+    read_roots: Vec<PathBuf>,
 }
 
 impl SearchFilesTool {
@@ -985,6 +1012,7 @@ impl SearchFilesTool {
         Self {
             workspace_root,
             extra_roots: Vec::new(),
+            read_roots: Vec::new(),
         }
     }
 }
@@ -1165,7 +1193,7 @@ impl Tool for SearchFilesTool {
             .and_then(|m| m.as_str())
             .unwrap_or("content");
 
-        let resolved = match self.sandbox().resolve(search_path_str) {
+        let resolved = match self.read_sandbox().resolve_read(search_path_str) {
             Ok(p) => p,
             Err(e) => return Ok(ToolResult::error(call_id, e)),
         };
@@ -1464,6 +1492,8 @@ pub struct ListFilesTool {
     workspace_root: PathBuf,
     /// Additional roots the operator allowed (`paths.extra_roots`).
     extra_roots: Vec<PathBuf>,
+    /// Harness-owned state readable by this tool only (`read_reachable_tool!`).
+    read_roots: Vec<PathBuf>,
 }
 
 impl ListFilesTool {
@@ -1471,6 +1501,7 @@ impl ListFilesTool {
         Self {
             workspace_root,
             extra_roots: Vec::new(),
+            read_roots: Vec::new(),
         }
     }
 }
@@ -1525,7 +1556,7 @@ impl Tool for ListFilesTool {
             .map(|depth| (depth as usize).clamp(1, MAX_LIST_DEPTH))
             .unwrap_or(DEFAULT_LIST_DEPTH);
 
-        let resolved = match self.sandbox().resolve(path_str) {
+        let resolved = match self.read_sandbox().resolve_read(path_str) {
             Ok(p) => p,
             Err(e) => return Ok(ToolResult::error(call_id, e)),
         };
@@ -1988,10 +2019,41 @@ mod tests {
             format!("{replacement}\n")
         );
     }
+
+    #[tokio::test]
+    async fn read_file_reaches_read_roots_while_write_file_cannot() {
+        let ws = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let log = state.path().join("job_000001.log");
+        std::fs::write(&log, "job output line\n").unwrap();
+        let log_arg = log.to_string_lossy().to_string();
+
+        let reader = ReadFileTool::new(ws.path().to_path_buf(), 10_000, ReadCache::new())
+            .with_read_roots(vec![state.path().to_path_buf()]);
+        let cancel = CancellationToken::new();
+        let read = reader
+            .execute("r", &json!({ "path": log_arg }), &cancel)
+            .await
+            .unwrap();
+        assert!(!read.is_error, "{}", read.content);
+        assert!(read.content.contains("job output line"));
+
+        let writer = WriteFileTool::new(ws.path().to_path_buf(), ReadCache::new());
+        let write = writer
+            .execute(
+                "w",
+                &json!({ "path": log_arg, "content": "overwritten" }),
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert!(write.is_error, "write into read root must stay refused");
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "job output line\n");
+    }
 }
 
-sandboxed_tool!(ReadFileTool);
 sandboxed_tool!(WriteFileTool);
 sandboxed_tool!(PatchTool);
-sandboxed_tool!(SearchFilesTool);
-sandboxed_tool!(ListFilesTool);
+read_reachable_tool!(ReadFileTool);
+read_reachable_tool!(SearchFilesTool);
+read_reachable_tool!(ListFilesTool);

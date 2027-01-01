@@ -20,6 +20,9 @@ use crate::config::expand_tilde;
 pub struct Sandbox {
     root: PathBuf,
     extra_roots: Vec<PathBuf>,
+    /// Harness-owned state (e.g. the jobs dir holding Luna's own job logs) that read-only
+    /// tools may inspect but write tools must never reach.
+    read_roots: Vec<PathBuf>,
 }
 
 impl Sandbox {
@@ -28,6 +31,7 @@ impl Sandbox {
         Self {
             root: canonical_or_self(root.into()),
             extra_roots: Vec::new(),
+            read_roots: Vec::new(),
         }
     }
 
@@ -43,7 +47,16 @@ impl Sandbox {
         Self {
             root: canonical_or_self(root.into()),
             extra_roots: extra_roots.into_iter().map(canonical_or_self).collect(),
+            read_roots: Vec::new(),
         }
+    }
+
+    /// Read-only reach for harness-owned state. `resolve` (the write boundary) ignores these;
+    /// only [`Self::resolve_read`] honours them so a read tool can open Luna's own job logs
+    /// without letting any filesystem tool mutate them.
+    pub fn with_read_roots(mut self, read_roots: impl IntoIterator<Item = PathBuf>) -> Self {
+        self.read_roots = read_roots.into_iter().map(canonical_or_self).collect();
+        self
     }
 
     pub fn root(&self) -> &Path {
@@ -54,11 +67,25 @@ impl Sandbox {
         &self.extra_roots
     }
 
+    pub fn read_roots(&self) -> &[PathBuf] {
+        &self.read_roots
+    }
+
     /// Resolve `user_path` and refuse anything outside the sandbox.
     ///
     /// The returned path has its deepest existing ancestor canonicalized, so a caller that writes
     /// to it writes where this check looked.
     pub fn resolve(&self, user_path: &str) -> Result<PathBuf, String> {
+        self.resolve_with(user_path, false)
+    }
+
+    /// Resolve `user_path` for a read-only tool: the workspace and operator `extra_roots` plus
+    /// harness-owned `read_roots`. Never use this for writes.
+    pub fn resolve_read(&self, user_path: &str) -> Result<PathBuf, String> {
+        self.resolve_with(user_path, true)
+    }
+
+    fn resolve_with(&self, user_path: &str, include_read_roots: bool) -> Result<PathBuf, String> {
         let trimmed = user_path.trim();
         if trimmed.is_empty() {
             return Err("Path is empty".to_string());
@@ -73,10 +100,12 @@ impl Sandbox {
         };
 
         let resolved = canonicalize_deepest(&lexical_normalize(&joined));
-        if self.allows(&resolved) {
+        let readable =
+            include_read_roots && self.read_roots.iter().any(|extra| within(&resolved, extra));
+        if self.allows(&resolved) || readable {
             Ok(resolved)
         } else {
-            Err(self.escape_message(&resolved, user_path))
+            Err(self.escape_message(&resolved, user_path, include_read_roots))
         }
     }
 
@@ -85,16 +114,21 @@ impl Sandbox {
         within(resolved, &self.root) || self.extra_roots.iter().any(|extra| within(resolved, extra))
     }
 
-    fn escape_message(&self, resolved: &Path, user_path: &str) -> String {
-        let mut allowed = format!("'{}'", self.root.display());
-        if !self.extra_roots.is_empty() {
-            let extras: Vec<String> = self
-                .extra_roots
-                .iter()
-                .map(|extra| format!("'{}'", extra.display()))
-                .collect();
-            allowed.push_str(&format!(" and {}", extras.join(", ")));
+    fn escape_message(&self, resolved: &Path, user_path: &str, include_read_roots: bool) -> String {
+        let first = format!("'{}'", self.root.display());
+        let mut rest: Vec<String> = self
+            .extra_roots
+            .iter()
+            .map(|r| format!("'{}'", r.display()))
+            .collect();
+        if include_read_roots {
+            rest.extend(self.read_roots.iter().map(|r| format!("'{}'", r.display())));
         }
+        let allowed = if rest.is_empty() {
+            first
+        } else {
+            format!("{} and {}", first, rest.join(", "))
+        };
         format!(
             "Path escapes workspace root {}: {} (resolved to {})",
             allowed,
@@ -203,5 +237,20 @@ mod tests {
             PathBuf::from("/a/c")
         );
         assert_eq!(lexical_normalize(Path::new("/../..")), PathBuf::from("/"));
+    }
+
+    #[test]
+    fn read_roots_are_readable_but_never_writable() {
+        let ws = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let job_log = state.path().join("job_000001.log");
+        std::fs::write(&job_log, "log line").unwrap();
+
+        let sandbox = Sandbox::workspace(ws.path()).with_read_roots([state.path().to_path_buf()]);
+        assert!(sandbox.resolve_read(&job_log.to_string_lossy()).is_ok());
+        assert!(
+            sandbox.resolve(&job_log.to_string_lossy()).is_err(),
+            "write boundary must keep ignoring harness read roots"
+        );
     }
 }

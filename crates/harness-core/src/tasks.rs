@@ -20,6 +20,11 @@ static JOB_COUNTER: AtomicU64 = AtomicU64::new(1);
 /// Finished job logs retained in the jobs dir; older ones are pruned on spawn.
 const MAX_RETAINED_JOB_LOGS: usize = 50;
 
+/// Most log bytes `process(action='log')` serves verbatim. Bigger logs are clipped in the middle
+/// with a marker instead of loading an unbounded file into the model's context; `read_file` with
+/// `offset`/`limit` remains the paginated escape hatch for whole-file inspection.
+const MAX_JOB_LOG_SERVE_BYTES: usize = 1024 * 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSummary {
     pub id: String,
@@ -53,6 +58,19 @@ pub struct JobWaitResult {
     pub completed: bool,
     pub timed_out: bool,
     pub job: JobPollResult,
+}
+
+/// Result of `process(action='log')`: the whole job log instead of only its tail.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobLogResult {
+    pub id: String,
+    pub command: String,
+    pub status: String,
+    pub elapsed_secs: u64,
+    pub log_path: String,
+    pub content: String,
+    /// True when the log exceeded [`MAX_JOB_LOG_SERVE_BYTES`] and its middle was clipped.
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -708,6 +726,43 @@ impl BackgroundTaskQueue {
         })
     }
 
+    /// Model-facing full-log retrieval: returns the entire output file for a job (running or
+    /// finished) instead of only a tail, bounded by [`MAX_JOB_LOG_SERVE_BYTES`]. Does not touch
+    /// the exactly-once delivery claim: reading a log is inspection, not a poll.
+    pub fn read_log(&self, id: &str) -> Result<JobLogResult, HarnessError> {
+        let (command, status, started_at, log_path) = {
+            let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            let job = jobs
+                .get(id)
+                .filter(|j| match (&self.session_id, &j.session_id) {
+                    (Some(expected), Some(actual)) => expected == actual,
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                })
+                .ok_or_else(|| HarnessError::ToolExecutionFailed {
+                    tool: "process".to_string(),
+                    reason: format!("Background job '{}' not found", id),
+                })?;
+            (
+                job.command.clone(),
+                job.status.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                job.started_at,
+                job.log_path.clone(),
+            )
+        };
+
+        let (content, truncated) = read_full_log(&log_path);
+        Ok(JobLogResult {
+            id: id.to_string(),
+            command,
+            status,
+            elapsed_secs: started_at.elapsed().as_secs(),
+            log_path: log_path.to_string_lossy().to_string(),
+            content,
+            truncated,
+        })
+    }
+
     pub fn kill(&self, id: &str) -> Result<bool, HarnessError> {
         let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(job) = jobs.get_mut(id) {
@@ -898,6 +953,26 @@ impl BackgroundTaskQueue {
             }
         }
     }
+}
+
+fn read_full_log(path: &Path) -> (String, bool) {
+    let Ok(bytes) = std::fs::read(path) else {
+        return (String::new(), false);
+    };
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    if text.len() <= MAX_JOB_LOG_SERVE_BYTES {
+        return (text, false);
+    }
+    let marker = format!(
+        "\n\n[log clipped from {} bytes to {}; full file: {}]\n\n",
+        text.len(),
+        MAX_JOB_LOG_SERVE_BYTES,
+        path.display()
+    );
+    (
+        crate::tools::clip_middle(&text, MAX_JOB_LOG_SERVE_BYTES, &marker),
+        true,
+    )
 }
 
 fn read_tail(path: &Path, count: usize) -> String {

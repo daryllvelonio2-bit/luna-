@@ -26,7 +26,7 @@ impl Tool for ProcessTool {
     }
 
     fn description(&self) -> &str {
-        "Manage background tasks: 'list' running and recent jobs, 'poll' status and output logs, 'wait' for a job (or any running job) to finish without busy-polling, 'send_input' to write to a running job's stdin, or 'kill' a running process."
+        "Manage background tasks: 'list' running and recent jobs, 'poll' status and output tail, 'log' to read a job's full output log, 'wait' for a job (or any running job) to finish without busy-polling, 'send_input' to write to a running job's stdin, or 'kill' a running process."
     }
 
     fn parameters(&self) -> serde_json::Value {
@@ -35,12 +35,12 @@ impl Tool for ProcessTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "poll", "wait", "send_input", "kill"],
-                    "description": "The action to perform: 'list', 'poll', 'wait', 'send_input', or 'kill'"
+                    "enum": ["list", "poll", "log", "wait", "send_input", "kill"],
+                    "description": "The action to perform: 'list', 'poll', 'log', 'wait', 'send_input', or 'kill'"
                 },
                 "job_id": {
                     "type": "string",
-                    "description": "Target job ID (required for 'poll', 'send_input', and 'kill'; optional for 'wait' to wait for any running job)"
+                    "description": "Target job ID (required for 'poll', 'log', 'send_input', and 'kill'; optional for 'wait' to wait for any running job)"
                 },
                 "timeout_s": {
                     "type": "integer",
@@ -135,8 +135,8 @@ impl Tool for ProcessTool {
                                 obj.insert(
                                     "note".to_string(),
                                     serde_json::Value::String(format!(
-                                        "Output already delivered once (earlier poll/wait or the job-completion notice in this conversation); not repeated here to save context. Full output: {}",
-                                        res.log_path
+                                        "Output already delivered once (earlier poll/wait or the job-completion notice in this conversation); not repeated here to save context. Read the full log with process(action='log', job_id='{}') or read_file on {}",
+                                        res.id, res.log_path
                                     )),
                                 );
                             }
@@ -144,6 +144,24 @@ impl Tool for ProcessTool {
                         } else {
                             serde_json::to_string_pretty(&res).unwrap_or_default()
                         };
+                        Ok(ToolResult::success(call_id, out))
+                    }
+                    Err(e) => Ok(ToolResult::error(call_id, e.to_string())),
+                }
+            }
+            "log" => {
+                let job_id = match args.get("job_id").and_then(|j| j.as_str()) {
+                    Some(j) => j,
+                    None => {
+                        return Ok(ToolResult::error(
+                            call_id,
+                            "Missing argument 'job_id' for log action",
+                        ))
+                    }
+                };
+                match self.queue.read_log(job_id) {
+                    Ok(res) => {
+                        let out = serde_json::to_string_pretty(&res).unwrap_or_default();
                         Ok(ToolResult::success(call_id, out))
                     }
                     Err(e) => Ok(ToolResult::error(call_id, e.to_string())),
@@ -224,7 +242,7 @@ impl Tool for ProcessTool {
             other => Ok(ToolResult::error(
                 call_id,
                 format!(
-                    "Unknown action '{}'. Valid actions: list, poll, wait, send_input, kill",
+                    "Unknown action '{}'. Valid actions: list, poll, log, wait, send_input, kill",
                     other
                 ),
             )),
@@ -307,5 +325,42 @@ mod tests {
             "unexpected output_tail: {:?}",
             parsed
         );
+    }
+
+    #[tokio::test]
+    async fn test_process_tool_log_serves_full_output() {
+        let temp = tempfile::tempdir().unwrap();
+        let queue = Arc::new(BackgroundTaskQueue::new(temp.path().join("jobs")));
+        let tool = ProcessTool::new(queue.clone());
+        let cancel = CancellationToken::new();
+
+        let job_id = queue.spawn("echo luna-full-log-line", temp.path()).unwrap();
+        let wait_res = tool
+            .execute(
+                "w",
+                &json!({"action": "wait", "job_id": job_id, "timeout_s": 10}),
+                &cancel,
+            )
+            .await
+            .unwrap();
+        assert!(!wait_res.is_error, "{:?}", wait_res);
+
+        assert!(!tool.is_mutating_call(&json!({"action": "log", "job_id": job_id})));
+
+        let log_res = tool
+            .execute("l", &json!({"action": "log", "job_id": job_id}), &cancel)
+            .await
+            .unwrap();
+        assert!(!log_res.is_error, "{:?}", log_res);
+        let parsed: serde_json::Value = serde_json::from_str(&log_res.content).unwrap();
+        assert!(
+            parsed["content"]
+                .as_str()
+                .unwrap_or("")
+                .contains("luna-full-log-line"),
+            "unexpected log content: {:?}",
+            parsed
+        );
+        assert_eq!(parsed["truncated"], false);
     }
 }
