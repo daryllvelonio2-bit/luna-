@@ -2,7 +2,6 @@
 //! for the 2,000-line file rule). Pure leaders over the parent module's types.
 
 use super::*;
-use serde_json::json;
 /// Write the child's opening lines to its job log.
 pub(super) fn log_subagent_start(
     logger: &SubagentLogger,

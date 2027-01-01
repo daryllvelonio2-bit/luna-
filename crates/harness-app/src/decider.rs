@@ -235,7 +235,7 @@ mod tests {
 
     #[tokio::test]
     async fn run_reply_runs_the_call() {
-        let d = decider(Some("RUN"), Duration::ZERO, vec!["no local builds".into()]);
+        let d = decider(Some("RUN"), Duration::ZERO);
         assert_eq!(d.decide(&build_request()).await, Ok(ApprovalDecision::Run));
     }
 
