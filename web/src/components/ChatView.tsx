@@ -56,6 +56,7 @@ import {
   OctagonX,
   CircleCheck,
   X,
+  PanelRight,
   ExternalLink,
 } from 'lucide-react';
 import { copyToClipboard } from './MarkdownContent';
@@ -2640,7 +2641,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   title="Toggle side panel (Browser, Tasks, Diffs, Files, Media)"
                   aria-label="Toggle side panel"
                 >
-                  <SidebarToggleIcon side="right" open={sidePanelOpen} size={15} />
+                  <PanelRight size={15} />
                   {subagentProgress && Object.keys(subagentProgress).length > 0 && (
                     <span className="header-badge-num tabular-nums">
                       {Object.keys(subagentProgress).length}
@@ -2789,7 +2790,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                 title="Toggle side panel"
                 aria-label="Toggle side panel"
               >
-                <SidebarToggleIcon side="right" open={sidePanelOpen} size={15} />
+                <PanelRight size={15} />
               </button>
             )}
           </div>
