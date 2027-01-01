@@ -485,7 +485,12 @@ export const Sidebar: React.FC<SidebarProps> = React.memo(
     };
 
     return (
-      <aside className="sidebar">
+      <aside
+        className="sidebar"
+        onScroll={(e) => {
+          if (e.currentTarget.scrollLeft !== 0) e.currentTarget.scrollLeft = 0;
+        }}
+      >
         <div className="sidebar-header">
           <div className="brand-title">
             <span className="brand-mark" aria-hidden="true">
