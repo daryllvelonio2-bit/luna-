@@ -478,6 +478,10 @@ class ApiClient {
     return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/tasks`);
   }
 
+  public async listJobs(sessionId: string): Promise<{ jobs: JobSummary[] }> {
+    return this.request(`/api/sessions/${encodeURIComponent(sessionId)}/jobs`);
+  }
+
   public async pollJob(
     sessionId: string,
     jobId: string,

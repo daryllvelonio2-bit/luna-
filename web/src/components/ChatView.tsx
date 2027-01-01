@@ -5,6 +5,7 @@ import type {
   ArtifactInfo,
   ClarifyRequestPayload,
   GoalStatus,
+  JobSummary,
   PluginSummary,
   SkillSummary,
   SubagentProgressInfo,
@@ -194,6 +195,11 @@ export interface BackgroundEvent {
   elapsed?: string;
   raw: string;
 }
+
+type TaskRunStatus = 'running' | 'finished';
+
+/** How often the transcript footer checks background shell job state. */
+const TASK_STATUS_POLL_MS = 2500;
 
 type ActivityEntry =
   | { kind: 'reasoning'; key: string; text: string }
@@ -1221,6 +1227,7 @@ interface AssistantTurnRowProps {
   onOpenDrawer?: (tab: ActiveDrawerTab) => void;
   onOpenSideDoc?: (doc: SidePanelDoc) => void;
   isLive: boolean;
+  taskStatus?: TaskRunStatus | null;
   isActivityOpen: boolean;
   durationSecs?: number;
   expandedReasoning: Record<string, boolean>;
@@ -1248,6 +1255,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
     onOpenDrawer,
     onOpenSideDoc,
     isLive,
+    taskStatus,
     isActivityOpen,
     durationSecs,
     expandedReasoning,
@@ -1862,6 +1870,16 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
           </div>
         ))}
 
+        {!isLive && taskStatus && onOpenDrawer && (
+          <button
+            type="button"
+            className="task-status-link"
+            onClick={() => onOpenDrawer('tasks')}
+          >
+            {taskStatus === 'running' ? 'task running' : 'task finished'}
+          </button>
+        )}
+
         {!isLive &&
           (() => {
             const footer = formatWebTurnFooter(turn);
@@ -2215,6 +2233,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const liveTurnStartRef = useRef<number | null>(null);
   const [pendingBrowserCapture, setPendingBrowserCapture] =
     useState<BrowserPendingAttachment | null>(null);
+  const [taskIndicator, setTaskIndicator] = useState<{
+    turnKey: string;
+    state: TaskRunStatus;
+  } | null>(null);
+  const lastAssistantKeyRef = useRef<string | null>(null);
   const consumeBrowserCapture = useCallback(() => setPendingBrowserCapture(null), []);
 
   useEffect(() => {
@@ -2511,6 +2534,50 @@ export const ChatView: React.FC<ChatViewProps> = ({
   // exist; before the first event (or while prose streams with no activity) show
   // the standalone in-conversation indicator instead — never both.
   const lastVisibleTurn = visibleTurns[visibleTurns.length - 1];
+  const lastAssistantIdx = visibleTurns.reduce(
+    (acc, t, i) => (t.kind === 'assistant' ? i : acc),
+    -1
+  );
+  const lastAssistantTurn = lastAssistantIdx >= 0 ? visibleTurns[lastAssistantIdx] : null;
+  lastAssistantKeyRef.current =
+    lastAssistantTurn?.kind === 'assistant' ? lastAssistantTurn.key : null;
+  useEffect(() => {
+    if (!sessionId) {
+      setTaskIndicator(null);
+      return;
+    }
+    let cancelled = false;
+    let sawRunning = false;
+    setTaskIndicator(null);
+    const refresh = async () => {
+      try {
+        const res = await api.listJobs(sessionId);
+        if (cancelled) return;
+        const running = (res.jobs || []).some((j) =>
+          j.status.trim().toLowerCase().startsWith('running')
+        );
+        if (running) {
+          sawRunning = true;
+          const turnKey = lastAssistantKeyRef.current;
+          if (turnKey) {
+            setTaskIndicator({ turnKey, state: 'running' });
+          }
+        } else {
+          setTaskIndicator((prev) =>
+            sawRunning && prev ? { ...prev, state: 'finished' } : prev
+          );
+        }
+      } catch {
+        // Best-effort status text; keep the last known state on network errors.
+      }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), TASK_STATUS_POLL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [sessionId]);
   const showThinkingIndicator =
     turnRunning &&
     !transcriptLoading &&
@@ -3199,6 +3266,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   onOpenDrawer={onOpenDrawer}
                   onOpenSideDoc={onOpenSideDoc}
                   isLive={isLive}
+                  taskStatus={
+                    taskIndicator && turn.key === taskIndicator.turnKey
+                      ? taskIndicator.state
+                      : null
+                  }
                   isActivityOpen={isActivityOpen}
                   durationSecs={turnDurations[turn.key]}
                   expandedReasoning={expandedReasoning}
