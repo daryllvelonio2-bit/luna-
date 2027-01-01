@@ -225,13 +225,18 @@ export const Composer: React.FC<ComposerProps> = React.memo(
 
     useEffect(() => {
       if (composerPrefill != null) {
-        setInput(composerPrefill);
+        const isQuote = composerPrefill.startsWith('> ');
+        setInput((prev) => {
+          if (!isQuote) return composerPrefill;
+          const trimmed = prev.trimEnd();
+          return trimmed ? `${trimmed}\n\n${composerPrefill}` : composerPrefill;
+        });
         setSlashDismissed(true);
         onClearComposerPrefill?.();
         requestAnimationFrame(() => {
           if (textareaRef.current) {
             textareaRef.current.focus();
-            const len = composerPrefill.length;
+            const len = textareaRef.current.value.length;
             textareaRef.current.setSelectionRange(len, len);
           }
         });

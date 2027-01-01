@@ -120,6 +120,7 @@ interface ChatViewProps {
   theme?: 'dark' | 'light';
   composerPrefill?: string | null;
   onClearComposerPrefill?: () => void;
+  onPrefillComposer?: (text: string) => void;
   notices: Array<{ id: string; text: string; kind: 'info' | 'err' }>;
   onDismissNotice: (id: string) => void;
   messages: TranscriptMessageDto[];
@@ -2134,6 +2135,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   theme = 'dark',
   composerPrefill,
   onClearComposerPrefill,
+  onPrefillComposer,
   notices,
   onDismissNotice,
   messages,
@@ -3235,10 +3237,14 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   onToggleTool={toggleTool}
                   onCopy={handleCopyAssistantTurn}
                   onQuote={(text) => {
-                    onClearComposerPrefill?.();
-                    void text;
-                    onNotify?.('Quoted snippet copied to clipboard.');
-                    copyToClipboard(text).catch(() => {});
+                    if (onPrefillComposer) {
+                      onClearComposerPrefill?.();
+                      onPrefillComposer(text);
+                      onNotify?.('Quoted snippet added to composer.');
+                    } else {
+                      onNotify?.('Quoted snippet copied to clipboard.');
+                      copyToClipboard(text).catch(() => {});
+                    }
                   }}
                   onFork={onForkSession}
                   onNotify={onNotify}

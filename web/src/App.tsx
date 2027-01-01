@@ -2513,6 +2513,7 @@ export const App: React.FC = () => {
             onNewSession={() => handleNewSession(null)}
             composerPrefill={composerPrefill}
             onClearComposerPrefill={() => setComposerPrefill(null)}
+            onPrefillComposer={(text) => setComposerPrefill(text)}
             onSendMessage={handleSendMessage}
             onSlashCommand={handleSlashCommand}
             onInterrupt={handleInterrupt}
