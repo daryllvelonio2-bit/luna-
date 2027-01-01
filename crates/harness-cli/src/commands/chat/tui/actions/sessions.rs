@@ -388,9 +388,6 @@ pub(crate) fn park_current_session(env: &Env<'_>, st: &mut TuiState) {
         session_max_deleted: st.session_max_deleted,
         pending_modals,
         has_unread_done: false,
-        active_orchestrator: st.active_orchestrator.take(),
-        phase: st.phase,
-        handoff_streak: st.handoff_streak,
         session_lock: st.session_lock.take(),
     };
     st.background_sessions.insert(old_id, slot);
@@ -534,75 +531,6 @@ pub(crate) async fn restore_background_session(
     st.settle_replay = slot.settle_replay;
     if let Some(ref bridge) = env.web_bridge {
         bridge.set_session(env.session_id.as_str());
-    }
-    st.active_orchestrator = slot
-        .active_orchestrator
-        .or_else(|| super::orchestrator::load_session_orchestrator(env.config, env.session_id));
-    if let Some(ref name) = st.active_orchestrator {
-        if let Some(orch) = env.config.orchestrators.get(name) {
-            // No subagent pool: the executor model takes over this session by provider switch
-            // (`enter_phase`), it is never spawned as a `delegate_task` child.
-            // Resume in the phase the session was parked in: a hand-off may have landed (or be
-            // about to) while it was in the background, and relabelling it planner here would
-            // run the executor's stint on the planner's prompt and tools.
-            st.phase = slot.phase;
-            st.handoff_streak = slot.handoff_streak;
-            let prompt_block = match slot.phase {
-                super::orchestrator::Phase::Executor => {
-                    super::orchestrator::build_phase_block(name, orch, slot.phase)
-                }
-                super::orchestrator::Phase::Planner => {
-                    super::orchestrator::build_orchestrator_prompt_block(name, orch)
-                }
-            };
-            // Web-only: prompt block + phase toolset live on the daemon session.
-            // Spawned: the bridge round-trip must not block the loop (the
-            // `session_switching` flag stays set until the deferred resync
-            // lands, but the in-memory swap itself is instant).
-            if let Some(bridge) = &env.web_bridge {
-                let prompt_key = match slot.phase {
-                    super::orchestrator::Phase::Planner => "orchestrator_prompt",
-                    super::orchestrator::Phase::Executor => "orchestrator_plain_prompt",
-                };
-                let tools_mode = match slot.phase {
-                    super::orchestrator::Phase::Planner => "planner",
-                    super::orchestrator::Phase::Executor => "executor",
-                };
-                let b = bridge.clone();
-                let sid = env.session_id.clone();
-                tokio::spawn(async move {
-                    let _ = b
-                        .set_session_config(
-                            &sid,
-                            serde_json::json!({
-                                "subagent_pool": [],
-                                prompt_key: prompt_block,
-                                "orchestrator_tools": tools_mode,
-                            }),
-                        )
-                        .await;
-                });
-            }
-        }
-    } else {
-        // Web-only: clear any parked orchestrator state on the daemon session.
-        // Spawned: must not block the loop (see above).
-        if let Some(bridge) = &env.web_bridge {
-            let b = bridge.clone();
-            let sid = env.session_id.clone();
-            tokio::spawn(async move {
-                let _ = b
-                    .set_session_config(
-                        &sid,
-                        serde_json::json!({
-                            "subagent_pool": [],
-                            "orchestrator_clear": true,
-                            "orchestrator_tools": "off",
-                        }),
-                    )
-                    .await;
-            });
-        }
     }
     st.promote_pending_modal();
     st.diff_anim_from_added = slot.session_max_added;
@@ -1382,9 +1310,6 @@ pub async fn delete_current_session(
     st.last_watchdog_sweep = None;
     st.watchdog_known_jobs.clear();
     st.watchdog_known_subs.clear();
-    st.active_orchestrator = None;
-    st.phase = super::orchestrator::Phase::Planner;
-    st.handoff_streak = 0;
 
     install_fresh_session(
         env,

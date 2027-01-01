@@ -182,64 +182,6 @@ pub async fn submit_composer(
     env.ui.clear_transient_error();
     st.jump_to_latest();
     // A fresh user message starts a fresh hand-off chain.
-    st.handoff_streak = 0;
-    if let Some(ref orch_name) = st.active_orchestrator.clone() {
-        if !env.config.orchestrators.contains_key(orch_name.as_str()) {
-            // The preset vanished from the config: deactivate loudly instead of launching the
-            // turn on a stale phase's prompt and tool bans.
-            st.active_orchestrator = None;
-            if let Ok(mut ag) = env.agent.try_lock() {
-                ag.set_orchestrator_prompt(None);
-                super::orchestrator::apply_orchestrator_tools(&ag.registry().clone(), false).await;
-            }
-        } else if let Some(orch) = env.config.orchestrators.get(orch_name.as_str()) {
-            // Keep the block and the tools on the phase the session is actually in: an executor
-            // stint that has not handed back yet must not be re-labelled as the planner.
-            let phase = st.phase;
-            let prompt_block = super::orchestrator::build_phase_block(orch_name, orch, phase);
-            match env.agent.try_lock() {
-                Ok(mut ag) => {
-                    // Executor phase: plain prompt + block, never the orchestrator template.
-                    match phase {
-                        super::orchestrator::Phase::Planner => {
-                            ag.set_orchestrator_prompt(Some(prompt_block))
-                        }
-                        super::orchestrator::Phase::Executor => {
-                            ag.set_orchestrator_plain_prompt(Some(prompt_block))
-                        }
-                    }
-                    // Keep the advertised/banned toolset in sync with the phase's prompt.
-                    let registry = ag.registry().clone();
-                    super::orchestrator::apply_phase_tools(&registry, phase).await;
-                }
-                Err(_) => {
-                    // Never launch on a stale phase sync: hold the line in the queue and say so.
-                    env.ui.set_transient_error(Some(
-                        "Session agent is busy; your message is queued and will send next.".into(),
-                    ));
-                    st.queue.push_back(submitted.expanded_text);
-                    env.ui.set_queue_depth(st.queue.len());
-                    return Ok(Flow::Continue);
-                }
-            }
-        }
-    } else {
-        match env.agent.try_lock() {
-            Ok(mut ag) => {
-                ag.set_orchestrator_prompt(None);
-                // Clear orchestrator toolset: restore default tools.
-                super::orchestrator::apply_orchestrator_tools(&ag.registry().clone(), false).await;
-            }
-            Err(_) => {
-                env.ui.set_transient_error(Some(
-                    "Session agent is busy; your message is queued and will send next.".into(),
-                ));
-                st.queue.push_back(submitted.expanded_text);
-                env.ui.set_queue_depth(st.queue.len());
-                return Ok(Flow::Continue);
-            }
-        }
-    }
     super::launch_remote_or_local_turn(&submitted.expanded_text, display_opt, env, st);
     if st.voice_active && !st.voice_speech_queue.is_turn_muted() {
         let ack = crate::commands::voice::generate_instant_voice_ack(&submitted.expanded_text);
@@ -716,11 +658,7 @@ pub async fn run_slash_command(
             env.ui.notify_tui();
             let ui = env.ui.clone();
             let compacting = env.compacting.clone();
-            if let Some(bridge) = st
-                .web_bridge
-                .clone()
-                .filter(|_| st.active_orchestrator.is_none())
-            {
+            if let Some(bridge) = st.web_bridge.clone() {
                 let sid = env.session_id.clone();
                 tokio::spawn(async move {
                     if let Err(e) = bridge.compact_session(&sid).await {
@@ -944,33 +882,6 @@ pub async fn run_slash_command(
                             .into(),
                     ));
                 }
-            }
-            return Ok(Flow::Continue);
-        }
-        "/orchestrator" => {
-            let trimmed = arg.unwrap_or("").trim();
-            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("edit") {
-                super::orchestrator::open_orchestrator_edit_list(env, st);
-            } else if let Some(rest) = trimmed.strip_prefix("create") {
-                let name = rest.trim();
-                let name_opt = if name.is_empty() {
-                    None
-                } else {
-                    Some(name.to_string())
-                };
-                super::orchestrator::open_orchestrator_create(env, st, name_opt).await;
-            } else if let Some(rest) = trimmed.strip_prefix("use") {
-                let name = rest.trim();
-                if name.is_empty() {
-                    super::orchestrator::open_orchestrator_use_list(env, st);
-                } else if let Err(e) = super::orchestrator::apply_orchestrator(env, st, name).await
-                {
-                    env.ui.set_transient_error(Some(e.to_string()));
-                }
-            } else {
-                env.ui.set_transient_error(Some(
-                    "Usage: /orchestrator create [name] | /orchestrator edit | /orchestrator use <name>".into(),
-                ));
             }
             return Ok(Flow::Continue);
         }

@@ -119,17 +119,6 @@ pub struct AgentConfig {
     /// Runtime-only: voice mode is active, requiring conversational, voice-compatible output summaries suitable for text-to-speech.
     #[serde(skip)]
     pub voice_mode: bool,
-    /// Runtime-only orchestrator role & subagent-pool instructions; `None` for non-orchestrators.
-    /// Set for the planner phase: substituted into the orchestrator prompt template.
-    #[serde(skip)]
-    pub orchestrator_prompt: Option<String>,
-    /// Runtime-only block appended to the *ordinary* system prompt for the executor phase:
-    /// the model that takes over after `implement` gets the plain coding prompt plus only
-    /// the hand-back instruction, never the orchestrator template or an executor identity.
-    /// Mutually exclusive with `orchestrator_prompt` (see `Agent::set_orchestrator_prompt`
-    /// and `Agent::set_orchestrator_plain_prompt`).
-    #[serde(skip)]
-    pub orchestrator_plain_prompt: Option<String>,
     /// Estimated transcript size at which the oldest turns are summarised.
     pub compact_at_tokens: usize,
     /// Trailing user turns kept verbatim when compacting.
@@ -285,8 +274,6 @@ impl Default for AgentConfig {
             profile_behavior: None,
             tui_output: false,
             voice_mode: false,
-            orchestrator_prompt: None,
-            orchestrator_plain_prompt: None,
             // Same 1M default as the auto-compact bar: this caps the auto bar
             // (`auto_compact_threshold.min(compact_at_tokens)`) and is the
             // non-auto fold bar, so a 500k value here would fold a 1M-default
@@ -616,21 +603,6 @@ pub enum AgentEvent {
 
 pub type AgentObserver = Arc<dyn Fn(AgentEvent) + Send + Sync>;
 
-/// Who takes the next turn, when a turn ends by handing control to the other model.
-///
-/// An orchestrator preset runs two models over one conversation: the planner reads and plans, the
-/// executor edits and verifies. The hand-off is a turn boundary, not a new session — the
-/// transcript, the approvals and the checkpoints stay the caller's.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub enum TurnHandoff {
-    /// The planner handed a finished plan to the executor model.
-    Executor { plan: String },
-    /// The executor handed control back. `done: false` means friction (a verification step failed
-    /// twice, behaviour diverged from the plan, or the plan left a design choice unsettled), which
-    /// sends the turn back to the planner for a repaired plan rather than a wrap-up.
-    Planner { report: String, done: bool },
-}
-
 /// Everything a turn produced: the reply, plus what the console should say about persistence.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TurnOutcome {
@@ -662,10 +634,6 @@ pub struct TurnOutcome {
     /// eventually succeeds is counted once per resend; `0` is also the legacy
     /// default for hand-built outcomes and older daemon events.
     pub model_retries: u32,
-    /// `Some` when the turn ended by handing control to the other model of an orchestrator
-    /// preset. The caller continues the same session on that model; `None` means the turn ended
-    /// on its own.
-    pub handoff: Option<TurnHandoff>,
 }
 
 pub struct Agent<P, M, N, R>
@@ -1041,23 +1009,6 @@ where
     /// Update the reasoning effort setting dynamically during a session.
     pub fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
         self.reasoning_effort = effort;
-    }
-
-    /// Set or clear the runtime-only orchestrator prompt block for this session (the planner
-    /// phase). Setting it clears any plain executor-phase block: the two prompts are
-    /// mutually exclusive, so a phase switch can never leave the stale one in place.
-    pub fn set_orchestrator_prompt(&mut self, prompt: Option<String>) {
-        self.config.orchestrator_prompt = prompt;
-        self.config.orchestrator_plain_prompt = None;
-    }
-
-    /// Set the runtime-only block appended to the ordinary system prompt for the executor
-    /// phase, clearing the planner-phase orchestrator prompt. The executor model keeps the
-    /// plain coding prompt and learns only the hand-back instruction in this block — nothing
-    /// about being an executor.
-    pub fn set_orchestrator_plain_prompt(&mut self, prompt: Option<String>) {
-        self.config.orchestrator_plain_prompt = prompt;
-        self.config.orchestrator_prompt = None;
     }
 
     /// Tell the system prompt that this session is rendered by the full-screen TUI.

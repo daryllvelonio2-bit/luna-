@@ -1912,7 +1912,6 @@ mod tests {
                 cached_tokens: 0,
                 model_calls: 1,
                 model_retries: 0,
-                handoff: None,
                 replayed: None,
             },
             "s_active",

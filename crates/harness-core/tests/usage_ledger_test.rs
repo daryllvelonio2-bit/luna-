@@ -511,7 +511,6 @@ async fn a_turn_the_provider_did_not_measure_writes_no_row() {
         duration_ms: 5,
         model_calls: 0,
         model_retries: 0,
-        handoff: None,
     };
     ledger
         .record_turn(
@@ -551,7 +550,6 @@ async fn a_denied_call_does_not_make_the_turn_a_tool_error() {
         duration_ms: 10,
         model_calls: 1,
         model_retries: 0,
-        handoff: None,
     };
     ledger
         .record_turn(
@@ -594,7 +592,6 @@ async fn a_failed_tool_call_still_marks_the_turn() {
         duration_ms: 10,
         model_calls: 1,
         model_retries: 0,
-        handoff: None,
     };
     ledger
         .record_turn(

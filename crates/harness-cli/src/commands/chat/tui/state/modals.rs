@@ -167,12 +167,6 @@ pub struct BackgroundSession {
     pub session_max_deleted: usize,
     pub pending_modals: VecDeque<PendingModal>,
     pub has_unread_done: bool,
-    pub active_orchestrator: Option<String>,
-    /// Which orchestrator model holding this parked session, so a hand-off that lands while it
-    /// is parked continues on the right model instead of being dropped.
-    pub phase: crate::commands::chat::tui::actions::orchestrator::Phase,
-    /// Hand-offs chained inside the parked session's current user turn (see `TuiState`).
-    pub handoff_streak: u32,
     pub(crate) session_lock: Option<crate::commands::chat::tui::session_lock::TuiSessionLock>,
 }
 
@@ -241,18 +235,6 @@ pub enum PaletteAction {
     ShowHelp,
     SlashCommand(String),
     Quit,
-}
-
-/// Synthetic provider id used in `/model` when at least one orchestrator preset exists.
-pub const ORCHESTRATORS_PROVIDER_ID: &str = "__orchestrators__";
-
-/// In-progress orchestrator builder state preserved while jumping into Provider/Model pickers.
-#[derive(Debug, Clone)]
-pub struct OrchestratorDraftState {
-    pub name: String,
-    pub config: harness_core::OrchestratorConfig,
-    pub selected: usize,
-    pub return_to_list: bool,
 }
 
 /// How often each model has run, read from `usage.db`: the main model's own turns and the subagent
@@ -453,12 +435,6 @@ pub enum ActiveModal {
     ThinkingPicker {
         current: Option<ReasoningEffort>,
         selected: usize,
-    },
-    OrchestratorEditor {
-        name: String,
-        draft: harness_core::OrchestratorConfig,
-        selected: usize,
-        return_to_list: bool,
     },
     Approval {
         request_id: String,

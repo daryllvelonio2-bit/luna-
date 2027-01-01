@@ -1181,9 +1181,6 @@ fn make_bg_slot(
         session_max_deleted: 0,
         pending_modals,
         has_unread_done,
-        active_orchestrator: None,
-        phase: crate::commands::chat::tui::actions::orchestrator::Phase::Planner,
-        handoff_streak: 0,
         session_lock: None,
     }
 }
@@ -1294,133 +1291,6 @@ fn promote_pending_modal_skips_closed_and_waits_while_modal_open() {
     assert!(st.promote_pending_modal());
     assert!(matches!(st.modal, ActiveModal::Approval { .. }));
     assert!(st.pending_modals.is_empty());
-}
-
-#[test]
-fn orchestrator_editor_renders_main_subagents_and_effort_slider() {
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal;
-
-    let mut st = test_dummy_tui_state();
-    st.modal = ActiveModal::OrchestratorEditor {
-        name: "coder".to_string(),
-        draft: harness_core::OrchestratorConfig {
-            orchestrator: harness_core::OrchestratorModelSpec {
-                provider: "openai".to_string(),
-                model: "gpt-4o".to_string(),
-                thinking: Some(harness_core::ReasoningEffort::Medium),
-            },
-            subagents: vec![harness_core::OrchestratorModelSpec {
-                provider: "anthropic".to_string(),
-                model: "claude-sonnet-4".to_string(),
-                thinking: Some(harness_core::ReasoningEffort::Low),
-            }],
-        },
-        selected: 0,
-        return_to_list: false,
-    };
-
-    let backend = TestBackend::new(90, 28);
-    let mut terminal = Terminal::new(backend).unwrap();
-    let in_flight = Vec::new();
-    let info = FooterInfo {
-        provider: "openai",
-        model: "gpt-4o",
-        reasoning_effort: None,
-
-        approval_level: harness_core::ApprovalLevel::Ask,
-        bypass_armed: None,
-        session_id: "s1",
-        in_flight_tools: &in_flight,
-        features: Default::default(),
-    };
-    let snap = TuiLiveSnapshot::default();
-    terminal
-        .draw(|f| {
-            draw(f, &mut st, &snap, &info);
-        })
-        .unwrap();
-
-    let buf = terminal.backend().buffer();
-    let mut text = String::new();
-    for y in 0..28 {
-        for x in 0..90 {
-            text.push_str(buf[(x, y)].symbol());
-        }
-        text.push('\n');
-    }
-    assert!(text.contains("Orchestrator · coder"), "header: {text}");
-    assert!(text.contains("Main: "), "main row: {text}");
-    assert!(text.contains("Subagent #1"), "subagent row: {text}");
-    assert!(text.contains("+ Add subagent"), "add row: {text}");
-    assert!(
-        text.contains("off") && text.contains("medium") && text.contains("xhigh"),
-        "effort slider: {text}"
-    );
-    assert!(text.contains("[ Save Orchestrator ]"), "save row: {text}");
-}
-
-#[test]
-fn orchestrator_editor_shows_how_often_each_row_has_run() {
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal;
-
-    let mut st = test_dummy_tui_state();
-    st.modal = ActiveModal::OrchestratorEditor {
-        name: "coder".to_string(),
-        draft: harness_core::OrchestratorConfig {
-            orchestrator: harness_core::OrchestratorModelSpec {
-                provider: "openai".to_string(),
-                model: "gpt-4o".to_string(),
-                thinking: Some(harness_core::ReasoningEffort::Xhigh),
-            },
-            subagents: vec![harness_core::OrchestratorModelSpec {
-                provider: "anthropic".to_string(),
-                model: "claude-sonnet-4".to_string(),
-                thinking: Some(harness_core::ReasoningEffort::High),
-            }],
-        },
-        selected: 0,
-        return_to_list: false,
-    };
-    st.model_runs
-        .chat
-        .insert(("openai".to_string(), "gpt-4o".to_string()), 240);
-    st.model_runs
-        .delegate
-        .insert(("anthropic".to_string(), "claude-sonnet-4".to_string()), 3);
-
-    let backend = TestBackend::new(90, 28);
-    let mut terminal = Terminal::new(backend).unwrap();
-    let in_flight = Vec::new();
-    let info = FooterInfo {
-        provider: "openai",
-        model: "gpt-4o",
-        reasoning_effort: None,
-
-        approval_level: harness_core::ApprovalLevel::Ask,
-        bypass_armed: None,
-        session_id: "s1",
-        in_flight_tools: &in_flight,
-        features: Default::default(),
-    };
-    let snap = TuiLiveSnapshot::default();
-    terminal
-        .draw(|f| {
-            draw(f, &mut st, &snap, &info);
-        })
-        .unwrap();
-
-    let buf = terminal.backend().buffer();
-    let mut text = String::new();
-    for y in 0..28 {
-        for x in 0..90 {
-            text.push_str(buf[(x, y)].symbol());
-        }
-        text.push('\n');
-    }
-    assert!(text.contains("240 turns"), "main row count: {text}");
-    assert!(text.contains("3 runs"), "subagent row count: {text}");
 }
 
 #[tokio::test]
@@ -1562,61 +1432,6 @@ fn slash_popup_follows_composer_width_and_aligns_descriptions() {
 }
 
 #[test]
-fn composer_card_footer_renders_orchestrator_badge_when_active() {
-    use ratatui::backend::TestBackend;
-    use ratatui::Terminal;
-
-    let mut st = test_dummy_tui_state();
-    st.active_orchestrator = Some("try".to_string());
-
-    let backend = TestBackend::new(100, 6);
-    let mut terminal = Terminal::new(backend).unwrap();
-    let area = Rect {
-        x: 0,
-        y: 0,
-        width: 100,
-        height: 6,
-    };
-
-    let in_flight = Vec::new();
-    let info = FooterInfo {
-        session_id: "s123",
-        provider: "nvidia",
-        model: "nemotron-3-ultra-550b-a55b",
-        reasoning_effort: Some(harness_core::ReasoningEffort::Xhigh),
-
-        approval_level: harness_core::ApprovalLevel::Ask,
-        bypass_armed: None,
-        in_flight_tools: &in_flight,
-        features: Default::default(),
-    };
-    let snap = TuiLiveSnapshot::default();
-    let input = crate::commands::chat::tui::render::composer::wrap_composer_lines("", 0, 90);
-
-    terminal
-        .draw(|frame| {
-            crate::commands::chat::tui::render::composer::render_composer_card(
-                frame, area, &mut st, &info, &snap, &input, false,
-            );
-        })
-        .unwrap();
-
-    let buffer = terminal.backend().buffer();
-    let footer: String = (0..buffer.area.width)
-        .map(|x| buffer[(x, area.height - 1)].symbol())
-        .collect();
-
-    assert!(
-        footer.contains("Orchestrator: try"),
-        "footer should show active orchestrator name, got:\n{footer}"
-    );
-    assert!(
-        !footer.contains("Nvidia"),
-        "footer should not show bare provider when orchestrator is active, got:\n{footer}"
-    );
-}
-
-#[test]
 fn composer_card_footer_renders_the_approval_level_token() {
     use ratatui::backend::TestBackend;
     use ratatui::Terminal;
@@ -1734,38 +1549,6 @@ fn composer_card_footer_shows_bypass_badge_only_for_opencode_free_state() {
             ),
         }
     }
-}
-
-#[test]
-fn orchestrator_active_strips_active_tag_from_underlying_providers() {
-    let mut items = vec![
-        crate::commands::chat::tui::state::ProviderPickerItem {
-            id: "nvidia".to_string(),
-            display_name: "NVIDIA NIM".to_string(),
-            tag: "nvidia · active · configured".to_string(),
-            is_current: true,
-        },
-        crate::commands::chat::tui::state::ProviderPickerItem {
-            id: "opencode".to_string(),
-            display_name: "OpenCode".to_string(),
-            tag: "configured".to_string(),
-            is_current: false,
-        },
-    ];
-
-    let orch_active = true;
-    if orch_active {
-        for item in &mut items {
-            item.is_current = false;
-            let tags: Vec<&str> = item.tag.split(" · ").filter(|t| *t != "active").collect();
-            item.tag = tags.join(" · ");
-        }
-    }
-
-    assert!(!items[0].is_current);
-    assert_eq!(items[0].tag, "nvidia · configured");
-    assert!(!items[1].is_current);
-    assert_eq!(items[1].tag, "configured");
 }
 
 #[test]

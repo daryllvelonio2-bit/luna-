@@ -24,7 +24,8 @@ use crate::commands::chat::ChatAgent;
 use super::{
     command_entries, draw_transcript, handle_auto_compact_command, handle_bgsaver_model_command,
     handle_compact_command, handle_compact_model_switch, handle_default_model_switch,
-    handle_delete_command, handle_diff_command, handle_feature_toggle, handle_feature_toggle_remote, handle_fork_command, handle_goal_command, handle_memory_command,
+    handle_delete_command, handle_diff_command, handle_feature_toggle,
+    handle_feature_toggle_remote, handle_fork_command, handle_goal_command, handle_memory_command,
     handle_memory_command_remote, handle_model_switch, handle_name_command, handle_new_command,
     handle_pair_command, handle_reasoning_switch, handle_rewind_command, handle_sessions_switch,
     handle_settings_command, handle_subagent_command, handle_summarize_and_new_command,

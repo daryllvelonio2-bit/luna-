@@ -1536,45 +1536,6 @@ async fn a_failed_wake_spawn_rolls_back_to_the_prior_finished_status() {
     );
 }
 
-/// `implement` no longer spawns anything: it is the planner's hand-off, and the plan it carries is
-/// what the executor model applies in the same session. The tool's own result is a receipt, not
-/// the work — the turn loop reads the arguments.
-#[tokio::test]
-async fn implement_hands_the_plan_over_without_spawning_a_child() {
-    let implement = ImplementTool::new();
-    assert!(
-        !implement.is_mutating(),
-        "a hand-off writes nothing, so it must not put a question to the human gate"
-    );
-
-    let cancel = CancellationToken::new();
-    let result = implement
-        .execute(
-            "call_implement",
-            &json!({ "plan": "Fix the parser\n- edit src/parser.rs" }),
-            &cancel,
-        )
-        .await
-        .expect("implement succeeds");
-
-    assert!(!result.is_error, "{}", result.content);
-    assert!(
-        result.content.contains("plan recorded"),
-        "the plan is handed over in this session: {}",
-        result.content
-    );
-    assert!(
-        !result.content.contains("executor"),
-        "the receipt names no role: {}",
-        result.content
-    );
-    assert!(
-        !result.content.contains("implementer") && !result.content.contains("Subagent"),
-        "no subagent runs for a hand-off: {}",
-        result.content
-    );
-}
-
 /// Subagent spend used to be invisible in `usage.db`; this delegate row is what the preset editor
 /// counts a pool entry's runs by.
 #[tokio::test]
@@ -1595,7 +1556,6 @@ async fn a_child_run_is_recorded_as_a_delegate_row() {
         duration_ms: 42,
         model_calls: 1,
         model_retries: 0,
-        handoff: None,
     };
 
     record_subagent_usage(&config, "nvidia", "nvidia/x", "child-1", &outcome).await;
@@ -1635,28 +1595,6 @@ async fn a_child_run_is_recorded_as_a_delegate_row() {
         .await
         .expect("totals after the guards");
     assert_eq!(totals.turns, 1, "neither guard wrote a row");
-}
-
-/// A blank plan would hand the executor model no files, symbols or constraints to work from.
-#[tokio::test]
-async fn a_blank_plan_is_refused_with_the_plan_requirement() {
-    let implement = ImplementTool::new();
-    let cancel = CancellationToken::new();
-
-    for arguments in [json!({}), json!({ "plan": "   \n\t" })] {
-        let result = implement
-            .execute("call_blank_plan", &arguments, &cancel)
-            .await
-            .expect("the call itself succeeds");
-        assert!(result.is_error, "{}", result.content);
-        assert!(result.content.contains("plan"), "{}", result.content);
-        assert!(
-            result.content.contains("files and symbols"),
-            "{}",
-            result.content
-        );
-        assert!(result.content.contains("constraints"), "{}", result.content);
-    }
 }
 
 #[tokio::test]

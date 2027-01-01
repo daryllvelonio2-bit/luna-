@@ -27,7 +27,6 @@ use crate::usage::{UsageLedger, SOURCE_DELEGATE};
 
 mod delegate_helpers;
 mod dyn_engines;
-pub use delegate_helpers::ImplementTool;
 use delegate_helpers::{
     build_child_agent, log_subagent_outcome, log_subagent_start, record_subagent_usage,
     subagent_observer, subagent_prompt,

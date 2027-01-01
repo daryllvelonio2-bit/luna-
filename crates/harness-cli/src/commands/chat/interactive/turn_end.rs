@@ -41,7 +41,6 @@ pub(super) async fn remote_event(
             cached_tokens,
             model_calls,
             model_retries,
-            handoff,
             ..
         } => Ok(super::super::turn::outcome_from_turn_finished(
             reply.clone(),
@@ -51,7 +50,6 @@ pub(super) async fn remote_event(
             *model_calls,
             *model_retries,
             *duration_ms,
-            handoff.clone(),
         )),
         AppEvent::TurnFailed { error, .. } => Err(HarnessError::ConfigurationError(error.clone())),
         AppEvent::Interrupted { .. } => Err(HarnessError::Cancelled),
@@ -107,13 +105,11 @@ pub(super) async fn handle(
     // message is already in the transcript) — this flag drives the resume.
     let had_interruptions = !interruptions.is_empty();
     let turn_dur = st.turn_start.elapsed();
-    let mut handoff: Option<harness_core::TurnHandoff> = None;
     let was_cancelled = matches!(turn_res, Err(HarnessError::Cancelled));
     // No steer clear on cancel (the TUI path learned this the hard way):
     // steers the dead turn never acted on drain into the queue below.
     let goal_reply = match turn_res {
         Ok(outcome) => {
-            handoff = outcome.handoff.clone();
             let reply = outcome.reply.clone();
             handle_success(env, st, outcome, interruptions, current_tools, turn_dur).await;
             Some(reply)
@@ -144,51 +140,6 @@ pub(super) async fn handle(
     if !held.is_empty() {
         st.queue.extend(held);
         env.ui.set_queue_depth(st.queue.len());
-    }
-
-    // Hand control to the other model of the preset and continue there immediately, exactly
-    // like the TUI: dropping the hand-off here would strand the plan on the planner's model.
-    if let Some(target) = handoff {
-        if st.handoff_streak
-            >= crate::commands::chat::tui::actions::orchestrator::MAX_HANDOFFS_PER_TURN
-        {
-            env.ui.emit_above(&format!(
-                "{} Hand-off limit reached ({} in one turn); the chain was stopped.",
-                "✖".red().bold(),
-                crate::commands::chat::tui::actions::orchestrator::MAX_HANDOFFS_PER_TURN
-            ));
-            st.handoff_streak = 0;
-        } else {
-            match enter_handoff_phase(env, st, &target).await {
-                Ok(()) => {
-                    st.handoff_streak += 1;
-                    let (bridge, lvl, mode) = remote_launch_args(env);
-                    if let Some(bridge) = &bridge {
-                        launch_internal_turn(
-                        crate::commands::chat::tui::actions::orchestrator::HANDOFF_CONTINUE_PROMPT,
-                        &env.ui,
-                        bridge,
-                        env.session_id.as_str(),
-                        lvl,
-                        mode,
-                        &env.in_flight_tools,
-                        &mut st.current_cancel,
-                        &mut st.current_query,
-                        &mut st.turn_start,
-                        &mut st.active_turn,
-                    );
-                    }
-                    return;
-                }
-                Err(error) => {
-                    env.ui
-                        .emit_above(&format!("{} Hand-off failed: {error}", "✖".red().bold()));
-                    st.handoff_streak = 0;
-                }
-            }
-        }
-    } else {
-        st.handoff_streak = 0;
     }
 
     if let Some(reply) = goal_reply {
@@ -284,48 +235,6 @@ pub(super) async fn handle(
     }
 }
 
-/// Switch the session agent to the phase a hand-off targets and mirror the new model into the
-/// session bookkeeping, the same switch `enter_phase` performs for the TUI.
-async fn enter_handoff_phase(
-    env: &mut Env<'_>,
-    st: &mut ReplState,
-    target: &harness_core::TurnHandoff,
-) -> Result<(), HarnessError> {
-    use crate::commands::chat::tui::actions::orchestrator::{
-        build_handoff_block, phase_spec, switch_agent_phase_env, Phase,
-    };
-    let Some(name) = st.active_orchestrator.clone() else {
-        return Err(HarnessError::ConfigurationError(
-            "no active orchestrator preset for this session".to_string(),
-        ));
-    };
-    let Some(orch) = env.config.orchestrators.get(&name).cloned() else {
-        return Err(HarnessError::ConfigurationError(format!(
-            "preset '{name}' is no longer in the config"
-        )));
-    };
-    let phase: Phase = target.clone().into();
-    let spec = phase_spec(&orch, phase, 0);
-    let block = build_handoff_block(&name, &orch, target);
-    let effort = None;
-    let switched = switch_agent_phase_env(env, &spec, effort, block, phase).await?;
-    st.phase = phase;
-    *env.current_provider = switched.provider;
-    *env.current_model = switched.model.clone();
-    env.ui.set_status(
-        &switched.model,
-        env.ui.current_context_used(),
-        switched.ctx_max,
-    );
-    env.ui.emit_above(&format!(
-        "{} Hand-off: {} takes over ({})",
-        "↪".cyan().bold(),
-        phase.label(),
-        switched.model
-    ));
-    Ok(())
-}
-
 async fn handle_success(
     env: &Env<'_>,
     st: &mut ReplState,
@@ -382,7 +291,6 @@ async fn handle_success(
 
     if should_auto_collapse(
         env.config.display.auto_collapse,
-        outcome.handoff.is_some(),
         env.ui.has_active_background_jobs(),
     ) {
         st.process_expanded = false;
@@ -627,15 +535,11 @@ fn remote_launch_args(env: &Env<'_>) -> RemoteLaunchArgs {
     (env.web_bridge.clone(), lvl, mode)
 }
 
-/// Auto-collapse only on a fully finished turn with no hand-off and no active
-/// background work. A cancelled/failed turn never reaches this branch, and the
-/// non-terminal outcomes it does cover must leave the process expansion sticky.
-fn should_auto_collapse(
-    auto_collapse: bool,
-    has_handoff: bool,
-    has_active_background_jobs: bool,
-) -> bool {
-    auto_collapse && !has_handoff && !has_active_background_jobs
+/// Auto-collapse only on a fully finished turn with no active background work.
+/// A cancelled/failed turn never reaches this branch, and the non-terminal
+/// outcomes it does cover must leave the process expansion sticky.
+fn should_auto_collapse(auto_collapse: bool, has_active_background_jobs: bool) -> bool {
+    auto_collapse && !has_active_background_jobs
 }
 
 fn repaint_attended(env: &Env<'_>, st: &ReplState) {

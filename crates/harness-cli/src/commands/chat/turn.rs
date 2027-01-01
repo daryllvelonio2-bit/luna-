@@ -959,7 +959,6 @@ pub(super) fn outcome_from_turn_finished(
     model_calls: u32,
     model_retries: u32,
     duration_ms: u64,
-    handoff: Option<harness_core::TurnHandoff>,
 ) -> TurnOutcome {
     TurnOutcome {
         reply,
@@ -975,7 +974,6 @@ pub(super) fn outcome_from_turn_finished(
         duration_ms,
         model_calls,
         model_retries,
-        handoff,
     }
 }
 
@@ -1021,7 +1019,6 @@ pub(super) async fn run_remote_turn_owned(
                 cached_tokens,
                 model_calls,
                 model_retries,
-                handoff,
                 ..
             } => {
                 return Ok(outcome_from_turn_finished(
@@ -1032,7 +1029,6 @@ pub(super) async fn run_remote_turn_owned(
                     model_calls,
                     model_retries,
                     duration_ms,
-                    handoff,
                 ));
             }
             AppEvent::TurnFailed { error, .. } => {

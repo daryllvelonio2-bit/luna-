@@ -1213,10 +1213,6 @@ struct SessionConfigReq {
     persistent_max_denials: Option<u64>,
     persistent_clear: Option<bool>,
     persistent_disarm: Option<bool>,
-    orchestrator_prompt: Option<String>,
-    orchestrator_plain_prompt: Option<String>,
-    orchestrator_clear: Option<bool>,
-    orchestrator_tools: Option<String>,
     provider: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<String>,
@@ -1365,14 +1361,6 @@ async fn set_session_config(
         );
         ag.set_persistent(Some(controls));
     }
-    if payload.orchestrator_clear.unwrap_or(false) {
-        ag.set_orchestrator_prompt(None);
-    } else if let Some(prompt) = payload.orchestrator_prompt.clone() {
-        ag.set_orchestrator_prompt(Some(prompt));
-    }
-    if let Some(prompt) = payload.orchestrator_plain_prompt.clone() {
-        ag.set_orchestrator_plain_prompt(Some(prompt));
-    }
     if let (Some(provider), Some(model)) = (payload.provider.as_deref(), payload.model.as_deref()) {
         let (quota_recovery, quota_hit_callback) =
             harness_app::runtime::build_zen_free_recovery(&cfg_snap, &rt.usage, provider);
@@ -1391,55 +1379,6 @@ async fn set_session_config(
         rt.quota_recovery = quota_recovery;
         if let Some(effort_str) = payload.reasoning_effort.as_deref() {
             ag.set_reasoning_effort(parse_reasoning_effort(Some(effort_str))?);
-        }
-    }
-    if let Some(mode) = payload.orchestrator_tools.as_deref() {
-        let registry = ag.registry().clone();
-        match mode {
-            "planner" => {
-                registry
-                    .set_tools_hidden(&["patch", "write_file", "delegate_task", "hand_back"], true)
-                    .await;
-                registry
-                    .set_tools_banned(&["patch", "write_file", "delegate_task", "hand_back"], true)
-                    .await;
-                registry.set_tools_hidden(&["implement"], false).await;
-                registry.set_tools_banned(&["implement"], false).await;
-            }
-            "executor" => {
-                registry
-                    .set_tools_hidden(&["patch", "write_file", "hand_back"], false)
-                    .await;
-                registry
-                    .set_tools_banned(&["patch", "write_file", "hand_back"], false)
-                    .await;
-                registry
-                    .set_tools_hidden(&["implement", "delegate_task"], true)
-                    .await;
-                registry
-                    .set_tools_banned(&["implement", "delegate_task"], true)
-                    .await;
-            }
-            "off" => {
-                registry
-                    .set_tools_hidden(&["patch", "write_file", "delegate_task"], false)
-                    .await;
-                registry
-                    .set_tools_banned(&["patch", "write_file", "delegate_task"], false)
-                    .await;
-                registry
-                    .set_tools_hidden(&["implement", "hand_back"], true)
-                    .await;
-                registry
-                    .set_tools_banned(&["implement", "hand_back"], true)
-                    .await;
-            }
-            other => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    format!("unknown orchestrator_tools mode: {other}"),
-                ));
-            }
         }
     }
     if let Some(names) = payload.tools_hidden.as_deref() {
@@ -1797,7 +1736,6 @@ async fn manage_goal(
                         cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                         model_calls: outcome.model_calls,
                         model_retries: outcome.model_retries,
-                        handoff: outcome.handoff.clone(),
                         replayed: outcome.replayed.as_ref().map(|r| r.replayed as u64),
                     });
 

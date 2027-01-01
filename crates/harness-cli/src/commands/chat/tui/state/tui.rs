@@ -12,7 +12,6 @@ use tokio_util::sync::CancellationToken;
 use super::super::super::helpers::IdleMemoryPass;
 use super::super::super::render::TurnRecord;
 use super::super::super::ChatAgent;
-use super::super::actions::orchestrator::Phase;
 
 use super::composer::*;
 use super::diff::*;
@@ -226,18 +225,8 @@ pub struct TuiState {
     /// is parked/restored, so a pending daemon decision is never dropped
     /// merely because its session was not the displayed one.
     pub orphan_pending_modals: HashMap<String, VecDeque<PendingModal>>,
-    /// In-progress orchestrator editor draft while picking a provider/model.
-    pub orchestrator_draft: Option<OrchestratorDraftState>,
     /// Counts for the preset editor, refreshed when the editor opens.
     pub model_runs: ModelRunCounts,
-    /// Name of the active orchestrator preset in this session, if any.
-    pub active_orchestrator: Option<String>,
-    /// Which half of that preset holds the conversation right now: the planner until an
-    /// `implement` hand-off moves control to the executor, and back again on `hand_back`.
-    pub phase: Phase,
-    /// Hand-offs chained inside the current user turn, capped so a planner/executor pair
-    /// ping-ponging control ends with an error instead of looping forever.
-    pub handoff_streak: u32,
     /// Active project filter for memories in this session (`None` = all memories passed).
     pub memory_project_filter: Option<String>,
     /// Preserved code changes from compacted turns

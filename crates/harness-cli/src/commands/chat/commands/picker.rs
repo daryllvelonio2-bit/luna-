@@ -1090,4 +1090,3 @@ async fn pick_model_for_provider(
 
     Ok(Some(chosen_model))
 }
-

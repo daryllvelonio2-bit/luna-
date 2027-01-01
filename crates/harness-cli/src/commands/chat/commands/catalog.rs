@@ -104,11 +104,6 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         details: "Switch provider and model (alias: /model)",
     },
     SlashCommand {
-        name: "/orchestrator",
-        details:
-            "Create or edit orchestrator presets (/orchestrator create [name], /orchestrator edit)",
-    },
-    SlashCommand {
         name: "/default_model",
         details: "Choose the default provider and model (this session or global)",
     },
@@ -334,13 +329,7 @@ mod path_tests {
     /// A command name and its argument are still a command, even when the argument is a path.
     #[test]
     fn commands_are_not_paths() {
-        for line in [
-            "/help",
-            "/model",
-            "/model gpt-5",
-            "/queue hello",
-            "exit",
-        ] {
+        for line in ["/help", "/model", "/model gpt-5", "/queue hello", "exit"] {
             assert!(!looks_like_path(line), "{line:?} should be a command");
         }
     }

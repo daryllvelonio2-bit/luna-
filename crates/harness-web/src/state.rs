@@ -938,7 +938,13 @@ impl WebState {
             };
 
             let mut cfg_snapshot = self.config.read().await.clone();
-            if let Some(ws) = self.session_workspaces.read().await.get(session_id).cloned() {
+            if let Some(ws) = self
+                .session_workspaces
+                .read()
+                .await
+                .get(session_id)
+                .cloned()
+            {
                 cfg_snapshot.paths.workspace_root = ws;
             }
             harness_providers::WarmPool::global()
@@ -1727,7 +1733,6 @@ impl WebState {
                         .await;
                 }
                 let usage = turn_outcome.usage;
-                let handoff = turn_outcome.handoff.clone();
                 let summary_raw = turn_outcome.reply.trim();
                 let summary: String = summary_raw.chars().take(280).collect();
                 self.emit_event(AppEvent::TurnFinished {
@@ -1739,7 +1744,6 @@ impl WebState {
                     cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                     model_calls: turn_outcome.model_calls,
                     model_retries: turn_outcome.model_retries,
-                    handoff,
                     replayed: turn_outcome.replayed.as_ref().map(|r| r.replayed as u64),
                 });
                 Ok(DeliveryReceipt {
@@ -2058,7 +2062,6 @@ fn spawn_wakeup_turn(
                             .await;
                     }
                     let usage = turn_outcome.usage;
-                    let handoff = turn_outcome.handoff.clone();
                     emit_wakeup_event(
                         web_state.as_ref(),
                         &wake_tx,
@@ -2074,7 +2077,6 @@ fn spawn_wakeup_turn(
                             cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                             model_calls: turn_outcome.model_calls,
                             model_retries: turn_outcome.model_retries,
-                            handoff,
                             replayed: turn_outcome.replayed.as_ref().map(|r| r.replayed as u64),
                         },
                     );
@@ -2195,7 +2197,6 @@ mod tests {
                 cached_tokens: 0,
                 model_calls: 1,
                 model_retries: 0,
-                handoff: None,
                 replayed: None,
             },
         );
@@ -2393,7 +2394,6 @@ mod tests {
             cached_tokens: 0,
             model_calls: 1,
             model_retries: 0,
-            handoff: None,
             replayed: None,
         });
         assert!(!state.active_turn_snapshot("s_prog").active);
@@ -2412,7 +2412,6 @@ mod tests {
             cached_tokens: usage.map(|u| u.cached_tokens).unwrap_or(0),
             model_calls: 1,
             model_retries: 0,
-            handoff: None,
             replayed: None,
         }
     }

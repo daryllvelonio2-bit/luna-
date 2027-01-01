@@ -19,10 +19,6 @@ pub enum ModelTarget {
     Approval,
     /// The model asked to describe an image when the session model rejects one.
     ImageFallback,
-    /// Main model inside the `/orchestrator` editor.
-    OrchestratorMain,
-    /// Subagent entry inside the `/orchestrator` editor (`None` = append new, `Some(i)` = replace).
-    OrchestratorSubagent(Option<usize>),
     /// `/subagent` fallback slot (`None` = append new, `Some(i)` = replace that slot).
     SubagentSlot(Option<usize>),
 }
@@ -99,12 +95,6 @@ pub enum SelectAction {
     },
     MemoryProject {
         projects: Vec<String>,
-    },
-    EditOrchestrator {
-        names: Vec<String>,
-    },
-    UseOrchestrator {
-        names: Vec<String>,
     },
     /// The `/subagent` list: choosing a slot opens its menu; the trailing rows add/clear.
     SubagentList,
@@ -198,7 +188,6 @@ pub enum InputAction {
         provider: String,
         endpoint: String,
     },
-    CreateOrchestrator,
     AutoCompactThreshold,
     AutoCompactPercent {
         threshold: usize,

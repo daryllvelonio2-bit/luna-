@@ -699,9 +699,7 @@ async fn bootstrap(
         })
         .collect();
 
-    let effective_ws = state
-        .effective_workspace_root(first_sid.as_deref())
-        .await;
+    let effective_ws = state.effective_workspace_root(first_sid.as_deref()).await;
     Ok(Json(GuiBootstrapPayload {
         workspace_root: effective_ws.display().to_string(),
         launch_workspace_root: state.launch_workspace_root.display().to_string(),
@@ -1175,7 +1173,6 @@ pub(crate) fn spawn_session_turn(
                         }
                     }
                     let usage = turn_outcome.usage;
-                    let handoff = turn_outcome.handoff.clone();
                     {
                         let pm = state.plugin_manager.clone();
                         let s = session_id.clone();
@@ -1203,7 +1200,6 @@ pub(crate) fn spawn_session_turn(
                         cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                         model_calls: turn_outcome.model_calls,
                         model_retries: turn_outcome.model_retries,
-                        handoff,
                     });
                 }
                 Err(err) => {

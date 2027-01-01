@@ -425,7 +425,12 @@ pub(super) async fn web_only(
         let canonical = harness_core::fsutil::canonicalize(&cwd).unwrap_or(cwd);
         let cwd_str = canonical.to_string_lossy().into_owned();
         if web_bridge
-            .set_workspace(Some(&cwd_str), Some("session"), false, Some(&session.session_id))
+            .set_workspace(
+                Some(&cwd_str),
+                Some("session"),
+                false,
+                Some(&session.session_id),
+            )
             .await
             .is_ok()
         {
