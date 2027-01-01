@@ -3,13 +3,10 @@ import {
   AppWindow,
   Check,
   Copy,
-  FileText,
   GitBranch,
   Globe,
   Image as ImageIcon,
   Layers,
-  Terminal,
-  X,
 } from 'lucide-react';
 import { api } from '../api';
 import type {
@@ -368,42 +365,6 @@ export const SidePanel: React.FC<SidePanelProps> = React.memo(({
           )}
         </div>
       </div>
-
-      {/* Dynamic closable strip for opened files, diffs, and task outputs */}
-      {openDocs.length > 0 && (
-        <div className="side-doc-strip" role="tablist" aria-label="Open documents">
-          {openDocs.map((doc) => (
-            <div
-              key={doc.id}
-              className={`side-doc-chip ${activeDoc?.id === doc.id ? 'active' : ''}`}
-            >
-              <button
-                type="button"
-                className="side-doc-chip-btn"
-                onClick={() => onSelectDoc(doc.id)}
-                title={doc.title}
-              >
-                {doc.kind === 'diff' ? (
-                  <GitBranch size={11} />
-                ) : doc.kind === 'output' ? (
-                  <Terminal size={11} />
-                ) : (
-                  <FileText size={11} />
-                )}
-                <span>{doc.title}</span>
-              </button>
-              <button
-                type="button"
-                className="side-doc-chip-x"
-                aria-label={`Close ${doc.title}`}
-                onClick={() => onCloseDoc(doc.id)}
-              >
-                <X size={11} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
 
       {/* Body */}
       <div className="side-panel-body">
