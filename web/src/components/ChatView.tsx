@@ -3173,29 +3173,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         : null;
                 return (
                   <div key={turn.key} className={`turn-user${turn.pendingId ? ' is-pending' : ''}`}>
-                    <div className={`user-bubble${turn.pendingId ? ' is-pending' : ''}`}>
+                    <div className="turn-user-stack">
                       {parsed.images.length > 0 && (
-                        <div className="user-bubble-images">
+                        <div className="turn-user-images">
                           {parsed.images.map((src, i) => (
                             <img key={i} src={src} alt={`Attachment ${i + 1}`} />
                           ))}
                         </div>
                       )}
-                      {parsed.text && <div>{parsed.text}</div>}
-                      {turn.pendingId && (
-                        <div className="pending-message-meta">
-                          <span className="pending-message-dot" aria-hidden="true" />
-                          <span>{pendingLabel}</span>
-                          {onRemovePendingMessage && (
-                            <button
-                              type="button"
-                              className="action-btn pending-message-remove"
-                              aria-label="Remove pending message"
-                              title="Remove (undoes the local preview; the agent may still receive it)"
-                              onClick={() => onRemovePendingMessage(turn.pendingId!)}
-                            >
-                              <X size={12} />
-                            </button>
+                      {(parsed.text || turn.pendingId) && (
+                        <div className={`user-bubble${turn.pendingId ? ' is-pending' : ''}`}>
+                          {parsed.text && <div>{parsed.text}</div>}
+                          {turn.pendingId && (
+                            <div className="pending-message-meta">
+                              <span className="pending-message-dot" aria-hidden="true" />
+                              <span>{pendingLabel}</span>
+                              {onRemovePendingMessage && (
+                                <button
+                                  type="button"
+                                  className="action-btn pending-message-remove"
+                                  aria-label="Remove pending message"
+                                  title="Remove (undoes the local preview; the agent may still receive it)"
+                                  onClick={() => onRemovePendingMessage(turn.pendingId!)}
+                                >
+                                  <X size={12} />
+                                </button>
+                              )}
+                            </div>
                           )}
                         </div>
                       )}

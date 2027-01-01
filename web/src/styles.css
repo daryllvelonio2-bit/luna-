@@ -3357,20 +3357,23 @@ select option {
   padding: 0 2px;
 }
 
-/* User images */
-.user-bubble-images {
+/* User images float above the message bubble, outside it. */
+.turn-user-images {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 8px;
-  margin-bottom: 6px;
+  max-width: 100%;
 }
 
-.user-bubble-images img {
-  max-width: 220px;
-  max-height: 160px;
-  border-radius: 8px;
+.turn-user-images img {
+  max-width: min(240px, 100%);
+  max-height: 180px;
+  border-radius: 12px;
   object-fit: cover;
   border: 1px solid var(--border-subtle);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  background: var(--bg-elevated);
 }
 
 /* Composer Enhancements */
@@ -7448,8 +7451,8 @@ html .app-container.zen-mode .sidebar-scrim { display: none; }
 .md-p { overflow-wrap: anywhere; }
 .turn-assistant img,
 .assistant-prose img,
-.user-bubble-images img { max-width: 100%; height: auto; }
-.user-bubble-images img { max-height: 46dvh; }
+.turn-user-images img { max-width: 100%; height: auto; }
+.turn-user-images img { max-height: 46dvh; }
 
 /* --- F. Modals/drawers/coarse/height (86-100) ------------------------------- */
 .palette-modal.palette-modal { max-height: min(76dvh, calc(100dvh - 24px)); }
