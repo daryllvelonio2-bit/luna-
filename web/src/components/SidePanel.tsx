@@ -8,8 +8,6 @@ import {
   Globe,
   Image as ImageIcon,
   Layers,
-  Maximize2,
-  Minimize2,
   Terminal,
   X,
 } from 'lucide-react';
@@ -357,27 +355,6 @@ export const SidePanel: React.FC<SidePanelProps> = React.memo(({
               <span>UI</span>
             </button>
           )}
-        </div>
-
-        <div className="side-panel-controls">
-          <button
-            type="button"
-            className="side-icon-btn"
-            onClick={onToggleWide}
-            title={wide ? 'Balanced split' : 'Widen panel'}
-            aria-label={wide ? 'Balanced split' : 'Widen panel'}
-          >
-            {wide ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-          </button>
-          <button
-            type="button"
-            className="side-icon-btn"
-            onClick={onClose}
-            title="Close side panel"
-            aria-label="Close side panel"
-          >
-            <X size={14} />
-          </button>
         </div>
       </div>
 

@@ -371,11 +371,19 @@ export const App: React.FC = () => {
     setActiveSideDocId(null);
   }, [activeSessionId]);
 
-  const openSideDoc = useCallback((doc: SidePanelDoc) => {
-    setSidePanelDocs((prev) => (prev.some((d) => d.id === doc.id) ? prev : [...prev, doc]));
-    setActiveSideDocId(doc.id);
-    setSidePanelOpen(true);
-  }, []);
+  const openSideDoc = useCallback(
+    (doc: SidePanelDoc) => {
+      // Clicking the same doc trigger again (e.g. a turn's +N/-N diff button) closes the panel.
+      if (sidePanelOpen && activeSideDocId === doc.id) {
+        setSidePanelOpen(false);
+        return;
+      }
+      setSidePanelDocs((prev) => (prev.some((d) => d.id === doc.id) ? prev : [...prev, doc]));
+      setActiveSideDocId(doc.id);
+      setSidePanelOpen(true);
+    },
+    [sidePanelOpen, activeSideDocId],
+  );
 
   const closeSideDoc = useCallback((id: string) => {
     setSidePanelDocs((prev) => {
