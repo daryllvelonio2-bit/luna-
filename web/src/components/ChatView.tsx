@@ -1025,6 +1025,9 @@ function buildRenderTurns(messages: TranscriptMessageDto[], pendingMessages: Cha
         result: contentText.trim(),
         raw: contentText,
       };
+      // Background shell job completions live in the Tasks panel now; keep the
+      // transcript row only for subagent completions.
+      if (ev.source === 'job') return;
       const last = turns[turns.length - 1];
       if (last?.kind === 'background_event') {
         last.events.push(ev);
