@@ -3,6 +3,8 @@
 
 use std::sync::atomic::Ordering;
 
+use colored::Colorize;
+
 use crate::commands::github::{self, GhStatus, LoginEvent};
 
 use super::*;

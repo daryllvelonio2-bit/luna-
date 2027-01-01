@@ -1153,6 +1153,54 @@ async fn run_mcp_selection(
     .await
 }
 
+fn setup_voice(
+    layers: &harness_core::config::Layers,
+    value: Option<String>,
+) -> Result<(), harness_core::HarnessError> {
+    if let Some(val) = value {
+        let trimmed = val.trim().to_ascii_lowercase();
+        let sel = match trimmed.as_str() {
+            "off" | "false" | "disable" | "disabled" | "0" | "none" => {
+                harness_onboarding::VoiceSelection::disabled()
+            }
+            "gemini" | "google" => harness_onboarding::VoiceSelection::gemini(None),
+            "openai" | "whisper" => harness_onboarding::VoiceSelection::openai(None, None),
+            "groq" | "edge" => harness_onboarding::VoiceSelection::groq(None),
+            "custom" => {
+                let (voice, path) = harness_onboarding::run_voice_interactive(layers)?;
+                println!(
+                    "voice.provider = {} (enabled = {}) written to {}",
+                    voice.provider,
+                    voice.enabled,
+                    path.display()
+                );
+                return Ok(());
+            }
+            _ => {
+                return Err(harness_core::HarnessError::ConfigurationError(format!(
+                    "unknown voice option: '{val}'. Expected 'gemini', 'openai', 'groq', 'custom', or 'off'."
+                )));
+            }
+        };
+        let path = harness_onboarding::persist_voice(layers, &sel)?;
+        println!(
+            "voice.provider = {} (enabled = {}) written to {}",
+            sel.provider,
+            sel.enabled,
+            path.display()
+        );
+    } else {
+        let (voice, path) = harness_onboarding::run_voice_interactive(layers)?;
+        println!(
+            "voice.provider = {} (enabled = {}) written to {}",
+            voice.provider,
+            voice.enabled,
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 async fn github_login_and_report() -> Result<(), HarnessError> {
     let outcome = tokio::task::spawn_blocking(crate::commands::github::login_interactive)
         .await

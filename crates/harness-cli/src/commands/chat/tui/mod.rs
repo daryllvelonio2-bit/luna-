@@ -67,7 +67,6 @@ use crossterm::event::{
     EventStream,
 };
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
-use futures_util::StreamExt;
 use harness_core::{HarnessError, SessionBinding, SessionStore, TurnOutcome};
 use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
