@@ -53,6 +53,17 @@ export type SidePanelDoc =
       isError?: boolean;
     };
 
+/** Hide the edit tool's boilerplate success line; keep any diagnostics after it. */
+function diffOutputTail(output?: string): string {
+  const text = (output ?? '').trim();
+  if (!text) return '';
+  const [first, ...rest] = text.split('\n');
+  if (/^Successfully (?:patched|applied|wrote)\b/.test(first)) {
+    return rest.join('\n').trim();
+  }
+  return text;
+}
+
 interface SidePanelProps {
   sessionId: string;
   activeTab: SidePanelTab;
@@ -506,9 +517,10 @@ export const SidePanel: React.FC<SidePanelProps> = React.memo(({
                     </div>
                   ))}
                 </div>
-                {activeDoc.output && (
-                  <pre className="side-doc-output-tail">{activeDoc.output}</pre>
-                )}
+                {(() => {
+                  const tail = diffOutputTail(activeDoc.output);
+                  return tail ? <pre className="side-doc-output-tail">{tail}</pre> : null;
+                })()}
               </div>
             </div>
           </div>
