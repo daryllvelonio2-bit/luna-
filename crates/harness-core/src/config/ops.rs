@@ -611,11 +611,18 @@ mod tests {
         let mut cfg = Config::default();
         cfg.paths.workspace_root = PathBuf::from("/some/project");
 
-        // No pinned workspace in file yet -> key is omitted on routine saves.
+        // No pinned workspace in file yet -> paths.workspace_root is omitted on routine saves.
         let yaml = serialize_config_for_file(&cfg, &cfg_path, false).expect("serialize");
+        let doc: Value = serde_yaml::from_str(&yaml).expect("parse yaml");
         assert!(
-            !yaml.contains("workspace_root"),
-            "ephemeral workspace_root must not be written: {yaml}"
+            doc.get("paths")
+                .and_then(|p| p.get("workspace_root"))
+                .is_none(),
+            "ephemeral paths.workspace_root must not be written: {yaml}"
+        );
+        assert!(
+            !yaml.contains("/some/project"),
+            "ephemeral workspace path must not be written: {yaml}"
         );
 
         // Explicit global save writes workspace_root.
