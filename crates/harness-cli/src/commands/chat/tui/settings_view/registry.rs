@@ -14,11 +14,7 @@ use super::{
 
 /// Ordered groups rendered in the left navigation rail (blank line between groups).
 pub(crate) const NAV_GROUPS: &[&[SettingsSection]] = &[
-    &[
-        SettingsSection::Preferences,
-        SettingsSection::Appearance,
-        SettingsSection::Shortcuts,
-    ],
+    &[SettingsSection::Preferences, SettingsSection::Shortcuts],
     &[
         SettingsSection::Providers,
         SettingsSection::Models,
@@ -507,6 +503,31 @@ fn build_section_page(
                 rows: vec![
                     theme_preview_row(snap),
                     SettingsRowDef {
+                        title: "Color variant".to_string(),
+                        tag: None,
+                        desc: "Choose the default look or richer semantic accents everywhere"
+                            .to_string(),
+                        kind: SettingsRowKind::PreviewCards(vec![
+                            PreviewCardOption {
+                                label: "Default",
+                                selected: snap.theme_variant == ThemeVariant::Default,
+                                action: SettingsAction::CycleThemeVariant,
+                                style_kind: PreviewStyleKind::VariantDefault,
+                            },
+                            PreviewCardOption {
+                                label: "Colourful",
+                                selected: snap.theme_variant == ThemeVariant::Colourful,
+                                action: SettingsAction::CycleThemeVariant,
+                                style_kind: PreviewStyleKind::VariantColourful,
+                            },
+                        ]),
+                        action: SettingsAction::CycleThemeVariant,
+                        step_action: Some(SettingsAction::CycleThemeVariant),
+                        keywords: "variant colorful colourful accent default theme",
+                        standalone: false,
+                        active: false,
+                    },
+                    SettingsRowDef {
                         title: "Display block limit".to_string(),
                         tag: None,
                         desc: "Lines shown per execution block while running".to_string(),
@@ -558,57 +579,6 @@ fn build_section_page(
                         action: SettingsAction::CycleApprovalLevel,
                         step_action: Some(SettingsAction::CycleApprovalLevel),
                         keywords: "approval permission ask auto yolo safety",
-                        standalone: false,
-                        active: false,
-                    },
-                ],
-            }],
-        },
-        SettingsSection::Appearance => SettingsPageDef {
-            title: section.title().to_string(),
-            subtitle: section.subtitle().to_string(),
-            right_link: None,
-            show_inline_search: false,
-            cards: vec![SettingsCardDef {
-                heading: Some("Theme & color".to_string()),
-                rows: vec![
-                    theme_preview_row(snap),
-                    SettingsRowDef {
-                        title: "Color variant".to_string(),
-                        tag: None,
-                        desc: "Choose the default look or richer semantic accents everywhere"
-                            .to_string(),
-                        kind: SettingsRowKind::PreviewCards(vec![
-                            PreviewCardOption {
-                                label: "Default",
-                                selected: snap.theme_variant == ThemeVariant::Default,
-                                action: SettingsAction::CycleThemeVariant,
-                                style_kind: PreviewStyleKind::VariantDefault,
-                            },
-                            PreviewCardOption {
-                                label: "Colourful",
-                                selected: snap.theme_variant == ThemeVariant::Colourful,
-                                action: SettingsAction::CycleThemeVariant,
-                                style_kind: PreviewStyleKind::VariantColourful,
-                            },
-                        ]),
-                        action: SettingsAction::CycleThemeVariant,
-                        step_action: Some(SettingsAction::CycleThemeVariant),
-                        keywords: "variant colorful colourful accent default theme",
-                        standalone: false,
-                        active: false,
-                    },
-                    SettingsRowDef {
-                        title: "Display block limit".to_string(),
-                        tag: None,
-                        desc: "Cap lines displayed inside active command and tool blocks"
-                            .to_string(),
-                        kind: SettingsRowKind::Select {
-                            value: block_limit_label(snap.block_limit),
-                        },
-                        action: SettingsAction::OpenBlockLimitPicker,
-                        step_action: Some(SettingsAction::CycleBlockLimit),
-                        keywords: "limit lines density block",
                         standalone: false,
                         active: false,
                     },

@@ -38,7 +38,6 @@ pub enum SettingsFocus {
 pub enum SettingsSection {
     #[default]
     Preferences,
-    Appearance,
     Shortcuts,
     Providers,
     Models,
@@ -56,9 +55,9 @@ impl SettingsSection {
     pub fn from_legacy_index(index: usize) -> (Self, usize) {
         match index {
             0 => (Self::Preferences, 0),
-            1 => (Self::Preferences, 1),
-            2 => (Self::Preferences, 2),
-            3 => (Self::Preferences, 3),
+            1 => (Self::Preferences, 2),
+            2 => (Self::Preferences, 3),
+            3 => (Self::Preferences, 4),
             4 => (Self::Extensions, 0),
             5 => (Self::Extensions, 1),
             6 => (Self::Memory, 0),
@@ -78,7 +77,6 @@ impl SettingsSection {
     pub fn title(self) -> &'static str {
         match self {
             Self::Preferences => "Preferences",
-            Self::Appearance => "Appearance",
             Self::Shortcuts => "Shortcuts",
             Self::Providers => "Providers",
             Self::Models => "Models",
@@ -93,8 +91,7 @@ impl SettingsSection {
 
     pub fn subtitle(self) -> &'static str {
         match self {
-            Self::Preferences => "Customize preferences, theme, and default behavior",
-            Self::Appearance => "Tune terminal theme, color variant, and transcript density",
+            Self::Preferences => "Customize appearance, theme, and default behavior",
             Self::Shortcuts => "Keyboard and mouse bindings for the full-screen TUI",
             Self::Providers => "Connect and manage local CLI drivers and API providers",
             Self::Models => "Choose active models and expand providers to pick from lists",
@@ -110,7 +107,6 @@ impl SettingsSection {
     pub fn icon(self) -> &'static str {
         match self {
             Self::Preferences => "⇄",
-            Self::Appearance => "◐",
             Self::Shortcuts => "⇧",
             Self::Providers => "◈",
             Self::Models => "✦",
