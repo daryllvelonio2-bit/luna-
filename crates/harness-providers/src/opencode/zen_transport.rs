@@ -111,6 +111,10 @@ fn zen_system_prompt_prefix(ctx: &ZenPromptContext) -> String {
 }
 
 /// The trailing date + `<env>` block the official client ends its system prompt with.
+///
+/// Omits OpenCode's `Prefer /tmp/opencode ...` directive so models do not default to a
+/// non-existent path (especially on Windows); probed against Zen's live gateway on
+/// `deepseek-v4.1-flash-free` — HTTP 200 without triggering `429 FreeUsageLimitError`.
 fn zen_env_suffix(ctx: &ZenPromptContext) -> String {
     format!(
         "Today's date: {date}\n\n\
@@ -119,8 +123,7 @@ Here is some useful information about the environment you are running in:\n\
 Working directory: {cwd}\n  \
 Workspace root folder: {workspace_root}\n  \
 Is directory a git repo: {is_git_repo}\n  \
-Platform: {platform}\n  \
-Prefer /tmp/opencode over generic system temporary directories such as /tmp; it is pre-created and approved for external access.\n\
+Platform: {platform}\n\
 </env>\n\
 When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory.",
         date = ctx.date,
@@ -642,6 +645,7 @@ mod tests {
             .contains("Working directory: /home/janelle/Documents/GitHub/rust-agent-harness"));
         assert!(sys_text.contains("Is directory a git repo: yes"));
         assert!(sys_text.contains("Today's date: Sat Dec 19 2026"));
+        assert!(!sys_text.contains("/tmp/opencode"));
         assert!(sys_text
             .trim_end()
             .ends_with("make the worktree the session's working directory."));
