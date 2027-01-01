@@ -44,6 +44,8 @@ struct WebAssets;
 pub struct GuiSessionItem {
     pub record: SessionRecord,
     pub plugin_agent_id: Option<String>,
+    /// A session is active while it owns a running turn, compaction, or background work.
+    pub is_active: bool,
 }
 
 #[derive(Serialize)]
@@ -600,6 +602,14 @@ async fn bootstrap(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let agent_map = state.session_agents.read().await.clone();
+    let active_ids: std::collections::HashSet<String> = {
+        let active_sessions = state.sessions.lock().await;
+        active_sessions
+            .iter()
+            .filter(|(_, handle)| handle.is_busy())
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
 
     for r in &records {
         for (prov, cred_id) in &r.credential_priorities {
@@ -611,14 +621,19 @@ async fn bootstrap(
 
     let mut sessions = Vec::new();
     for r in records {
-        if !(r.message_count > 0 || query.session_id.as_deref() == Some(&r.id)) {
+        if !(r.message_count > 0
+            || active_ids.contains(&r.id)
+            || query.session_id.as_deref() == Some(&r.id))
+        {
             continue;
         }
         let pid = agent_map.get(&r.id).cloned();
+        let is_active = active_ids.contains(&r.id);
         let record = sanitize_session_record(&state, r).await;
         sessions.push(GuiSessionItem {
             record,
             plugin_agent_id: pid,
+            is_active,
         });
         if sessions.len() >= 120 {
             break;
@@ -757,23 +772,34 @@ async fn list_sessions(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let agent_map = state.session_agents.read().await.clone();
-    let active_ids: std::collections::HashSet<String> = {
+    let (live_ids, active_ids): (
+        std::collections::HashSet<String>,
+        std::collections::HashSet<String>,
+    ) = {
         let active_sessions = state.sessions.lock().await;
-        active_sessions.keys().cloned().collect()
+        let live_ids = active_sessions.keys().cloned().collect();
+        let active_ids = active_sessions
+            .iter()
+            .filter(|(_, handle)| handle.is_busy())
+            .map(|(id, _)| id.clone())
+            .collect();
+        (live_ids, active_ids)
     };
     let limit = query.limit.unwrap_or(150);
 
     let mut items = Vec::new();
     let max_items = if limit > 0 { limit } else { usize::MAX };
     for r in records {
-        if !(r.is_user_visible() && (r.message_count > 0 || active_ids.contains(&r.id))) {
+        if !(r.is_user_visible() && (r.message_count > 0 || live_ids.contains(&r.id))) {
             continue;
         }
         let pid = agent_map.get(&r.id).cloned();
+        let is_active = active_ids.contains(&r.id);
         let record = sanitize_session_record(&state, r).await;
         items.push(GuiSessionItem {
             record,
             plugin_agent_id: pid,
+            is_active,
         });
         if items.len() >= max_items {
             break;

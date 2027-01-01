@@ -434,6 +434,27 @@ select {
   color: var(--text-muted);
 }
 
+.session-section-label {
+  padding: 6px 10px 2px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.session-section-label:first-child {
+  padding-top: 0;
+}
+
+.session-active-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
 .session-list {
   flex: 1;
   overflow-y: auto;

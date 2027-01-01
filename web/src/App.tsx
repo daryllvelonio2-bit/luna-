@@ -779,6 +779,7 @@ export const App: React.FC = () => {
         case 'resync': {
           // The server's broadcast overflowed and dropped events for this socket;
           // reload the visible transcript rather than staying silently out of sync.
+          api.listSessions(150).then(setSessions).catch(() => {});
           const sid = activeSessionIdRef.current;
           if (sid) {
             loadTranscript(sid);
@@ -786,6 +787,11 @@ export const App: React.FC = () => {
           break;
         }
         case 'turn_started':
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.record.id === event.session_id ? { ...s, is_active: true } : s
+            )
+          );
           if (event.session_id === currSid) {
             setTurnRunning(true);
             liveToolCallsRef.current = [];
@@ -951,12 +957,18 @@ export const App: React.FC = () => {
           break;
 
         case 'compaction_started':
+          setSessions((prev) =>
+            prev.map((s) =>
+              s.record.id === event.session_id ? { ...s, is_active: true } : s
+            )
+          );
           if (event.session_id === currSid) {
             pushNotice(event.forced ? 'Compacting conversation…' : 'Auto-compacting context…');
           }
           break;
 
         case 'compaction_finished':
+          api.listSessions(150).then(setSessions).catch(() => {});
           if (event.session_id === currSid) {
             if (event.error) {
               pushNotice(`Compaction skipped: ${event.error}`, 'err');
@@ -995,6 +1007,7 @@ export const App: React.FC = () => {
           break;
 
         case 'subagent_finished':
+          api.listSessions(150).then(setSessions).catch(() => {});
           if (event.session_id === currSid) {
             setSubagentProgress((prev) => {
               const next = { ...prev };
@@ -1014,6 +1027,7 @@ export const App: React.FC = () => {
           break;
 
         case 'job_completed':
+          api.listSessions(150).then(setSessions).catch(() => {});
           if (event.session_id === currSid) {
             pushNotice(`Job "${event.command}" ${event.status} (${event.elapsed_secs}s)`);
           }
@@ -1041,6 +1055,7 @@ export const App: React.FC = () => {
 
         case 'interrupted':
           clearPendingSudosForSession(event.session_id);
+          api.listSessions(150).then(setSessions).catch(() => {});
           if (event.session_id === currSid) {
             flushBufferedDeltas();
             setTurnRunning(false);
@@ -1076,6 +1091,7 @@ export const App: React.FC = () => {
 
         case 'turn_failed':
           clearPendingSudosForSession(event.session_id);
+          api.listSessions(150).then(setSessions).catch(() => {});
           if (event.session_id === currSid) {
             flushBufferedDeltas();
             setTurnRunning(false);

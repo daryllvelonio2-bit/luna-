@@ -14,6 +14,7 @@ export interface SessionRecord {
 export interface GuiSessionItem {
   record: SessionRecord;
   plugin_agent_id?: string | null;
+  is_active?: boolean;
 }
 
 export interface ToolCallItem {
