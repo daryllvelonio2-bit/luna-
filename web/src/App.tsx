@@ -2483,7 +2483,6 @@ export const App: React.FC = () => {
             onRenameSession={(name) =>
               activeSessionId && handleRenameSession(activeSessionId, name)
             }
-            onCompactSession={handleCompactSession}
             onSummarizeSession={handleSummarizeSession}
             onRememberSession={handleRememberSession}
             onForkSession={() => activeSessionId && handleForkSession(activeSessionId)}

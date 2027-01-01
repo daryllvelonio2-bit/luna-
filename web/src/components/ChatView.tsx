@@ -144,7 +144,6 @@ interface ChatViewProps {
   onOpenWorkspacePicker: () => void;
   onOpenDrawer: (tab: ActiveDrawerTab) => void;
   onRenameSession: (name: string) => void;
-  onCompactSession: () => void;
   onSummarizeSession: () => void;
   onRememberSession: () => void;
   onForkSession: () => void;
@@ -2130,7 +2129,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onOpenWorkspacePicker,
   onOpenDrawer,
   onRenameSession,
-  onCompactSession,
   onSummarizeSession,
   onRememberSession,
   onForkSession,
@@ -2624,17 +2622,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                         <span>Shortcuts</span>
                       </button>
                     )}
-                    <button
-                      type="button"
-                      className="header-dropdown-item"
-                      onClick={() => {
-                        setMoreMenuOpen(false);
-                        onCompactSession();
-                      }}
-                    >
-                      <Minimize2 size={13} />
-                      <span>Compact history</span>
-                    </button>
                     <button
                       type="button"
                       className="header-dropdown-item"
