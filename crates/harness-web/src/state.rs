@@ -116,6 +116,9 @@ pub struct WebState {
     pub active_turns: std::sync::Mutex<HashMap<String, ActiveTurnSnapshot>>,
     pub session_agents: RwLock<BTreeMap<String, String>>,
     pub session_profiles: RwLock<BTreeMap<String, String>>,
+    /// Per-session workspace root overrides so simultaneous terminals/sessions in
+    /// different project directories stay sandboxed independently.
+    pub session_workspaces: RwLock<BTreeMap<String, PathBuf>>,
     pub session_subagents:
         std::sync::Mutex<HashMap<String, harness_core::tools::SharedSubagentRegistry>>,
     /// Per-session shell command bans, shared with the session runtime when it is built.
@@ -197,15 +200,10 @@ impl WebState {
             let mut cfg = self.config.write().await;
             *cfg = fresh.clone();
         }
-        let instructions = harness_core::active_bodies(&harness_core::load_instructions(&fresh));
         let sessions: Vec<_> = self.sessions.lock().await.values().cloned().collect();
         for handle in sessions {
             let rt = handle.runtime.lock().await;
             rt.refresh_decider(&fresh);
-            rt.agent
-                .lock()
-                .await
-                .set_priority_instructions(instructions.clone());
         }
         true
     }
@@ -289,6 +287,7 @@ impl WebState {
             active_turns: std::sync::Mutex::new(HashMap::new()),
             session_agents: RwLock::new(BTreeMap::new()),
             session_profiles: RwLock::new(BTreeMap::new()),
+            session_workspaces: RwLock::new(BTreeMap::new()),
             session_subagents: std::sync::Mutex::new(HashMap::new()),
             session_command_bans: std::sync::Mutex::new(HashMap::new()),
             memory_store: Mutex::new(None),
@@ -779,6 +778,28 @@ impl WebState {
         let _ = self.evict_idle_sessions().await;
     }
 
+    /// Evict only `session_id` when idle so changing one session's workspace
+    /// never disrupts other concurrent sessions running in other projects.
+    pub async fn invalidate_idle_session(&self, session_id: &str) {
+        let mut map = self.sessions.lock().await;
+        if let Some(handle) = map.get(session_id) {
+            if !handle.is_busy() {
+                map.remove(session_id);
+            }
+        }
+    }
+
+    /// Resolve the active workspace root for `session_id`, falling back to the
+    /// daemon default (`config.paths.workspace_root`).
+    pub async fn effective_workspace_root(&self, session_id: Option<&str>) -> PathBuf {
+        if let Some(sid) = session_id {
+            if let Some(ws) = self.session_workspaces.read().await.get(sid).cloned() {
+                return ws;
+            }
+        }
+        self.config.read().await.paths.workspace_root.clone()
+    }
+
     /// Return a shared `MemoryStore` instance for web routes, opening it once on demand
     /// instead of reloading the index per concurrent HTTP request.
     pub async fn memory_store(&self) -> Result<Arc<harness_memory::MemoryStore>, HarnessError> {
@@ -917,6 +938,17 @@ impl WebState {
             };
 
             let mut cfg_snapshot = self.config.read().await.clone();
+            if let Some(ws) = self
+                .session_workspaces
+                .read()
+                .await
+                .get(session_id)
+                .cloned()
+            {
+                cfg_snapshot.paths.workspace_root = ws;
+            }
+            harness_providers::WarmPool::global()
+                .set_session_cwd(session_id, cfg_snapshot.paths.workspace_root.clone());
             let mut explicit_model = false;
             // Team sessions (`team_<team>_<member>`) bind here, once, on normal
             // open: persona/behavior/team tools/model/effort come from the
@@ -1701,7 +1733,6 @@ impl WebState {
                         .await;
                 }
                 let usage = turn_outcome.usage;
-                let handoff = turn_outcome.handoff.clone();
                 let summary_raw = turn_outcome.reply.trim();
                 let summary: String = summary_raw.chars().take(280).collect();
                 self.emit_event(AppEvent::TurnFinished {
@@ -1713,7 +1744,6 @@ impl WebState {
                     cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                     model_calls: turn_outcome.model_calls,
                     model_retries: turn_outcome.model_retries,
-                    handoff,
                     replayed: turn_outcome.replayed.as_ref().map(|r| r.replayed as u64),
                 });
                 Ok(DeliveryReceipt {
@@ -2032,7 +2062,6 @@ fn spawn_wakeup_turn(
                             .await;
                     }
                     let usage = turn_outcome.usage;
-                    let handoff = turn_outcome.handoff.clone();
                     emit_wakeup_event(
                         web_state.as_ref(),
                         &wake_tx,
@@ -2048,7 +2077,6 @@ fn spawn_wakeup_turn(
                             cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                             model_calls: turn_outcome.model_calls,
                             model_retries: turn_outcome.model_retries,
-                            handoff,
                             replayed: turn_outcome.replayed.as_ref().map(|r| r.replayed as u64),
                         },
                     );
@@ -2169,7 +2197,6 @@ mod tests {
                 cached_tokens: 0,
                 model_calls: 1,
                 model_retries: 0,
-                handoff: None,
                 replayed: None,
             },
         );
@@ -2367,7 +2394,6 @@ mod tests {
             cached_tokens: 0,
             model_calls: 1,
             model_retries: 0,
-            handoff: None,
             replayed: None,
         });
         assert!(!state.active_turn_snapshot("s_prog").active);
@@ -2386,7 +2412,6 @@ mod tests {
             cached_tokens: usage.map(|u| u.cached_tokens).unwrap_or(0),
             model_calls: 1,
             model_retries: 0,
-            handoff: None,
             replayed: None,
         }
     }

@@ -103,42 +103,6 @@ where
             String::new()
         };
 
-        let priority_block = if !self.config.priority_instructions.is_empty() {
-            let mut block =
-                String::from("\n\nPRIORITY INSTRUCTIONS (USER-DEFINED — ALWAYS FOLLOW):\n");
-            for (idx, body) in self.config.priority_instructions.iter().enumerate() {
-                let trimmed = body.trim();
-                if !trimmed.is_empty() {
-                    block.push_str(&format!("{}. {}\n", idx + 1, trimmed));
-                }
-            }
-            block
-        } else {
-            String::new()
-        };
-
-        if let Some(ref orch_prompt) = self.config.orchestrator_prompt {
-            if !orch_prompt.trim().is_empty() {
-                let base = self.fill_orchestrator_prompt(
-                    orch_prompt,
-                    persistent_memory_tag,
-                    &active_memories_block,
-                    &todo_block,
-                    skills_protocol,
-                    &mcp_protocol,
-                    &memory_instruction,
-                    &rich_output,
-                )?;
-                return Ok((
-                    format!(
-                        "{}{}{}{}{}",
-                        base, priority_block, env_info, voice_instruction, pinned_skills_block
-                    ),
-                    active_memories_for_turn,
-                ));
-            }
-        }
-
         let (persona, behavior) = self.persona_and_behavior()?;
         let base = self.fill_base_prompt(
             &persona,
@@ -152,14 +116,6 @@ where
             &rich_output,
         )?;
 
-        // Executor phase of an orchestrator preset: the ordinary prompt above stays, with
-        // only the extra block appended (the hand-back instruction, plus the plan when one
-        // was just handed over). The model is never told it is an executor and never sees
-        // the orchestrator template the planner runs on.
-        let plain_block = match &self.config.orchestrator_plain_prompt {
-            Some(block) if !block.trim().is_empty() => format!("\n\n{}\n", block.trim()),
-            _ => String::new(),
-        };
         let team_block = match &self.config.team_context {
             Some(block) if !block.trim().is_empty() => format!("\n\n{}\n", block.trim()),
             _ => String::new(),
@@ -167,14 +123,8 @@ where
 
         Ok((
             format!(
-                "{}{}{}{}{}{}{}",
-                base,
-                plain_block,
-                team_block,
-                priority_block,
-                env_info,
-                voice_instruction,
-                pinned_skills_block
+                "{}{}{}{}{}",
+                base, team_block, env_info, voice_instruction, pinned_skills_block
             ),
             active_memories_for_turn,
         ))
@@ -366,37 +316,6 @@ where
                 }
             }
         }
-    }
-
-    /// Substitute the dedicated `ORCHESTRATOR_PROMPT` markers.
-    #[allow(clippy::too_many_arguments)]
-    fn fill_orchestrator_prompt(
-        &self,
-        subagents_block: &str,
-        persistent_memory_tag: &str,
-        active_memories_block: &str,
-        todo_block: &str,
-        skills_protocol: &str,
-        mcp_protocol: &str,
-        memory_instruction: &str,
-        rich_output: &str,
-    ) -> Result<String, HarnessError> {
-        Ok(
-            crate::prompts::section(crate::prompts::ORCHESTRATOR_PROMPT)?
-                .replace("{{PERSISTENT_MEMORY_TAG}}", persistent_memory_tag)
-                .replace("{{ACTIVE_MEMORIES_BLOCK}}", active_memories_block)
-                .replace("{{TODO_BLOCK}}", todo_block)
-                .replace("{{SKILLS_PROTOCOL}}", skills_protocol)
-                .replace("{{MCP_PROTOCOL}}", mcp_protocol)
-                .replace("{{RICH_OUTPUT_PROTOCOL}}", rich_output)
-                .replace("{{MEMORY_AND_NOTE_PROTOCOL}}\n\n", memory_instruction)
-                .replace("{{MEMORY_AND_NOTE_PROTOCOL}}", memory_instruction)
-                .replace(
-                    "{{SYSTEM_PROMPT_PREFIX}}",
-                    self.config.system_prompt_prefix.as_deref().unwrap_or(""),
-                )
-                .replace("{{ORCHESTRATOR_SUBAGENTS}}", subagents_block),
-        )
     }
 
     /// Substitute the static `prompts.md` contract's markers. Behavior is substituted *last*, after

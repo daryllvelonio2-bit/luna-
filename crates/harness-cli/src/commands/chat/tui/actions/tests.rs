@@ -230,7 +230,6 @@ fn a_held_auto_gate_parks_every_queued_message() {
         query: "cargo build".to_string(),
         images: Vec::new(),
         needs_model: true,
-        needs_instructions: false,
     });
     assert!(
         !can_drain_active_queue(&st, false),

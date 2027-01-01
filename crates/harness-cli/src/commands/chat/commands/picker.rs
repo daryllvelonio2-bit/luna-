@@ -78,7 +78,7 @@ fn clamp_cell(text: &str, max: usize) -> String {
         return String::new();
     }
     if text.chars().count() > max {
-        format!("{}…", text.chars().take(max - 1).collect::<String>())
+        format!("{}â€¦", text.chars().take(max - 1).collect::<String>())
     } else {
         text.to_string()
     }
@@ -101,7 +101,7 @@ fn slash_menu_box(entries: &[CommandEntry], sel: usize, filt: &str) -> Vec<Strin
 
     let mut lines = Vec::with_capacity(SLASH_BOX_ROWS);
     lines.push(
-        format!("┌{}┐", "─".repeat(width.saturating_sub(2)))
+        format!("â”Œ{}â”", "â”€".repeat(width.saturating_sub(2)))
             .dimmed()
             .to_string(),
     );
@@ -109,9 +109,9 @@ fn slash_menu_box(entries: &[CommandEntry], sel: usize, filt: &str) -> Vec<Strin
     if filtered.is_empty() {
         let empty_msg = "(no matching commands)";
         let pad = inner_width.saturating_sub(empty_msg.chars().count() + 1);
-        lines.push(format!("│ {}{} │", empty_msg.dimmed(), " ".repeat(pad)));
+        lines.push(format!("â”‚ {}{} â”‚", empty_msg.dimmed(), " ".repeat(pad)));
         for _ in 1..SLASH_PAGE_SIZE {
-            lines.push(format!("│ {} │", " ".repeat(inner_width)));
+            lines.push(format!("â”‚ {} â”‚", " ".repeat(inner_width)));
         }
     } else {
         let start = if sel >= SLASH_PAGE_SIZE {
@@ -124,7 +124,7 @@ fn slash_menu_box(entries: &[CommandEntry], sel: usize, filt: &str) -> Vec<Strin
         for (idx, &(_, cmd)) in filtered.iter().enumerate().take(end).skip(start) {
             let is_sel = idx == sel;
             let pfx = if is_sel {
-                "❯ ".cyan().bold().to_string()
+                "â¯ ".cyan().bold().to_string()
             } else {
                 "  ".to_string()
             };
@@ -146,7 +146,7 @@ fn slash_menu_box(entries: &[CommandEntry], sel: usize, filt: &str) -> Vec<Strin
             let pad_len = inner_width.saturating_sub(pfx_len + name_col + gap_len + details_len);
 
             lines.push(format!(
-                "│ {}{}{}  {}{} │",
+                "â”‚ {}{}{}  {}{} â”‚",
                 pfx,
                 cmd_styled,
                 name_pad,
@@ -156,12 +156,12 @@ fn slash_menu_box(entries: &[CommandEntry], sel: usize, filt: &str) -> Vec<Strin
         }
 
         for _ in (end - start)..SLASH_PAGE_SIZE {
-            lines.push(format!("│ {} │", " ".repeat(inner_width)));
+            lines.push(format!("â”‚ {} â”‚", " ".repeat(inner_width)));
         }
     }
 
     lines.push(
-        format!("└{}┘", "─".repeat(width.saturating_sub(2)))
+        format!("â””{}â”˜", "â”€".repeat(width.saturating_sub(2)))
             .dimmed()
             .to_string(),
     );
@@ -343,7 +343,7 @@ fn slash_paste(
         Ok(None) => {
             ui.emit_above(&format!(
                 "{} Clipboard holds no image (nothing to paste)",
-                "•".dimmed()
+                "â€¢".dimmed()
             ));
             ui.redraw_input_line();
             None
@@ -351,7 +351,7 @@ fn slash_paste(
         Err(e) => {
             ui.emit_above(&format!(
                 "{} Screenshot paste failed: {}",
-                "✖".red().bold(),
+                "âœ–".red().bold(),
                 e
             ));
             ui.redraw_input_line();
@@ -510,7 +510,7 @@ fn rx_menu_lines(prompt: &str, items: &[String], selected: usize, filter: &str) 
 
     let raw_header = format!("{}{}:{}", prompt, filter_display, page_indicator);
     let header = if raw_header.len() > term_width {
-        format!("{}…", &raw_header[..term_width.saturating_sub(1)])
+        format!("{}â€¦", &raw_header[..term_width.saturating_sub(1)])
     } else {
         raw_header
     };
@@ -533,7 +533,7 @@ fn rx_menu_lines(prompt: &str, items: &[String], selected: usize, filter: &str) 
         for (idx, (_, item)) in filtered.iter().enumerate().take(end).skip(start) {
             let item_width = term_width.saturating_sub(6);
             let display_item = if item.len() > item_width {
-                format!("{}…", &item[..item_width.saturating_sub(1)])
+                format!("{}â€¦", &item[..item_width.saturating_sub(1)])
             } else {
                 item.to_string()
             };
@@ -541,7 +541,7 @@ fn rx_menu_lines(prompt: &str, items: &[String], selected: usize, filter: &str) 
             if idx == selected {
                 lines.push(format!(
                     "\r\x1b[2K  {} {}",
-                    "❯".cyan().bold(),
+                    "â¯".cyan().bold(),
                     display_item.bold()
                 ));
             } else {
@@ -567,7 +567,7 @@ fn open_rx_menu(
     is_chained: bool,
 ) {
     let width = get_terminal_width();
-    let divider = "─".repeat(width).dimmed().to_string();
+    let divider = "â”€".repeat(width).dimmed().to_string();
 
     if ui.is_attended {
         if is_chained {
@@ -783,7 +783,7 @@ fn available_provider_catalog(
     let mut catalog = get_provider_catalog();
     // Credential pools never invent a `Custom (...)` row (see the TUI picker): an alias pool
     // configures its canonical catalog row, and an unknown pool has no endpoint to resolve.
-    // The session's current provider is the one exception — it is already active, so it stays
+    // The session's current provider is the one exception â€” it is already active, so it stays
     // selectable once, under its canonical id.
     if !current_provider.is_empty() {
         let key = harness_providers::catalog::canonical_provider_key(current_provider);
@@ -1089,119 +1089,4 @@ async fn pick_model_for_provider(
     }
 
     Ok(Some(chosen_model))
-}
-
-/// Interactive workspace directory picker that navigates directories with fuzzy search and parent navigation.
-pub(crate) async fn pick_workspace_directory(
-    key_rx: &mut mpsc::UnboundedReceiver<AppKey>,
-    ui: &ChatUi,
-    initial_dir: &std::path::Path,
-) -> Result<Option<std::path::PathBuf>, HarnessError> {
-    if !ui.is_attended {
-        return Ok(None);
-    }
-
-    let mut current = if initial_dir.is_dir() {
-        harness_core::fsutil::canonicalize(initial_dir)
-            .unwrap_or_else(|_| initial_dir.to_path_buf())
-    } else {
-        std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))
-    };
-
-    let mut is_chained = false;
-    loop {
-        let mut subdirs = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(&current) {
-            for entry in entries.flatten() {
-                if let Ok(file_type) = entry.file_type() {
-                    if file_type.is_dir() {
-                        let name = entry.file_name().to_string_lossy().to_string();
-                        if name == ".git" {
-                            continue;
-                        }
-                        subdirs.push(name);
-                    }
-                }
-            }
-        }
-        subdirs.sort_by_key(|a| a.to_lowercase());
-
-        let mut items = Vec::new();
-        // Item 0: Select current directory
-        items.push(format!("✔ [Select this directory] ({})", current.display()));
-        // Item 1: Parent directory
-        if current.parent().is_some() {
-            items.push(".. (parent directory)".to_string());
-        }
-        // Subdirectories
-        for d in &subdirs {
-            items.push(format!("{}/", d));
-        }
-        // Custom path entry
-        items.push("[Enter custom path...]".to_string());
-
-        let prompt = format!("Workspace: {}", current.display());
-        while key_rx.try_recv().is_ok() {}
-
-        let sel = select_from_rx(key_rx, ui, &prompt, &items, 0, is_chained, true).await;
-
-        let Some(idx) = sel else {
-            ui.clear_box_on_exit();
-            ui.draw_initial_box();
-            return Ok(None);
-        };
-
-        if idx == 0 {
-            ui.clear_box_on_exit();
-            ui.draw_initial_box();
-            return Ok(Some(current));
-        }
-
-        let has_parent = current.parent().is_some();
-        if has_parent && idx == 1 {
-            if let Some(parent) = current.parent() {
-                current = parent.to_path_buf();
-            }
-            is_chained = true;
-            continue;
-        }
-
-        let custom_idx = items.len() - 1;
-        if idx == custom_idx {
-            ui.clear_box_on_exit();
-            ui.draw_initial_box();
-            while key_rx.try_recv().is_ok() {}
-            if let Some(path_str) = input_from_rx(key_rx, "Enter directory path").await {
-                let expanded = harness_core::config::expand_tilde(&path_str);
-                let p = std::path::PathBuf::from(expanded);
-                if p.is_dir() {
-                    let canon = harness_core::fsutil::canonicalize(&p).unwrap_or(p);
-                    return Ok(Some(canon));
-                } else {
-                    ui.emit_above(&format!(
-                        "{} Directory not found: {}",
-                        "✖".red().bold(),
-                        path_str
-                    ));
-                    return Ok(None);
-                }
-            } else {
-                return Ok(None);
-            }
-        }
-
-        let sub_idx = if has_parent { idx - 2 } else { idx - 1 };
-        if sub_idx < subdirs.len() {
-            current = current.join(&subdirs[sub_idx]);
-            if let Ok(canon) = harness_core::fsutil::canonicalize(&current) {
-                current = canon;
-            }
-            is_chained = true;
-            continue;
-        }
-
-        ui.clear_box_on_exit();
-        ui.draw_initial_box();
-        return Ok(Some(current));
-    }
 }

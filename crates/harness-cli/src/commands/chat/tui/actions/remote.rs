@@ -1125,47 +1125,6 @@ pub(crate) async fn apply_settle_replay(env: &mut Env<'_>, st: &mut TuiState) ->
             env.ui.set_queue_depth(st.queue.len());
         }
     }
-
-    // Orchestrator hand-off: switch phase on the daemon and continue the same
-    // session there (web-only equivalent of the old local `enter_phase`).
-    if let Some(handoff) = pending.handoff.take() {
-        if let Some(name) = st.active_orchestrator.clone() {
-            if let Some(orch) = env.config.orchestrators.get(&name).cloned() {
-                let phase: super::orchestrator::Phase = handoff.clone().into();
-                let block = super::orchestrator::build_handoff_block(&name, &orch, &handoff);
-                let spec = super::orchestrator::phase_spec(&orch, phase, 0);
-                match super::orchestrator::switch_agent_phase(
-                    env,
-                    st,
-                    &spec,
-                    st.reasoning_effort,
-                    block,
-                    phase,
-                )
-                .await
-                {
-                    Ok(switched) => {
-                        st.phase = phase;
-                        st.reasoning_effort = switched.effort;
-                        *env.current_provider = switched.provider;
-                        *env.current_model = switched.model.clone();
-                        launch_remote_or_local_turn_with_mode(
-                            super::orchestrator::HANDOFF_CONTINUE_PROMPT,
-                            None,
-                            Some("steer"),
-                            env,
-                            st,
-                        );
-                    }
-                    Err(error) => {
-                        env.ui.set_transient_error(Some(format!(
-                            "Orchestrator hand-off failed: {error}"
-                        )));
-                    }
-                }
-            }
-        }
-    }
     drain_active_queue(env, st);
     true
 }
@@ -1437,10 +1396,6 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                     ));
                 }
             }
-            let handoff = match &evt {
-                AppEvent::TurnFinished { handoff, .. } => handoff.clone(),
-                _ => None,
-            };
             env.ui.set_turn_active(false);
             env.ui.clear_live_state();
             env.in_flight_tools
@@ -1489,7 +1444,6 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 rx,
                 pending_stats,
                 previous_turns_len,
-                handoff,
                 settle_after_cancel,
                 relaunched_query: None,
             });
@@ -1743,7 +1697,6 @@ mod settled_cached_tokens_tests {
             cached_tokens,
             model_calls: 2,
             model_retries: 0,
-            handoff: None,
             replayed: None,
         }
     }

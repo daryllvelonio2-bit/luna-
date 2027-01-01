@@ -80,8 +80,6 @@ pub struct GuiBootstrapPayload {
     pub background_model: Option<String>,
     pub approval_provider: Option<String>,
     pub approval_model: Option<String>,
-    /// Active priority instructions the `auto` decider enforces (0 = `auto` is gated).
-    pub instructions_active: usize,
     pub sessions: Vec<GuiSessionItem>,
     pub sidebar_agents: Vec<PluginAgentEntry>,
     pub providers: Vec<GuiProviderInfo>,
@@ -701,8 +699,9 @@ async fn bootstrap(
         })
         .collect();
 
+    let effective_ws = state.effective_workspace_root(first_sid.as_deref()).await;
     Ok(Json(GuiBootstrapPayload {
-        workspace_root: cfg.paths.workspace_root.display().to_string(),
+        workspace_root: effective_ws.display().to_string(),
         launch_workspace_root: state.launch_workspace_root.display().to_string(),
         default_provider: cfg.model.provider.clone(),
         default_model: cfg.model.default.clone(),
@@ -712,8 +711,6 @@ async fn bootstrap(
         background_model: cfg.memory.background_model.clone(),
         approval_provider: cfg.tools.approval_provider.clone(),
         approval_model: cfg.tools.approval_model.clone(),
-        instructions_active: harness_core::active_bodies(&harness_core::load_instructions(&cfg))
-            .len(),
         sessions,
         sidebar_agents,
         providers,
@@ -1176,7 +1173,6 @@ pub(crate) fn spawn_session_turn(
                         }
                     }
                     let usage = turn_outcome.usage;
-                    let handoff = turn_outcome.handoff.clone();
                     {
                         let pm = state.plugin_manager.clone();
                         let s = session_id.clone();
@@ -1204,7 +1200,6 @@ pub(crate) fn spawn_session_turn(
                         cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                         model_calls: turn_outcome.model_calls,
                         model_retries: turn_outcome.model_retries,
-                        handoff,
                     });
                 }
                 Err(err) => {
@@ -1349,21 +1344,14 @@ async fn send_message(
         let rt = handle.runtime.lock().await;
         if rt.approval_level() == harness_core::ApprovalLevel::Auto && rt.decider().is_none() {
             let pair = rt.config.tools.explicit_approval_model();
-            let no_instructions =
-                harness_core::active_bodies(&harness_core::load_instructions(&rt.config))
-                    .is_empty();
-            // Configured but unavailable: the client could not be built (unknown provider id,
-            // missing catalog entry). Saying "not configured" here sent the user to re-pick a
-            // model that was already picked.
-            let (code, message) = match (&pair, no_instructions) {
-                (Some((provider, model)), false) => (
+            let (code, message) = match &pair {
+                Some((provider, model)) => (
                     "decision_model_unavailable",
                     format!("Decision model {provider}/{model} could not be initialized."),
                 ),
-                _ => (
+                None => (
                     "decision_model_not_configured",
-                    "Auto mode needs a decision model and at least one active /instructions entry."
-                        .to_string(),
+                    "Auto mode needs a decision model configured.".to_string(),
                 ),
             };
             let body = serde_json::json!({
@@ -1371,7 +1359,6 @@ async fn send_message(
                 "message": message,
                 "needs": {
                     "decision_model": pair.is_none(),
-                    "instructions": no_instructions,
                 },
             })
             .to_string();
@@ -1895,8 +1882,9 @@ async fn warm_provider(
         .and_then(|r| r.session_id.clone())
         .unwrap_or_else(|| "default".to_string());
     let model = req.and_then(|r| r.model).filter(|m| !m.trim().is_empty());
-    let cwd = state.config.read().await.paths.workspace_root.clone();
+    let cwd = state.effective_workspace_root(Some(&sid)).await;
     let pool = harness_providers::WarmPool::global();
+    pool.set_session_cwd(&sid, cwd.clone());
     pool.spawn_warm(driver, sid, cwd, model, None);
     Ok(Json(serde_json::json!({
         "provider_id": provider_id,
@@ -1942,11 +1930,11 @@ async fn set_default_model(
                 cfg.model.default = payload.model.clone();
             }
         }
-        let yaml = serde_yaml::to_string(&*cfg)
+        let path = harness_core::config::config_file_path();
+        let yaml = harness_core::config::serialize_config_for_file(&cfg, &path, false)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         drop(cfg);
 
-        let path = harness_core::config::config_file_path();
         if let Some(parent) = path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
@@ -2174,14 +2162,27 @@ struct SetWorkspaceReq {
     path: Option<String>,
     scope: Option<String>,
     reset: Option<bool>,
+    session_id: Option<String>,
 }
 
 async fn set_workspace(
     State(state): State<Arc<WebState>>,
     Json(payload): Json<SetWorkspaceReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let canonical = if payload.reset.unwrap_or(false) {
-        state.launch_workspace_root.clone()
+    let is_reset = payload.reset.unwrap_or(false);
+    let is_global = payload.scope.as_deref() == Some("global");
+    let sid_opt = payload
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let canonical = if is_reset {
+        if is_global || sid_opt.is_none() {
+            state.launch_workspace_root.clone()
+        } else {
+            state.config.read().await.paths.workspace_root.clone()
+        }
     } else {
         let raw = payload.path.as_deref().map(str::trim).unwrap_or("");
         if raw.is_empty() {
@@ -2191,14 +2192,11 @@ async fn set_workspace(
             ));
         }
         let candidate = if raw == "~" || raw.starts_with("~/") {
-            if let Some(h) = Some(harness_core::config::home_dir()) {
-                if raw == "~" {
-                    h
-                } else {
-                    h.join(raw.trim_start_matches("~/"))
-                }
+            let h = harness_core::config::home_dir();
+            if raw == "~" {
+                h
             } else {
-                std::path::PathBuf::from(raw)
+                h.join(raw.trim_start_matches("~/"))
             }
         } else {
             std::path::PathBuf::from(raw)
@@ -2211,18 +2209,24 @@ async fn set_workspace(
             ));
         }
 
-        candidate
-            .canonicalize()
+        harness_core::fsutil::canonicalize(&candidate)
             .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
     };
 
-    {
+    if is_global {
         let mut cfg = state.config.write().await;
         cfg.paths.workspace_root = canonical.clone();
-        if payload.scope.as_deref() == Some("global") {
-            let yaml = serde_yaml::to_string(&*cfg)
+        let path = harness_core::config::config_file_path();
+        if is_reset {
+            harness_core::config::clear_workspace_root_in_file(&path).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("could not clear the workspace root: {e}"),
+                )
+            })?;
+        } else {
+            let yaml = harness_core::config::serialize_config_for_file(&cfg, &path, true)
                 .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-            let path = harness_core::config::config_file_path();
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -2233,8 +2237,30 @@ async fn set_workspace(
                 )
             })?;
         }
+        drop(cfg);
+        if let Some(sid) = sid_opt {
+            state.session_workspaces.write().await.remove(sid);
+            harness_providers::WarmPool::global().set_session_cwd(sid, canonical.clone());
+        }
+        state.invalidate_idle_sessions().await;
+    } else if let Some(sid) = sid_opt {
+        if is_reset {
+            state.session_workspaces.write().await.remove(sid);
+        } else {
+            state
+                .session_workspaces
+                .write()
+                .await
+                .insert(sid.to_string(), canonical.clone());
+        }
+        harness_providers::WarmPool::global().set_session_cwd(sid, canonical.clone());
+        state.invalidate_idle_session(sid).await;
+    } else {
+        let mut cfg = state.config.write().await;
+        cfg.paths.workspace_root = canonical.clone();
+        drop(cfg);
+        state.invalidate_idle_sessions().await;
     }
-    state.invalidate_idle_sessions().await;
 
     Ok(Json(serde_json::json!({
         "workspace_root": canonical.display().to_string(),

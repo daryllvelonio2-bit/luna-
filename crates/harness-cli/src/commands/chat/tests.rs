@@ -284,15 +284,11 @@ fn slash_commands_includes_continue() {
 }
 
 #[test]
-fn slash_commands_includes_bg_model_and_instructions() {
+fn slash_commands_includes_bg_model() {
     use super::commands::SLASH_COMMANDS;
     assert!(
         SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/bg-model"),
         "/bg-model must be registered in SLASH_COMMANDS"
-    );
-    assert!(
-        SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/instructions"),
-        "/instructions must be registered in SLASH_COMMANDS"
     );
 }
 
@@ -348,19 +344,6 @@ fn slash_commands_includes_thinking() {
     assert!(
         SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/reasoning"),
         "/reasoning command must be registered in SLASH_COMMANDS"
-    );
-}
-
-#[test]
-fn slash_commands_includes_dir_and_workspace() {
-    use super::commands::SLASH_COMMANDS;
-    assert!(
-        SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/dir"),
-        "/dir command must be registered in SLASH_COMMANDS"
-    );
-    assert!(
-        SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/workspace"),
-        "/workspace command must be registered in SLASH_COMMANDS"
     );
 }
 

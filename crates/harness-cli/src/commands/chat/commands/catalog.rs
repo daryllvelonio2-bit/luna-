@@ -104,26 +104,17 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         details: "Switch provider and model (alias: /model)",
     },
     SlashCommand {
-        name: "/orchestrator",
-        details:
-            "Create or edit orchestrator presets (/orchestrator create [name], /orchestrator edit)",
-    },
-    SlashCommand {
         name: "/default_model",
         details: "Choose the default provider and model (this session or global)",
     },
     SlashCommand {
         name: "/bg-model",
-        details: "Choose provider and model for background tasks (compaction, memory saver, and /instructions)",
+        details: "Choose provider and model for background tasks (compaction and memory saver)",
     },
     SlashCommand {
         name: "/subagent",
         details:
             "Ordered provider/model fallback list for delegate_task children (/subagent add, move, remove, clear; max 5)",
-    },
-    SlashCommand {
-        name: "/instructions",
-        details: "Manage priority user instructions added to the system prompt",
     },
     SlashCommand {
         name: "/thinking",
@@ -305,14 +296,6 @@ pub const SLASH_COMMANDS: &[SlashCommand] = &[
         details: "Show a QR code to pair the Luna mobile app (saved on the phone; /pair [connector-base])",
     },
     SlashCommand {
-        name: "/dir",
-        details: "Inspect, change, or reset workspace directory (/dir reset to restore default)",
-    },
-    SlashCommand {
-        name: "/workspace",
-        details: "Inspect, change, or reset workspace directory (alias: /dir)",
-    },
-    SlashCommand {
         name: "/delete",
         details: "Delete current session and start a fresh one",
     },
@@ -346,14 +329,7 @@ mod path_tests {
     /// A command name and its argument are still a command, even when the argument is a path.
     #[test]
     fn commands_are_not_paths() {
-        for line in [
-            "/help",
-            "/model",
-            "/model gpt-5",
-            "/dir /tmp",
-            "/queue hello",
-            "exit",
-        ] {
+        for line in ["/help", "/model", "/model gpt-5", "/queue hello", "exit"] {
             assert!(!looks_like_path(line), "{line:?} should be a command");
         }
     }

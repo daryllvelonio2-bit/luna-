@@ -19,10 +19,6 @@ pub enum ModelTarget {
     Approval,
     /// The model asked to describe an image when the session model rejects one.
     ImageFallback,
-    /// Main model inside the `/orchestrator` editor.
-    OrchestratorMain,
-    /// Subagent entry inside the `/orchestrator` editor (`None` = append new, `Some(i)` = replace).
-    OrchestratorSubagent(Option<usize>),
     /// `/subagent` fallback slot (`None` = append new, `Some(i)` = replace that slot).
     SubagentSlot(Option<usize>),
 }
@@ -45,17 +41,13 @@ pub enum SelectAction {
     SettingsVoice,
     SettingsVoiceList,
     SettingsMemoryCards,
-    DirScope {
-        path: String,
-    },
     ModelScope {
         target: ModelTarget,
         provider: String,
         model: String,
     },
     ConnectMenu,
-    /// The `auto` setup gate popup: connect, pick the approval model, add an instruction, or
-    /// cancel back to the composer.
+    /// The `auto` setup gate popup: connect, pick the approval model, or cancel back to composer.
     DecisionGate,
     ConnectAddProvider {
         ids: Vec<String>,
@@ -103,19 +95,6 @@ pub enum SelectAction {
     },
     MemoryProject {
         projects: Vec<String>,
-    },
-    EditOrchestrator {
-        names: Vec<String>,
-    },
-    UseOrchestrator {
-        names: Vec<String>,
-    },
-    InstructionsList {
-        ids: Vec<String>,
-    },
-    InstructionsAddMethod,
-    InstructionItemMenu {
-        id: String,
     },
     /// The `/subagent` list: choosing a slot opens its menu; the trailing rows add/clear.
     SubagentList,
@@ -194,11 +173,6 @@ pub enum HeldMessageKey {
 /// Text a generic TUI input modal hands back to the action layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputAction {
-    DirPath {
-        /// `Some(true)` persists globally, `Some(false)` is session-only, and `None`
-        /// asks for the scope in a follow-up picker.
-        scope: Option<bool>,
-    },
     ApiKeyLabel {
         provider: String,
     },
@@ -214,7 +188,6 @@ pub enum InputAction {
         provider: String,
         endpoint: String,
     },
-    CreateOrchestrator,
     AutoCompactThreshold,
     AutoCompactPercent {
         threshold: usize,
@@ -225,11 +198,6 @@ pub enum InputAction {
     },
     MemoryCustomProject,
     VoiceCustomName,
-    InstructionCreate,
-    InstructionEdit {
-        id: String,
-    },
-    InstructionAskBgModel,
     DrawerSendSubagent {
         id: String,
         mode: String,
@@ -322,6 +290,4 @@ pub struct DecisionGate {
     pub images: Vec<String>,
     /// No explicit decision model configured.
     pub needs_model: bool,
-    /// No active priority instruction to enforce.
-    pub needs_instructions: bool,
 }

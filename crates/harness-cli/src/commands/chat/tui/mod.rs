@@ -1526,11 +1526,6 @@ async fn init_tui_state(
         background_sessions: HashMap::new(),
         pending_modals: VecDeque::new(),
         orphan_pending_modals: HashMap::new(),
-        orchestrator_draft: None,
-        model_runs: Default::default(),
-        active_orchestrator: None,
-        phase: actions::orchestrator::Phase::Planner,
-        handoff_streak: 0,
         memory_project_filter: None,
         compacted_added: 0,
         compacted_deleted: 0,
@@ -1561,35 +1556,6 @@ async fn init_tui_state(
         remote_event_rx: None,
         todo_diff: state::TodoDiffState::default(),
     };
-    if let Some(saved_orch) =
-        actions::load_session_orchestrator(env.config, env.session_id.as_str())
-    {
-        if let Some(orch) = env.config.orchestrators.get(&saved_orch) {
-            st.active_orchestrator = Some(saved_orch.clone());
-            // A resumed session always starts as the planner.
-            st.phase = actions::orchestrator::Phase::Planner;
-            // No subagent pool: the executor model takes over this session by provider switch
-            // (`enter_phase`), it is never spawned as a `delegate_task` child.
-            env.delegate_tool.set_subagent_pool(Vec::new());
-            let prompt_block = actions::build_orchestrator_prompt_block(&saved_orch, orch);
-            // Switch the session onto the preset's planner model, effort included: restoring
-            // only the prompt and tools would run the saved preset's first turn on whatever
-            // model setup resolved, not the planner the preset names.
-            if let Err(error) = actions::orchestrator::enter_phase(
-                env,
-                &mut st,
-                actions::orchestrator::Phase::Planner,
-                0,
-                prompt_block,
-            )
-            .await
-            {
-                env.ui.set_transient_error(Some(format!(
-                    "Saved orchestrator '{saved_orch}' could not be restored: {error}"
-                )));
-            }
-        }
-    }
     if voice_active {
         actions::activate_voice(env, &mut st).await;
     }

@@ -209,7 +209,7 @@ pub async fn open_provider_picker_with_target(
     } else {
         env.current_provider.clone()
     };
-    let mut items = if highlight_provider.eq_ignore_ascii_case(env.current_provider) {
+    let items = if highlight_provider.eq_ignore_ascii_case(env.current_provider) {
         st.provider_items.clone()
     } else {
         build_provider_items_with_usage(
@@ -220,33 +220,6 @@ pub async fn open_provider_picker_with_target(
         )
         .await
     };
-    let orch_count = env.config.orchestrators.len();
-    let show_orchestrators = matches!(target, ModelTarget::Session) && orch_count > 0;
-    let orch_active = st.active_orchestrator.is_some();
-    if show_orchestrators {
-        items.retain(|i| i.id != crate::commands::chat::tui::state::ORCHESTRATORS_PROVIDER_ID);
-        if orch_active {
-            for item in &mut items {
-                item.is_current = false;
-                let tags: Vec<&str> = item.tag.split(" · ").filter(|t| *t != "active").collect();
-                item.tag = tags.join(" · ");
-            }
-        }
-        let active_tag = if let Some(ref name) = st.active_orchestrator {
-            format!("active: {name} · {orch_count} configured")
-        } else {
-            format!("{orch_count} configured")
-        };
-        items.insert(
-            0,
-            ProviderPickerItem {
-                id: crate::commands::chat::tui::state::ORCHESTRATORS_PROVIDER_ID.to_string(),
-                display_name: "Orchestrators".to_string(),
-                tag: active_tag,
-                is_current: orch_active,
-            },
-        );
-    }
     let selected = items.iter().position(|i| i.is_current).unwrap_or(0);
     // Keep a still-pending startup `picker_loading` (set in `run` before the
     // first provider load lands) so an early `/model` shows "Loading
@@ -268,39 +241,14 @@ pub async fn open_provider_picker_with_target(
     let cred_manager = env.cred_manager.clone();
     let config_providers = env.config.providers.clone();
     let usage_db = env.config.paths.usage_db.clone();
-    let active_orch = st.active_orchestrator.clone();
     tokio::spawn(async move {
-        let mut items = build_provider_items_with_usage(
+        let items = build_provider_items_with_usage(
             cred_manager,
             Some(&config_providers),
             &highlight_provider,
             Some(&usage_db),
         )
         .await;
-        if show_orchestrators {
-            if orch_active {
-                for item in &mut items {
-                    item.is_current = false;
-                    let tags: Vec<&str> =
-                        item.tag.split(" · ").filter(|t| *t != "active").collect();
-                    item.tag = tags.join(" · ");
-                }
-            }
-            let active_tag = if let Some(ref name) = active_orch {
-                format!("active: {name} · {orch_count} configured")
-            } else {
-                format!("{orch_count} configured")
-            };
-            items.insert(
-                0,
-                ProviderPickerItem {
-                    id: crate::commands::chat::tui::state::ORCHESTRATORS_PROVIDER_ID.to_string(),
-                    display_name: "Orchestrators".to_string(),
-                    tag: active_tag,
-                    is_current: orch_active,
-                },
-            );
-        }
         let _ = tx.send(crate::commands::chat::tui::state::PickerLoad::Providers(
             items,
         ));
@@ -372,10 +320,6 @@ pub async fn open_models_for_target(
     provider: &str,
     query: String,
 ) {
-    if provider == crate::commands::chat::tui::state::ORCHESTRATORS_PROVIDER_ID {
-        super::orchestrator::open_orchestrator_use_list(env, st);
-        return;
-    }
     let provider_owned = provider.to_string();
     st.picker_loading = Some(provider_owned.clone());
     let is_approval_target = matches!(target, ModelTarget::Approval);
@@ -523,9 +467,6 @@ pub async fn apply_model_selection(
     };
     ag.set_provider(client.clone());
     ag.set_context_window(Some(ctx_max as usize));
-    ag.set_orchestrator_prompt(None);
-    // Clear orchestrator toolset: restore default tools.
-    super::orchestrator::apply_orchestrator_tools(&ag.registry().clone(), false).await;
     // Compaction follows the pick only when nothing is configured for it and the pick is a
     // direct-API route: defaulting it onto an OpenCode pick handed summaries to OpenCode's
     // build agent, which ignores Luna's options and answers in agent prose (or not at all).
@@ -550,9 +491,6 @@ pub async fn apply_model_selection(
     // Children spawned after the switch must run on the new model, not the startup one.
     env.delegate_tool.set_provider(client);
     env.delegate_tool.set_subagent_pool(Vec::new());
-    st.active_orchestrator = None;
-    st.phase = super::orchestrator::Phase::Planner;
-    super::orchestrator::save_session_orchestrator(env.config, env.session_id, None);
     *env.current_provider = provider.to_string();
     *env.current_model = model.to_string();
     let used = env.ui.current_context_used();
@@ -659,39 +597,6 @@ pub async fn apply_model_target(
             env.config.tools.approval_reasoning_effort,
         ),
         ModelTarget::ImageFallback => apply_image_fallback_choice(env, st, provider, model),
-        ModelTarget::OrchestratorMain => {
-            if let Some(ref mut draft) = st.orchestrator_draft {
-                draft.config.orchestrator.provider = provider.to_string();
-                draft.config.orchestrator.model = model.to_string();
-                draft.selected = 0;
-            }
-            super::orchestrator::restore_orchestrator_editor_from_draft(st);
-            Ok(())
-        }
-        ModelTarget::OrchestratorSubagent(slot_idx) => {
-            if let Some(ref mut draft) = st.orchestrator_draft {
-                match slot_idx {
-                    Some(idx) if idx < draft.config.subagents.len() => {
-                        draft.config.subagents[idx].provider = provider.to_string();
-                        draft.config.subagents[idx].model = model.to_string();
-                        draft.selected = idx + 1;
-                    }
-                    _ => {
-                        draft
-                            .config
-                            .subagents
-                            .push(harness_core::OrchestratorModelSpec {
-                                provider: provider.to_string(),
-                                model: model.to_string(),
-                                thinking: None,
-                            });
-                        draft.selected = draft.config.subagents.len();
-                    }
-                }
-            }
-            super::orchestrator::restore_orchestrator_editor_from_draft(st);
-            Ok(())
-        }
         ModelTarget::SubagentSlot(slot_idx) => {
             // The keyboard path chains the thinking picker before reaching here; a direct
             // apply (mouse/custom-name paths) keeps the slot's prior override.

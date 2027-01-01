@@ -2,7 +2,6 @@
 //! for the 2,000-line file rule). Pure leaders over the parent module's types.
 
 use super::*;
-use serde_json::json;
 /// Write the child's opening lines to its job log.
 pub(super) fn log_subagent_start(
     logger: &SubagentLogger,
@@ -170,84 +169,5 @@ pub(super) fn log_subagent_outcome(logger: &SubagentLogger, outcome: &Result<Str
             logger.append_line(&format!("\n=== Subagent Failed [{now_str}] ==="));
             logger.append_line(&format!("Error: {e}"));
         }
-    }
-}
-
-/// The orchestrator's hand-off tool: the planner hands a finished plan to the executor model.
-///
-/// The tool writes nothing. The turn loop reads the plan from this call's arguments and ends the
-/// planner's turn so the same session continues on the executor model, which is where the editing
-/// happens (see `agent::TurnHandoff`).
-pub struct ImplementTool;
-
-impl ImplementTool {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-impl Default for ImplementTool {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[async_trait]
-impl Tool for ImplementTool {
-    fn name(&self) -> &str {
-        "implement"
-    }
-
-    fn description(&self) -> &str {
-        "Hand a finished plan to the executor model, which applies it in this same session: it \
-         edits files, runs the project's checks and reports back. One call is one implementation \
-         pass, and your turn ends with it — the executor continues the conversation."
-    }
-
-    fn parameters(&self) -> serde_json::Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "plan": {
-                    "type": "string",
-                    "description": "The finished plan to apply, with the files and symbols to \
-                                    change and the constraints that bind the change."
-                }
-            },
-            "required": ["plan"]
-        })
-    }
-
-    fn is_mutating(&self) -> bool {
-        // The hand-off itself writes nothing: the gate belongs on the executor's own `patch` /
-        // `write_file` calls, which ask the same human in the same session.
-        false
-    }
-
-    async fn execute(
-        &self,
-        call_id: &str,
-        arguments: &serde_json::Value,
-        _cancel_token: &CancellationToken,
-    ) -> Result<ToolResult, HarnessError> {
-        let plan = arguments
-            .get("plan")
-            .and_then(|p| p.as_str())
-            .unwrap_or_default();
-        if plan.trim().is_empty() {
-            return Ok(ToolResult::error(
-                call_id,
-                "missing or empty 'plan': write the files and symbols to change, what each \
-                 change must do, and the constraints that bind it",
-            ));
-        }
-        // The turn loop reads the plan from these arguments and continues the session on the
-        // executor model; producing the plan is the whole of this tool's work. The receipt
-        // stays role-free: it lands in the transcript the next model reads, and that model
-        // is never told it is an executor.
-        Ok(ToolResult::success(
-            call_id,
-            "implement: plan recorded, continuing in this session",
-        ))
     }
 }

@@ -322,29 +322,6 @@ pub(crate) async fn open_memory_project_picker(st: &mut TuiState) {
     };
 }
 
-pub(crate) fn open_dir_input(st: &mut TuiState, scope: Option<bool>) {
-    st.modal = ActiveModal::InputModal {
-        title: "Change Workspace".to_string(),
-        prompt: "Path to use as the workspace root (blank cancels)".to_string(),
-        value: String::new(),
-        placeholder: None,
-        secret: false,
-        action: InputAction::DirPath { scope },
-    };
-}
-
-pub(crate) fn open_dir_scope(st: &mut TuiState, path: String) {
-    st.modal = ActiveModal::SelectModal {
-        title: "Workspace Scope".to_string(),
-        items: vec![
-            "This session only".to_string(),
-            "Globally (persist for all sessions)".to_string(),
-        ],
-        selected: 0,
-        action: SelectAction::DirScope { path },
-    };
-}
-
 /// Open the full-screen Settings → Providers screen (replaces the old `/connect` popup).
 pub(in crate::commands::chat) async fn open_providers_settings(env: &Env<'_>, st: &mut TuiState) {
     use crate::commands::chat::tui::settings_view::{

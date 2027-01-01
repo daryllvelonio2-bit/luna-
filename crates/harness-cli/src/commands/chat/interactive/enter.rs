@@ -211,13 +211,12 @@ fn queue_line(ui: &ChatUi, st: &mut ReplState, query: &str) {
     ));
 }
 
-/// Whether `auto` is missing the decision model or an active priority instruction.
+/// Whether `auto` is missing the decision model.
 fn needs_decision_gate(env: &Env<'_>) -> bool {
     if env.approval_level() != harness_core::ApprovalLevel::Auto {
         return false;
     }
     env.config.tools.explicit_approval_model().is_none()
-        || harness_core::active_bodies(&harness_core::load_instructions(env.config)).is_empty()
 }
 
 /// Hold the line, ask what is missing, and release it the moment the gate is satisfied.
@@ -226,12 +225,9 @@ async fn handle_decision_gate(
     st: &mut ReplState,
     query: &str,
 ) -> Result<(), HarnessError> {
-    let active = harness_core::active_bodies(&harness_core::load_instructions(env.config)).len();
     let choice = super::prompt_gate(
         &env.ui,
         env.config.tools.explicit_approval_model().is_none(),
-        active == 0,
-        active,
     )
     .await;
 
@@ -244,7 +240,7 @@ async fn handle_decision_gate(
                 "→".cyan().bold(),
                 "/connect".bold()
             ));
-            let _ = super::prompt_gate(&env.ui, false, false, active).await;
+            let _ = super::prompt_gate(&env.ui, false).await;
             restore_line(st, query);
             Ok(())
         }
@@ -254,15 +250,6 @@ async fn handle_decision_gate(
                 "→".cyan().bold(),
                 "/models".bold(),
                 "Approval".bold()
-            ));
-            restore_line(st, query);
-            Ok(())
-        }
-        super::GateChoice::AddInstruction => {
-            env.ui.emit_above(&format!(
-                "{} Run {} and add a rule the decision model must enforce, then send again.",
-                "→".cyan().bold(),
-                "/instructions".bold()
             ));
             restore_line(st, query);
             Ok(())

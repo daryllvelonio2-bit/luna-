@@ -26,16 +26,6 @@ pub struct WorkerProfile {
     pub reasoning_effort: Option<ReasoningEffort>,
 }
 
-/// A provider/model/thinking entry inside an orchestrator preset.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct OrchestratorModelSpec {
-    pub provider: String,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking: Option<ReasoningEffort>,
-}
-
 /// Most selections the `/subagent` fallback list may hold. Five is the cap the command promises:
 /// a longer list is a config typo, not a strategy, and silently using only the first five would
 /// hide that the rest were never reached.
@@ -53,47 +43,6 @@ pub struct SubagentModelSpec {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<ReasoningEffort>,
-}
-
-/// A user-configured orchestrator preset: one main (planner) model plus a pool of executor
-/// models the same session switches to on `implement`, each with its own thinking/reasoning
-/// effort. Executors are never spawned as subagents.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct OrchestratorConfig {
-    pub orchestrator: OrchestratorModelSpec,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub subagents: Vec<OrchestratorModelSpec>,
-}
-
-/// Validate an orchestrator name: non-empty, <= 32 chars, starting with an ASCII letter or digit,
-/// and containing only lowercase ASCII letters, digits, `-`, or `_`.
-pub fn validate_orchestrator_name(name: &str) -> Result<(), HarnessError> {
-    if name.is_empty() {
-        return Err(HarnessError::ConfigurationError(
-            "orchestrator name must not be empty".to_string(),
-        ));
-    }
-    if name.chars().count() > WORKER_NAME_MAX_CHARS {
-        return Err(HarnessError::ConfigurationError(format!(
-            "orchestrator name '{name}' is longer than {WORKER_NAME_MAX_CHARS} characters"
-        )));
-    }
-    let mut chars = name.chars();
-    if !chars
-        .next()
-        .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
-    {
-        return Err(HarnessError::ConfigurationError(format!(
-            "orchestrator name '{name}' must start with a lowercase letter or digit"
-        )));
-    }
-    if !chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
-        return Err(HarnessError::ConfigurationError(format!(
-            "orchestrator name '{name}' may only contain lowercase letters, digits, '-' and '_'"
-        )));
-    }
-    Ok(())
 }
 
 /// Validate a worker name as a slash command: lowercase letters, digits, `-` and `_`, starting
@@ -809,12 +758,9 @@ impl ToolsSettings {
         Some((provider.to_string(), model.to_string()))
     }
 
-    /// Whether `auto` can judge mutating calls without a human: an explicit decision model is
-    /// chosen AND at least one priority instruction is given to judge against. Both halves are
-    /// required — a decider with no instruction judges nothing, and instructions with no model
-    /// cannot be enforced.
-    pub fn auto_decider_configured(&self, active_instructions: usize) -> bool {
-        self.explicit_approval_model().is_some() && active_instructions > 0
+    /// Whether `auto` has an explicit decision model configured.
+    pub fn auto_decider_configured(&self) -> bool {
+        self.explicit_approval_model().is_some()
     }
 }
 

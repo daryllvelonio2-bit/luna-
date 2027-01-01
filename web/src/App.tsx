@@ -48,9 +48,6 @@ const SettingsModal = lazy(() =>
 const ModelPickerModal = lazy(() =>
   import('./components/ModelPickerModal').then((m) => ({ default: m.ModelPickerModal })),
 );
-const ParityInspectorModal = lazy(() =>
-  import('./components/ParityInspectorModal').then((m) => ({ default: m.ParityInspectorModal })),
-);
 import { WorkspaceModal } from './components/WorkspaceModal';
 import { SkillPinModal } from './components/SkillPinModal';
 import { DecisionModelGateModal } from './components/DecisionModelGateModal';
@@ -58,12 +55,10 @@ import { SessionDrawers, type ActiveDrawerTab } from './components/SessionDrawer
 import { NARROW_QUERY, useIsNarrowViewport, useVisualViewportHeight } from './hooks/useMediaQuery';
 import { CommandPalette, ShortcutsModal } from './components/CommandPalette';
 import type { SettingsTab } from './components/SettingsModal';
-import type {
-  ContentWidthMode,
-  ParityTab,
-  WebThemeMode,
-  WebThemeVariant,
-} from './components/ParityInspectorModal';
+
+type ContentWidthMode = 'focused' | 'balanced' | 'wide' | 'full';
+type WebThemeMode = 'dark' | 'light' | 'transparent';
+type WebThemeVariant = 'default' | 'colourful';
 
 /**
  * Raise a browser notification for a decider fallback. Permission is requested lazily (the app
@@ -104,7 +99,7 @@ export const App: React.FC = () => {
       return null;
     }
   });
-  const [themeVariant, setThemeVariant] = useState<WebThemeVariant>(() => {
+  const [themeVariant] = useState<WebThemeVariant>(() => {
     try {
       const v = localStorage.getItem('luna.webVariant.v1');
       return v === 'colourful' ? 'colourful' : 'default';
@@ -138,10 +133,8 @@ export const App: React.FC = () => {
   const [zenMode, setZenMode] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [inspectorOpen, setInspectorOpen] = useState(false);
-  const [inspectorTab, setInspectorTab] = useState<ParityTab>('theme');
   const [findOpen, setFindOpen] = useState(false);
-  const [waveSettings, setWaveSettings] = useState(() => {
+  const [waveSettings] = useState(() => {
     const fallback = {
       color: '255, 255, 255',
       strength: 0.16,
@@ -158,10 +151,6 @@ export const App: React.FC = () => {
     }
   });
   const effectiveThemeMode: WebThemeMode = webThemeOverride ?? theme;
-  const openInspector = useCallback((tab: ParityTab = 'theme') => {
-    setInspectorTab(tab);
-    setInspectorOpen(true);
-  }, []);
   const cycleContentWidth = useCallback(() => {
     const order: ContentWidthMode[] = ['focused', 'balanced', 'wide', 'full'];
     setContentWidth((prev) => {
@@ -248,21 +237,16 @@ export const App: React.FC = () => {
   const [backgroundModel, setBackgroundModel] = useState<string | null>(null);
   const [approvalProvider, setApprovalProvider] = useState<string | null>(null);
   const [approvalModel, setApprovalModel] = useState<string | null>(null);
-  const [instructionsActive, setInstructionsActive] = useState(0);
   // `auto` send gate: the held message + what is still missing. Null = no gate open.
   const [decisionGate, setDecisionGate] = useState<{
     text: string;
     images?: string[];
     sendMode?: 'steer' | 'queue' | 'continue';
     needsModel: boolean;
-    needsInstructions: boolean;
     draft: string;
   } | null>(null);
   const decisionGateRef = useRef<typeof decisionGate>(null);
   decisionGateRef.current = decisionGate;
-  // Mirror the two "is it configured" facts so the flush callback never reads a stale count.
-  const instructionsActiveRef = useRef(0);
-  instructionsActiveRef.current = instructionsActive;
   const approvalModelRef = useRef<string | null>(null);
   approvalModelRef.current = approvalModel;
   const [displaySettings, setDisplaySettings] = useState<DisplaySettings>({
@@ -734,7 +718,6 @@ export const App: React.FC = () => {
         setBackgroundModel(data.background_model || null);
         setApprovalProvider(data.approval_provider || null);
         setApprovalModel(data.approval_model || null);
-        setInstructionsActive(data.instructions_active ?? 0);
         setTheme(data.theme || 'dark');
         if (data.display) setDisplaySettings(data.display);
         if (data.auto_compact) setAutoCompact(data.auto_compact);
@@ -1307,20 +1290,15 @@ export const App: React.FC = () => {
           setPendingMessages((prev) => prev.filter((p) => p.sid !== sid || p.text !== text));
         }
         // `auto` gate: hold the text, open the setup popup, and auto-send once
-        // the decision model and an active instruction are both in place.
+        // the decision model is configured.
         if (e instanceof DecisionModelNotConfiguredError) {
           setDecisionGate({
             text,
             images,
             sendMode,
             needsModel: e.needs.decision_model,
-            needsInstructions: e.needs.instructions,
             draft: composedDisplay,
           });
-          void api
-            .listInstructions()
-            .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
-            .catch(() => {});
           return;
         }
         showError(`Failed to send message: ${String(e)}`);
@@ -1333,20 +1311,18 @@ export const App: React.FC = () => {
   const handleSendMessageRef = useRef(handleSendMessage);
   handleSendMessageRef.current = handleSendMessage;
 
-  // Auto-send the held message once `auto` has both halves: the decision model and at least
-  // one active priority instruction. Called after a model pick and after an instruction save.
+  // Auto-send the held message once `auto` has a decision model configured.
   const flushHeldDecisionMessage = useCallback(() => {
     const gate = decisionGateRef.current;
     if (!gate) return;
     const modelReady = !gate.needsModel || !!approvalModelRef.current;
-    const instructionsReady = !gate.needsInstructions || instructionsActiveRef.current > 0;
-    if (!modelReady || !instructionsReady) {
+    if (!modelReady) {
       return;
     }
     setDecisionGate(null);
     pushNotice('Decision model configured — sending your message.', 'info');
     void handleSendMessageRef.current(gate.text, gate.images, gate.sendMode);
-  }, [approvalModel, instructionsActive, pushNotice]);
+  }, [approvalModel, pushNotice]);
 
   const handleChangeMode = useCallback(
     async (mode: AgentMode) => {
@@ -1570,31 +1546,13 @@ export const App: React.FC = () => {
         return true;
       }
       if (cmd === '/diff') {
-        openInspector('diff');
+        setSidePanelTab('changes');
+        setActiveSideDocId(null);
+        setSidePanelOpen(true);
         return true;
       }
       if (cmd === '/rewind') {
         setActiveDrawer('checkpoints');
-        return true;
-      }
-      if (cmd === '/theme' || cmd === '/appearance') {
-        openInspector('theme');
-        return true;
-      }
-      if (cmd === '/mcp') {
-        openInspector('mcp');
-        return true;
-      }
-      if (cmd === '/hooks') {
-        openInspector('hooks');
-        return true;
-      }
-      if (cmd === '/pair') {
-        openInspector('pair');
-        return true;
-      }
-      if (cmd === '/kg') {
-        openInspector('kg');
         return true;
       }
       if (cmd === '/shortcuts' || cmd === '/help') {
@@ -1893,13 +1851,8 @@ export const App: React.FC = () => {
       if (sid) {
         void refreshSessionState(sid);
       }
-      // A decision-model pick may have armed (or unarmed) the `auto` send gate: refresh the
-      // count and send the held message once nothing is missing.
+      // A decision-model pick may have armed the `auto` send gate.
       if (target === 'approval') {
-        api
-          .listInstructions()
-          .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
-          .catch(() => {});
         flushHeldDecisionMessage();
       }
     },
@@ -2499,7 +2452,6 @@ export const App: React.FC = () => {
             contentWidth={contentWidth}
             onCycleContentWidth={cycleContentWidth}
             onOpenCommandPalette={() => setPaletteOpen(true)}
-            onOpenInspector={openInspector}
             zenMode={zenMode}
             onToggleZen={() => setZenMode((v) => !v)}
             onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -2531,7 +2483,6 @@ export const App: React.FC = () => {
             onRenameSession={(name) =>
               activeSessionId && handleRenameSession(activeSessionId, name)
             }
-            onCompactSession={handleCompactSession}
             onSummarizeSession={handleSummarizeSession}
             onRememberSession={handleRememberSession}
             onForkSession={() => activeSessionId && handleForkSession(activeSessionId)}
@@ -2723,14 +2674,6 @@ export const App: React.FC = () => {
         backgroundModel={backgroundModel}
         approvalProvider={approvalProvider}
         approvalModel={approvalModel}
-        instructionsActive={instructionsActive}
-        onInstructionsChanged={() => {
-          void api
-            .listInstructions()
-            .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
-            .catch(() => {});
-          flushHeldDecisionMessage();
-        }}
         workspaceRoot={workspaceRoot}
         launchWorkspaceRoot={launchWorkspaceRoot}
         display={displaySettings}
@@ -2772,8 +2715,6 @@ export const App: React.FC = () => {
         isOpen={decisionGate !== null}
         heldMessage={decisionGate ? decisionGate.draft : ''}
         needsModel={decisionGate?.needsModel ?? false}
-        needsInstructions={decisionGate?.needsInstructions ?? false}
-        instructionsActive={instructionsActive}
         onClose={() => setDecisionGate(null)}
         onPickModel={() => {
           setModelPickerTarget('approval');
@@ -2783,12 +2724,6 @@ export const App: React.FC = () => {
         onCloseAndOpenConnect={() => {
           setSettingsTab('accounts');
           setIsSettingsOpen(true);
-        }}
-        onSaved={() => {
-          void api
-            .listInstructions()
-            .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
-            .catch(() => {});
         }}
       />
 
@@ -2844,60 +2779,16 @@ export const App: React.FC = () => {
             run: () => setZenMode((v) => !v),
           },
           {
-            id: 'theme-studio',
-            label: 'Theme & Wave Studio',
-            description: 'Edit ~/.luna/appearance.yaml colors & smooth wave live',
-            group: 'Layout & Theme',
-            iconKey: 'theme',
-            run: () => openInspector('theme'),
-          },
-          {
             id: 'diff',
             label: 'Session Diff Viewer',
             description: 'Inspect git diffs across checkpoint turns',
             group: 'TUI Parity',
             iconKey: 'diff',
-            run: () => openInspector('diff'),
-          },
-          {
-            id: 'mcp',
-            label: 'MCP Servers & Tools',
-            description: 'Inspect connected MCP servers and tool schemas',
-            group: 'TUI Parity',
-            iconKey: 'mcp',
-            run: () => openInspector('mcp'),
-          },
-          {
-            id: 'hooks',
-            label: 'Hooks Inspector',
-            description: 'View registered user & project hooks',
-            group: 'TUI Parity',
-            iconKey: 'hooks',
-            run: () => openInspector('hooks'),
-          },
-          {
-            id: 'skills',
-            label: 'Skills Catalog',
-            description: 'Browse all installed Luna skills',
-            group: 'TUI Parity',
-            iconKey: 'skills',
-            run: () => openInspector('skills'),
-          },
-          {
-            id: 'kg',
-            label: 'Memory Knowledge Graph & Journal',
-            description: 'Reindex, propose cross-links, edit journal',
-            group: 'TUI Parity',
-            iconKey: 'kg',
-            run: () => openInspector('kg'),
-          },
-          {
-            id: 'pair',
-            label: 'Pair Mobile Device',
-            description: 'Generate pairing token & manage devices',
-            group: 'TUI Parity',
-            iconKey: 'pair',
-            run: () => openInspector('pair'),
+            run: () => {
+              setSidePanelTab('changes');
+              setActiveSideDocId(null);
+              setSidePanelOpen(true);
+            },
           },
           {
             id: 'shortcuts',
@@ -2911,51 +2802,6 @@ export const App: React.FC = () => {
       />
 
       <ShortcutsModal isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
-
-      {inspectorOpen && (
-        <Suspense fallback={null}>
-          <ParityInspectorModal
-        isOpen={inspectorOpen}
-        initialTab={inspectorTab}
-        sessionId={activeSessionId}
-        onClose={() => setInspectorOpen(false)}
-        onNotify={(msg) => pushNotice(msg)}
-        themeMode={effectiveThemeMode}
-        onSetThemeMode={(mode) => {
-          setWebThemeOverride(mode);
-          try {
-            localStorage.setItem('luna.webTheme.v1', mode);
-          } catch {
-            // ignore quota
-          }
-          if (mode === 'dark' || mode === 'light') {
-            setTheme(mode);
-            handleUpdateSettings({ theme: mode }).catch(() => {});
-          }
-        }}
-        themeVariant={themeVariant}
-        onSetThemeVariant={(variant) => {
-          setThemeVariant(variant);
-          try {
-            localStorage.setItem('luna.webVariant.v1', variant);
-          } catch {
-            // ignore quota
-          }
-        }}
-        contentWidth={contentWidth}
-        onSetContentWidth={(w) => {
-          setContentWidth(w);
-          try {
-            localStorage.setItem('luna.contentWidth.v1', w);
-          } catch {
-            // ignore quota
-          }
-        }}
-        waveSettings={waveSettings}
-        onChangeWaveSettings={setWaveSettings}
-          />
-        </Suspense>
-      )}
     </div>
   );
 };

@@ -196,9 +196,7 @@ async fn prepare_session(
     })
 }
 
-/// Build the `auto` decision model for a session: the explicit approval pair from config plus
-/// the active priority instructions. Either half missing means no decider (legacy `auto`
-/// behaviour) — the send-time gate is what prompts the user to configure it.
+/// Build the `auto` decision model for a session when an explicit approval pair is set.
 pub(super) fn build_auto_decider(
     config: &Config,
     cred_manager: &Arc<CredentialManager>,
@@ -206,8 +204,7 @@ pub(super) fn build_auto_decider(
     session_id: &str,
 ) -> Option<Arc<harness_app::AutoDecider>> {
     let (provider, model) = config.tools.explicit_approval_model()?;
-    let instructions = harness_core::active_instruction_bodies(config);
-    if !config.tools.auto_decider_configured(instructions.len()) {
+    if !config.tools.auto_decider_configured() {
         return None;
     }
     let client = harness_providers::GenericProviderClient::new(
@@ -223,7 +220,6 @@ pub(super) fn build_auto_decider(
         Arc::new(client),
         model,
         config.tools.approval_reasoning_effort,
-        instructions,
     )))
 }
 
@@ -421,6 +417,25 @@ pub(super) async fn web_only(
         .await
     {
         ui.set_transient_error(Some(error));
+    }
+    // `/dir` sets only the default directory; launching `luna` from a terminal in another
+    // path always binds this session's sandbox and tools to that terminal's directory,
+    // without disrupting other concurrent sessions running in other projects.
+    if let Ok(cwd) = std::env::current_dir() {
+        let canonical = harness_core::fsutil::canonicalize(&cwd).unwrap_or(cwd);
+        let cwd_str = canonical.to_string_lossy().into_owned();
+        if web_bridge
+            .set_workspace(
+                Some(&cwd_str),
+                Some("session"),
+                false,
+                Some(&session.session_id),
+            )
+            .await
+            .is_ok()
+        {
+            config.paths.workspace_root = canonical;
+        }
     }
 
     Ok(ChatRuntime {

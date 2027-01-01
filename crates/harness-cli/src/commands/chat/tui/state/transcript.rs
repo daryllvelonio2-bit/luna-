@@ -204,7 +204,6 @@ pub struct SettleReplayPending {
     pub rx: tokio::sync::oneshot::Receiver<Result<Vec<TurnRecord>, String>>,
     pub pending_stats: Option<crate::commands::chat::render::TurnStats>,
     pub previous_turns_len: usize,
-    pub handoff: Option<harness_core::TurnHandoff>,
     /// The settle raced a local Esc (`cancel_pending` at settle time): a
     /// steer the daemon already stored was delivered into a turn that died
     /// before acting on it, so the settle must resume it instead of dropping

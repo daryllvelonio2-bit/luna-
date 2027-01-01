@@ -9,8 +9,7 @@ use serde_yaml::{Mapping, Value};
 
 use super::layers::Layers;
 use super::types::{
-    expand_tilde, validate_orchestrator_name, validate_worker_name, OrchestratorConfig,
-    SubagentModelSpec, WorkerProfile, SUBAGENT_MAX_SELECTIONS,
+    expand_tilde, validate_worker_name, SubagentModelSpec, WorkerProfile, SUBAGENT_MAX_SELECTIONS,
 };
 use super::Config;
 use crate::error::HarnessError;
@@ -80,41 +79,6 @@ pub fn remove_worker_from_file(
 ) -> Result<Option<PathBuf>, HarnessError> {
     validate_worker_name(name)?;
     unset_in_file(layers, &format!("workers.{name}"))
-}
-
-/// Write or update one named orchestrator preset in the config file.
-pub fn set_orchestrator_in_file(
-    layers: &Layers,
-    name: &str,
-    orch: &OrchestratorConfig,
-) -> Result<PathBuf, HarnessError> {
-    validate_orchestrator_name(name)?;
-    let path = layers.file.clone().ok_or_else(|| {
-        HarnessError::ConfigurationError(
-            "no config file location: set LUNA_CONFIG or HOME".to_string(),
-        )
-    })?;
-
-    let mut root = read_file_value(&path)?.unwrap_or_else(|| Value::Mapping(Mapping::new()));
-    let value = to_value(orch)?;
-    set_path(&mut root, &format!("orchestrators.{name}"), value)?;
-
-    let mut check = to_value(&layers.defaults)?;
-    deep_merge(&mut check, root.clone());
-    let check_cfg: Config = from_value(&check)?;
-    check_cfg.validate()?;
-
-    write_file_value(&path, &root)?;
-    Ok(path)
-}
-
-/// Remove one named orchestrator preset from the config file.
-pub fn remove_orchestrator_from_file(
-    layers: &Layers,
-    name: &str,
-) -> Result<Option<PathBuf>, HarnessError> {
-    validate_orchestrator_name(name)?;
-    unset_in_file(layers, &format!("orchestrators.{name}"))
 }
 
 /// Write the whole `/subagent` fallback list into the config file.
@@ -549,6 +513,82 @@ pub fn write_file_value(path: &Path, value: &Value) -> Result<(), HarnessError> 
     write_result
 }
 
+/// Return the `paths.workspace_root` YAML value explicitly written in `path`, if any.
+fn file_pinned_workspace_root(path: &Path) -> Option<Value> {
+    let root = read_file_value(path).ok()??;
+    let Value::Mapping(map) = root else {
+        return None;
+    };
+    let Value::Mapping(paths) = map.get(Value::String("paths".to_string()))? else {
+        return None;
+    };
+    let val = paths.get(Value::String("workspace_root".to_string()))?;
+    match val {
+        Value::String(s) if !s.trim().is_empty() => Some(val.clone()),
+        _ => None,
+    }
+}
+
+/// Whether `path` explicitly pins a non-empty `paths.workspace_root`.
+///
+/// When false, Luna follows `std::env::current_dir()` automatically wherever it is launched.
+pub fn file_pins_workspace_root(path: &Path) -> bool {
+    file_pinned_workspace_root(path).is_some()
+}
+
+/// Serialize `cfg` for writing to `path` without accidentally freezing an ephemeral
+/// `paths.workspace_root` (from the daemon's launch directory or a session `/dir` switch).
+///
+/// When `persist_workspace` is `false`, any existing explicit `paths.workspace_root` in
+/// `path` is preserved verbatim; if none existed, the key is omitted so Luna keeps
+/// following the terminal's current working directory.
+pub fn serialize_config_for_file(
+    cfg: &Config,
+    path: &Path,
+    persist_workspace: bool,
+) -> Result<String, HarnessError> {
+    let mut value = to_value(cfg)?;
+    if !persist_workspace {
+        if let Value::Mapping(ref mut root) = value {
+            if let Some(Value::Mapping(ref mut paths)) =
+                root.get_mut(Value::String("paths".to_string()))
+            {
+                let key = Value::String("workspace_root".to_string());
+                match file_pinned_workspace_root(path) {
+                    Some(pinned) => {
+                        paths.insert(key, pinned);
+                    }
+                    None => {
+                        paths.remove(&key);
+                    }
+                }
+            }
+        }
+    }
+    serde_yaml::to_string(&value)
+        .map_err(|error| HarnessError::SerializationError(error.to_string()))
+}
+
+/// Remove an explicitly pinned `paths.workspace_root` from `path` so Luna follows
+/// `std::env::current_dir()` again. Returns `Ok(true)` if a pin was removed.
+pub fn clear_workspace_root_in_file(path: &Path) -> Result<bool, HarnessError> {
+    let Some(mut root) = read_file_value(path)? else {
+        return Ok(false);
+    };
+    let mut removed = false;
+    if let Value::Mapping(ref mut map) = root {
+        if let Some(Value::Mapping(ref mut paths)) = map.get_mut(Value::String("paths".to_string()))
+        {
+            let key = Value::String("workspace_root".to_string());
+            removed = paths.remove(&key).is_some();
+        }
+    }
+    if removed {
+        write_file_value(path, &root)?;
+    }
+    Ok(removed)
+}
+
 pub fn to_value<T: Serialize>(value: &T) -> Result<Value, HarnessError> {
     serde_yaml::to_value(value).map_err(|error| HarnessError::SerializationError(error.to_string()))
 }
@@ -563,6 +603,45 @@ mod tests {
     use super::*;
     use crate::config::types::ModelSettings;
     use crate::types::ReasoningEffort;
+
+    #[test]
+    fn serialize_config_for_file_does_not_freeze_ephemeral_workspace_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cfg_path = dir.path().join("config.yaml");
+        let mut cfg = Config::default();
+        cfg.paths.workspace_root = PathBuf::from("/some/project");
+
+        // No pinned workspace in file yet -> paths.workspace_root is omitted on routine saves.
+        let yaml = serialize_config_for_file(&cfg, &cfg_path, false).expect("serialize");
+        let doc: Value = serde_yaml::from_str(&yaml).expect("parse yaml");
+        assert!(
+            doc.get("paths")
+                .and_then(|p| p.get("workspace_root"))
+                .is_none(),
+            "ephemeral paths.workspace_root must not be written: {yaml}"
+        );
+        assert!(
+            !yaml.contains("/some/project"),
+            "ephemeral workspace path must not be written: {yaml}"
+        );
+
+        // Explicit global save writes workspace_root.
+        let pinned_yaml = serialize_config_for_file(&cfg, &cfg_path, true).expect("serialize");
+        assert!(pinned_yaml.contains("/some/project"));
+        std::fs::write(&cfg_path, &pinned_yaml).expect("write");
+        assert!(file_pins_workspace_root(&cfg_path));
+
+        // Routine save preserves the explicitly pinned value instead of replacing it.
+        cfg.paths.workspace_root = PathBuf::from("/other/temp");
+        let preserved_yaml = serialize_config_for_file(&cfg, &cfg_path, false).expect("serialize");
+        assert!(preserved_yaml.contains("/some/project"));
+        assert!(!preserved_yaml.contains("/other/temp"));
+
+        // Clearing removes the explicit pin so Luna follows cwd again.
+        assert!(clear_workspace_root_in_file(&cfg_path).expect("clear"));
+        assert!(!file_pins_workspace_root(&cfg_path));
+        assert!(!clear_workspace_root_in_file(&cfg_path).expect("clear idempotent"));
+    }
 
     #[test]
     fn model_reasoning_effort_coerces_and_defaults_to_none() {

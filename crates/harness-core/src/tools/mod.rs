@@ -1,7 +1,6 @@
 pub mod artifacts;
 pub mod delegate;
 pub mod fs;
-pub mod handoff;
 pub mod lsp;
 pub mod multi_patch;
 pub mod netguard;
@@ -16,12 +15,11 @@ pub mod todo;
 pub mod web;
 
 pub use artifacts::{register_artifact_tools, ListArtifactsTool, ViewArtifactTool};
-pub use delegate::{DelegateTaskTool, ImplementTool, SharedSubagentRegistry, SubagentPoolEntry};
+pub use delegate::{DelegateTaskTool, SharedSubagentRegistry, SubagentPoolEntry};
 pub use fs::{
     char_safe_cut, clip_middle, ListFilesTool, PatchTool, ReadCache, ReadFileTool, SearchFilesTool,
     ViewImageTool, WriteFileTool,
 };
-pub use handoff::HandBackTool;
 pub use lsp::{LspManager, LspTool};
 pub use multi_patch::MultiPatchTool;
 pub use process::ProcessTool;

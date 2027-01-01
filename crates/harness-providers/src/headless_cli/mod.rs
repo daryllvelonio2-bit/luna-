@@ -189,6 +189,7 @@ pub struct WarmPool {
     driver_status: Mutex<HashMap<HeadlessDriver, WarmStatus>>,
     remote_session_ids: Mutex<HashMap<(HeadlessDriver, String), String>>,
     synced_contexts: Mutex<HashMap<(HeadlessDriver, String), SyncedContextState>>,
+    session_cwds: Mutex<HashMap<String, PathBuf>>,
     discovered_models: Mutex<HashMap<HeadlessDriver, Vec<String>>>,
 }
 
@@ -199,8 +200,24 @@ impl WarmPool {
             driver_status: Mutex::new(HashMap::new()),
             remote_session_ids: Mutex::new(HashMap::new()),
             synced_contexts: Mutex::new(HashMap::new()),
+            session_cwds: Mutex::new(HashMap::new()),
             discovered_models: Mutex::new(HashMap::new()),
         }
+    }
+
+    pub fn set_session_cwd(&self, luna_session: &str, cwd: PathBuf) {
+        self.session_cwds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(luna_session.to_string(), cwd);
+    }
+
+    pub fn session_cwd(&self, luna_session: &str) -> Option<PathBuf> {
+        self.session_cwds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(luna_session)
+            .cloned()
     }
 
     pub fn synced_context(
@@ -444,15 +461,17 @@ pub async fn stream_headless_completion(
     options: &CompletionOptions,
     session_id: Option<String>,
 ) -> Result<BoxStream<'static, Result<StreamEvent, HarnessError>>, HarnessError> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let sid = session_id.unwrap_or_else(|| "default".to_string());
+    let pool = WarmPool::global();
+    let cwd = pool
+        .session_cwd(&sid)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let key = WarmKey {
         driver,
         session_id: sid.clone(),
         cwd,
     };
     let effort = options.reasoning_effort.map(|e| e.to_string());
-    let pool = WarmPool::global();
     let sess = pool
         .get_or_spawn(&key, Some(model), effort.as_deref())
         .await?;

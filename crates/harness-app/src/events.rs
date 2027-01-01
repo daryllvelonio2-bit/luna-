@@ -33,11 +33,6 @@ pub enum AppEvent {
         /// daemons that predate retry accounting still parse as zero.
         #[serde(default)]
         model_retries: u32,
-        /// Orchestrator hand-off payload, when the turn ended by handing
-        /// control to the preset's other model. Defaulted so older peers
-        /// that predate the field still parse.
-        #[serde(default)]
-        handoff: Option<harness_core::TurnHandoff>,
         /// Messages replayed from the session store into this turn's context
         /// (`TurnOutcome::replayed`), so headless drivers can report it.
         #[serde(default)]

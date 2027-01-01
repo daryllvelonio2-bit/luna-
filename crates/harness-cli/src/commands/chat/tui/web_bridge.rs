@@ -1530,6 +1530,7 @@ impl WebBridge {
         path: Option<&str>,
         scope: Option<&str>,
         reset: bool,
+        session_id: Option<&str>,
     ) -> Result<serde_json::Value, String> {
         let (base, tok) = self.auth_headers();
         let url = format!("{base}/api/workspace");
@@ -1537,6 +1538,7 @@ impl WebBridge {
             "path": path,
             "scope": scope,
             "reset": if reset { Some(true) } else { None },
+            "session_id": session_id,
         });
         let resp = self
             .client
@@ -1910,7 +1912,6 @@ mod tests {
                 cached_tokens: 0,
                 model_calls: 1,
                 model_retries: 0,
-                handoff: None,
                 replayed: None,
             },
             "s_active",

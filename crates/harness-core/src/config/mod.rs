@@ -37,19 +37,18 @@ pub use layers::{
     CONFIG_FILE_RELATIVE, CONFIG_PATH_ENV, ENV_PREFIX,
 };
 pub use ops::{
-    coerce, remove_orchestrator_from_file, remove_worker_from_file, set_in_file,
-    set_orchestrator_in_file, set_subagents_in_file, set_worker_in_file, unset_in_file,
-    DISTANCE_BUCKET, PROVIDER_FIELDS,
+    clear_workspace_root_in_file, coerce, file_pins_workspace_root, remove_worker_from_file,
+    serialize_config_for_file, set_in_file, set_subagents_in_file, set_worker_in_file,
+    unset_in_file, DISTANCE_BUCKET, PROVIDER_FIELDS,
 };
 pub use types::{
-    expand_tilde, home_dir, validate_orchestrator_name, validate_worker_name, CheckpointSettings,
-    DisplaySettings, FeatureSettings, GatewaySettings, GoalSettings, HooksSettings,
-    IpResetSettings, LspServerConfig, LspSettings, McpOAuthConfig, McpServerConfig, McpSettings,
-    McpTransportKind, MemoryMode, MemorySettings, MemoryStoreSettings, ModelSettings,
-    OrchestratorConfig, OrchestratorModelSpec, PathsSettings, ProviderOverride, SessionSettings,
-    Source, SubagentModelSpec, TelemetrySettings, ThemeMode, ThemeVariant, ToolsSettings,
-    UpdateSettings, UsageSettings, VoiceSettings, WorkSettings, WorkerProfile,
-    SUBAGENT_MAX_SELECTIONS, WORKER_NAME_MAX_CHARS,
+    expand_tilde, home_dir, validate_worker_name, CheckpointSettings, DisplaySettings,
+    FeatureSettings, GatewaySettings, GoalSettings, HooksSettings, IpResetSettings,
+    LspServerConfig, LspSettings, McpOAuthConfig, McpServerConfig, McpSettings, McpTransportKind,
+    MemoryMode, MemorySettings, MemoryStoreSettings, ModelSettings, PathsSettings,
+    ProviderOverride, SessionSettings, Source, SubagentModelSpec, TelemetrySettings, ThemeMode,
+    ThemeVariant, ToolsSettings, UpdateSettings, UsageSettings, VoiceSettings, WorkSettings,
+    WorkerProfile, SUBAGENT_MAX_SELECTIONS, WORKER_NAME_MAX_CHARS,
 };
 pub use web::{
     web_tools_blocked_reason, SearchBackend, WebSettings, DEFAULT_WEB_USER_AGENT, SEARCH_BACKENDS,
@@ -103,9 +102,9 @@ pub struct Config {
     /// Named background workers, invoked in chat as `/<name> <task>`.
     #[serde(default)]
     pub workers: BTreeMap<String, WorkerProfile>,
-    /// Named orchestrator presets (main orchestrator model + subagent pool).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub orchestrators: BTreeMap<String, OrchestratorConfig>,
+    /// Deprecated orchestrator presets field (kept so existing config files still parse).
+    #[serde(default, skip_serializing)]
+    pub orchestrators: serde_yaml::Value,
     /// Ordered fallback list for `delegate_task` children (`/subagent`): slot 1 first, then
     /// rotation on provider errors. Empty means children run on the session model.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -181,7 +180,7 @@ impl Default for Config {
             gateway: GatewaySettings::default(),
             mcp: McpSettings::default(),
             workers: BTreeMap::new(),
-            orchestrators: BTreeMap::new(),
+            orchestrators: serde_yaml::Value::Null,
             subagents: Vec::new(),
             display: DisplaySettings::default(),
             goal: GoalSettings::default(),

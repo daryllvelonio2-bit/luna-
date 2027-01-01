@@ -188,8 +188,7 @@ pub fn build_zen_free_recovery(
     (Some(recovery), Some(hook))
 }
 
-/// Build the `auto` decision model from config: explicit approval pair plus at least one
-/// active priority instruction. `None` in every other case (legacy `auto`).
+/// Build the `auto` decision model from config when an explicit approval pair is set.
 pub fn build_auto_decider(
     config: &Config,
     cred_manager: &Arc<CredentialManager>,
@@ -197,8 +196,7 @@ pub fn build_auto_decider(
     session_id: &str,
 ) -> Option<Arc<AutoDecider>> {
     let (provider, model) = config.tools.explicit_approval_model()?;
-    let bodies = harness_core::active_instruction_bodies(config);
-    if !config.tools.auto_decider_configured(bodies.len()) {
+    if !config.tools.auto_decider_configured() {
         return None;
     }
     let client = GenericProviderClient::new(
@@ -213,7 +211,6 @@ pub fn build_auto_decider(
         Arc::new(client.with_session_id(session_id)),
         model,
         config.tools.approval_reasoning_effort,
-        bodies,
     )))
 }
 
@@ -295,14 +292,6 @@ impl AppRuntime {
             &self.session_id,
         );
         *self.decider_cell.lock().unwrap_or_else(|e| e.into_inner()) = next;
-    }
-
-    /// Refresh what the decider enforces (in place on the live decider) after
-    /// `/instructions` (or the web Settings editor) changed the active list.
-    pub fn refresh_decider_instructions(&self, bodies: Vec<String>) {
-        if let Some(decider) = self.decider() {
-            decider.set_instructions(bodies);
-        }
     }
 
     /// Set the approval level for this session. The web layer persists the
@@ -643,11 +632,6 @@ impl AppRuntime {
         // before the column existed carry `Inherited`.
         let approval_policy = harness_core::new_approval_policy_cell(record.approval_policy);
         let approval_stats = harness_core::ApprovalStats::default();
-        // The `auto` decision model: explicit approval pair + active priority instructions.
-        // Either half missing means no decider (legacy `auto`); the web send gate prompts the
-        // user to configure whichever half is missing. Held in a shared cell so a Settings
-        // save can rebuild it live (see `refresh_decider`).
-        let priority_instructions = harness_core::active_instruction_bodies(&config);
         let decider: Option<Arc<crate::decider::AutoDecider>> =
             if options.interactive && effective_approval != harness_core::ApprovalMode::Deny {
                 build_auto_decider(&config, &cred_manager, &discovery, &session_id)
@@ -739,10 +723,6 @@ impl AppRuntime {
                 Some(&config.paths.skills_dir),
             );
         }
-        // Priority instructions reach the web agent too — the CLI has always loaded them, the
-        // headless runtime silently never did, which also meant `auto` judging had nothing to
-        // enforce against here.
-        agent_config.priority_instructions = priority_instructions.clone();
         agent_config.is_team_worker = options.is_team_worker;
         agent_config.team_context = options.team_context.clone();
         if let Some(persona) = options.profile_persona.clone() {

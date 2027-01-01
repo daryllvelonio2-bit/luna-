@@ -9,8 +9,7 @@ use tracing::{debug, warn};
 
 use super::dispatch::DispatchState;
 use super::{
-    retry_delay_with_jitter, Agent, AgentEvent, FoldPolicy, ReplayNotice, TurnHandoff, TurnOutcome,
-    TurnToolCall,
+    retry_delay_with_jitter, Agent, AgentEvent, FoldPolicy, ReplayNotice, TurnOutcome, TurnToolCall,
 };
 use crate::error::HarnessError;
 use crate::hooks::HookEvent;
@@ -516,66 +515,6 @@ fn empty_answer_error(provider: &str) -> HarnessError {
     }
 }
 
-/// The hand-off a round asked for, if any.
-///
-/// Both hand-offs are read from the call's *arguments*, not from its result: the result is already
-/// a transcript row the next model reads, while who runs next is the loop's decision. `implement`
-/// is only a hand-off when it carries a plan — a blank one is refused by the tool itself and would
-/// otherwise move control for nothing.
-fn handoff_from_tool_calls(calls: &[ToolCall]) -> Option<TurnHandoff> {
-    calls.iter().find_map(|call| match call.name.as_str() {
-        "implement" => {
-            let plan = call
-                .arguments
-                .get("plan")
-                .and_then(|plan| plan.as_str())
-                .unwrap_or_default()
-                .trim();
-            (!plan.is_empty()).then(|| TurnHandoff::Executor {
-                plan: plan.to_string(),
-            })
-        }
-        // Anything short of an explicit "done" is friction, which sends the turn back to the
-        // planner for a repaired plan instead of a wrap-up.
-        "hand_back" => Some(TurnHandoff::Planner {
-            report: call
-                .arguments
-                .get("report")
-                .and_then(|report| report.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            done: call
-                .arguments
-                .get("done")
-                .and_then(|done| done.as_bool())
-                .unwrap_or(false),
-        }),
-        _ => None,
-    })
-}
-
-/// The hand-off a round actually earned: the call must also have executed cleanly.
-///
-/// A banned or denied hand-off tool returns an error result, and honouring its arguments anyway
-/// would move control on a plan nobody accepted — an executor phase that emits `implement`
-/// would hand off to itself forever. Only a call whose executed record for this round is
-/// neither an error nor a denial counts.
-fn successful_handoff(calls: &[ToolCall], executed: &[TurnToolCall]) -> Option<TurnHandoff> {
-    calls.iter().find_map(|call| {
-        let candidate = handoff_from_tool_calls(std::slice::from_ref(call))?;
-        executed
-            .iter()
-            .any(|done| {
-                done.name == call.name
-                    && done.arguments == call.arguments
-                    && !done.is_error
-                    && !done.denied
-            })
-            .then_some(candidate)
-    })
-}
-
-/// What replaying the session produced for the first request of a turn.
 struct OpenedTurn {
     system_text: String,
     active_memories: Option<String>,
@@ -624,9 +563,6 @@ struct TurnState {
     /// a fold has already answered".
     fold_watermark: Option<i64>,
     fold_policy: FoldPolicy,
-    /// Set when this turn's tools asked to hand control to the other model. The loop stops after
-    /// that round instead of calling the same model again.
-    handoff: Option<TurnHandoff>,
 }
 
 /// One model call's reply and how much of `executed_tools` that call is responsible for.
@@ -858,7 +794,6 @@ where
                 doom_loop: super::doom_loop::DoomLoopDetector::default(),
                 fold_watermark,
                 fold_policy,
-                handoff: None,
             },
             fold_spawned_at_start,
             turn_started,
@@ -990,41 +925,7 @@ where
 
         self.dispatch_round_tools(state, response, system_text, cancel_token)
             .await?;
-        // A plan handed to the executor, or an execution handed back for review, ends this turn:
-        // the caller continues the same session on the other model rather than calling this one
-        // again. Nothing else in the round is retried or re-asked.
-        if state.handoff.is_some() {
-            return Ok(Some(self.handoff_outcome(
-                state,
-                turn_started,
-                replay_notice,
-            )));
-        }
         Ok(None)
-    }
-
-    /// The outcome of a turn that ended by handing control to the other model.
-    ///
-    /// No reply is written and no `Stop` hook fires: the other model's turn is the answer, and the
-    /// transcript already holds the assistant row that asked for the hand-off together with its
-    /// tool result, so the session still reads as one continuous conversation.
-    fn handoff_outcome(
-        &self,
-        state: &TurnState,
-        turn_started: std::time::Instant,
-        replay_notice: &Option<ReplayNotice>,
-    ) -> TurnOutcome {
-        TurnOutcome {
-            reply: String::new(),
-            reasoning: state.last_reasoning.clone(),
-            tool_calls: state.executed_tools.clone(),
-            replayed: replay_notice.clone(),
-            usage: state.turn_usage.clone(),
-            duration_ms: turn_started.elapsed().as_millis() as u64,
-            model_calls: state.model_calls,
-            model_retries: state.model_retries,
-            handoff: state.handoff.clone(),
-        }
     }
 
     /// Append an assistant row that asked for tools, run them through the gate, then take any
@@ -1050,12 +951,7 @@ where
         // Execute each requested tool call, in the order the model asked for them: consecutive
         // read-only calls run together, and anything the human gate may touch stays serial (see
         // `dispatch.rs` for what that costs and why the boundary is where it is).
-        //
-        // The hand-off is read from the arguments, but only honoured once the round has run:
-        // `implement` and `hand_back` change who is in control, so the round that earned one
-        // is the turn's last, while a banned or denied call moves nothing.
         let executed_before = state.executed_tools.len();
-        let round_calls = response.tool_calls.clone();
         let mut pending_images = Vec::new();
         {
             let mut dispatch_state = DispatchState {
@@ -1073,34 +969,25 @@ where
         self.flush_pending_images(&mut state.messages, pending_images)
             .await?;
 
-        // The round ran to completion first, so the tool results — including the implementer's
-        // acknowledgement — are in the transcript before control moves.
-        if state.handoff.is_none() {
-            state.handoff =
-                successful_handoff(&round_calls, &state.executed_tools[executed_before..]);
-        }
-
         // Progress-based doom-loop guard: catch repeated identical calls + outputs
         // across the sliding window before they burn the context window.
-        if state.handoff.is_none() {
-            match state
-                .doom_loop
-                .observe_round(&state.executed_tools[executed_before..])
-            {
-                super::doom_loop::LoopVerdict::Ok => {}
-                super::doom_loop::LoopVerdict::Nudge(calls) => {
-                    warn!(calls = %calls, "Doom-loop Strike 1: injecting system nudge");
-                    let nudge = Message::system(format!(
-                        "[doom-loop warning] You already ran {calls} with the same output. \
-                         Change approach, edit, or report what is blocking you."
-                    ));
-                    self.append(&nudge, false).await?;
-                    state.messages.push(nudge);
-                }
-                super::doom_loop::LoopVerdict::Stop { repeats, calls } => {
-                    warn!(repeats, calls = %calls, "Doom-loop Strike 2: halting turn");
-                    return Err(HarnessError::DoomLoopDetected { repeats, calls });
-                }
+        match state
+            .doom_loop
+            .observe_round(&state.executed_tools[executed_before..])
+        {
+            super::doom_loop::LoopVerdict::Ok => {}
+            super::doom_loop::LoopVerdict::Nudge(calls) => {
+                warn!(calls = %calls, "Doom-loop Strike 1: injecting system nudge");
+                let nudge = Message::system(format!(
+                    "[doom-loop warning] You already ran {calls} with the same output. \
+                     Change approach, edit, or report what is blocking you."
+                ));
+                self.append(&nudge, false).await?;
+                state.messages.push(nudge);
+            }
+            super::doom_loop::LoopVerdict::Stop { repeats, calls } => {
+                warn!(repeats, calls = %calls, "Doom-loop Strike 2: halting turn");
+                return Err(HarnessError::DoomLoopDetected { repeats, calls });
             }
         }
 
@@ -1865,7 +1752,6 @@ where
                             duration_ms: turn_started.elapsed().as_millis() as u64,
                             model_calls: state.model_calls,
                             model_retries: state.model_retries,
-                            handoff: None,
                         }));
                     }
                     Err(hint) => {
@@ -1981,9 +1867,6 @@ where
             duration_ms: turn_started.elapsed().as_millis() as u64,
             model_calls: state.model_calls,
             model_retries: state.model_retries,
-            // A turn that ends with a reply ends it: the hand-off, if a round asked for one, was
-            // overridden by the model answering instead of waiting to be continued.
-            handoff: None,
         }))
     }
 

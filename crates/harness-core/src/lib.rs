@@ -9,7 +9,6 @@ pub mod fsutil;
 pub mod glob;
 pub mod goal;
 pub mod hooks;
-pub mod instructions;
 pub mod json;
 pub mod permission;
 pub mod profiles;
@@ -30,8 +29,8 @@ pub mod work;
 
 pub use agent::{
     Agent, AgentConfig, AgentEvent, AgentObserver, CompactionNotice, CompactionSetup,
-    InterruptHandle, InterruptOutcome, ReplayNotice, SessionBinding, TurnHandoff, TurnOutcome,
-    TurnToolCall, TOOL_READ_IMAGE_MARKER,
+    InterruptHandle, InterruptOutcome, ReplayNotice, SessionBinding, TurnOutcome, TurnToolCall,
+    TOOL_READ_IMAGE_MARKER,
 };
 pub use approval::{
     approval_policy_of, build_decision_prompt, is_destructive_call, is_destructive_command,
@@ -54,10 +53,10 @@ pub use checkpoint::{
 pub use command_bans::{banned_result, ActiveBanGuard, CommandBans};
 pub use config::{
     resolve, CheckpointSettings, Config, DisplaySettings, FeatureSettings, GoalSettings,
-    HooksSettings, Layers, MemoryMode, MemorySettings, ModelSettings, OrchestratorConfig,
-    OrchestratorModelSpec, PathsSettings, ProviderOverride, Resolved, SessionSettings, Source,
-    SubagentModelSpec, ThemeMode, ThemeVariant, ToolsSettings, WorkSettings, WorkerProfile,
-    SUBAGENT_MAX_SELECTIONS, WORKER_NAME_MAX_CHARS,
+    HooksSettings, Layers, MemoryMode, MemorySettings, ModelSettings, PathsSettings,
+    ProviderOverride, Resolved, SessionSettings, Source, SubagentModelSpec, ThemeMode,
+    ThemeVariant, ToolsSettings, WorkSettings, WorkerProfile, SUBAGENT_MAX_SELECTIONS,
+    WORKER_NAME_MAX_CHARS,
 };
 pub use error::HarnessError;
 pub use goal::{
@@ -68,10 +67,6 @@ pub use goal::{
 pub use hooks::{
     HookContext, HookEvent, HookOutcome, HookRunner, HookSpec, HookVerdict,
     DEFAULT_HOOK_TIMEOUT_SECS,
-};
-pub use instructions::{
-    active_bodies, active_instruction_bodies, instructions_path, load_instructions,
-    next_instruction_id, save_instructions, PriorityInstruction,
 };
 pub use permission::{PermissionEngine, PermissionRule, RuleAction, RuleVerdict};
 pub use registry::DefaultToolRegistry;

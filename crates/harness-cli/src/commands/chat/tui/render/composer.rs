@@ -410,35 +410,19 @@ pub(crate) fn render_composer_card(
             text_muted()
         };
 
-        let (lead_model_span, provider_span) = if let Some(ref orch_name) = st.active_orchestrator {
-            (
-                Span::styled(
-                    format!("Orchestrator: {orch_name} · {}", st.phase.label()),
-                    Style::default()
-                        .fg(accent_coral())
-                        .bg(bg_surface())
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(" ({model_display}) · "),
-                    Style::default().fg(text_muted()).bg(bg_surface()),
-                ),
-            )
-        } else {
-            (
-                Span::styled(
-                    model_display,
-                    Style::default()
-                        .fg(text_primary())
-                        .bg(bg_surface())
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(" {provider_display} · "),
-                    Style::default().fg(text_muted()).bg(bg_surface()),
-                ),
-            )
-        };
+        let (lead_model_span, provider_span) = (
+            Span::styled(
+                model_display,
+                Style::default()
+                    .fg(text_primary())
+                    .bg(bg_surface())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {provider_display} · "),
+                Style::default().fg(text_muted()).bg(bg_surface()),
+            ),
+        );
 
         // Approval level token, color-coded so the level reads at a glance:
         // ask stays muted, auto takes the theme's auto accent, yolo is red

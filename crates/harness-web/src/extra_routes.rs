@@ -20,7 +20,6 @@ use harness_core::profiles::{
 };
 use harness_core::tools::todo::{read_snapshot as read_todo_snapshot, TodoListTool};
 use harness_core::usage::{GroupBy, UsageFilter, UsageLedger};
-use harness_core::PriorityInstruction;
 use harness_core::{
     CompactionSetup, GoalRunState, GoalVerdict, MemoryEngine, ModelProvider, NotesEngine,
     ReasoningEffort, SessionStore, Tool,
@@ -174,14 +173,6 @@ pub fn extra_router() -> Router<Arc<WebState>> {
             get(get_tokenharbor_usage),
         )
         .route("/api/settings", get(get_settings).post(update_settings))
-        .route(
-            "/api/instructions",
-            get(list_instructions).post(upsert_instruction),
-        )
-        .route(
-            "/api/instructions/{id}",
-            put(update_instruction_handler).delete(delete_instruction_handler),
-        )
         .route("/api/workers", post(upsert_worker))
         .route("/api/workers/{name}", delete(delete_worker))
         .route("/api/profiles", get(list_profiles).post(create_profile))
@@ -198,123 +189,10 @@ pub fn extra_router() -> Router<Arc<WebState>> {
         .route("/api/update", get(get_update_status).post(apply_update))
 }
 
-// --- Priority instructions (web Settings editor; same store as TUI /instructions) ---
-
-#[derive(Serialize)]
-struct InstructionDto {
-    id: String,
-    body: String,
-    active: bool,
-}
-
-#[derive(Deserialize)]
-struct InstructionReq {
-    body: String,
-    active: Option<bool>,
-}
-
-async fn list_instructions(
-    State(state): State<Arc<WebState>>,
-) -> Result<Json<Vec<InstructionDto>>, (StatusCode, String)> {
-    let cfg = state.config.read().await;
-    let items = harness_core::load_instructions(&cfg)
-        .into_iter()
-        .map(|i| InstructionDto {
-            id: i.id,
-            body: i.body,
-            active: i.active,
-        })
-        .collect();
-    Ok(Json(items))
-}
-
-async fn upsert_instruction(
-    State(state): State<Arc<WebState>>,
-    Json(payload): Json<InstructionReq>,
-) -> Result<Json<InstructionDto>, (StatusCode, String)> {
-    let body = payload.body.trim().to_string();
-    if body.is_empty() {
-        return Err((StatusCode::BAD_REQUEST, "instruction body is empty".into()));
-    }
-    let cfg = state.config.read().await;
-    let mut items = harness_core::load_instructions(&cfg);
-    let item = PriorityInstruction {
-        id: harness_core::next_instruction_id(),
-        body: body.clone(),
-        active: payload.active.unwrap_or(true),
-    };
-    items.push(item.clone());
-    harness_core::save_instructions(&cfg, &items)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    sync_instructions_live(&state, &cfg).await;
-    Ok(Json(InstructionDto {
-        id: item.id,
-        body: item.body,
-        active: item.active,
-    }))
-}
-
-async fn update_instruction_handler(
-    State(state): State<Arc<WebState>>,
-    Path(id): Path<String>,
-    Json(payload): Json<InstructionReq>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let cfg = state.config.read().await;
-    let mut items = harness_core::load_instructions(&cfg);
-    let mut found = false;
-    for it in items.iter_mut() {
-        if it.id == id {
-            found = true;
-            let trimmed = payload.body.trim();
-            if !trimmed.is_empty() {
-                it.body = trimmed.to_string();
-            }
-            if let Some(active) = payload.active {
-                it.active = active;
-            }
-        }
-    }
-    if !found {
-        return Err((StatusCode::NOT_FOUND, "instruction not found".into()));
-    }
-    harness_core::save_instructions(&cfg, &items)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    sync_instructions_live(&state, &cfg).await;
-    Ok(StatusCode::OK)
-}
-
-async fn delete_instruction_handler(
-    State(state): State<Arc<WebState>>,
-    Path(id): Path<String>,
-) -> Result<StatusCode, (StatusCode, String)> {
-    let cfg = state.config.read().await;
-    let mut items = harness_core::load_instructions(&cfg);
-    items.retain(|i| i.id != id);
-    harness_core::save_instructions(&cfg, &items)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-    sync_instructions_live(&state, &cfg).await;
-    Ok(StatusCode::OK)
-}
-
-/// Push the active list into every live session (agent prompt + decider), rebuilding deciders
-/// so a first instruction can arm `auto` judging without a reopen.
-async fn sync_instructions_live(state: &Arc<WebState>, cfg: &harness_core::Config) {
-    let active = harness_core::active_bodies(&harness_core::load_instructions(cfg));
-    let sessions: Vec<_> = state.sessions.lock().await.values().cloned().collect();
-    for h in sessions {
-        let rt = h.runtime.lock().await;
-        rt.agent
-            .lock()
-            .await
-            .set_priority_instructions(active.clone());
-        rt.refresh_decider(cfg);
-    }
-}
-
 fn persist_config(cfg: &harness_core::Config) -> Result<(), (StatusCode, String)> {
-    let yaml = serde_yaml::to_string(cfg)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let path = config_file_path();
+    let yaml = harness_core::config::serialize_config_for_file(cfg, &path, false)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -1335,10 +1213,6 @@ struct SessionConfigReq {
     persistent_max_denials: Option<u64>,
     persistent_clear: Option<bool>,
     persistent_disarm: Option<bool>,
-    orchestrator_prompt: Option<String>,
-    orchestrator_plain_prompt: Option<String>,
-    orchestrator_clear: Option<bool>,
-    orchestrator_tools: Option<String>,
     provider: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<String>,
@@ -1487,14 +1361,6 @@ async fn set_session_config(
         );
         ag.set_persistent(Some(controls));
     }
-    if payload.orchestrator_clear.unwrap_or(false) {
-        ag.set_orchestrator_prompt(None);
-    } else if let Some(prompt) = payload.orchestrator_prompt.clone() {
-        ag.set_orchestrator_prompt(Some(prompt));
-    }
-    if let Some(prompt) = payload.orchestrator_plain_prompt.clone() {
-        ag.set_orchestrator_plain_prompt(Some(prompt));
-    }
     if let (Some(provider), Some(model)) = (payload.provider.as_deref(), payload.model.as_deref()) {
         let (quota_recovery, quota_hit_callback) =
             harness_app::runtime::build_zen_free_recovery(&cfg_snap, &rt.usage, provider);
@@ -1513,55 +1379,6 @@ async fn set_session_config(
         rt.quota_recovery = quota_recovery;
         if let Some(effort_str) = payload.reasoning_effort.as_deref() {
             ag.set_reasoning_effort(parse_reasoning_effort(Some(effort_str))?);
-        }
-    }
-    if let Some(mode) = payload.orchestrator_tools.as_deref() {
-        let registry = ag.registry().clone();
-        match mode {
-            "planner" => {
-                registry
-                    .set_tools_hidden(&["patch", "write_file", "delegate_task", "hand_back"], true)
-                    .await;
-                registry
-                    .set_tools_banned(&["patch", "write_file", "delegate_task", "hand_back"], true)
-                    .await;
-                registry.set_tools_hidden(&["implement"], false).await;
-                registry.set_tools_banned(&["implement"], false).await;
-            }
-            "executor" => {
-                registry
-                    .set_tools_hidden(&["patch", "write_file", "hand_back"], false)
-                    .await;
-                registry
-                    .set_tools_banned(&["patch", "write_file", "hand_back"], false)
-                    .await;
-                registry
-                    .set_tools_hidden(&["implement", "delegate_task"], true)
-                    .await;
-                registry
-                    .set_tools_banned(&["implement", "delegate_task"], true)
-                    .await;
-            }
-            "off" => {
-                registry
-                    .set_tools_hidden(&["patch", "write_file", "delegate_task"], false)
-                    .await;
-                registry
-                    .set_tools_banned(&["patch", "write_file", "delegate_task"], false)
-                    .await;
-                registry
-                    .set_tools_hidden(&["implement", "hand_back"], true)
-                    .await;
-                registry
-                    .set_tools_banned(&["implement", "hand_back"], true)
-                    .await;
-            }
-            other => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    format!("unknown orchestrator_tools mode: {other}"),
-                ));
-            }
         }
     }
     if let Some(names) = payload.tools_hidden.as_deref() {
@@ -1919,7 +1736,6 @@ async fn manage_goal(
                         cached_tokens: usage.as_ref().map(|u| u.cached_tokens).unwrap_or(0),
                         model_calls: outcome.model_calls,
                         model_retries: outcome.model_retries,
-                        handoff: outcome.handoff.clone(),
                         replayed: outcome.replayed.as_ref().map(|r| r.replayed as u64),
                     });
 

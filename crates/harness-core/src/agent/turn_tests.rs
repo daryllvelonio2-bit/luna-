@@ -1,116 +1,5 @@
 use super::*;
 
-fn tool_call(name: &str, arguments: serde_json::Value) -> ToolCall {
-    ToolCall {
-        id: format!("call_{name}"),
-        name: name.to_string(),
-        arguments,
-        signature: None,
-    }
-}
-
-/// The planner's hand-off carries the plan; a blank one is refused by the tool, so it must not
-/// move control either.
-#[test]
-fn implement_hands_over_a_plan_and_ignores_a_blank_one() {
-    assert_eq!(
-        handoff_from_tool_calls(&[tool_call("implement", json!({ "plan": "  Fix x  " }))]),
-        Some(TurnHandoff::Executor {
-            plan: "Fix x".to_string()
-        })
-    );
-    assert_eq!(
-        handoff_from_tool_calls(&[tool_call("implement", json!({ "plan": "   \n\t" }))]),
-        None
-    );
-    assert_eq!(
-        handoff_from_tool_calls(&[tool_call("implement", json!({}))]),
-        None
-    );
-}
-
-/// `done` decides whether the planner wraps up or repairs the plan, and a missing flag is
-/// friction by default: writing a plan is the safer reading of an ambiguous report.
-#[test]
-fn hand_back_reports_done_and_defaults_to_friction() {
-    assert_eq!(
-        handoff_from_tool_calls(&[tool_call(
-            "hand_back",
-            json!({ "report": "check.sh green", "done": true })
-        )]),
-        Some(TurnHandoff::Planner {
-            report: "check.sh green".to_string(),
-            done: true
-        })
-    );
-    assert_eq!(
-        handoff_from_tool_calls(&[tool_call("hand_back", json!({ "report": "stuck" }))]),
-        Some(TurnHandoff::Planner {
-            report: "stuck".to_string(),
-            done: false
-        })
-    );
-}
-
-fn executed(
-    name: &str,
-    arguments: serde_json::Value,
-    is_error: bool,
-    denied: bool,
-) -> TurnToolCall {
-    TurnToolCall {
-        name: name.to_string(),
-        arguments,
-        output: String::new(),
-        is_error,
-        denied,
-    }
-}
-
-/// A hand-off only counts when its call actually ran: a banned `implement` in the executor
-/// phase (error result) and a denied `hand_back` (gate refusal) must not move control.
-#[test]
-fn only_a_successfully_executed_call_hands_over() {
-    let plan = json!({ "plan": "Fix x" });
-    let calls = [tool_call("implement", plan.clone())];
-    assert_eq!(
-        successful_handoff(&calls, &[executed("implement", plan.clone(), false, false)]),
-        Some(TurnHandoff::Executor {
-            plan: "Fix x".to_string()
-        })
-    );
-    assert_eq!(
-        successful_handoff(&calls, &[executed("implement", plan.clone(), true, false)]),
-        None
-    );
-    assert_eq!(
-        successful_handoff(&calls, &[executed("implement", plan.clone(), false, true)]),
-        None
-    );
-    assert_eq!(successful_handoff(&calls, &[]), None);
-
-    let report = json!({ "report": "green", "done": true });
-    let calls = [tool_call("hand_back", report.clone())];
-    assert_eq!(
-        successful_handoff(&calls, &[executed("hand_back", report, true, false)]),
-        None
-    );
-}
-
-/// An ordinary round is not a hand-off, and neither is a read call that happens to be named
-/// like one of the two.
-#[test]
-fn ordinary_calls_do_not_move_control() {
-    assert_eq!(handoff_from_tool_calls(&[]), None);
-    assert_eq!(
-        handoff_from_tool_calls(&[
-            tool_call("read_file", json!({ "path": "src/main.rs" })),
-            tool_call("terminal", json!({ "command": "sh check.sh" })),
-        ]),
-        None
-    );
-}
-
 /// A provider that runs tools inside its own loop (OpenCode) streams a narration segment,
 /// executes a tool, then streams the answer. The narration is process text the observer
 /// already took at the tool boundary; the assembled message must carry only the segment
@@ -374,9 +263,9 @@ fn skill_activation_unlocks_desktop_and_profile_tools_only_when_loaded_pinned_or
 // `settle_model_call` — the first thing it does, before any fold rebind or usage
 // folding. `complete_with_retry` returns at most one `ModelCall` per round, so
 // retries of one call count once and only rounds that produced a response count
-// at all. The three `TurnOutcome` construction sites (`conclude_turn`'s normal
-// and persistent-yield returns, and `handoff_outcome`) all copy
-// `state.model_calls`, so every normally-ending turn reports the same tally.
+// at all. Both `TurnOutcome` construction sites (`conclude_turn`'s normal
+// and persistent-yield returns) copy `state.model_calls`, so every
+// normally-ending turn reports the same tally.
 
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::Arc;
@@ -755,7 +644,6 @@ fn fresh_state() -> TurnState {
             ceiling: None,
             target: crate::agent::FoldTarget::All,
         },
-        handoff: None,
     }
 }
 
@@ -998,46 +886,6 @@ async fn model_calls_counts_an_inner_loop_call_once() {
     );
 }
 
-/// A turn that hands control to the other model ends on the tool round that
-/// asked for it, and reports the calls of the rounds completed so far.
-#[tokio::test]
-async fn model_calls_reports_calls_completed_before_a_handoff() {
-    let provider = Arc::new(ScriptedProvider {
-        replies: vec![
-            ScriptedReply::ToolCall("read_file"),
-            // The hand-off is read from the arguments: a blank plan names no
-            // hand-off, so this call carries one.
-            ScriptedReply::ToolCallArgs("implement", json!({ "plan": "Fix x" })),
-        ],
-        attempts: AtomicUsize::new(0),
-    });
-    let registry = Arc::new(DefaultToolRegistry::new());
-    registry
-        .register(Arc::new(NamedOkTool("read_file")))
-        .await
-        .unwrap();
-    registry
-        .register(Arc::new(NamedOkTool("implement")))
-        .await
-        .unwrap();
-
-    let agent = counting_agent(provider.clone(), registry);
-    let outcome = agent
-        .run_turn("hi", CancellationToken::new())
-        .await
-        .expect("turn hands off");
-
-    assert!(
-        outcome.handoff.is_some(),
-        "the implement round handed control over"
-    );
-    assert_eq!(
-        outcome.model_calls, 2,
-        "the read round and the hand-off round both completed"
-    );
-    assert_eq!(provider.attempts.load(AtomicOrdering::SeqCst), 2);
-}
-
 /// The persistent-yield return in `conclude_turn` copies the same tally as the
 /// normal return: a turn kept open by two plain answers and then yielded by
 /// the stall cap reports both completed calls.
@@ -1071,7 +919,6 @@ async fn model_calls_reports_calls_completed_before_a_persistent_yield() {
         outcome.model_calls, 2,
         "both plain replies completed a model call before the yield"
     );
-    assert!(outcome.handoff.is_none());
 }
 
 /// The increment itself: `settle_model_call` adds exactly one per settled
