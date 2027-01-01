@@ -37,6 +37,97 @@ pub struct JobSummary {
     pub is_daemon: bool,
 }
 
+/// Finished-job metadata persisted beside its log so the Tasks panel can keep
+/// showing a session's history after the runtime is reopened or Luna restarts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredJob {
+    id: String,
+    command: String,
+    workdir: String,
+    status: String,
+    elapsed_secs: u64,
+    log_path: String,
+    #[serde(default)]
+    is_daemon: bool,
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+fn read_stored_jobs(jobs_dir: &Path) -> Vec<StoredJob> {
+    let Ok(entries) = std::fs::read_dir(jobs_dir) else {
+        return Vec::new();
+    };
+    let mut records = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_slice::<StoredJob>(&bytes) else {
+            continue;
+        };
+        records.push(record);
+    }
+    records.sort_by(|a, b| b.id.cmp(&a.id));
+    records
+}
+
+fn stored_job_summary(record: StoredJob) -> JobSummary {
+    JobSummary {
+        id: record.id,
+        command: record.command,
+        workdir: record.workdir,
+        status: record.status,
+        elapsed_secs: record.elapsed_secs,
+        log_path: record.log_path,
+        is_daemon: record.is_daemon,
+    }
+}
+
+/// Finished jobs recorded for `session_id`, even when that session is not
+/// active in this process (used when opening an old session's Tasks tab).
+pub fn list_persisted_jobs(jobs_dir: &Path, session_id: &str) -> Vec<JobSummary> {
+    read_stored_jobs(jobs_dir)
+        .into_iter()
+        .filter(|record| record.session_id.as_deref() == Some(session_id))
+        .map(stored_job_summary)
+        .collect()
+}
+
+fn highest_job_number(jobs_dir: &Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(jobs_dir) else {
+        return 0;
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if !matches!(
+                path.extension().and_then(|e| e.to_str()),
+                Some("log" | "json")
+            ) {
+                return None;
+            }
+            let stem = path.file_stem().and_then(|s| s.to_str())?;
+            let hex = stem.strip_prefix("job_")?;
+            u64::from_str_radix(hex, 16).ok()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+fn write_stored_job(path: &Path, record: &StoredJob) {
+    let Ok(bytes) = serde_json::to_vec_pretty(record) else {
+        return;
+    };
+    if let Err(error) = std::fs::write(path, bytes) {
+        tracing::warn!(path = %path.display(), %error, "failed to persist background job metadata");
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobPollResult {
     pub id: String,
@@ -183,6 +274,7 @@ struct JobRun {
     notify_command: String,
     notify_log: PathBuf,
     notify_session: Option<String>,
+    is_daemon: bool,
     started_at: Instant,
 }
 
@@ -207,6 +299,18 @@ impl JobRun {
             .take();
         self.done_notify.notify_waiters();
         self.any_done_notify.notify_waiters();
+        let elapsed_secs = self.started_at.elapsed().as_secs();
+        let record = StoredJob {
+            id: self.notify_id.clone(),
+            command: self.notify_command.clone(),
+            workdir: self.workdir.to_string_lossy().to_string(),
+            status: new_status.clone(),
+            elapsed_secs,
+            log_path: self.notify_log.to_string_lossy().to_string(),
+            is_daemon: self.is_daemon,
+            session_id: self.notify_session.clone(),
+        };
+        write_stored_job(&self.notify_log.with_extension("json"), &record);
         let callback = self
             .notifier
             .lock()
@@ -217,7 +321,7 @@ impl JobRun {
                 id: self.notify_id.clone(),
                 command: self.notify_command.clone(),
                 status: new_status,
-                elapsed_secs: self.started_at.elapsed().as_secs(),
+                elapsed_secs,
                 log_path: self.notify_log.to_string_lossy().to_string(),
                 output_tail: read_tail(&self.notify_log, 40),
                 session_id: self.notify_session.clone(),
@@ -336,6 +440,10 @@ impl BackgroundTaskQueue {
         if let Err(error) = std::fs::create_dir_all(&jobs_dir) {
             // Constructor cannot fail; the spawn path re-checks and reports with full context.
             tracing::warn!("cannot create jobs dir '{}': {error}", jobs_dir.display());
+        }
+        let highest = highest_job_number(&jobs_dir);
+        if highest > 0 {
+            JOB_COUNTER.fetch_max(highest + 1, Ordering::Relaxed);
         }
         Self {
             jobs_dir,
@@ -478,6 +586,7 @@ impl BackgroundTaskQueue {
         logs.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(&a.0)));
         for (path, _) in logs.iter().skip(MAX_RETAINED_JOB_LOGS) {
             let _ = std::fs::remove_file(path);
+            let _ = std::fs::remove_file(path.with_extension("json"));
         }
     }
 
@@ -500,8 +609,17 @@ impl BackgroundTaskQueue {
                 ),
             });
         }
-        let num = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
-        let id = format!("job_{:06x}", num);
+        // Never reuse an id whose log or metadata already exists on disk: the
+        // counter resets per process, and finished jobs must survive restarts.
+        let id = loop {
+            let num = JOB_COUNTER.fetch_add(1, Ordering::Relaxed);
+            let candidate = format!("job_{:06x}", num);
+            let log = self.jobs_dir.join(format!("{}.log", candidate));
+            let meta = self.jobs_dir.join(format!("{}.json", candidate));
+            if !log.exists() && !meta.exists() {
+                break candidate;
+            }
+        };
         let log_path = self.jobs_dir.join(format!("{}.log", id));
 
         self.prune_finished_logs();
@@ -554,6 +672,7 @@ impl BackgroundTaskQueue {
             notify_command: command.to_string(),
             notify_log: log_path,
             notify_session: session_id,
+            is_daemon: options.is_daemon,
             started_at,
         };
 
@@ -576,26 +695,58 @@ impl BackgroundTaskQueue {
         self.detach_signal.request();
     }
 
-    pub fn list(&self) -> Vec<JobSummary> {
-        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-        let mut list: Vec<JobSummary> = jobs
-            .values()
-            .filter(|j| match (&self.session_id, &j.session_id) {
-                (Some(expected), Some(actual)) => expected == actual,
-                (Some(_), None) => false,
-                (None, _) => true,
-            })
-            .map(|j| JobSummary {
-                id: j.id.clone(),
-                command: j.command.clone(),
-                workdir: j.workdir.to_string_lossy().to_string(),
-                status: j.status.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-                elapsed_secs: j.started_at.elapsed().as_secs(),
-                log_path: j.log_path.to_string_lossy().to_string(),
-                is_daemon: j.is_daemon,
-            })
-            .collect();
+    fn session_matches(&self, job_session: Option<&str>) -> bool {
+        match (self.session_id.as_deref(), job_session) {
+            (Some(expected), Some(actual)) => expected == actual,
+            (Some(_), None) => false,
+            (None, _) => true,
+        }
+    }
 
+    fn persisted_jobs(&self) -> Vec<StoredJob> {
+        read_stored_jobs(&self.jobs_dir)
+            .into_iter()
+            .filter(|record| self.session_matches(record.session_id.as_deref()))
+            .collect()
+    }
+
+    fn find_persisted_job(&self, id: &str) -> Option<StoredJob> {
+        if !id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
+            return None;
+        }
+        let bytes = std::fs::read(self.jobs_dir.join(format!("{id}.json"))).ok()?;
+        let record: StoredJob = serde_json::from_slice(&bytes).ok()?;
+        if !self.session_matches(record.session_id.as_deref()) {
+            return None;
+        }
+        Some(record)
+    }
+
+    pub fn list(&self) -> Vec<JobSummary> {
+        let mut list: Vec<JobSummary> = {
+            let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            jobs.values()
+                .filter(|j| self.session_matches(j.session_id.as_deref()))
+                .map(|j| JobSummary {
+                    id: j.id.clone(),
+                    command: j.command.clone(),
+                    workdir: j.workdir.to_string_lossy().to_string(),
+                    status: j.status.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                    elapsed_secs: j.started_at.elapsed().as_secs(),
+                    log_path: j.log_path.to_string_lossy().to_string(),
+                    is_daemon: j.is_daemon,
+                })
+                .collect()
+        };
+        let mut seen: HashSet<String> = list.iter().map(|j| j.id.clone()).collect();
+        for record in self.persisted_jobs() {
+            if seen.insert(record.id.clone()) {
+                list.push(stored_job_summary(record));
+            }
+        }
         list.sort_by(|a, b| b.id.cmp(&a.id));
         list
     }
@@ -677,27 +828,36 @@ impl BackgroundTaskQueue {
         tail_lines: usize,
         claim: bool,
     ) -> Result<JobPollResult, HarnessError> {
-        let (command, status, started_at, log_path) = {
+        let live = {
             let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-            let job = jobs
-                .get(id)
-                .filter(|j| match (&self.session_id, &j.session_id) {
-                    (Some(expected), Some(actual)) => expected == actual,
-                    (Some(_), None) => false,
-                    (None, _) => true,
+            jobs.get(id)
+                .filter(|j| self.session_matches(j.session_id.as_deref()))
+                .map(|job| {
+                    let status = job.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    (
+                        job.command.clone(),
+                        status,
+                        job.started_at.elapsed().as_secs(),
+                        job.log_path.clone(),
+                    )
                 })
-                .ok_or_else(|| HarnessError::ToolExecutionFailed {
-                    tool: "process".to_string(),
-                    reason: format!("Background job '{}' not found", id),
+        };
+        let (command, status, elapsed_secs, log_path) = match live {
+            Some(found) => found,
+            None => {
+                let record = self.find_persisted_job(id).ok_or_else(|| {
+                    HarnessError::ToolExecutionFailed {
+                        tool: "process".to_string(),
+                        reason: format!("Background job '{}' not found", id),
+                    }
                 })?;
-
-            let status = job.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            (
-                job.command.clone(),
-                status,
-                job.started_at,
-                job.log_path.clone(),
-            )
+                (
+                    record.command,
+                    record.status,
+                    record.elapsed_secs,
+                    PathBuf::from(record.log_path),
+                )
+            }
         };
 
         // Exactly-once delivery: a claiming poll of a finished job either wins
@@ -719,7 +879,7 @@ impl BackgroundTaskQueue {
             id: id.to_string(),
             command,
             status,
-            elapsed_secs: started_at.elapsed().as_secs(),
+            elapsed_secs,
             log_path: log_path.to_string_lossy().to_string(),
             output_tail,
             already_delivered,
@@ -730,26 +890,36 @@ impl BackgroundTaskQueue {
     /// finished) instead of only a tail, bounded by [`MAX_JOB_LOG_SERVE_BYTES`]. Does not touch
     /// the exactly-once delivery claim: reading a log is inspection, not a poll.
     pub fn read_log(&self, id: &str) -> Result<JobLogResult, HarnessError> {
-        let (command, status, started_at, log_path) = {
+        let live = {
             let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
-            let job = jobs
-                .get(id)
-                .filter(|j| match (&self.session_id, &j.session_id) {
-                    (Some(expected), Some(actual)) => expected == actual,
-                    (Some(_), None) => false,
-                    (None, _) => true,
+            jobs.get(id)
+                .filter(|j| self.session_matches(j.session_id.as_deref()))
+                .map(|job| {
+                    let status = job.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    (
+                        job.command.clone(),
+                        status,
+                        job.started_at.elapsed().as_secs(),
+                        job.log_path.clone(),
+                    )
                 })
-                .ok_or_else(|| HarnessError::ToolExecutionFailed {
-                    tool: "process".to_string(),
-                    reason: format!("Background job '{}' not found", id),
+        };
+        let (command, status, elapsed_secs, log_path) = match live {
+            Some(found) => found,
+            None => {
+                let record = self.find_persisted_job(id).ok_or_else(|| {
+                    HarnessError::ToolExecutionFailed {
+                        tool: "process".to_string(),
+                        reason: format!("Background job '{}' not found", id),
+                    }
                 })?;
-            let status = job.status.lock().unwrap_or_else(|e| e.into_inner()).clone();
-            (
-                job.command.clone(),
-                status,
-                job.started_at,
-                job.log_path.clone(),
-            )
+                (
+                    record.command,
+                    record.status,
+                    record.elapsed_secs,
+                    PathBuf::from(record.log_path),
+                )
+            }
         };
 
         let (content, truncated) = read_full_log(&log_path);
@@ -757,7 +927,7 @@ impl BackgroundTaskQueue {
             id: id.to_string(),
             command,
             status,
-            elapsed_secs: started_at.elapsed().as_secs(),
+            elapsed_secs,
             log_path: log_path.to_string_lossy().to_string(),
             content,
             truncated,

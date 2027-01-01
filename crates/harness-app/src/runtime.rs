@@ -517,7 +517,8 @@ impl AppRuntime {
         let bg_queue = Arc::new(
             harness_core::tasks::BackgroundTaskQueue::new(config.paths.jobs_dir.clone())
                 .with_network_policy(config.tools.network)
-                .with_command_bans(command_bans.clone()),
+                .with_command_bans(command_bans.clone())
+                .with_session_id(session_id.clone()),
         );
         command_bans.register_queue(&bg_queue);
         let mut delegate_tool = harness_core::tools::DelegateTaskTool::new(

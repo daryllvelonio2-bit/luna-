@@ -1798,9 +1798,12 @@ async fn list_tasks(
     } else {
         Vec::new()
     };
+    drop(map);
+    let jobs_dir = state.config.read().await.paths.jobs_dir.clone();
+    let jobs = harness_core::tasks::list_persisted_jobs(&jobs_dir, &session_id);
     Ok(Json(serde_json::json!({
         "subagents": subagents,
-        "jobs": [],
+        "jobs": jobs,
         "goal": null,
     })))
 }
