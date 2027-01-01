@@ -38,7 +38,6 @@ import {
   Pin,
   Image as ImageIcon,
   Maximize2,
-  Palette,
   Keyboard,
   Volume2,
   Bookmark,
@@ -64,11 +63,12 @@ import {
 import { copyToClipboard } from './MarkdownContent';
 import { StructuredAssistantContent } from './StructuredAssistantContent';
 import { api } from '../api';
-import type { ContentWidthMode, ParityTab } from './ParityInspectorModal';
 import { Composer } from './Composer';
 import { SidePanel, type SidePanelDoc, type SidePanelTab } from './SidePanel';
 import type { BrowserPendingAttachment } from './browser/types';
 import type { ActiveDrawerTab } from './SessionDrawers';
+
+type ContentWidthMode = 'focused' | 'balanced' | 'wide' | 'full';
 
 interface ChatViewProps {
   sessionId: string | null;
@@ -134,7 +134,6 @@ interface ChatViewProps {
   contentWidth?: ContentWidthMode;
   onCycleContentWidth?: () => void;
   onOpenCommandPalette?: () => void;
-  onOpenInspector?: (tab?: ParityTab) => void;
   zenMode?: boolean;
   onToggleZen?: () => void;
   onOpenShortcuts?: () => void;
@@ -2122,7 +2121,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   contentWidth = 'wide',
   onCycleContentWidth,
   onOpenCommandPalette,
-  onOpenInspector,
   zenMode = false,
   onToggleZen,
   onOpenShortcuts,
@@ -2598,19 +2596,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
                       >
                         <Maximize2 size={13} />
                         <span>Width: {contentWidth}</span>
-                      </button>
-                    )}
-                    {onOpenInspector && (
-                      <button
-                        type="button"
-                        className="header-dropdown-item"
-                        onClick={() => {
-                          setMoreMenuOpen(false);
-                          onOpenInspector('theme');
-                        }}
-                      >
-                        <Palette size={13} />
-                        <span>Theme & Studio</span>
                       </button>
                     )}
                     {onToggleZen && (
