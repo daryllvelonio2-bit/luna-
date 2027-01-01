@@ -701,8 +701,11 @@ async fn bootstrap(
         })
         .collect();
 
+    let effective_ws = state
+        .effective_workspace_root(first_sid.as_deref())
+        .await;
     Ok(Json(GuiBootstrapPayload {
-        workspace_root: cfg.paths.workspace_root.display().to_string(),
+        workspace_root: effective_ws.display().to_string(),
         launch_workspace_root: state.launch_workspace_root.display().to_string(),
         default_provider: cfg.model.provider.clone(),
         default_model: cfg.model.default.clone(),
@@ -1895,8 +1898,9 @@ async fn warm_provider(
         .and_then(|r| r.session_id.clone())
         .unwrap_or_else(|| "default".to_string());
     let model = req.and_then(|r| r.model).filter(|m| !m.trim().is_empty());
-    let cwd = state.config.read().await.paths.workspace_root.clone();
+    let cwd = state.effective_workspace_root(Some(&sid)).await;
     let pool = harness_providers::WarmPool::global();
+    pool.set_session_cwd(&sid, cwd.clone());
     pool.spawn_warm(driver, sid, cwd, model, None);
     Ok(Json(serde_json::json!({
         "provider_id": provider_id,
@@ -2174,14 +2178,27 @@ struct SetWorkspaceReq {
     path: Option<String>,
     scope: Option<String>,
     reset: Option<bool>,
+    session_id: Option<String>,
 }
 
 async fn set_workspace(
     State(state): State<Arc<WebState>>,
     Json(payload): Json<SetWorkspaceReq>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let canonical = if payload.reset.unwrap_or(false) {
-        state.launch_workspace_root.clone()
+    let is_reset = payload.reset.unwrap_or(false);
+    let is_global = payload.scope.as_deref() == Some("global");
+    let sid_opt = payload
+        .session_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    let canonical = if is_reset {
+        if is_global || sid_opt.is_none() {
+            state.launch_workspace_root.clone()
+        } else {
+            state.config.read().await.paths.workspace_root.clone()
+        }
     } else {
         let raw = payload.path.as_deref().map(str::trim).unwrap_or("");
         if raw.is_empty() {
@@ -2191,14 +2208,11 @@ async fn set_workspace(
             ));
         }
         let candidate = if raw == "~" || raw.starts_with("~/") {
-            if let Some(h) = Some(harness_core::config::home_dir()) {
-                if raw == "~" {
-                    h
-                } else {
-                    h.join(raw.trim_start_matches("~/"))
-                }
+            let h = harness_core::config::home_dir();
+            if raw == "~" {
+                h
             } else {
-                std::path::PathBuf::from(raw)
+                h.join(raw.trim_start_matches("~/"))
             }
         } else {
             std::path::PathBuf::from(raw)
@@ -2211,39 +2225,58 @@ async fn set_workspace(
             ));
         }
 
-        candidate
-            .canonicalize()
+        harness_core::fsutil::canonicalize(&candidate)
             .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?
     };
 
-    {
+    if is_global {
         let mut cfg = state.config.write().await;
         cfg.paths.workspace_root = canonical.clone();
-        if payload.scope.as_deref() == Some("global") {
-            let path = harness_core::config::config_file_path();
-            if payload.reset.unwrap_or(false) {
-                harness_core::config::clear_workspace_root_in_file(&path).map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("could not clear the workspace root: {e}"),
-                    )
-                })?;
-            } else {
-                let yaml = harness_core::config::serialize_config_for_file(&cfg, &path, true)
-                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
-                if let Some(parent) = path.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                std::fs::write(&path, yaml).map_err(|e| {
-                    (
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("could not persist the workspace root: {e}"),
-                    )
-                })?;
+        let path = harness_core::config::config_file_path();
+        if is_reset {
+            harness_core::config::clear_workspace_root_in_file(&path).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("could not clear the workspace root: {e}"),
+                )
+            })?;
+        } else {
+            let yaml = harness_core::config::serialize_config_for_file(&cfg, &path, true)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
             }
+            std::fs::write(&path, yaml).map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("could not persist the workspace root: {e}"),
+                )
+            })?;
         }
+        drop(cfg);
+        if let Some(sid) = sid_opt {
+            state.session_workspaces.write().await.remove(sid);
+            harness_providers::WarmPool::global().set_session_cwd(sid, canonical.clone());
+        }
+        state.invalidate_idle_sessions().await;
+    } else if let Some(sid) = sid_opt {
+        if is_reset {
+            state.session_workspaces.write().await.remove(sid);
+        } else {
+            state
+                .session_workspaces
+                .write()
+                .await
+                .insert(sid.to_string(), canonical.clone());
+        }
+        harness_providers::WarmPool::global().set_session_cwd(sid, canonical.clone());
+        state.invalidate_idle_session(sid).await;
+    } else {
+        let mut cfg = state.config.write().await;
+        cfg.paths.workspace_root = canonical.clone();
+        drop(cfg);
+        state.invalidate_idle_sessions().await;
     }
-    state.invalidate_idle_sessions().await;
 
     Ok(Json(serde_json::json!({
         "workspace_root": canonical.display().to_string(),
