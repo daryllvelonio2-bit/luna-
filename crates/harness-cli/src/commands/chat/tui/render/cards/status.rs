@@ -161,7 +161,7 @@ pub(super) fn luna_tool_lines(tool_name: &str) -> Option<&'static [&'static str]
             "🔎 Scouting the neighbourhood",
             "Luna: mapping the file tree 🌲",
         ]),
-        "patch" | "edit" | "apply_patch" => Some(&[
+        "patch" | "edit" | "apply_patch" | "multi_patch" => Some(&[
             "✂️ Editing things",
             "Stitching the change 🧵",
             "Luna's patching it up 🩹",
@@ -510,7 +510,7 @@ pub(super) fn luna_context_pool(
             luna_tool_lines(tool_name)
         }
         "read_file" | "read" | "view_image" | "patch" | "edit" | "edit_file" | "apply_patch"
-        | "write_file" | "write" => {
+        | "multi_patch" | "write_file" | "write" => {
             let path = arg_str(&["path", "file_path", "filePath", "filepath", "file"]);
             if let Some(pool) = path.and_then(luna_path_pool) {
                 return Some(pool);

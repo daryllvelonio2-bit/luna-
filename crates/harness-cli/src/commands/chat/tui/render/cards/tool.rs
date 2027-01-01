@@ -45,7 +45,7 @@ pub(super) fn changed_ids_preview(
 /// bar inside running tool cards before any output tail arrives.
 pub(super) fn running_tool_progress_label(tool_name: &str) -> &'static str {
     match tool_name {
-        "patch" | "edit" | "apply_patch" | "edit_file" => "preparing diff…",
+        "patch" | "edit" | "apply_patch" | "edit_file" | "multi_patch" => "preparing diff…",
         "write_file" | "write" => "writing file…",
         "terminal" | "shell" | "bash" => "running…",
         "read_file" | "read" => "reading…",
@@ -437,7 +437,7 @@ pub(crate) fn format_opencode_tool_header(
             let short = shorten_path(arg_str("path").unwrap_or("."));
             return ("→ ", format!("List {short}"));
         }
-        "patch" | "edit" | "apply_patch" => {
+        "patch" | "edit" | "apply_patch" | "multi_patch" => {
             if let Some(p) = arg_str("path")
                 .or_else(|| arg_str("filePath"))
                 .or_else(|| arg_str("filepath"))
@@ -1039,7 +1039,7 @@ pub(crate) fn push_running_tool_card(
     let is_subagent = matches!(tool_name, "delegate_task" | "subagent");
     let is_file_edit = matches!(
         tool_name,
-        "patch" | "edit" | "apply_patch" | "edit_file" | "write_file" | "write"
+        "patch" | "edit" | "apply_patch" | "multi_patch" | "edit_file" | "write_file" | "write"
     );
     let (prefix, header_body) = if is_file_edit {
         let target_file = arguments
@@ -1054,7 +1054,7 @@ pub(crate) fn push_running_tool_card(
             .map(shorten_path)
             .filter(|s| !s.is_empty());
         let label = match tool_name {
-            "patch" | "apply_patch" => "Patch in progress",
+            "patch" | "apply_patch" | "multi_patch" => "Patch in progress",
             "edit_file" | "edit" => "Edit in progress",
             _ => "Write in progress",
         };

@@ -674,9 +674,8 @@ pub fn tool_accent(tool_name: &str) -> Color {
     match tool_name {
         "read_file" | "view_image" | "list_files" | "fetch" | "web_fetch" => tool_read_accent(),
         "search_files" | "web_search" | "grep" | "search" => tool_search_accent(),
-        "patch" | "edit" | "edit_file" | "write_file" | "write" | "create_file" | "apply_patch" => {
-            tool_write_accent()
-        }
+        "patch" | "edit" | "edit_file" | "write_file" | "write" | "create_file" | "apply_patch"
+        | "multi_patch" => tool_write_accent(),
         "terminal" | "shell" | "bash" | "exec" => tool_exec_accent(),
         "delegate_task" | "subagent" | "spawn_subagent" => tool_agent_accent(),
         "todo_list" => accent_plan(),

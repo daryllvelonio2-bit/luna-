@@ -36,6 +36,68 @@ pub fn extract_patch_diff(arguments: &serde_json::Value) -> Vec<String> {
         return format_patch_diff_with_start("", new, start_line);
     }
 
+    if let Some(raw_edits) = arguments
+        .get("edits")
+        .or_else(|| arguments.get("patches"))
+        .and_then(|v| v.as_array())
+    {
+        let mut hunks: Vec<Vec<String>> = Vec::new();
+        for edit in raw_edits {
+            let Some(obj) = edit.as_object() else {
+                continue;
+            };
+            let edit_text = |keys: &[&str]| -> Option<&str> {
+                for k in keys {
+                    if let Some(s) = obj
+                        .get(*k)
+                        .and_then(|v| v.as_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        return Some(s);
+                    }
+                }
+                None
+            };
+            let old = edit_text(&[
+                "old_string",
+                "oldString",
+                "old_str",
+                "old",
+                "oldText",
+                "Target",
+                "target",
+            ])
+            .unwrap_or("");
+            let new = edit_text(&[
+                "new_string",
+                "newString",
+                "new_str",
+                "new",
+                "newText",
+                "Replacement",
+                "replacement",
+            ])
+            .unwrap_or("");
+            if old.is_empty() && new.is_empty() {
+                continue;
+            }
+            let start_line = path.and_then(|p| find_patch_start_line(p, old, new));
+            let hunk = format_patch_diff_with_start(old, new, start_line);
+            if !hunk.is_empty() {
+                hunks.push(hunk);
+            }
+        }
+        let total = hunks.len();
+        let mut lines = Vec::new();
+        for (idx, hunk) in hunks.into_iter().enumerate() {
+            if total > 1 {
+                lines.push(format!("\x1b[2m  @@ edit {}/{total} @@\x1b[0m", idx + 1));
+            }
+            lines.extend(hunk);
+        }
+        return lines;
+    }
+
     Vec::new()
 }
 
@@ -305,14 +367,14 @@ fn extract_write_diff_impl(arguments: &serde_json::Value, read_from_disk: bool) 
 pub fn is_diff_or_write_tool(name: &str) -> bool {
     matches!(
         name,
-        "patch" | "edit" | "apply_patch" | "write_file" | "write" | "create_file"
+        "patch" | "edit" | "apply_patch" | "multi_patch" | "write_file" | "write" | "create_file"
     )
 }
 
 /// Extracts formatted diff lines for any patch or write tool.
 pub fn extract_tool_diff(name: &str, arguments: &serde_json::Value) -> Vec<String> {
     match name {
-        "patch" | "edit" | "apply_patch" => extract_patch_diff(arguments),
+        "patch" | "edit" | "apply_patch" | "multi_patch" => extract_patch_diff(arguments),
         "write_file" | "write" | "create_file" => extract_write_diff(arguments),
         _ => Vec::new(),
     }
@@ -326,7 +388,7 @@ pub fn extract_tool_diff(name: &str, arguments: &serde_json::Value) -> Vec<Strin
 /// [`extract_tool_diff`].
 pub fn extract_tool_diff_no_disk(name: &str, arguments: &serde_json::Value) -> Vec<String> {
     match name {
-        "patch" | "edit" | "apply_patch" => extract_patch_diff(arguments),
+        "patch" | "edit" | "apply_patch" | "multi_patch" => extract_patch_diff(arguments),
         "write_file" | "write" | "create_file" => extract_write_diff_no_disk(arguments),
         _ => Vec::new(),
     }
@@ -547,5 +609,40 @@ mod tests {
         assert!(patched.iter().any(|l| l.contains("301 - b")), "{patched:?}");
         assert!(patched.iter().any(|l| l.contains("301 + c")), "{patched:?}");
         assert_eq!(count_diff_lines(&patched), (1, 1));
+    }
+
+    #[test]
+    fn test_multi_patch_extracts_diff_hunks_and_counts() {
+        let args = serde_json::json!({
+            "path": "nonexistent_multi_patch_test.rs",
+            "edits": [
+                { "old_string": "let a = 1;\n", "new_string": "let a = 2;\nlet b = 3;\n" },
+                { "old_string": "foo()\nbar()\n", "new_string": "baz()\n" },
+            ]
+        });
+        assert!(is_diff_or_write_tool("multi_patch"));
+        let lines = extract_tool_diff("multi_patch", &args);
+        assert!(
+            lines.iter().any(|l| l.contains("@@ edit 1/2 @@")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("@@ edit 2/2 @@")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("- let a = 1;")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("+ let a = 2;")),
+            "{lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("+ let b = 3;")),
+            "{lines:?}"
+        );
+        assert_eq!(count_diff_lines(&lines), (3, 3));
+        assert_eq!(extract_tool_diff_no_disk("multi_patch", &args), lines);
     }
 }

@@ -40,12 +40,51 @@ pub fn tool_activity_detail(name: &str, arguments: &serde_json::Value) -> Option
     };
 
     match name {
-        "patch" | "edit" | "apply_patch" => {
+        "patch" | "edit" | "apply_patch" | "multi_patch" => {
             let old_str = text_any(&["old_string", "oldString", "old_str", "old"]);
             let new_str = text_any(&["new_string", "newString", "new_str", "new"]);
             if old_str.is_some() || new_str.is_some() {
                 let removed = old_str.map(|s| s.lines().count()).unwrap_or(0);
                 let added = new_str.map(|s| s.lines().count()).unwrap_or(0);
+                Some(format!("−{} +{}", removed, added))
+            } else if let Some(edits) = arguments
+                .get("edits")
+                .or_else(|| arguments.get("patches"))
+                .and_then(|v| v.as_array())
+            {
+                let mut removed = 0;
+                let mut added = 0;
+                for edit in edits {
+                    let Some(obj) = edit.as_object() else {
+                        continue;
+                    };
+                    let field = |keys: &[&str]| -> Option<&str> {
+                        keys.iter()
+                            .find_map(|k| obj.get(*k).and_then(|v| v.as_str()))
+                    };
+                    removed += field(&[
+                        "old_string",
+                        "oldString",
+                        "old_str",
+                        "old",
+                        "oldText",
+                        "Target",
+                        "target",
+                    ])
+                    .map(|s| s.lines().count())
+                    .unwrap_or(0);
+                    added += field(&[
+                        "new_string",
+                        "newString",
+                        "new_str",
+                        "new",
+                        "newText",
+                        "Replacement",
+                        "replacement",
+                    ])
+                    .map(|s| s.lines().count())
+                    .unwrap_or(0);
+                }
                 Some(format!("−{} +{}", removed, added))
             } else if let Some(diff_str) = text_any(&["diff", "patch", "patchText"]) {
                 let mut added = 0;
@@ -198,7 +237,7 @@ fn format_known_tool_call(
         "list_files" | "ls" => Some(format_list_call(glyph, verb, arguments)),
         "write_file" | "write" => format_write_call(glyph, verb, arguments),
         "patch" | "edit" | "apply_patch" | "multi_patch" => {
-            format_patch_call(glyph, verb, arguments)
+            format_patch_call(name, glyph, verb, arguments)
         }
         "lsp" => {
             let action = arg_text(arguments, "action").unwrap_or("symbols");
@@ -306,7 +345,12 @@ fn format_write_call(glyph: &str, verb: &str, arguments: &serde_json::Value) -> 
     ))
 }
 
-fn format_patch_call(glyph: &str, verb: &str, arguments: &serde_json::Value) -> Option<String> {
+fn format_patch_call(
+    name: &str,
+    glyph: &str,
+    verb: &str,
+    arguments: &serde_json::Value,
+) -> Option<String> {
     let path_opt = arg_text(arguments, "path")
         .or_else(|| arg_text(arguments, "filePath"))
         .or_else(|| arg_text(arguments, "filepath"))
@@ -315,7 +359,7 @@ fn format_patch_call(glyph: &str, verb: &str, arguments: &serde_json::Value) -> 
         .or_else(|| patch_path_from_diff(arguments));
 
     let short = path_opt?;
-    let mut extra = tool_activity_detail("patch", arguments)
+    let mut extra = tool_activity_detail(name, arguments)
         .map(arg_suffix)
         .unwrap_or_default();
     if matches!(
