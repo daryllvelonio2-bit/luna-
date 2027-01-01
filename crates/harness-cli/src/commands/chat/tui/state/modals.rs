@@ -237,35 +237,6 @@ pub enum PaletteAction {
     Quit,
 }
 
-/// How often each model has run, read from `usage.db`: the main model's own turns and the subagent
-/// pool's child runs, keyed by lowercased provider and exact model.
-///
-/// Kept as a snapshot on the TUI state (the render loop cannot await a query) and refilled whenever
-/// the preset editor is opened.
-#[derive(Debug, Clone, Default)]
-pub struct ModelRunCounts {
-    pub chat: std::collections::HashMap<(String, String), u64>,
-    pub delegate: std::collections::HashMap<(String, String), u64>,
-}
-
-impl ModelRunCounts {
-    /// Turns this model answered itself, in every session.
-    pub fn chat_turns(&self, provider: &str, model: &str) -> u64 {
-        self.chat
-            .get(&(provider.to_lowercase(), model.to_string()))
-            .copied()
-            .unwrap_or(0)
-    }
-
-    /// Child runs dispatched to this model.
-    pub fn delegate_runs(&self, provider: &str, model: &str) -> u64 {
-        self.delegate
-            .get(&(provider.to_lowercase(), model.to_string()))
-            .copied()
-            .unwrap_or(0)
-    }
-}
-
 /// Provider entry shown in the first step of `/models` / `/model`.
 #[derive(Debug, Clone)]
 pub struct ProviderPickerItem {

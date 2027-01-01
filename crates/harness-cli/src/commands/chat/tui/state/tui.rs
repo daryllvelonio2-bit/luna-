@@ -225,8 +225,6 @@ pub struct TuiState {
     /// is parked/restored, so a pending daemon decision is never dropped
     /// merely because its session was not the displayed one.
     pub orphan_pending_modals: HashMap<String, VecDeque<PendingModal>>,
-    /// Counts for the preset editor, refreshed when the editor opens.
-    pub model_runs: ModelRunCounts,
     /// Active project filter for memories in this session (`None` = all memories passed).
     pub memory_project_filter: Option<String>,
     /// Preserved code changes from compacted turns

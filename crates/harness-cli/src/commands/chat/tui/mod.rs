@@ -1526,7 +1526,6 @@ async fn init_tui_state(
         background_sessions: HashMap::new(),
         pending_modals: VecDeque::new(),
         orphan_pending_modals: HashMap::new(),
-        model_runs: Default::default(),
         memory_project_filter: None,
         compacted_added: 0,
         compacted_deleted: 0,

@@ -574,14 +574,10 @@ mod tests {
 
     #[test]
     fn auto_collapse_only_for_terminal_completed_turns() {
-        assert!(should_auto_collapse(true, false, false));
-        assert!(!should_auto_collapse(false, false, false));
+        assert!(should_auto_collapse(true, false));
+        assert!(!should_auto_collapse(false, false));
         assert!(
-            !should_auto_collapse(true, true, false),
-            "a hand-off starts another turn and must keep the process open"
-        );
-        assert!(
-            !should_auto_collapse(true, false, true),
+            !should_auto_collapse(true, true),
             "active background jobs must keep the process open"
         );
     }

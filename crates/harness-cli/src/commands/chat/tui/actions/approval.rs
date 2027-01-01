@@ -107,7 +107,7 @@ pub fn apply_approval_model_choice(
         env.config,
         &env.cred_manager,
         &env.discovery,
-        &env.session_id,
+        env.session_id,
     );
     *env.decider_cell.lock().unwrap_or_else(|e| e.into_inner()) = next;
     let effort_label = effort
@@ -146,7 +146,7 @@ pub fn reset_approval_model_choice(
         env.config,
         &env.cred_manager,
         &env.discovery,
-        &env.session_id,
+        env.session_id,
     );
     *env.decider_cell.lock().unwrap_or_else(|e| e.into_inner()) = next;
     notify_setting_change(st, "✔ Approval model reset to default".to_string());
