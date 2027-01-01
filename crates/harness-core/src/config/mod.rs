@@ -37,9 +37,9 @@ pub use layers::{
     CONFIG_FILE_RELATIVE, CONFIG_PATH_ENV, ENV_PREFIX,
 };
 pub use ops::{
-    coerce, remove_orchestrator_from_file, remove_worker_from_file, set_in_file,
-    set_orchestrator_in_file, set_subagents_in_file, set_worker_in_file, unset_in_file,
-    DISTANCE_BUCKET, PROVIDER_FIELDS,
+    clear_workspace_root_in_file, coerce, file_pins_workspace_root, remove_orchestrator_from_file,
+    remove_worker_from_file, serialize_config_for_file, set_in_file, set_orchestrator_in_file,
+    set_subagents_in_file, set_worker_in_file, unset_in_file, DISTANCE_BUCKET, PROVIDER_FIELDS,
 };
 pub use types::{
     expand_tilde, home_dir, validate_orchestrator_name, validate_worker_name, CheckpointSettings,

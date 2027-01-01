@@ -1942,11 +1942,11 @@ async fn set_default_model(
                 cfg.model.default = payload.model.clone();
             }
         }
-        let yaml = serde_yaml::to_string(&*cfg)
+        let path = harness_core::config::config_file_path();
+        let yaml = harness_core::config::serialize_config_for_file(&cfg, &path, false)
             .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
         drop(cfg);
 
-        let path = harness_core::config::config_file_path();
         if let Some(parent) = path.parent() {
             let _ = tokio::fs::create_dir_all(parent).await;
         }
@@ -2220,18 +2220,27 @@ async fn set_workspace(
         let mut cfg = state.config.write().await;
         cfg.paths.workspace_root = canonical.clone();
         if payload.scope.as_deref() == Some("global") {
-            let yaml = serde_yaml::to_string(&*cfg)
-                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
             let path = harness_core::config::config_file_path();
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+            if payload.reset.unwrap_or(false) {
+                harness_core::config::clear_workspace_root_in_file(&path).map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("could not clear the workspace root: {e}"),
+                    )
+                })?;
+            } else {
+                let yaml = harness_core::config::serialize_config_for_file(&cfg, &path, true)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                if let Some(parent) = path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                std::fs::write(&path, yaml).map_err(|e| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("could not persist the workspace root: {e}"),
+                    )
+                })?;
             }
-            std::fs::write(&path, yaml).map_err(|e| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("could not persist the workspace root: {e}"),
-                )
-            })?;
         }
     }
     state.invalidate_idle_sessions().await;

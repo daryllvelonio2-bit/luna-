@@ -422,6 +422,22 @@ pub(super) async fn web_only(
     {
         ui.set_transient_error(Some(error));
     }
+    // Follow the terminal's launch directory automatically whenever `config.yaml` does not
+    // explicitly pin `paths.workspace_root` (e.g. opening `luna` inside a VS Code project
+    // terminal attaches to an existing daemon that may have started in another folder).
+    if !harness_core::config::file_pins_workspace_root(&harness_core::config::config_file_path()) {
+        if let Ok(cwd) = std::env::current_dir() {
+            let canonical = harness_core::fsutil::canonicalize(&cwd).unwrap_or(cwd);
+            let cwd_str = canonical.to_string_lossy().into_owned();
+            if web_bridge
+                .set_workspace(Some(&cwd_str), Some("session"), false)
+                .await
+                .is_ok()
+            {
+                config.paths.workspace_root = canonical;
+            }
+        }
+    }
 
     Ok(ChatRuntime {
         config,

@@ -312,9 +312,9 @@ async fn sync_instructions_live(state: &Arc<WebState>, cfg: &harness_core::Confi
 }
 
 fn persist_config(cfg: &harness_core::Config) -> Result<(), (StatusCode, String)> {
-    let yaml = serde_yaml::to_string(cfg)
-        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     let path = config_file_path();
+    let yaml = harness_core::config::serialize_config_for_file(cfg, &path, false)
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
