@@ -214,8 +214,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [urlInput, setUrlInput] = useState('http://localhost:5173');
   const [currentUrl, setCurrentUrl] = useState('');
   const [pageTitle, setPageTitle] = useState('');
-  const [allowPublic, setAllowPublic] = useState(false);
-  const [viewportPreset, setViewportPreset] = useState<string>('Fit');
+  const [viewportPreset] = useState<string>('Fit');
   const [viewport, setViewport] = useState<BrowserViewport>({ width: 1280, height: 800 });
   const [iframeUrl, setIframeUrl] = useState<string | null>(null);
   const [proxyOrigin, setProxyOrigin] = useState<string | null>(null);
@@ -421,7 +420,6 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     setUrlInput(payload.url || 'http://localhost:5173');
     setPageTitle(payload.title);
     setViewport(payload.viewport);
-    setAllowPublic(payload.allow_public);
     setIsOpen(payload.open);
     setSelectedEl(payload.element);
     setChanges(payload.changes ?? []);
@@ -509,7 +507,6 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         if (cancelled) return;
         setAvailable(st.available);
         setIsOpen(st.open);
-        setAllowPublic(st.allow_public);
         setViewport(st.viewport);
         lastRevisionRef.current = st.revision ?? 0;
         lastNavSeqRef.current = st.nav_seq ?? 0;
@@ -1197,7 +1194,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     interactionQueueRef.current = [];
     try {
       if (chosenEngine === 'native') {
-        const px = await api.browserProxyOpen(sessionId, targetUrl, allowPublic);
+        const px = await api.browserProxyOpen(sessionId, targetUrl, true);
         setEngine('native');
         setProxyOrigin(px.proxy_origin);
         setBridgeToken(px.bridge_token);
@@ -1206,12 +1203,11 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         setCurrentUrl(px.url);
         setUrlInput(px.url);
         setIsOpen(true);
-        setAllowPublic(px.allow_public);
         lastRevisionRef.current = px.revision;
       } else {
         setEngine('cdp');
         setIframeUrl(null);
-        const frame = await api.browserOpen(sessionId, targetUrl, allowPublic);
+        const frame = await api.browserOpen(sessionId, targetUrl, true);
         applyFrame(frame);
       }
     } catch (e) {
@@ -1227,16 +1223,6 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     if (isOpen && !confirmDiscardChanges('Navigating to another URL')) return;
     const preferred: BrowserEngine = isLocalLikeUrl(raw) ? 'native' : 'cdp';
     await openWithEngine(raw, preferred);
-  };
-
-  const handleToggleEngine = async () => {
-    const next: BrowserEngine = engine === 'native' ? 'cdp' : 'native';
-    if (!isOpen || !currentUrl) {
-      setEngine(next);
-      return;
-    }
-    if (!confirmDiscardChanges(`Switching to ${next === 'native' ? 'Native 60fps' : 'CDP'}`)) return;
-    await openWithEngine(currentUrl, next);
   };
 
   const handleNav = async (action: 'back' | 'forward' | 'reload') => {
@@ -1300,37 +1286,6 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       setChanges([]);
     }
     onClose();
-  };
-
-  const handleViewportChange = async (value: string) => {
-    const preset = VIEWPORT_PRESETS.find((p) => p.label === value);
-    if (!preset) return;
-    setViewportPreset(preset.label);
-    if (preset.fit) {
-      if (engine === 'cdp' && stageRef.current && wsConnected) {
-        const rect = stageRef.current.getBoundingClientRect();
-        const w = Math.max(320, Math.min(2560, Math.round(rect.width - 24)));
-        const h = Math.max(320, Math.min(1800, Math.round(rect.height - 24)));
-        setViewport({ width: w, height: h });
-        sendWs({ kind: 'resize', width: w, height: h, quality: 68 });
-      }
-      return;
-    }
-    setViewport({ width: preset.width, height: preset.height });
-    if (!isOpen || engine === 'native') return;
-    if (sendWs({ kind: 'resize', width: preset.width, height: preset.height, quality: 68 })) {
-      return;
-    }
-    setBusy(true);
-    setError(null);
-    try {
-      const frame = await api.browserViewport(sessionId, preset.width, preset.height);
-      applyFrame(frame);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
   };
 
   const handleEdit = async (req: BrowserEditRequest) => {
@@ -1856,40 +1811,6 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           />
         </form>
 
-        <select
-          className="browser-viewport-select"
-          value={viewportPreset}
-          onChange={(e) => void handleViewportChange(e.target.value)}
-          title="Viewport size"
-        >
-          {VIEWPORT_PRESETS.map((p) => (
-            <option key={p.label} value={p.label}>
-              {p.label}
-            </option>
-          ))}
-        </select>
-
-        <button
-          type="button"
-          className={`browser-engine-chip ${engine === 'native' ? 'native' : ''}`}
-          onClick={() => void handleToggleEngine()}
-          title={
-            engine === 'native'
-              ? 'Native 60–144fps iframe preview (click to switch to headless CDP stream)'
-              : 'Headless CDP stream fallback (click to switch to native 60fps iframe)'
-          }
-        >
-          <Zap size={10} />
-          {engine === 'native' ? '60fps' : 'CDP'}
-        </button>
-        <label className="browser-public-toggle" title="Allow opening public non-local URLs">
-          <input
-            type="checkbox"
-            checked={allowPublic}
-            onChange={(e) => setAllowPublic(e.target.checked)}
-          />
-          Public
-        </label>
         {isOpen && (
           <button
             type="button"
