@@ -9,7 +9,6 @@ pub mod fsutil;
 pub mod glob;
 pub mod goal;
 pub mod hooks;
-pub mod instructions;
 pub mod json;
 pub mod permission;
 pub mod profiles;
@@ -68,10 +67,6 @@ pub use goal::{
 pub use hooks::{
     HookContext, HookEvent, HookOutcome, HookRunner, HookSpec, HookVerdict,
     DEFAULT_HOOK_TIMEOUT_SECS,
-};
-pub use instructions::{
-    active_bodies, active_instruction_bodies, instructions_path, load_instructions,
-    next_instruction_id, save_instructions, PriorityInstruction,
 };
 pub use permission::{PermissionEngine, PermissionRule, RuleAction, RuleVerdict};
 pub use registry::DefaultToolRegistry;

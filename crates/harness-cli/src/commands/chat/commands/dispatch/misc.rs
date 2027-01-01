@@ -1,4 +1,4 @@
-//! The remaining arms: connect, dir, tasks, profile, team, exit, and the fallback.
+//! The remaining arms: connect, tasks, profile, team, exit, and the fallback.
 
 use super::*;
 
@@ -47,27 +47,6 @@ impl<'a> SlashContext<'a> {
         arg: Option<&str>,
     ) -> Result<SlashOutcome, HarnessError> {
         handle_pair_command(self.ui, arg).await;
-        Ok(SlashOutcome::Continue)
-    }
-
-    pub(super) async fn cmd_dir(
-        &mut self,
-        arg: Option<&str>,
-    ) -> Result<SlashOutcome, HarnessError> {
-        let Some(key_rx) = self.key_rx.as_deref_mut() else {
-            self.ui.emit_above(&format!(
-                "{} Workspace setup needs an interactive terminal",
-                "•".cyan()
-            ));
-            return Ok(SlashOutcome::Continue);
-        };
-        if let Err(e) = handle_dir_command(key_rx, self.ui, self.config, self.agent, arg).await {
-            self.ui.emit_above(&format!(
-                "{} Failed to switch workspace: {}",
-                "✖".red().bold(),
-                e
-            ));
-        }
         Ok(SlashOutcome::Continue)
     }
 

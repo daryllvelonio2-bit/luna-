@@ -1,44 +1,35 @@
-//! The `auto` setup gate: hold a message until a decision model and an instruction exist.
+//! The `auto` setup gate: hold a message until a decision model is configured.
 //!
-//! In `auto`, the decision model judges every mutating call against the user's active priority
-//! instructions (`/instructions`). With no explicit approval model, or with no active
-//! instruction, there is nothing to enforce — so a message is parked in
-//! [`TuiState::decision_gate`] and this popup offers the two ways to configure it:
+//! In `auto`, the decision model judges every mutating call. With no explicit approval model,
+//! a message is parked in [`TuiState::decision_gate`] and this popup offers the two ways to
+//! configure it:
 //!
-//! - **Connect a provider first** → the existing `/connect` menu;
+//! - **Connect a provider first** → the existing Settings → Providers screen;
 //! - **I already have a decision model** → the approval-model picker.
 //!
 //! Cancelling restores the exact text (and images) to the composer, so nothing is lost.
 
 use super::*;
 
-/// Whether `auto` is missing something that must exist before a message may send.
+/// Whether `auto` is missing a decision model before a message may send.
 pub(crate) fn needs_decision_gate(env: &Env<'_>) -> bool {
     if env.approval_level() != harness_core::ApprovalLevel::Auto {
         return false;
     }
     env.config.tools.explicit_approval_model().is_none()
-        || harness_core::active_bodies(&harness_core::load_instructions(env.config)).is_empty()
 }
 
 /// What the popup is waiting for, from the held gate.
-pub(crate) fn gate_needs(st: &TuiState) -> (bool, bool) {
-    match &st.decision_gate {
-        Some(gate) => (gate.needs_model, gate.needs_instructions),
-        None => (false, false),
-    }
+pub(crate) fn gate_needs(st: &TuiState) -> bool {
+    matches!(&st.decision_gate, Some(gate) if gate.needs_model)
 }
 
-pub(crate) fn open_decision_gate_popup(env: &Env<'_>, st: &mut TuiState) {
-    let (needs_model, needs_instructions) = gate_needs(st);
-    let active = harness_core::active_bodies(&harness_core::load_instructions(env.config)).len();
+pub(crate) fn open_decision_gate_popup(_env: &Env<'_>, st: &mut TuiState) {
+    let needs_model = gate_needs(st);
     let mut items = Vec::new();
     if needs_model {
         items.push("Connect a provider (add an API key)".to_string());
         items.push("I already have a decision model — pick it".to_string());
-    }
-    if needs_instructions {
-        items.push(format!("Priority instruction — add one ({active} active)"));
     }
     items.push("Cancel — put my message back in the composer".to_string());
     st.modal = ActiveModal::SelectModal {

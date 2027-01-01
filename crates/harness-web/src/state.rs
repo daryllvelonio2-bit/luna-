@@ -200,15 +200,10 @@ impl WebState {
             let mut cfg = self.config.write().await;
             *cfg = fresh.clone();
         }
-        let instructions = harness_core::active_bodies(&harness_core::load_instructions(&fresh));
         let sessions: Vec<_> = self.sessions.lock().await.values().cloned().collect();
         for handle in sessions {
             let rt = handle.runtime.lock().await;
             rt.refresh_decider(&fresh);
-            rt.agent
-                .lock()
-                .await
-                .set_priority_instructions(instructions.clone());
         }
         true
     }

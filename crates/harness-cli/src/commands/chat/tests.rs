@@ -351,19 +351,6 @@ fn slash_commands_includes_thinking() {
     );
 }
 
-#[test]
-fn slash_commands_includes_dir_and_workspace() {
-    use super::commands::SLASH_COMMANDS;
-    assert!(
-        SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/dir"),
-        "/dir command must be registered in SLASH_COMMANDS"
-    );
-    assert!(
-        SLASH_COMMANDS.iter().any(|cmd| cmd.name == "/workspace"),
-        "/workspace command must be registered in SLASH_COMMANDS"
-    );
-}
-
 /// The slash command filter prioritizes prefix matches: typing "/s" should show /sessions,
 /// /summarize, /skills, etc. before /model (which merely contains "s").
 #[test]

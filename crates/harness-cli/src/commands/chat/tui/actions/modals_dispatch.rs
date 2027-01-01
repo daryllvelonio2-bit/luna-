@@ -694,15 +694,6 @@ pub async fn run_select_action(
                 open_memory_cards_menu(env, st, choice);
             }
         }
-        SelectAction::DirScope { path } => {
-            let is_global = choice == 1;
-            if let Err(error) =
-                apply_dir_choice(&env.ui, env.config, &env.agent, &path, is_global).await
-            {
-                env.ui
-                    .set_transient_error(Some(format!("Workspace change failed: {error}")));
-            }
-        }
         SelectAction::ModelScope {
             target,
             provider,
@@ -846,28 +837,18 @@ pub async fn run_select_action(
             }
         },
         SelectAction::DecisionGate => {
-            // Rows are built from what is missing, so resolve them against the same gate.
-            let (needs_model, needs_instructions) = super::decision_gate::gate_needs(st);
-            let mut index = 0usize;
+            let needs_model = super::decision_gate::gate_needs(st);
             let mut chose = false;
             if needs_model {
-                if choice == index {
+                if choice == 0 {
                     super::open_providers_settings(env, st).await;
                     chose = true;
-                }
-                index += 1;
-                if !chose && choice == index {
+                } else if choice == 1 {
                     super::open_provider_picker_for(env, st, ModelTarget::Approval).await;
                     chose = true;
                 }
-                index += 1;
-            }
-            if !chose && needs_instructions && choice == index {
-                super::instructions::open_instruction_add_method(st);
-                chose = true;
             }
             if !chose {
-                // Every other row (and Esc) is cancel: give the text back.
                 super::decision_gate::cancel_decision_gate(st);
             }
         }
@@ -1342,58 +1323,6 @@ pub async fn run_select_action(
                 }
             }
         }
-        SelectAction::InstructionsList { ids } => {
-            if choice < ids.len() {
-                super::instructions::open_instruction_item_menu(env.config, st, &ids[choice]);
-            } else {
-                super::instructions::open_instruction_add_method(st);
-            }
-        }
-        SelectAction::InstructionsAddMethod => match choice {
-            0 => super::instructions::open_instruction_create_input(st, String::new()),
-            1 => super::instructions::open_instruction_ask_bg_model_input(st),
-            _ => {}
-        },
-        SelectAction::InstructionItemMenu { id } => match choice {
-            0 => {
-                if let Err(e) = super::instructions::toggle_instruction(env, &id).await {
-                    env.ui.set_transient_error(Some(e.to_string()));
-                }
-                super::instructions::open_instructions_list(env.config, st);
-            }
-            1 => {
-                let initial = super::instructions::load_instructions(env.config)
-                    .into_iter()
-                    .find(|i| i.id == id)
-                    .map(|i| i.body)
-                    .unwrap_or_default();
-                super::instructions::open_instruction_edit_input(st, id, initial);
-            }
-            2 => {
-                let current = super::instructions::load_instructions(env.config)
-                    .into_iter()
-                    .find(|i| i.id == id)
-                    .map(|i| i.body)
-                    .unwrap_or_default();
-                match super::instructions::suggest_instruction_with_bg_model(env, &current).await {
-                    Ok(suggested) => {
-                        super::instructions::open_instruction_edit_input(st, id, suggested);
-                    }
-                    Err(e) => {
-                        env.ui
-                            .set_transient_error(Some(format!("bg-model error: {e}")));
-                        super::instructions::open_instruction_edit_input(st, id, current);
-                    }
-                }
-            }
-            3 => {
-                if let Err(e) = super::instructions::delete_instruction(env, &id).await {
-                    env.ui.set_transient_error(Some(e.to_string()));
-                }
-                super::instructions::open_instructions_list(env.config, st);
-            }
-            _ => {}
-        },
     }
 }
 
@@ -1464,31 +1393,6 @@ pub async fn run_input_action(
             // Confirm first: persist/connect/arm only after the user verifies
             // the inspected device in the confirmation popup.
             open_bypass_confirm(env, st, &serial).await;
-        }
-        InputAction::DirPath { scope } => {
-            let path = value.trim();
-            if path.is_empty() {
-                env.ui.emit_above("Workspace unchanged");
-                return;
-            }
-            let expanded = harness_core::config::expand_tilde(path);
-            if !std::path::PathBuf::from(expanded).is_dir() {
-                env.ui
-                    .set_transient_error(Some(format!("Directory not found: {path}")));
-                open_dir_input(st, scope);
-                return;
-            }
-            match scope {
-                Some(is_global) => {
-                    if let Err(error) =
-                        apply_dir_choice(&env.ui, env.config, &env.agent, path, is_global).await
-                    {
-                        env.ui
-                            .set_transient_error(Some(format!("Workspace change failed: {error}")));
-                    }
-                }
-                None => open_dir_scope(st, path.to_string()),
-            }
         }
         InputAction::ApiKeyLabel { provider } => {
             let label = if value.trim().is_empty() {
@@ -1773,22 +1677,6 @@ pub async fn run_input_action(
             }
             open_settings_voice_menu(env, st, 1);
         }
-        InputAction::InstructionCreate => {
-            if let Err(e) = super::instructions::upsert_instruction(env, None, value).await {
-                env.ui.set_transient_error(Some(e.to_string()));
-            }
-            // A held `auto` gate releases on the first active instruction.
-            if st.decision_gate.is_some() && super::decision_gate::flush_decision_gate(env, st) {
-                return;
-            }
-            super::instructions::open_instructions_list(env.config, st);
-        }
-        InputAction::InstructionEdit { id } => {
-            if let Err(e) = super::instructions::upsert_instruction(env, Some(id), value).await {
-                env.ui.set_transient_error(Some(e.to_string()));
-            }
-            super::instructions::open_instructions_list(env.config, st);
-        }
         InputAction::DrawerSendSubagent { id, mode } => {
             let text = value.trim().to_string();
             if !text.is_empty() {
@@ -1868,23 +1756,6 @@ pub async fn run_input_action(
                         .set_transient_error(Some(format!("Send to job failed: {e}")));
                 } else {
                     env.ui.emit_above(&format!("Sent input to job [{id}]"));
-                }
-            }
-        }
-        InputAction::InstructionAskBgModel => {
-            let trimmed = value.trim();
-            if trimmed.is_empty() {
-                super::instructions::open_instructions_list(env.config, st);
-                return;
-            }
-            match super::instructions::suggest_instruction_with_bg_model(env, trimmed).await {
-                Ok(suggested) => {
-                    super::instructions::open_instruction_create_input(st, suggested);
-                }
-                Err(e) => {
-                    env.ui
-                        .set_transient_error(Some(format!("bg-model error: {e}")));
-                    super::instructions::open_instruction_create_input(st, trimmed.to_string());
                 }
             }
         }

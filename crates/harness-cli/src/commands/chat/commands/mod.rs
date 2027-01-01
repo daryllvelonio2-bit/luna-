@@ -6,7 +6,6 @@
 
 mod bgsaver;
 mod catalog;
-mod dir;
 mod dispatch;
 mod features;
 mod goal;
@@ -52,7 +51,6 @@ pub(crate) use super::connect::{
     connected_providers, list_keys_text, provider_id_of, provider_items,
 };
 pub(crate) use bgsaver::{apply_bgsaver_model_choice, handle_bgsaver_model_command};
-pub(crate) use dir::{apply_dir_choice, handle_dir_command, parse_dir_args, reset_workspace};
 pub(crate) use goal::{emit_goal_status, handle_goal_command};
 pub(crate) use pair::handle_pair_command;
 pub(crate) use picker::{input_from_rx, select_from_rx, select_slash_command};

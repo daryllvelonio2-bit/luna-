@@ -77,12 +77,6 @@ pub fn all_palette_items() -> Vec<PaletteItem> {
             action: PaletteAction::ShowBackgroundJobs,
         },
         PaletteItem {
-            title: "Workspace directory".into(),
-            shortcut: "/dir".into(),
-            category: "Config".into(),
-            action: PaletteAction::SlashCommand("/dir".into()),
-        },
-        PaletteItem {
             title: "Settings".into(),
             shortcut: "/settings".into(),
             category: "Config".into(),

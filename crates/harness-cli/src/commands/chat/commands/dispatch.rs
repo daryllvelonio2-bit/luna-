@@ -24,8 +24,7 @@ use crate::commands::chat::ChatAgent;
 use super::{
     command_entries, draw_transcript, handle_auto_compact_command, handle_bgsaver_model_command,
     handle_compact_command, handle_compact_model_switch, handle_default_model_switch,
-    handle_delete_command, handle_diff_command, handle_dir_command, handle_feature_toggle,
-    handle_feature_toggle_remote, handle_fork_command, handle_goal_command, handle_memory_command,
+    handle_delete_command, handle_diff_command, handle_feature_toggle, handle_feature_toggle_remote, handle_fork_command, handle_goal_command, handle_memory_command,
     handle_memory_command_remote, handle_model_switch, handle_name_command, handle_new_command,
     handle_pair_command, handle_reasoning_switch, handle_rewind_command, handle_sessions_switch,
     handle_settings_command, handle_subagent_command, handle_summarize_and_new_command,
@@ -178,20 +177,11 @@ impl<'a> SlashContext<'a> {
             "/model" | "/models" | "/provider" => self.cmd_model().await,
             "/bg-model" | "/compact-model" | "/bgsaver-model" => self.cmd_bg_model(arg).await,
             "/subagent" => self.cmd_subagent(arg).await,
-            "/instructions" => {
-                self.ui.emit_above(&format!(
-                    "{} Use {} in full-screen TUI mode to manage priority instructions.",
-                    "ℹ".cyan(),
-                    "/instructions".bold()
-                ));
-                Ok(SlashOutcome::Continue)
-            }
             "/reasoning" => self.cmd_reasoning(arg).await,
             "/thinking" | "/think" => self.cmd_thinking(arg).await,
             "/connect" => self.cmd_connect().await,
             "/pair" => self.cmd_pair(arg).await,
             "/name" => self.cmd_name(arg).await,
-            "/dir" | "/workspace" => self.cmd_dir(arg).await,
             "/sessions" | "/session" => self.cmd_sessions(arg).await,
             "/summarize" => self.cmd_summarize(arg).await,
             "/rewind" => self.cmd_rewind(arg).await,

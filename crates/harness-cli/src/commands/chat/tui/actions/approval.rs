@@ -103,7 +103,13 @@ pub fn apply_approval_model_choice(
     env.config.tools.approval_reasoning_effort = effort;
     // Rebuild the shared decider cell so this pick live-arms judging for the held message
     // and for every later call in this session (no restart).
-    super::instructions::refresh_decider_cell(env);
+    let next = crate::commands::chat::setup::build_auto_decider(
+        env.config,
+        &env.cred_manager,
+        &env.discovery,
+        &env.session_id,
+    );
+    *env.decider_cell.lock().unwrap_or_else(|e| e.into_inner()) = next;
     let effort_label = effort
         .map(|e| e.to_string())
         .unwrap_or_else(|| "off".to_string());
@@ -136,7 +142,13 @@ pub fn reset_approval_model_choice(
     env.config.tools.approval_provider = None;
     env.config.tools.approval_model = None;
     env.config.tools.approval_reasoning_effort = None;
-    super::instructions::refresh_decider_cell(env);
+    let next = crate::commands::chat::setup::build_auto_decider(
+        env.config,
+        &env.cred_manager,
+        &env.discovery,
+        &env.session_id,
+    );
+    *env.decider_cell.lock().unwrap_or_else(|e| e.into_inner()) = next;
     notify_setting_change(st, "✔ Approval model reset to default".to_string());
     open_settings_menu(env, st, 10);
     Ok(())

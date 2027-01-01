@@ -989,22 +989,16 @@ pub enum DecisionVerdict {
 /// optionally followed by `:` and a one-line reason — so parsing is deterministic and a rambling
 /// reply counts as "did not decide" rather than being guessed at.
 pub const DECIDER_SYSTEM_PROMPT: &str = "You are the approval decider for a coding agent in Luna. \
-     You are given the user's priority instructions and one pending mutating tool call. \
-     Reply with exactly one line: RUN if the call obeys every priority instruction (or no \
-     instruction clearly applies to it), or DENY: <one-line reason naming the violated \
-     instruction> if it violates any of them. No other text, no markdown, no explanation. \
+     You are given one pending mutating tool call and recent conversation context. \
+     Reply with exactly one line: RUN if the call is safe and matches the user's request, \
+     or DENY: <one-line reason> if it is risky, destructive, or outside the user's request. \
+     No other text, no markdown, no explanation. \
      A read-only call — inspecting files, git status/log/diff, listing, searching — \
-     violates no instruction: always RUN it, even if an instruction elsewhere demands \
-     online builds or review. Only judge the call in front of you.";
+     always RUN it. Only judge the call in front of you.";
 
-/// The user prompt handed to the decider: the active instructions first (they are the law here),
-/// then the call — tool, exact target/command, diff when present, and the argument keys so the
-/// model can see e.g. a `workdir` or `background` flag without the full argument blob.
-pub fn build_decision_prompt(request: &ApprovalRequest, instructions: &[String]) -> String {
-    let mut prompt = String::from("Priority instructions (enforce ALL of these):\n");
-    for (index, body) in instructions.iter().enumerate() {
-        prompt.push_str(&format!("{}. {}\n", index + 1, body.trim()));
-    }
+/// The user prompt handed to the decider: recent conversation context plus the pending call.
+pub fn build_decision_prompt(request: &ApprovalRequest) -> String {
+    let mut prompt = String::new();
     // Recent conversation first: it explains *why* this call exists this turn
     // (usually a read/inspection request), which is what stops a builds
     // instruction from being parroted at a `git branch` call.
@@ -1127,15 +1121,7 @@ mod tests {
             fallback_reason: None,
             context: Some(context),
         };
-        let prompt = build_decision_prompt(
-            &request,
-            &["Deny local builds — tests/builds must run on GitHub Actions".to_string()],
-        );
-        assert!(prompt.contains("Deny local builds"), "{prompt}");
-        assert!(
-            prompt.contains("1. Deny local builds"),
-            "numbered: {prompt}"
-        );
+        let prompt = build_decision_prompt(&request);
         assert!(
             prompt.contains("Recent conversation"),
             "context block present: {prompt}"
@@ -1212,20 +1198,16 @@ mod tests {
     }
 
     #[test]
-    fn auto_decider_configured_needs_both_the_model_and_an_instruction() {
+    fn auto_decider_configured_needs_the_model() {
         let mut tools = crate::config::ToolsSettings::default();
-        assert!(!tools.auto_decider_configured(1), "no model pair yet");
+        assert!(!tools.auto_decider_configured(), "no model pair yet");
         tools.approval_provider = Some("openai".to_string());
         tools.approval_model = Some("gpt-5".to_string());
-        assert!(
-            !tools.auto_decider_configured(0),
-            "a model with nothing to enforce is not configured"
-        );
-        assert!(tools.auto_decider_configured(1));
+        assert!(tools.auto_decider_configured());
         // Blank strings are not a choice.
         tools.approval_model = Some("   ".to_string());
         assert_eq!(tools.explicit_approval_model(), None);
-        assert!(!tools.auto_decider_configured(1));
+        assert!(!tools.auto_decider_configured());
     }
 
     #[test]

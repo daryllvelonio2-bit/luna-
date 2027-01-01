@@ -809,12 +809,9 @@ impl ToolsSettings {
         Some((provider.to_string(), model.to_string()))
     }
 
-    /// Whether `auto` can judge mutating calls without a human: an explicit decision model is
-    /// chosen AND at least one priority instruction is given to judge against. Both halves are
-    /// required — a decider with no instruction judges nothing, and instructions with no model
-    /// cannot be enforced.
-    pub fn auto_decider_configured(&self, active_instructions: usize) -> bool {
-        self.explicit_approval_model().is_some() && active_instructions > 0
+    /// Whether `auto` has an explicit decision model configured.
+    pub fn auto_decider_configured(&self) -> bool {
+        self.explicit_approval_model().is_some()
     }
 }
 

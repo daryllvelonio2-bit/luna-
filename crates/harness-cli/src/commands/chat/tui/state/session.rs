@@ -45,17 +45,13 @@ pub enum SelectAction {
     SettingsVoice,
     SettingsVoiceList,
     SettingsMemoryCards,
-    DirScope {
-        path: String,
-    },
     ModelScope {
         target: ModelTarget,
         provider: String,
         model: String,
     },
     ConnectMenu,
-    /// The `auto` setup gate popup: connect, pick the approval model, add an instruction, or
-    /// cancel back to the composer.
+    /// The `auto` setup gate popup: connect, pick the approval model, or cancel back to composer.
     DecisionGate,
     ConnectAddProvider {
         ids: Vec<String>,
@@ -109,13 +105,6 @@ pub enum SelectAction {
     },
     UseOrchestrator {
         names: Vec<String>,
-    },
-    InstructionsList {
-        ids: Vec<String>,
-    },
-    InstructionsAddMethod,
-    InstructionItemMenu {
-        id: String,
     },
     /// The `/subagent` list: choosing a slot opens its menu; the trailing rows add/clear.
     SubagentList,
@@ -194,11 +183,6 @@ pub enum HeldMessageKey {
 /// Text a generic TUI input modal hands back to the action layer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InputAction {
-    DirPath {
-        /// `Some(true)` persists globally, `Some(false)` is session-only, and `None`
-        /// asks for the scope in a follow-up picker.
-        scope: Option<bool>,
-    },
     ApiKeyLabel {
         provider: String,
     },
@@ -225,11 +209,6 @@ pub enum InputAction {
     },
     MemoryCustomProject,
     VoiceCustomName,
-    InstructionCreate,
-    InstructionEdit {
-        id: String,
-    },
-    InstructionAskBgModel,
     DrawerSendSubagent {
         id: String,
         mode: String,
@@ -322,6 +301,4 @@ pub struct DecisionGate {
     pub images: Vec<String>,
     /// No explicit decision model configured.
     pub needs_model: bool,
-    /// No active priority instruction to enforce.
-    pub needs_instructions: bool,
 }

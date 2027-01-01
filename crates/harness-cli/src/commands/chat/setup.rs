@@ -196,9 +196,7 @@ async fn prepare_session(
     })
 }
 
-/// Build the `auto` decision model for a session: the explicit approval pair from config plus
-/// the active priority instructions. Either half missing means no decider (legacy `auto`
-/// behaviour) — the send-time gate is what prompts the user to configure it.
+/// Build the `auto` decision model for a session when an explicit approval pair is set.
 pub(super) fn build_auto_decider(
     config: &Config,
     cred_manager: &Arc<CredentialManager>,
@@ -206,8 +204,7 @@ pub(super) fn build_auto_decider(
     session_id: &str,
 ) -> Option<Arc<harness_app::AutoDecider>> {
     let (provider, model) = config.tools.explicit_approval_model()?;
-    let instructions = harness_core::active_instruction_bodies(config);
-    if !config.tools.auto_decider_configured(instructions.len()) {
+    if !config.tools.auto_decider_configured() {
         return None;
     }
     let client = harness_providers::GenericProviderClient::new(
@@ -223,7 +220,6 @@ pub(super) fn build_auto_decider(
         Arc::new(client),
         model,
         config.tools.approval_reasoning_effort,
-        instructions,
     )))
 }
 

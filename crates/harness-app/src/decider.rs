@@ -23,9 +23,6 @@ pub struct AutoDecider {
     provider: Arc<dyn ModelProvider>,
     model: String,
     reasoning_effort: Option<harness_core::ReasoningEffort>,
-    /// Active priority instructions the decider enforces. Loaded at session prepare and refreshed
-    /// whenever the user edits `/instructions` mid-session.
-    instructions: Arc<std::sync::RwLock<Vec<String>>>,
     timeout: Duration,
 }
 
@@ -34,13 +31,11 @@ impl AutoDecider {
         provider: Arc<dyn ModelProvider>,
         model: String,
         reasoning_effort: Option<harness_core::ReasoningEffort>,
-        instructions: Vec<String>,
     ) -> Self {
         Self {
             provider,
             model,
             reasoning_effort,
-            instructions: Arc::new(std::sync::RwLock::new(instructions)),
             timeout: Duration::from_secs(APPROVAL_DECISION_TIMEOUT_SECS),
         }
     }
@@ -52,31 +47,13 @@ impl AutoDecider {
         self
     }
 
-    /// Replace the enforced instruction list (called after `/instructions` edits).
-    pub fn set_instructions(&self, instructions: Vec<String>) {
-        if let Ok(mut guard) = self.instructions.write() {
-            *guard = instructions;
-        }
-    }
-
-    pub fn instructions(&self) -> Vec<String> {
-        self.instructions
-            .read()
-            .map(|guard| guard.clone())
-            .unwrap_or_default()
-    }
-
     /// Judge one mutating call.
     ///
     /// - `Ok(Run)` / `Ok(DenyWithFeedback)` — the model answered in time with a parseable verdict.
     /// - `Err(reason)` — the model did not decide (timeout, provider error, empty or gibberish
     ///   reply). The caller falls back to asking the human with `reason` attached.
     pub async fn decide(&self, request: &ApprovalRequest) -> Result<ApprovalDecision, String> {
-        let instructions = self.instructions();
-        if instructions.is_empty() {
-            return Err("no active priority instructions to judge against".to_string());
-        }
-        let prompt = build_decision_prompt(request, &instructions);
+        let prompt = build_decision_prompt(request);
         let messages = vec![
             Message::system(DECIDER_SYSTEM_PROMPT),
             Message::user(prompt),
@@ -171,7 +148,6 @@ pub mod test_support {
             }),
             "test-model".to_string(),
             None,
-            vec!["Deny local builds — tests/builds must run on GitHub Actions".to_string()],
         )
         .with_timeout(Duration::from_millis(40))
     }
@@ -233,7 +209,7 @@ mod tests {
         }
     }
 
-    fn decider(reply: Option<&str>, delay: Duration, instructions: Vec<String>) -> AutoDecider {
+    fn decider(reply: Option<&str>, delay: Duration) -> AutoDecider {
         AutoDecider::new(
             Arc::new(Scripted {
                 reply: reply.map(str::to_string),
@@ -241,7 +217,6 @@ mod tests {
             }),
             "test-model".to_string(),
             None,
-            instructions,
         )
         .with_timeout(Duration::from_millis(40))
     }
@@ -269,7 +244,6 @@ mod tests {
         let d = decider(
             Some("DENY: local builds must run on GitHub Actions"),
             Duration::ZERO,
-            vec!["no local builds".into()],
         );
         assert_eq!(
             d.decide(&build_request()).await,
@@ -281,42 +255,19 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_model_is_a_fallback_not_a_hang() {
-        let d = decider(
-            Some("RUN"),
-            Duration::from_secs(30),
-            vec!["no local builds".into()],
-        );
+        let d = decider(Some("RUN"), Duration::from_secs(30));
         let error = d.decide(&build_request()).await.unwrap_err();
         assert!(error.contains("did not answer"), "{error}");
     }
 
     #[tokio::test]
     async fn provider_errors_and_gibberish_fall_back_to_the_human() {
-        let failing = decider(None, Duration::ZERO, vec!["no local builds".into()]);
+        let failing = decider(None, Duration::ZERO);
         let error = failing.decide(&build_request()).await.unwrap_err();
         assert!(error.contains("decision model error"), "{error}");
 
-        let rambling = decider(
-            Some("I think this might be fine"),
-            Duration::ZERO,
-            vec!["no local builds".into()],
-        );
+        let rambling = decider(Some("I think this might be fine"), Duration::ZERO);
         let error = rambling.decide(&build_request()).await.unwrap_err();
         assert!(error.contains("not RUN/DENY"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn no_instructions_means_nothing_to_enforce() {
-        let d = decider(Some("RUN"), Duration::ZERO, Vec::new());
-        let error = d.decide(&build_request()).await.unwrap_err();
-        assert!(error.contains("no active priority instructions"), "{error}");
-    }
-
-    #[tokio::test]
-    async fn instructions_can_be_refreshed_live() {
-        let d = decider(Some("RUN"), Duration::ZERO, Vec::new());
-        assert!(d.instructions().is_empty());
-        d.set_instructions(vec!["rule".to_string()]);
-        assert_eq!(d.instructions(), vec!["rule".to_string()]);
     }
 }

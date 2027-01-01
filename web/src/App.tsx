@@ -248,21 +248,16 @@ export const App: React.FC = () => {
   const [backgroundModel, setBackgroundModel] = useState<string | null>(null);
   const [approvalProvider, setApprovalProvider] = useState<string | null>(null);
   const [approvalModel, setApprovalModel] = useState<string | null>(null);
-  const [instructionsActive, setInstructionsActive] = useState(0);
   // `auto` send gate: the held message + what is still missing. Null = no gate open.
   const [decisionGate, setDecisionGate] = useState<{
     text: string;
     images?: string[];
     sendMode?: 'steer' | 'queue' | 'continue';
     needsModel: boolean;
-    needsInstructions: boolean;
     draft: string;
   } | null>(null);
   const decisionGateRef = useRef<typeof decisionGate>(null);
   decisionGateRef.current = decisionGate;
-  // Mirror the two "is it configured" facts so the flush callback never reads a stale count.
-  const instructionsActiveRef = useRef(0);
-  instructionsActiveRef.current = instructionsActive;
   const approvalModelRef = useRef<string | null>(null);
   approvalModelRef.current = approvalModel;
   const [displaySettings, setDisplaySettings] = useState<DisplaySettings>({
@@ -734,7 +729,6 @@ export const App: React.FC = () => {
         setBackgroundModel(data.background_model || null);
         setApprovalProvider(data.approval_provider || null);
         setApprovalModel(data.approval_model || null);
-        setInstructionsActive(data.instructions_active ?? 0);
         setTheme(data.theme || 'dark');
         if (data.display) setDisplaySettings(data.display);
         if (data.auto_compact) setAutoCompact(data.auto_compact);
@@ -1307,20 +1301,15 @@ export const App: React.FC = () => {
           setPendingMessages((prev) => prev.filter((p) => p.sid !== sid || p.text !== text));
         }
         // `auto` gate: hold the text, open the setup popup, and auto-send once
-        // the decision model and an active instruction are both in place.
+        // the decision model is configured.
         if (e instanceof DecisionModelNotConfiguredError) {
           setDecisionGate({
             text,
             images,
             sendMode,
             needsModel: e.needs.decision_model,
-            needsInstructions: e.needs.instructions,
             draft: composedDisplay,
           });
-          void api
-            .listInstructions()
-            .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
-            .catch(() => {});
           return;
         }
         showError(`Failed to send message: ${String(e)}`);
@@ -1333,20 +1322,18 @@ export const App: React.FC = () => {
   const handleSendMessageRef = useRef(handleSendMessage);
   handleSendMessageRef.current = handleSendMessage;
 
-  // Auto-send the held message once `auto` has both halves: the decision model and at least
-  // one active priority instruction. Called after a model pick and after an instruction save.
+  // Auto-send the held message once `auto` has a decision model configured.
   const flushHeldDecisionMessage = useCallback(() => {
     const gate = decisionGateRef.current;
     if (!gate) return;
     const modelReady = !gate.needsModel || !!approvalModelRef.current;
-    const instructionsReady = !gate.needsInstructions || instructionsActiveRef.current > 0;
-    if (!modelReady || !instructionsReady) {
+    if (!modelReady) {
       return;
     }
     setDecisionGate(null);
     pushNotice('Decision model configured — sending your message.', 'info');
     void handleSendMessageRef.current(gate.text, gate.images, gate.sendMode);
-  }, [approvalModel, instructionsActive, pushNotice]);
+  }, [approvalModel, pushNotice]);
 
   const handleChangeMode = useCallback(
     async (mode: AgentMode) => {
@@ -1893,13 +1880,8 @@ export const App: React.FC = () => {
       if (sid) {
         void refreshSessionState(sid);
       }
-      // A decision-model pick may have armed (or unarmed) the `auto` send gate: refresh the
-      // count and send the held message once nothing is missing.
+      // A decision-model pick may have armed the `auto` send gate.
       if (target === 'approval') {
-        api
-          .listInstructions()
-          .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
-          .catch(() => {});
         flushHeldDecisionMessage();
       }
     },
@@ -2723,14 +2705,6 @@ export const App: React.FC = () => {
         backgroundModel={backgroundModel}
         approvalProvider={approvalProvider}
         approvalModel={approvalModel}
-        instructionsActive={instructionsActive}
-        onInstructionsChanged={() => {
-          void api
-            .listInstructions()
-            .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
-            .catch(() => {});
-          flushHeldDecisionMessage();
-        }}
         workspaceRoot={workspaceRoot}
         launchWorkspaceRoot={launchWorkspaceRoot}
         display={displaySettings}
@@ -2772,8 +2746,6 @@ export const App: React.FC = () => {
         isOpen={decisionGate !== null}
         heldMessage={decisionGate ? decisionGate.draft : ''}
         needsModel={decisionGate?.needsModel ?? false}
-        needsInstructions={decisionGate?.needsInstructions ?? false}
-        instructionsActive={instructionsActive}
         onClose={() => setDecisionGate(null)}
         onPickModel={() => {
           setModelPickerTarget('approval');
@@ -2783,12 +2755,6 @@ export const App: React.FC = () => {
         onCloseAndOpenConnect={() => {
           setSettingsTab('accounts');
           setIsSettingsOpen(true);
-        }}
-        onSaved={() => {
-          void api
-            .listInstructions()
-            .then((items) => setInstructionsActive(items.filter((i) => i.active).length))
-            .catch(() => {});
         }}
       />
 

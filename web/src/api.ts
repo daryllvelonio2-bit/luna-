@@ -32,7 +32,6 @@ import type {
   UsagePayload,
   WorkerProfile,
   WorkspaceBrowseResult,
-  PriorityInstructionItem,
 } from './types';
 import type {
   BrowserApplyPayload,
@@ -47,10 +46,10 @@ import type {
 
 /** Thrown when `POST /send` is gated: `auto` needs a decision model + priority instructions. */
 export class DecisionModelNotConfiguredError extends Error {
-  readonly needs: { decision_model: boolean; instructions: boolean };
+  readonly needs: { decision_model: boolean };
 
-  constructor(needs: { decision_model: boolean; instructions: boolean }) {
-    super('Auto mode needs a decision model and at least one active /instructions entry.');
+  constructor(needs: { decision_model: boolean }) {
+    super('Auto mode needs a decision model configured.');
     this.name = 'DecisionModelNotConfiguredError';
     this.needs = needs;
   }
@@ -226,7 +225,6 @@ class ApiClient {
           if (body.error === 'decision_model_not_configured' && body.needs) {
             throw new DecisionModelNotConfiguredError({
               decision_model: !!body.needs.decision_model,
-              instructions: !!body.needs.instructions,
             });
           }
           errMsg = body.message || body.error || text;
@@ -769,33 +767,6 @@ class ApiClient {
     return this.request<void>('/api/settings', {
       method: 'POST',
       body: JSON.stringify(payload),
-    });
-  }
-
-  public async listInstructions(): Promise<PriorityInstructionItem[]> {
-    return this.request<PriorityInstructionItem[]>('/api/instructions');
-  }
-
-  public async addInstruction(body: string): Promise<PriorityInstructionItem> {
-    return this.request<PriorityInstructionItem>('/api/instructions', {
-      method: 'POST',
-      body: JSON.stringify({ body, active: true }),
-    });
-  }
-
-  public async updateInstruction(
-    id: string,
-    patch: { body?: string; active?: boolean }
-  ): Promise<void> {
-    return this.request<void>(`/api/instructions/${encodeURIComponent(id)}`, {
-      method: 'PUT',
-      body: JSON.stringify(patch),
-    });
-  }
-
-  public async deleteInstruction(id: string): Promise<void> {
-    return this.request<void>(`/api/instructions/${encodeURIComponent(id)}`, {
-      method: 'DELETE',
     });
   }
 

@@ -124,10 +124,6 @@ pub async fn submit_composer(
             query: text,
             images,
             needs_model: env.config.tools.explicit_approval_model().is_none(),
-            needs_instructions: harness_core::active_bodies(&harness_core::load_instructions(
-                env.config,
-            ))
-            .is_empty(),
         });
         super::open_decision_gate_popup(env, st);
         return Ok(Flow::Continue);
@@ -777,51 +773,9 @@ pub async fn run_slash_command(
             route_profile_command(env, st, arg);
             return Ok(Flow::Continue);
         }
-        "/dir" | "/workspace" => {
-            let raw = arg.map(str::trim).filter(|value| !value.is_empty());
-            let is_reset = raw.is_some_and(|value| {
-                matches!(
-                    value.to_ascii_lowercase().as_str(),
-                    "reset" | "--reset" | "-r"
-                )
-            });
-            if is_reset {
-                if let Err(error) = reset_workspace(&env.ui, env.config, &env.agent).await {
-                    env.ui
-                        .set_transient_error(Some(format!("Workspace reset failed: {error}")));
-                }
-                return Ok(Flow::Continue);
-            }
-            let (path, scope) = parse_dir_args(raw);
-            match path {
-                Some(path) => match scope {
-                    Some(is_global) => {
-                        let expanded = harness_core::config::expand_tilde(&path);
-                        if !std::path::PathBuf::from(&expanded).is_dir() {
-                            env.ui
-                                .set_transient_error(Some(format!("Directory not found: {path}")));
-                        } else if let Err(error) =
-                            apply_dir_choice(&env.ui, env.config, &env.agent, &path, is_global)
-                                .await
-                        {
-                            env.ui.set_transient_error(Some(format!(
-                                "Workspace change failed: {error}"
-                            )));
-                        }
-                    }
-                    None => open_dir_scope(st, path),
-                },
-                None => open_dir_input(st, scope),
-            }
-            return Ok(Flow::Continue);
-        }
         "/default_model" | "/default-model" => {
             let global = model_scope_arg(arg);
             open_provider_picker_for(env, st, ModelTarget::Default { global }).await;
-            return Ok(Flow::Continue);
-        }
-        "/instructions" => {
-            super::instructions::open_instructions_list(env.config, st);
             return Ok(Flow::Continue);
         }
         "/bg-model" | "/compact-model" | "/bgsaver-model" => {

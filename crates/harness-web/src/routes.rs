@@ -80,8 +80,6 @@ pub struct GuiBootstrapPayload {
     pub background_model: Option<String>,
     pub approval_provider: Option<String>,
     pub approval_model: Option<String>,
-    /// Active priority instructions the `auto` decider enforces (0 = `auto` is gated).
-    pub instructions_active: usize,
     pub sessions: Vec<GuiSessionItem>,
     pub sidebar_agents: Vec<PluginAgentEntry>,
     pub providers: Vec<GuiProviderInfo>,
@@ -715,8 +713,6 @@ async fn bootstrap(
         background_model: cfg.memory.background_model.clone(),
         approval_provider: cfg.tools.approval_provider.clone(),
         approval_model: cfg.tools.approval_model.clone(),
-        instructions_active: harness_core::active_bodies(&harness_core::load_instructions(&cfg))
-            .len(),
         sessions,
         sidebar_agents,
         providers,
@@ -1352,21 +1348,14 @@ async fn send_message(
         let rt = handle.runtime.lock().await;
         if rt.approval_level() == harness_core::ApprovalLevel::Auto && rt.decider().is_none() {
             let pair = rt.config.tools.explicit_approval_model();
-            let no_instructions =
-                harness_core::active_bodies(&harness_core::load_instructions(&rt.config))
-                    .is_empty();
-            // Configured but unavailable: the client could not be built (unknown provider id,
-            // missing catalog entry). Saying "not configured" here sent the user to re-pick a
-            // model that was already picked.
-            let (code, message) = match (&pair, no_instructions) {
-                (Some((provider, model)), false) => (
+            let (code, message) = match &pair {
+                Some((provider, model)) => (
                     "decision_model_unavailable",
                     format!("Decision model {provider}/{model} could not be initialized."),
                 ),
-                _ => (
+                None => (
                     "decision_model_not_configured",
-                    "Auto mode needs a decision model and at least one active /instructions entry."
-                        .to_string(),
+                    "Auto mode needs a decision model configured.".to_string(),
                 ),
             };
             let body = serde_json::json!({
@@ -1374,7 +1363,6 @@ async fn send_message(
                 "message": message,
                 "needs": {
                     "decision_model": pair.is_none(),
-                    "instructions": no_instructions,
                 },
             })
             .to_string();
