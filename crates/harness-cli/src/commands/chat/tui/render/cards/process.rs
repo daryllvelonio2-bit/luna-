@@ -2,6 +2,7 @@
 
 use super::super::*;
 use super::{shared::*, thinking::*, todo::*, tool::*};
+use crate::commands::chat::ui::MAX_SAVER_CARD_ROWS;
 use unicode_width::UnicodeWidthStr;
 
 /// Emit a cached active-turn item, applying smooth card unfolding and a brief
@@ -87,28 +88,58 @@ pub(super) fn emit_cached_active_item(
     }
 }
 
-pub(crate) fn build_chrome_lines(
-    st: &TuiState,
+/// The background-saver card: a header naming what landed, then one row per
+/// saved memory/note (name, status, and the detail the saver reported) —
+/// the actual memories and notes, not a bare count. It holds above the
+/// composer until the user sends another message (the launches in
+/// `turn.rs`/`remote.rs` clear it), and it is bounded to
+/// [`MAX_SAVER_CARD_ROWS`] rows including the header; the newest items win
+/// and any overflow is named on the header.
+pub(crate) fn build_saver_card_lines(
     snap: &TuiLiveSnapshot,
-    in_flight_tools: &[crate::commands::chat::render::TurnProcessItem],
     width: usize,
 ) -> Vec<Line<'static>> {
-    let mut lines = Vec::new();
-    // The launch-time update no longer spawns a landing/chrome line: it opens
-    // the `UpdateAvailable` popup, and the settings row morphs in place.
-    if let Some(ref err) = snap.transient_error {
-        lines.push(Line::from(vec![
-            Span::styled("✖ ", Style::default().fg(red_err()).bg(bg_canvas())),
-            Span::styled(
-                truncate_str(&strip_ansi(err), width.saturating_sub(3)),
-                Style::default().fg(red_err()).bg(bg_canvas()),
-            ),
-        ]));
+    if snap.memory_notices.is_empty() {
+        return Vec::new();
     }
-    // No compaction or memory-distillation row here: folds draw as cards in the
-    // conversation (`push_compaction_running_card`), and background memory saving
-    // runs silently (the subtle footer badge remains while active).
-    for (storage, name, detail, status) in &snap.memory_notices {
+    let memories = snap
+        .memory_notices
+        .iter()
+        .filter(|(storage, ..)| storage == "memory")
+        .count();
+    let notes = snap.memory_notices.len() - memories;
+    let mut parts: Vec<String> = Vec::new();
+    if memories > 0 {
+        parts.push(format!(
+            "{memories} memor{}",
+            if memories == 1 { "y" } else { "ies" }
+        ));
+    }
+    if notes > 0 {
+        parts.push(format!("{notes} note{}", if notes == 1 { "" } else { "s" }));
+    }
+    let overflow = snap
+        .memory_notices
+        .len()
+        .saturating_sub(MAX_SAVER_CARD_ROWS - 1);
+    let mut header = format!("background saver — saved {}", parts.join(" · "));
+    if overflow > 0 {
+        header.push_str(&format!(" (+{overflow} older)"));
+    }
+    let mut lines: Vec<Line<'static>> = vec![Line::from(vec![
+        Span::styled(
+            "🧠 saved by background saver ",
+            Style::default()
+                .fg(cyan_link())
+                .add_modifier(Modifier::BOLD)
+                .bg(bg_canvas()),
+        ),
+        Span::styled(
+            truncate_str(&header, width.saturating_sub(26)),
+            Style::default().fg(text_muted()).bg(bg_canvas()),
+        ),
+    ])];
+    for (storage, name, detail, status) in &snap.memory_notices[overflow..] {
         let status_color = match status.as_str() {
             "saved" => green_ok(),
             "updated" => yellow_warn(),
@@ -121,7 +152,7 @@ pub(crate) fn build_chrome_lines(
         } else {
             ("🧠 ", cyan_link())
         };
-        let max_name_len = 32.min(width.saturating_sub(20));
+        let max_name_len = 36.min(width.saturating_sub(20));
         let short_name = truncate_str(name, max_name_len);
         let mut spans = vec![
             Span::styled(icon, Style::default().bg(bg_canvas())),
@@ -153,6 +184,33 @@ pub(crate) fn build_chrome_lines(
         }
         lines.push(Line::from(spans));
     }
+    lines
+}
+
+pub(crate) fn build_chrome_lines(
+    st: &TuiState,
+    snap: &TuiLiveSnapshot,
+    in_flight_tools: &[crate::commands::chat::render::TurnProcessItem],
+    width: usize,
+) -> Vec<Line<'static>> {
+    let mut lines = Vec::new();
+    // The launch-time update no longer spawns a landing/chrome line: it opens
+    // the `UpdateAvailable` popup, and the settings row morphs in place.
+    if let Some(ref err) = snap.transient_error {
+        lines.push(Line::from(vec![
+            Span::styled("✖ ", Style::default().fg(red_err()).bg(bg_canvas())),
+            Span::styled(
+                truncate_str(&strip_ansi(err), width.saturating_sub(3)),
+                Style::default().fg(red_err()).bg(bg_canvas()),
+            ),
+        ]));
+    }
+    // No compaction or memory-distillation row here: folds draw as cards in the
+    // conversation (`push_compaction_running_card`), and background memory saving
+    // shows in its own saver card (`build_saver_card_lines`), not in this
+    // capped transient strip — so a queue/error row can never push the saved
+    // memories/notes out of view. The subtle footer badge remains while a
+    // pass is actively running.
     if !st.queue.is_empty() {
         let n = st.queue.len();
         // Name the state and show what is actually waiting: the first queued

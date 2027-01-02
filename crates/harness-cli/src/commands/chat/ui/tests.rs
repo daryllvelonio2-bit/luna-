@@ -1183,10 +1183,13 @@ fn a_memory_notice_names_the_memory_and_its_status() {
     ui.push_memory_notice_with_detail("Astra", None, "saved");
 
     let rows = ui.memory_notice_rows(80);
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].contains("memory"), "{}", rows[0]);
-    assert!(rows[0].contains("Astra"), "{}", rows[0]);
-    assert!(rows[0].contains("saved"), "{}", rows[0]);
+    // Header naming the count, then the actual saved item.
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].contains("background saver"), "{}", rows[0]);
+    assert!(rows[0].contains("1 memory"), "{}", rows[0]);
+    assert!(rows[1].contains("memory"), "{}", rows[1]);
+    assert!(rows[1].contains("Astra"), "{}", rows[1]);
+    assert!(rows[1].contains("saved"), "{}", rows[1]);
 }
 
 /// A note write is announced with its own prefix, so a saved note is never mistaken for a memory.
@@ -1196,10 +1199,11 @@ fn a_note_notice_names_the_note_and_its_status() {
     ui.push_note_notice_with_detail("Memory Saver Plan", None, "updated");
 
     let rows = ui.memory_notice_rows(80);
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].contains("note"), "{}", rows[0]);
-    assert!(rows[0].contains("Memory Saver Plan"), "{}", rows[0]);
-    assert!(rows[0].contains("updated"), "{}", rows[0]);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].contains("1 note"), "{}", rows[0]);
+    assert!(rows[1].contains("note"), "{}", rows[1]);
+    assert!(rows[1].contains("Memory Saver Plan"), "{}", rows[1]);
+    assert!(rows[1].contains("updated"), "{}", rows[1]);
 }
 
 /// A generated name can be a paragraph; the CLI keeps the status on screen by trimming the name
@@ -1210,14 +1214,14 @@ fn a_long_memory_name_is_trimmed_to_fit_the_notice() {
     ui.push_memory_notice_with_detail(&"long memory name ".repeat(20), None, "updated");
 
     let rows = ui.memory_notice_rows(48);
-    assert_eq!(rows.len(), 1);
+    assert_eq!(rows.len(), 2, "{rows:?}");
     assert!(
-        visible_width(&rows[0]) <= 48,
+        visible_width(&rows[1]) <= 48,
         "row is wider than the terminal: {} cells, {rows:?}",
-        visible_width(&rows[0])
+        visible_width(&rows[1])
     );
-    assert!(rows[0].contains('…'), "{}", rows[0]);
-    assert!(rows[0].contains("updated"), "{}", rows[0]);
+    assert!(rows[1].contains('…'), "{}", rows[1]);
+    assert!(rows[1].contains("updated"), "{}", rows[1]);
 }
 
 /// The notice is temporary: the next turn drops it, and a later pass for the same memory replaces
@@ -1227,8 +1231,8 @@ fn memory_notices_are_temporary_and_keep_one_row_per_memory() {
     let ui = ChatUi::new(true);
     ui.push_memory_notice_with_detail("Astra", None, "saved");
     ui.push_memory_notice_with_detail("Astra", None, "updated");
-    assert_eq!(ui.memory_notice_rows(80).len(), 1);
-    assert!(ui.memory_notice_rows(80)[0].contains("updated"));
+    assert_eq!(ui.memory_notice_rows(80).len(), 2);
+    assert!(ui.memory_notice_rows(80)[1].contains("updated"));
 
     ui.clear_memory_notices();
     assert!(ui.memory_notice_rows(80).is_empty());
@@ -1244,18 +1248,42 @@ fn a_memory_notice_with_detail_shows_changes_properly() {
     );
 
     let rows = ui.memory_notice_rows(120);
-    assert_eq!(rows.len(), 1);
-    assert!(rows[0].contains("memory"), "{}", rows[0]);
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[1].contains("memory"), "{}", rows[1]);
     assert!(
-        rows[0].contains("user.relationship.occasion"),
+        rows[1].contains("user.relationship.occasion"),
         "{}",
-        rows[0]
+        rows[1]
     );
-    assert!(rows[0].contains("updated"), "{}", rows[0]);
+    assert!(rows[1].contains("updated"), "{}", rows[1]);
     assert!(
-        rows[0].contains("\"girlfriend monthsary today\" → \"December 9 is our anniversary\""),
+        rows[1].contains("\"girlfriend monthsary today\" → \"December 9 is our anniversary\""),
         "{}",
-        rows[0]
+        rows[1]
+    );
+}
+
+/// The card is bounded: header + the newest items, with the dropped count
+/// named on the header, so a busy pass can never take the whole screen.
+#[test]
+fn saver_card_is_bounded_and_names_overflow_on_the_header() {
+    let ui = ChatUi::new(true);
+    for i in 0..10 {
+        ui.push_memory_notice_with_detail(&format!("item-{i}"), None, "saved");
+    }
+    ui.push_note_notice_with_detail("A Note", None, "saved");
+
+    let rows = ui.memory_notice_rows(120);
+    assert!(
+        rows.len() <= crate::commands::chat::ui::MAX_SAVER_CARD_ROWS,
+        "odd rows: {rows:?}"
+    );
+    assert!(rows[0].contains("10 memories"), "{}", rows[0]);
+    assert!(rows[0].contains("1 note"), "{}", rows[0]);
+    assert!(rows[0].contains("(+"), "{}", rows[0]);
+    assert!(
+        rows.iter().any(|r| r.contains("A Note")),
+        "newest note shown: {rows:?}"
     );
 }
 

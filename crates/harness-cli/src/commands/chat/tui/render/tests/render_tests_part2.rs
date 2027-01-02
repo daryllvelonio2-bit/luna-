@@ -372,11 +372,22 @@ fn test_background_memory_saver_chrome_and_notices() {
         ..Default::default()
     };
 
+    // The capped transient chrome carries neither the running pass nor the
+    // saved items: those live in the saver card, so a queue/error row can
+    // never tail-slice them away.
     let chrome = build_chrome_lines(&st, &snap, &[], 80);
     let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(!chrome_text.contains("Distilling memory"));
-    assert!(chrome_text.contains("🧠 memory user.preference.theme saved: dark mode enabled"));
-    assert!(chrome_text.contains("📝 note Architecture Decision updated"));
+    assert!(!chrome_text.contains("user.preference.theme"), "{chrome_text}");
+    assert!(!chrome_text.contains("Architecture Decision"), "{chrome_text}");
+
+    let card = build_saver_card_lines(&snap, 80);
+    let card_text = card.iter().map(line_text).collect::<Vec<_>>().join("\n");
+    assert!(card_text.contains("background saver"), "{card_text}");
+    assert!(card_text.contains("1 memory"), "{card_text}");
+    assert!(card_text.contains("1 note"), "{card_text}");
+    assert!(card_text.contains("🧠 memory user.preference.theme saved: dark mode enabled"), "{card_text}");
+    assert!(card_text.contains("📝 note Architecture Decision updated"), "{card_text}");
 }
 
 #[test]

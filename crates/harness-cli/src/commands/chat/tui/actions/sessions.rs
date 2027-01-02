@@ -1102,7 +1102,8 @@ pub async fn apply_session_load(
                                     }
                                     return;
                                 }
-                                ui.clear_memory_notices();
+                                // Hydrating another session's active turn is not
+                                // this user's message: keep the saver card.
                                 ui.clear_live_state();
                                 in_flight.lock().unwrap_or_else(|e| e.into_inner()).clear();
                                 ui.set_turn_active(true);

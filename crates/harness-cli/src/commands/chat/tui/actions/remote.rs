@@ -385,7 +385,7 @@ async fn apply_remote_active_snapshot(
     let elapsed_ms = now_ms.saturating_sub(snap.started_at_unix_ms);
     st.turn_start = std::time::Instant::now() - std::time::Duration::from_millis(elapsed_ms);
 
-    env.ui.clear_memory_notices();
+    // Resync/hydration is not a user message: keep the saver card.
     // Running calls occupy positions 0..n in the live list (finished ones are
     // replayed as completed rows, not activities), so index over only those.
     let mut preserved_starts: Vec<std::time::Instant> = Vec::new();
@@ -1355,7 +1355,8 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 st.current_query = query;
                 st.turn_start = std::time::Instant::now();
                 env.ui.set_transient_error(None);
-                env.ui.clear_memory_notices();
+                // Not the user's send (their launches clear the saver card
+                // above): keep it until the user sends a message.
                 env.ui.clear_live_state();
                 env.in_flight_tools
                     .lock()
@@ -1373,7 +1374,8 @@ pub(crate) async fn handle_remote_app_event(env: &mut Env<'_>, st: &mut TuiState
                 st.current_query = query;
                 st.turn_start = std::time::Instant::now();
                 env.ui.set_transient_error(None);
-                env.ui.clear_memory_notices();
+                // Not the user's send (their launches clear the saver card
+                // above): keep it until the user sends a message.
                 env.ui.clear_live_state();
                 env.in_flight_tools
                     .lock()

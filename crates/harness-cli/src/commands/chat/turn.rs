@@ -304,7 +304,8 @@ pub(super) fn launch_internal_turn(
     turn_start: &mut std::time::Instant,
     active_turn: &mut bool,
 ) {
-    ui.clear_memory_notices();
+    // Internal resume (job/subagent completion): NOT a user message, so the
+    // background-saver card from the last reply stays put.
     ui.set_turn_active(true);
     *current_cancel = CancellationToken::new();
     *current_query = String::new();

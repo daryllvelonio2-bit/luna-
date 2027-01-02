@@ -115,6 +115,12 @@ pub const PTY_PANE_IDLE_SECS: u64 = 600;
 /// which reads as the transcript having been swallowed.
 pub const MAX_CHROME_ROWS: usize = 6;
 
+/// How many rows the background-saver card may occupy above the composer.
+/// It is its own bounded strip (header + items), separate from the 6-row
+/// transient chrome cap, so saver output is never tail-sliced away behind a
+/// queue or error line — but a saver pass cannot take the whole screen either.
+pub const MAX_SAVER_CARD_ROWS: usize = 5;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ActiveBackgroundJob {
     pub id: String,

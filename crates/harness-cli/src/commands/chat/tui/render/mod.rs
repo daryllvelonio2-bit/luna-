@@ -14,7 +14,9 @@ use super::super::render::SPINNER_FRAMES;
 use super::super::render::{
     format_elapsed_secs, reply_for_display, shorten_path, shorten_paths_in_text, truncate_to_cells,
 };
-use super::super::ui::{TuiLiveSnapshot, TuiPtyPane, MAX_CHROME_ROWS};
+use super::super::ui::{
+    TuiLiveSnapshot, TuiPtyPane, MAX_CHROME_ROWS, MAX_SAVER_CARD_ROWS,
+};
 use super::markdown::{
     clean_terminal_text, parse_terminal_line, render_markdown, render_markdown_with_code,
     render_verbatim, strip_ansi, wrap_plain_text, wrap_spans,
@@ -903,11 +905,15 @@ pub(crate) fn render_landing(
     let card_h = input_rows + 3 + preview_h + u16::from(preview_h > 0);
 
     // Optional chrome strips above composer. Capped for the same reason as in the conversation
-    // layout: transient status must never be able to take the pane.
+    // layout: transient status must never be able to take the pane. The
+    // background-saver card is a separate bounded strip (see below), so its
+    // rows never compete with the queue/error rows for this cap.
     let chrome_lines = build_chrome_lines(st, snap, info.in_flight_tools, box_width as usize);
     let chrome_h = chrome_lines.len().min(MAX_CHROME_ROWS) as u16;
+    let saver_lines = build_saver_card_lines(snap, box_width as usize);
+    let saver_h = saver_lines.len() as u16;
 
-    // Total vertical lockup: logo + gap (2) + chrome + card + hint (1) + gap (1) + status (2).
+    // Total vertical lockup: logo + gap (2) + chrome + saver card + card + hint (1) + gap (1) + status (2).
     // Short/narrow terminals collapse the 3-row block logo to a 1-row wordmark
     // (or nothing at all) so the composer card never gets pushed off-frame.
     let status_rows: u16 = if area.width < 58 { 3 } else { 2 };
@@ -918,7 +924,7 @@ pub(crate) fn render_landing(
     } else {
         3
     };
-    let total_h = logo_h + 2 + chrome_h + card_h + 1 + 1 + status_rows;
+    let total_h = logo_h + 2 + chrome_h + saver_h + card_h + 1 + 1 + status_rows;
     let top_y = area.y + area.height.saturating_sub(total_h + 1) / 2;
 
     // 1. Centered `luna` block logo (or compact wordmark on short frames)
@@ -986,6 +992,19 @@ pub(crate) fn render_landing(
         let visible_chrome = &chrome_lines[take_from..];
         frame.render_widget(Paragraph::new(visible_chrome.to_vec()), chrome_rect);
         cur_y += chrome_h;
+    }
+
+    if saver_h > 0 {
+        frame.render_widget(
+            Paragraph::new(saver_lines),
+            Rect {
+                x: box_x,
+                y: cur_y,
+                width: box_width,
+                height: saver_h,
+            },
+        );
+        cur_y += saver_h;
     }
 
     // 3. Centered composer card
@@ -1193,8 +1212,14 @@ pub(crate) fn render_conversation(
     // chrome — they are drawn in the transcript — so they are no longer counted into this cap.
     let chrome_lines = build_chrome_lines(st, snap, info.in_flight_tools, content_w as usize);
     let chrome_h = chrome_lines.len().min(MAX_CHROME_ROWS) as u16;
+    // The background-saver card hangs between the chrome strip and the
+    // composer as its own bounded strip (MAX_SAVER_CARD_ROWS incl. header),
+    // so the actual saved memories/notes stay readable until the user sends
+    // the next message — and are never tail-sliced away behind other chrome.
+    let saver_lines = build_saver_card_lines(snap, content_w as usize);
+    let saver_h = saver_lines.len() as u16;
 
-    let bottom_total = chrome_h + card_h + 1; // +1 for bottom status hint row
+    let bottom_total = chrome_h + saver_h + card_h + 1; // +1 for bottom status hint row
     let transcript_h = area.height.saturating_sub(bottom_total + 1).max(3);
 
     let transcript_rect = Rect {
@@ -1578,6 +1603,19 @@ pub(crate) fn render_conversation(
             },
         );
         cur_y += chrome_h;
+    }
+
+    if saver_h > 0 {
+        frame.render_widget(
+            Paragraph::new(saver_lines),
+            Rect {
+                x: content_x,
+                y: cur_y,
+                width: content_w,
+                height: saver_h,
+            },
+        );
+        cur_y += saver_h;
     }
 
     let composer_rect = Rect {

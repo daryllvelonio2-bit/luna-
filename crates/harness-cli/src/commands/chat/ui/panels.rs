@@ -26,8 +26,8 @@ pub struct DelegateTaskRecord {
 /// A memory the background saver just wrote, as the composer announces it.
 ///
 /// The notice is chrome, not transcript: the pass runs after the reply, and a permanent line per
-/// record would grow the scrollback with bookkeeping. The next turn clears it, so it reads as a
-/// glance at what was remembered rather than as history.
+/// record would grow the scrollback with bookkeeping. It stays put until the user sends another
+/// message, so it reads as a glance at what was remembered rather than as history.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct MemoryNotice {
     /// `memory` or `note`: what kind of thing the row is about.
@@ -41,9 +41,11 @@ pub(super) struct MemoryNotice {
 /// generated title should not push the status off the row.
 pub(super) const MAX_MEMORY_NOTICE_NAME_CELLS: usize = 36;
 
-/// How many notices stack above the composer. A pass can write many records; the newest are the
-/// ones still worth a glance.
-pub(super) const MAX_MEMORY_NOTICES: usize = 5;
+/// How many saver items the card keeps. A pass is capped on the saver side
+/// (`background_max_*_writes`), but a long conversation can still hand the
+/// card a dozen rows; the strip is bounded so it never swallows the screen,
+/// and the newest items survive.
+pub(super) const MAX_MEMORY_NOTICES: usize = 12;
 
 /// A fold of the oldest turns, as far as the animation is concerned.
 ///

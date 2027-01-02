@@ -1,11 +1,13 @@
 use std::sync::atomic::Ordering;
 
+use colored::Colorize;
 use harness_core::tools::todo::TodoSnapshot;
 
+use super::super::render::truncate_to_cells;
 use super::format::{format_delegate_task_row, format_save_notice};
 use super::panels::{DelegateTaskRecord, DelegateTaskView, MemoryNotice, MAX_MEMORY_NOTICES};
 use super::terminal::get_terminal_width;
-use super::view::ChatUi;
+use super::view::{ChatUi, MAX_SAVER_CARD_ROWS};
 
 impl ChatUi {
     /// Record how many background shell jobs are running for this session.
@@ -403,7 +405,10 @@ impl ChatUi {
             ));
         }
     }
-    /// Drop the background-saver notices, as the start of a new turn does.
+    /// Drop the background-saver notices. Called only when the user sends a
+    /// new message (see the turn-launch paths in `turn.rs` and the remote
+    /// launch in `remote.rs`): a saver card must outlive internal turns,
+    /// resyncs, and session hydration, which never clear it.
     pub fn clear_memory_notices(&self) {
         let had = {
             let mut notices = self
@@ -418,22 +423,50 @@ impl ChatUi {
             self.redraw_box();
         }
     }
-    /// The rows that report what the background saver just wrote.
+    /// The background-saver card: a header naming what landed, then one row
+    /// per saved memory/note (name, status, and the detail the saver
+    /// reported — object value or before→after). Holds until the user sends
+    /// another message. Bounded; the newest items win and any overflow is
+    /// named on the header.
     pub fn memory_notice_rows(&self, width: usize) -> Vec<String> {
-        self.memory_notices
+        let notices = self
+            .memory_notices
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .map(|notice| {
-                format_save_notice(
-                    &notice.storage,
-                    &notice.name,
-                    notice.detail.as_deref(),
-                    &notice.status,
-                    width,
-                )
-            })
-            .collect()
+            .clone();
+        if notices.is_empty() {
+            return Vec::new();
+        }
+        let memories = notices.iter().filter(|n| n.storage == "memory").count();
+        let notes = notices.len() - memories;
+        let mut parts: Vec<String> = Vec::new();
+        if memories > 0 {
+            parts.push(format!(
+                "{memories} memor{}",
+                if memories == 1 { "y" } else { "ies" }
+            ));
+        }
+        if notes > 0 {
+            parts.push(format!("{notes} note{}", if notes == 1 { "" } else { "s" }));
+        }
+        let overflow = notices.len().saturating_sub(MAX_SAVER_CARD_ROWS - 1);
+        let shown = &notices[overflow..];
+        let mut header = format!("🧠 background saver — saved {}", parts.join(" · "));
+        if overflow > 0 {
+            header.push_str(&format!(" (+{overflow} older)"));
+        }
+        let budget = width.saturating_sub(2);
+        let mut rows = vec![truncate_to_cells(&header, budget).cyan().bold().to_string()];
+        rows.extend(shown.iter().map(|notice| {
+            format_save_notice(
+                &notice.storage,
+                &notice.name,
+                notice.detail.as_deref(),
+                &notice.status,
+                width,
+            )
+        }));
+        rows
     }
     pub fn box_row_count(&self) -> usize {
         4 + if self.queue_depth() > 0 { 1 } else { 0 }
