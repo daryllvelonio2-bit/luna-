@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../api';
 import { BrowserInspector } from './BrowserInspector';
+import { DEVICES, DeviceSwitcher, type DeviceOption } from './DeviceSwitcher';
 import { RadialToolMenu } from './RadialToolMenu';
 import type {
   BrowserCapturePayload,
@@ -34,13 +35,16 @@ import type {
 } from './types';
 import './browser.css';
 
-const VIEWPORT_PRESETS: Array<{ label: string; width: number; height: number; fit?: boolean }> = [
-  { label: 'Fit', width: 0, height: 0, fit: true },
-  { label: '1280×800', width: 1280, height: 800 },
-  { label: '1024×680', width: 1024, height: 680 },
-  { label: '768×1024', width: 768, height: 1024 },
-  { label: '390×844', width: 390, height: 844 },
-];
+// Legacy size-only presets, still understood when restoring an older
+// session draft (`viewportPreset: '390×844'`); the device switcher below
+// supersedes them for new picks.
+const LEGACY_VIEWPORT_PRESETS: Record<string, { width: number; height: number; fit?: boolean }> = {
+  Fit: { width: 0, height: 0, fit: true },
+  '1280×800': { width: 1280, height: 800 },
+  '1024×680': { width: 1024, height: 680 },
+  '768×1024': { width: 768, height: 1024 },
+  '390×844': { width: 390, height: 844 },
+};
 
 const DEV_SERVER_PRESETS = [
   'http://localhost:5173',
@@ -214,7 +218,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   const [urlInput, setUrlInput] = useState('http://localhost:5173');
   const [currentUrl, setCurrentUrl] = useState('');
   const [pageTitle, setPageTitle] = useState('');
-  const [viewportPreset, setViewportPreset] = useState<string>('Fit');
+  const [deviceId, setDeviceId] = useState<string>('fit');
+  const [deviceMenuOpen, setDeviceMenuOpen] = useState(false);
+  const [deviceRotated, setDeviceRotated] = useState(false);
   const [viewport, setViewport] = useState<BrowserViewport>({ width: 1280, height: 800 });
   const [iframeUrl, setIframeUrl] = useState<string | null>(null);
   const [proxyOrigin, setProxyOrigin] = useState<string | null>(null);
@@ -227,6 +233,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   radialOpenRef.current = radialOpen;
   const [radialAnchor, setRadialAnchor] = useState({ x: 240, y: 240 });
   const [containerSize, setContainerSize] = useState({ w: 600, h: 500 });
+  const [stageSize, setStageSize] = useState({ w: 600, h: 500 });
   const bodyRef = useRef<HTMLDivElement>(null);
   const [frameImg, setFrameImg] = useState<string | null>(null);
   const [mode, setMode] = useState<BrowserMode>('browse');
@@ -447,7 +454,13 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           setLiteralFullscreen(parsed.literalFullscreen);
         }
         if (typeof parsed.viewportPreset === 'string' && parsed.viewportPreset) {
-          setViewportPreset(parsed.viewportPreset);
+          const legacy = LEGACY_VIEWPORT_PRESETS[parsed.viewportPreset];
+          if (legacy?.fit || parsed.viewportPreset === 'Fit') setDeviceId('fit');
+          else if (DEVICES.some((d) => d.id === parsed.viewportPreset)) setDeviceId(parsed.viewportPreset);
+          else if (legacy) {
+            const match = DEVICES.find((d) => d.width === legacy.width && d.height === legacy.height);
+            if (match) setDeviceId(match.id);
+          }
         }
       }
     } catch {
@@ -461,12 +474,12 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     try {
       sessionStorage.setItem(
         draftCacheKey,
-        JSON.stringify({ captureNote, pendingCapture, mode, literalFullscreen, viewportPreset }),
+        JSON.stringify({ captureNote, pendingCapture, mode, literalFullscreen, viewportPreset: deviceId }),
       );
     } catch {
       // ignore storage quota errors
     }
-  }, [draftCacheKey, captureNote, pendingCapture, mode, literalFullscreen, viewportPreset]);
+  }, [draftCacheKey, captureNote, pendingCapture, mode, literalFullscreen, deviceId]);
 
   // Toggle literal 100vw x 100vh fullscreen on <body> so no ancestor `contain`/`backdrop-filter`
   // traps `position: fixed`, and zero Luna headers/toolbars remain visible.
@@ -962,9 +975,22 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     }
   }, []);
 
-  // Match CDP screencast resolution to actual pane size when using `Fit` preset.
+  // Track the stage size so a fixed device viewport can be scaled to fit
+  // the pane (deviceScale) and re-fits on window/pane resizes.
   useEffect(() => {
-    if (engine !== 'cdp' || !wsConnected || viewportPreset !== 'Fit') return;
+    const node = stageRef.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const rect = entries[0]?.contentRect;
+      if (rect) setStageSize({ w: rect.width, h: rect.height });
+    });
+    ro.observe(node);
+    return () => ro.disconnect();
+  }, [engine, isOpen]);
+
+  // Match CDP screencast resolution to actual pane size when using `Fit` device.
+  useEffect(() => {
+    if (engine !== 'cdp' || !wsConnected || deviceId !== 'fit') return;
     const node = stageRef.current;
     if (!node || typeof ResizeObserver === 'undefined') return;
     let timer = 0;
@@ -984,7 +1010,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       window.clearTimeout(timer);
       ro.disconnect();
     };
-  }, [engine, wsConnected, viewportPreset, sendWs]);
+  }, [engine, wsConnected, deviceId, sendWs]);
 
   // Non-passive wheel listener in CDP mode so scrolling never fights `.browser-stage`.
   useEffect(() => {
@@ -1683,8 +1709,67 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
     setPastedImages([]);
   };
 
-  const activePreset = VIEWPORT_PRESETS.find((p) => p.label === viewportPreset) ?? VIEWPORT_PRESETS[0];
-  const isFit = Boolean(activePreset.fit);
+  const activeDevice: DeviceOption =
+    DEVICES.find((d) => d.id === deviceId) ?? DEVICES[0];
+  const isFit = Boolean(activeDevice.fit);
+  const deviceW = deviceRotated ? activeDevice.height : activeDevice.width;
+  const deviceH = deviceRotated ? activeDevice.width : activeDevice.height;
+  const deviceMismatch = !isFit && (viewport.width !== deviceW || viewport.height !== deviceH);
+
+  const applyDevice = useCallback(
+    async (device: DeviceOption, rotated: boolean) => {
+      const w = rotated ? device.height : device.width;
+      const h = rotated ? device.width : device.height;
+      if (device.fit) {
+        // `Fit` re-enters the pane-size effect above (CDP) / fluid box (native).
+        return;
+      }
+      setViewport({ width: w, height: h });
+      if (engine === 'cdp') {
+        sendWs({
+          kind: 'resize',
+          width: w,
+          height: h,
+          quality: 68,
+          deviceScaleFactor: device.deviceScaleFactor ?? 1,
+          mobile: device.mobile ?? false,
+          hasTouch: device.hasTouch ?? false,
+          userAgent: device.userAgent,
+        });
+      } else if (engine === 'native' && isOpen) {
+        try {
+          await api.browserViewport(sessionId, w, h);
+        } catch {
+          // Native iframe sizing is box-driven; a daemon rejection must not
+          // strand the switcher (the framed box still shows the device size).
+        }
+      }
+    },
+    [engine, isOpen, sendWs, sessionId],
+  );
+
+  // Scale a fixed device viewport down to fit the pane (never upscale past
+  // 1: physical pixels are already small on phones). The stage keeps its
+  // scroll area; the shell is sized to the scaled footprint so layout and
+  // hit-testing (which use the unscaled canvas rect) stay correct.
+  const deviceScale = (() => {
+    if (isFit) return 1;
+    const availW = Math.max(280, stageSize.w - 48);
+    const availH = Math.max(280, stageSize.h - 96);
+    return Math.min(1, availW / deviceW, availH / deviceH);
+  })();
+
+  const selectDevice = (device: DeviceOption) => {
+    setDeviceId(device.id);
+    setDeviceRotated(false);
+    void applyDevice(device, false);
+  };
+
+  const rotateDevice = () => {
+    const next = !deviceRotated;
+    setDeviceRotated(next);
+    void applyDevice(activeDevice, next);
+  };
 
   const regionStyle: React.CSSProperties | undefined = regionBox
     ? (() => {
@@ -1811,6 +1896,16 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           />
         </form>
 
+        <DeviceSwitcher
+          devices={DEVICES}
+          value={deviceId}
+          open={deviceMenuOpen}
+          onToggle={() => setDeviceMenuOpen((v) => !v)}
+          onClose={() => setDeviceMenuOpen(false)}
+          onSelect={selectDevice}
+          onRotate={rotateDevice}
+        />
+
         {isOpen && (
           <button
             type="button"
@@ -1918,15 +2013,31 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             </div>
           </div>
         ) : showNativeIframe ? (
-          <div ref={stageRef} className={`browser-stage ${isFit ? 'fit-mode' : ''}`}>
+          <div
+            ref={stageRef}
+            className={`browser-stage ${isFit ? 'fit-mode' : 'device-mode'}`}
+          >
             <div
-              className={`browser-iframe-wrap ${isFit ? '' : 'preset-frame'}`}
+              className={`browser-device-shell ${activeDevice.mobile ? 'phone-shell' : ''} ${isFit ? 'shell-fit' : 'shell-device'}`}
               style={
                 isFit
                   ? undefined
-                  : { width: activePreset.width, height: activePreset.height }
+                  : {
+                      width: Math.round(deviceW * deviceScale),
+                      height: Math.round(deviceH * deviceScale),
+                      ['--device-w' as string]: `${deviceW}px`,
+                      ['--device-h' as string]: `${deviceH}px`,
+                      ['--device-scale' as string]: String(deviceScale),
+                    }
               }
             >
+              <div className="browser-device-caption">
+                <span>
+                  {activeDevice.name} · {isFit ? `${viewport.width}×${viewport.height}` : `${deviceW}×${deviceH}`}
+                </span>
+                {deviceMismatch && <span className="browser-device-caption-note">resyncing…</span>}
+              </div>
+              <div className={`browser-iframe-wrap ${isFit ? '' : 'preset-frame'}`}>
               <iframe
                 ref={iframeRef}
                 key={`${proxyOrigin ?? ''}-${iframeNavKey}`}
@@ -1935,6 +2046,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                 className="browser-iframe"
                 sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals allow-downloads"
               />
+              </div>
             </div>
             {busy && (
               <div className="browser-loading-pill">
@@ -1945,7 +2057,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
         ) : (
           <div
             ref={stageRef}
-            className="browser-stage"
+            className={`browser-stage ${isFit ? '' : 'device-mode'}`}
             onScroll={() => {
               if (pendingCaptureRef.current && !captureNoteRef.current.trim()) {
                 setPendingCapture(null);
@@ -1954,14 +2066,36 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
             }}
           >
             <div
-              ref={canvasRef}
-              className={`browser-canvas-wrap mode-${mode}`}
-              tabIndex={0}
-              onMouseDown={handleMouseDown}
-              onMouseMove={handleMouseMove}
-              onMouseUp={(e) => void handleMouseUp(e)}
-              onKeyDown={handleKeyDown}
+              className={`browser-device-shell ${activeDevice.mobile ? 'phone-shell' : ''} ${isFit ? 'shell-fit' : 'shell-device'}`}
+              style={
+                isFit
+                  ? undefined
+                  : {
+                      width: Math.round(deviceW * deviceScale),
+                      height: Math.round(deviceH * deviceScale),
+                      ['--device-w' as string]: `${deviceW}px`,
+                      ['--device-h' as string]: `${deviceH}px`,
+                      ['--device-scale' as string]: String(deviceScale),
+                    }
+              }
             >
+              {!isFit && (
+                <div className="browser-device-caption">
+                  <span>
+                    {activeDevice.name} · {deviceW}×{deviceH}
+                  </span>
+                  {deviceMismatch && <span className="browser-device-caption-note">resyncing…</span>}
+                </div>
+              )}
+              <div
+                ref={canvasRef}
+                className={`browser-canvas-wrap mode-${mode} ${isFit ? '' : 'device-canvas'}`}
+                tabIndex={0}
+                onMouseDown={handleMouseDown}
+                onMouseMove={handleMouseMove}
+                onMouseUp={(e) => void handleMouseUp(e)}
+                onKeyDown={handleKeyDown}
+              >
               <canvas
                 ref={streamCanvasRef}
                 className="browser-frame-canvas"
@@ -1983,8 +2117,9 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
                   <span>CDP{streamFps > 0 ? ` · ${streamFps} fps` : ''}</span>
                 </div>
               )}
-              {regionStyle && <div className="browser-selection-rect" style={regionStyle} />}
-              {dragGhostStyle && <div className="browser-drag-ghost" style={dragGhostStyle} />}
+                {regionStyle && <div className="browser-selection-rect" style={regionStyle} />}
+                {dragGhostStyle && <div className="browser-drag-ghost" style={dragGhostStyle} />}
+              </div>
             </div>
             {busy && (
               <div className="browser-loading-pill">

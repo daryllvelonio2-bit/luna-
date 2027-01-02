@@ -3,6 +3,19 @@ export interface BrowserViewport {
   height: number;
 }
 
+/** One named device the browser pane can simulate (see DeviceSwitcher). */
+export interface BrowserDevice {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  fit?: boolean;
+  deviceScaleFactor?: number;
+  mobile?: boolean;
+  hasTouch?: boolean;
+  userAgent?: string;
+}
+
 export interface BrowserRect {
   x: number;
   y: number;

@@ -101,6 +101,17 @@ struct ClientMsg {
     height: Option<u32>,
     #[serde(default)]
     quality: Option<u8>,
+    /// Device-simulation fields (DeviceSwitcher): when the client picks a
+    /// named phone/tablet, the page must also see that device's scale
+    /// factor, mobile/touch flags and user agent — not just its CSS size.
+    #[serde(default)]
+    device_scale_factor: Option<f64>,
+    #[serde(default)]
+    mobile: Option<bool>,
+    #[serde(default)]
+    has_touch: Option<bool>,
+    #[serde(default)]
+    user_agent: Option<String>,
 }
 
 /// Resolve the active page target's `webSocketDebuggerUrl` from Chromium's `/json/list`.
@@ -540,14 +551,35 @@ async fn handle_stream(state: Arc<WebState>, session_id: String, client_ws: WebS
                             .unwrap_or(vh)
                             .clamp(MIN_VIEWPORT_DIM, MAX_VIEWPORT_HEIGHT);
                         let quality = cmd.quality.unwrap_or(DEFAULT_STREAM_QUALITY);
+                        // Device simulation: scale factor/mobile/touch/UA ride
+                        // the resize so CDP reports the chosen device, not a
+                        // shrunken desktop. Defaults preserve the old desktop
+                        // behavior (`mobile` inferred from narrow widths).
+                        let dsf = cmd
+                            .device_scale_factor
+                            .filter(|v| *v > 0.0)
+                            .unwrap_or(1.0)
+                            .clamp(0.5, 4.0);
+                        let mobile = cmd.mobile.unwrap_or(rw <= 480);
+                        let has_touch = cmd.has_touch.unwrap_or(mobile);
+                        if let Some(ua) = cmd.user_agent.as_deref().filter(|s| !s.trim().is_empty()) {
+                            send_input(
+                                "Emulation.setUserAgentOverride",
+                                json!({ "userAgent": ua }),
+                            );
+                        }
                         send_input(
                             "Emulation.setDeviceMetricsOverride",
                             json!({
                                 "width": rw,
                                 "height": rh,
-                                "deviceScaleFactor": 1,
-                                "mobile": rw <= 480,
+                                "deviceScaleFactor": dsf,
+                                "mobile": mobile,
                             }),
+                        );
+                        send_input(
+                            "Emulation.setTouchEmulationEnabled",
+                            json!({ "enabled": has_touch, "maxTouchPoints": if has_touch { 5 } else { 0 } }),
                         );
                         send_input("Page.stopScreencast", json!({}));
                         send_input(
