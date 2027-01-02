@@ -1408,6 +1408,57 @@ fn install_fresh_session(
     spawn_tabs_refresh(env, st);
 }
 
+/// Permanently delete a session named by its tab (the `×` on the top bar).
+/// The current session goes through [`delete_current_session`] (which also
+/// swaps in a fresh session); any other session is dropped from the parked
+/// background slots and tabs, then deleted via the web bridge when attached
+/// (SQLite is the fallback/body for the non-web path). A delete of a session
+/// that is mid-switch is refused so the loading flag can never strand.
+pub async fn delete_session_by_id(
+    env: &mut Env<'_>,
+    st: &mut TuiState,
+    target_id: &str,
+) -> Result<(), HarnessError> {
+    if st
+        .session_switching
+        .as_ref()
+        .is_some_and(|p| p.target_id == target_id)
+    {
+        return Err(HarnessError::ConfigurationError(
+            "session switch in progress; try again once it finishes".to_string(),
+        ));
+    }
+    if target_id == env.session_id.as_str() {
+        return delete_current_session(env, st).await;
+    }
+
+    let title = st
+        .tabs
+        .iter()
+        .find(|t| t.id == target_id)
+        .map(|t| t.title.clone())
+        .unwrap_or_else(|| target_id.to_string());
+
+    if let Some(bridge) = &env.web_bridge {
+        bridge.delete_session(target_id).await.map_err(|e| {
+            HarnessError::ConfigurationError(format!("delete session via luna web failed: {e}"))
+        })?;
+    } else {
+        env.store.delete_session(target_id).await.map_err(|e| {
+            HarnessError::ConfigurationError(format!("delete session failed: {e}"))
+        })?;
+    }
+
+    st.background_sessions.remove(target_id);
+    st.orphan_pending_modals.remove(target_id);
+    st.tabs.retain(|t| t.id != target_id);
+    st.modal = ActiveModal::None;
+    env.ui.set_transient_error(Some(format!(
+        "Deleted session '{title}' ({target_id})"
+    )));
+    Ok(())
+}
+
 pub async fn open_session_picker(env: &Env<'_>, st: &mut TuiState) {
     let sessions: Vec<_> = env
         .store

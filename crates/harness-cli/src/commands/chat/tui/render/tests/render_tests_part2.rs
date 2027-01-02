@@ -1255,17 +1255,21 @@ fn tab_bar_colors_background_pending_popup_yellow_done_green_and_inactive_plain(
     let idle_x = find_col("idle");
 
     // Yellow indicator dot + yellow label for `needs-ok`.
-    assert_eq!(buf[(ask_x - 2, 0)].symbol(), "●");
-    assert_eq!(buf[(ask_x - 2, 0)].fg, yellow_warn());
+    // Layout per tab: `× ` delete cell (2), lead (1 inactive), indicator
+    // (2: dot + space) — so the dot sits at `title_x - 4` for warned/done tabs.
+    assert_eq!(buf[(ask_x - 4, 0)].symbol(), "●");
+    assert_eq!(buf[(ask_x - 4, 0)].fg, yellow_warn());
     assert_eq!(buf[(ask_x, 0)].fg, yellow_warn());
 
     // Green dot for `finished`.
-    assert_eq!(buf[(done_x - 2, 0)].symbol(), "●");
-    assert_eq!(buf[(done_x - 2, 0)].fg, green_ok());
+    assert_eq!(buf[(done_x - 4, 0)].symbol(), "●");
+    assert_eq!(buf[(done_x - 4, 0)].fg, green_ok());
 
-    // Inactive `idle` has no dot or spinner before its label.
+    // Inactive `idle` has no dot or spinner before its label: the cell
+    // before the label is the lead space, then the `× ` delete cell.
     assert_eq!(buf[(idle_x - 1, 0)].symbol(), " ");
-    assert_ne!(buf[(idle_x - 2, 0)].symbol(), "●");
+    assert_eq!(buf[(idle_x - 3, 0)].symbol(), "×");
+    assert_ne!(buf[(idle_x - 4, 0)].symbol(), "●");
 }
 
 #[test]

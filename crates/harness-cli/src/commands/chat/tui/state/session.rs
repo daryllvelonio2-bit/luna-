@@ -154,6 +154,13 @@ pub enum SelectAction {
     GithubLoginPrompt {
         prompted: bool,
     },
+    /// The `×` button on a session tab: confirming permanently deletes the
+    /// named session (choice 0 arms the deletion in the session action layer;
+    /// any other choice keeps it).
+    DeleteSessionConfirm {
+        id: String,
+        title: String,
+    },
 }
 
 /// Which held message a right-click menu acts on.
@@ -275,6 +282,8 @@ pub struct SessionTab {
 pub enum TabHitTarget {
     OverflowButton,
     Session(String),
+    /// The `×` delete affordance at the left edge of a session tab.
+    DeleteSession(String),
     NewSession,
 }
 

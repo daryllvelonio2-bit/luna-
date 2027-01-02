@@ -23,7 +23,7 @@ use super::markdown::{
 use crate::commands::chat::tui::state::TodoDiffState;
 use crate::commands::chat::tui::state::{
     fnv_mix, fnv_str, ActiveModal, ComposerHitBox, HintHitBox, HoverHitBox, ImagePreview,
-    LiveThinkingView, ModelPickerItem, PaletteAction, PaletteItem, ProviderPickerItem,
+    LiveThinkingView, ModelPickerItem, PaletteAction, PaletteItem, ProviderPickerItem, SelectAction,
     SubagentUiEntry, TabHitBox, TabHitTarget, TranscriptClickTarget, TranscriptHitBox, TuiState,
     TurnMeta, FNV_SEED,
 };
@@ -713,6 +713,9 @@ pub(crate) fn render_tab_bar(
     };
 
     // Estimate widths and drop earliest tabs if overflowing.
+    // Every tab carries a 2-cell `× ` delete affordance at its left edge
+    // (the `×` glyph plus the space that separates it from the lead/indicator).
+    const TAB_DELETE_WIDTH: usize = 2;
     let tab_display_width =
         |tab: &crate::commands::chat::tui::state::SessionTab, is_active: bool| -> u16 {
             let truncated = truncate_str(&tab.title, 18);
@@ -721,10 +724,13 @@ pub(crate) fn render_tab_bar(
             } else {
                 0
             };
+            // `× ` delete cell, lead, indicator, title+2 trailing. The
+            // 2-cell affordance is why the tests read the indicator dot at
+            // `title_x - 4` for warned/done tabs (delete 2 + lead 1 + dot).
             if is_active {
-                (truncated.width() + indicator_w + 4) as u16
+                (truncated.width() + indicator_w + TAB_DELETE_WIDTH + 4) as u16
             } else {
-                (truncated.width() + indicator_w + 3) as u16
+                (truncated.width() + indicator_w + TAB_DELETE_WIDTH + 3) as u16
             }
         };
 
@@ -794,11 +800,32 @@ pub(crate) fn render_tab_bar(
             style = style.bg(bg_selected());
         }
 
+        // The `×` delete cell owns the first 2 cells of the tab (glyph + gap);
+        // the rest of the tab switches. Push the delete hit first, then the
+        // session hit for the remainder, so a click on the glyph never
+        // reaches the switch arm (mouse handling takes the first match).
         st.hit_boxes.push(TabHitBox {
             x_start: cursor_x,
+            x_end: cursor_x + TAB_DELETE_WIDTH as u16,
+            target: TabHitTarget::DeleteSession(tab.id.clone()),
+        });
+        st.hit_boxes.push(TabHitBox {
+            x_start: cursor_x + TAB_DELETE_WIDTH as u16,
             x_end: cursor_x + w,
             target: TabHitTarget::Session(tab.id.clone()),
         });
+        let delete_hovered = matches!(st.modal, ActiveModal::None)
+            && st.pointer.is_some_and(|(px, py)| {
+                py == area.y
+                    && px >= cursor_x
+                    && px < cursor_x + TAB_DELETE_WIDTH as u16
+            });
+        let delete_style = if delete_hovered {
+            Style::default().fg(red_err()).bg(bg_selected())
+        } else {
+            Style::default().fg(text_dim()).bg(bg)
+        };
+        spans.push(Span::styled("× ", delete_style));
         let lead = if is_active { "  " } else { " " };
         spans.push(Span::styled(lead, style));
         let indicator_bg = if hovered { bg_selected() } else { bg };

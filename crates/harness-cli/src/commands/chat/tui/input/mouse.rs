@@ -16,8 +16,8 @@ use super::super::render::{
     filtered_models, filtered_palette_items, filtered_providers, filtered_sessions,
 };
 use super::super::state::{
-    ActiveModal, DrawerTab, LiveThinkingView, TabHitTarget, TextSelection, TranscriptClickTarget,
-    TuiState,
+    ActiveModal, DrawerTab, LiveThinkingView, SelectAction, TabHitTarget, TextSelection,
+    TranscriptClickTarget, TuiState,
 };
 use super::modals::close_modal_with_cancel;
 
@@ -471,6 +471,28 @@ pub async fn handle_mouse(
                 match target {
                     TabHitTarget::OverflowButton => {
                         open_session_picker(env, st).await;
+                    }
+                    TabHitTarget::DeleteSession(id) => {
+                        let title = st
+                            .tabs
+                            .iter()
+                            .find(|t| t.id == id)
+                            .map(|t| t.title.clone())
+                            .unwrap_or_else(|| id.clone());
+                        st.modal = ActiveModal::ConfirmModal {
+                            title: "Delete session?".to_string(),
+                            lines: vec![
+                                "This permanently deletes the session and its history.".to_string(),
+                                String::new(),
+                                format!("  Session: {title}"),
+                                format!("  Id:      {id}"),
+                                String::new(),
+                                "This cannot be undone. Cancel keeps the session.".to_string(),
+                            ],
+                            // Default to Cancel: Enter must not delete by accident.
+                            selected: 1,
+                            action: SelectAction::DeleteSessionConfirm { id, title },
+                        };
                     }
                     TabHitTarget::Session(id) => {
                         if let Err(e) = switch_to_session(env, st, &id).await {

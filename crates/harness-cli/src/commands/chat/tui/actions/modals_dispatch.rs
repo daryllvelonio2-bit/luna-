@@ -403,6 +403,19 @@ pub async fn run_select_action(
         SelectAction::HeldMessageEditConfirm { key } => {
             super::queued::run_held_edit_confirm(env, st, key, choice).await;
         }
+        SelectAction::DeleteSessionConfirm { id, title } => {
+            if choice == 0 {
+                if let Err(e) = super::sessions::delete_session_by_id(env, st, &id).await {
+                    env.ui
+                        .set_transient_error(Some(format!("Session delete failed: {e}")));
+                }
+            } else {
+                st.modal = ActiveModal::None;
+                env.ui.set_transient_error(Some(format!(
+                    "Kept session '{title}' ({id})"
+                )));
+            }
+        }
         SelectAction::BanListUnban { bans } => {
             st.modal = ActiveModal::None;
             if let Some(command) = bans.get(choice) {

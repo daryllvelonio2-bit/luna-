@@ -121,7 +121,7 @@ pub(super) fn render_modal(
             title,
             lines,
             selected,
-            ..
+            action,
         } => {
             let inner = open_modal_frame(
                 frame,
@@ -149,10 +149,15 @@ pub(super) fn render_modal(
                     ))
                 })
                 .collect();
-            for (idx, label) in ["Confirm — use this device", "Cancel — don't arm"]
-                .iter()
-                .enumerate()
-            {
+            // ConfirmModal has two irreversible-confirm callers (bypass device
+            // setup and session-tab deletion); label the rows per action.
+            let labels: [&str; 2] = match action {
+                SelectAction::DeleteSessionConfirm { .. } => {
+                    ["Delete session permanently", "Cancel — keep session"]
+                }
+                _ => ["Confirm — use this device", "Cancel — don't arm"],
+            };
+            for (idx, label) in labels.iter().enumerate() {
                 let is_sel = idx == *selected;
                 let prefix = if is_sel { " ▸ " } else { "   " };
                 rows.push(Line::from(Span::styled(
