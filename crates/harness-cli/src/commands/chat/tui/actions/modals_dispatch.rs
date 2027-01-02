@@ -411,9 +411,8 @@ pub async fn run_select_action(
                 }
             } else {
                 st.modal = ActiveModal::None;
-                env.ui.set_transient_error(Some(format!(
-                    "Kept session '{title}' ({id})"
-                )));
+                env.ui
+                    .set_transient_error(Some(format!("Kept session '{title}' ({id})")));
             }
         }
         SelectAction::BanListUnban { bans } => {

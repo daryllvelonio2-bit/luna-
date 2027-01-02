@@ -1445,18 +1445,18 @@ pub async fn delete_session_by_id(
             HarnessError::ConfigurationError(format!("delete session via luna web failed: {e}"))
         })?;
     } else {
-        env.store.delete_session(target_id).await.map_err(|e| {
-            HarnessError::ConfigurationError(format!("delete session failed: {e}"))
-        })?;
+        env.store
+            .delete_session(target_id)
+            .await
+            .map_err(|e| HarnessError::ConfigurationError(format!("delete session failed: {e}")))?;
     }
 
     st.background_sessions.remove(target_id);
     st.orphan_pending_modals.remove(target_id);
     st.tabs.retain(|t| t.id != target_id);
     st.modal = ActiveModal::None;
-    env.ui.set_transient_error(Some(format!(
-        "Deleted session '{title}' ({target_id})"
-    )));
+    env.ui
+        .set_transient_error(Some(format!("Deleted session '{title}' ({target_id})")));
     Ok(())
 }
 

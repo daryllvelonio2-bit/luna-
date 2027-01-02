@@ -14,9 +14,7 @@ use super::super::render::SPINNER_FRAMES;
 use super::super::render::{
     format_elapsed_secs, reply_for_display, shorten_path, shorten_paths_in_text, truncate_to_cells,
 };
-use super::super::ui::{
-    TuiLiveSnapshot, TuiPtyPane, MAX_CHROME_ROWS, MAX_SAVER_CARD_ROWS,
-};
+use super::super::ui::{TuiLiveSnapshot, TuiPtyPane, MAX_CHROME_ROWS};
 use super::markdown::{
     clean_terminal_text, parse_terminal_line, render_markdown, render_markdown_with_code,
     render_verbatim, strip_ansi, wrap_plain_text, wrap_spans,
@@ -25,9 +23,9 @@ use super::markdown::{
 use crate::commands::chat::tui::state::TodoDiffState;
 use crate::commands::chat::tui::state::{
     fnv_mix, fnv_str, ActiveModal, ComposerHitBox, HintHitBox, HoverHitBox, ImagePreview,
-    LiveThinkingView, ModelPickerItem, PaletteAction, PaletteItem, ProviderPickerItem, SelectAction,
-    SubagentUiEntry, TabHitBox, TabHitTarget, TranscriptClickTarget, TranscriptHitBox, TuiState,
-    TurnMeta, FNV_SEED,
+    LiveThinkingView, ModelPickerItem, PaletteAction, PaletteItem, ProviderPickerItem,
+    SelectAction, SubagentUiEntry, TabHitBox, TabHitTarget, TranscriptClickTarget,
+    TranscriptHitBox, TuiState, TurnMeta, FNV_SEED,
 };
 use crate::commands::chat::tui::theme::{
     accent_auto, accent_coral, accent_plan, bg_approval, bg_approval_selected, bg_canvas, bg_code,
@@ -818,9 +816,7 @@ pub(crate) fn render_tab_bar(
         });
         let delete_hovered = matches!(st.modal, ActiveModal::None)
             && st.pointer.is_some_and(|(px, py)| {
-                py == area.y
-                    && px >= cursor_x
-                    && px < cursor_x + TAB_DELETE_WIDTH as u16
+                py == area.y && px >= cursor_x && px < cursor_x + TAB_DELETE_WIDTH as u16
             });
         let delete_style = if delete_hovered {
             Style::default().fg(red_err()).bg(bg_selected())

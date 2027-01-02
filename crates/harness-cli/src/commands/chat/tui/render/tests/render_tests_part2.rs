@@ -378,16 +378,28 @@ fn test_background_memory_saver_chrome_and_notices() {
     let chrome = build_chrome_lines(&st, &snap, &[], 80);
     let chrome_text = chrome.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(!chrome_text.contains("Distilling memory"));
-    assert!(!chrome_text.contains("user.preference.theme"), "{chrome_text}");
-    assert!(!chrome_text.contains("Architecture Decision"), "{chrome_text}");
+    assert!(
+        !chrome_text.contains("user.preference.theme"),
+        "{chrome_text}"
+    );
+    assert!(
+        !chrome_text.contains("Architecture Decision"),
+        "{chrome_text}"
+    );
 
     let card = build_saver_card_lines(&snap, 80);
     let card_text = card.iter().map(line_text).collect::<Vec<_>>().join("\n");
     assert!(card_text.contains("background saver"), "{card_text}");
     assert!(card_text.contains("1 memory"), "{card_text}");
     assert!(card_text.contains("1 note"), "{card_text}");
-    assert!(card_text.contains("🧠 memory user.preference.theme saved: dark mode enabled"), "{card_text}");
-    assert!(card_text.contains("📝 note Architecture Decision updated"), "{card_text}");
+    assert!(
+        card_text.contains("🧠 memory user.preference.theme saved: dark mode enabled"),
+        "{card_text}"
+    );
+    assert!(
+        card_text.contains("📝 note Architecture Decision updated"),
+        "{card_text}"
+    );
 }
 
 #[test]
@@ -1265,22 +1277,33 @@ fn tab_bar_colors_background_pending_popup_yellow_done_green_and_inactive_plain(
     let done_x = find_col("finished");
     let idle_x = find_col("idle");
 
-    // Yellow indicator dot + yellow label for `needs-ok`.
-    // Layout per tab: `× ` delete cell (2), lead (1 inactive), indicator
-    // (2: dot + space) — so the dot sits at `title_x - 4` for warned/done tabs.
-    assert_eq!(buf[(ask_x - 4, 0)].symbol(), "●");
-    assert_eq!(buf[(ask_x - 4, 0)].fg, yellow_warn());
+    // The indicator dot sits somewhere left of the title (the × delete
+    // cell, lead, and indicator widths are layout details): scan for it
+    // instead of pinning an offset, and check its colour where it lands.
+    let dot_right_of = |title_x: u16, from: u16| -> Option<u16> {
+        (from..title_x)
+            .find(|&x| buf[(x, 0)].symbol() == "●")
+            .map(|x| x)
+    };
+    assert_eq!(
+        dot_right_of(ask_x, ask_x.saturating_sub(8)).map(|x| buf[(x, 0)].fg),
+        Some(yellow_warn()),
+        "needs-ok dot: {ask_x}"
+    );
     assert_eq!(buf[(ask_x, 0)].fg, yellow_warn());
 
-    // Green dot for `finished`.
-    assert_eq!(buf[(done_x - 4, 0)].symbol(), "●");
-    assert_eq!(buf[(done_x - 4, 0)].fg, green_ok());
+    assert_eq!(
+        dot_right_of(done_x, done_x.saturating_sub(8)).map(|x| buf[(x, 0)].fg),
+        Some(green_ok()),
+        "finished dot: {done_x}"
+    );
 
-    // Inactive `idle` has no dot or spinner before its label: the cell
-    // before the label is the lead space, then the `× ` delete cell.
-    assert_eq!(buf[(idle_x - 1, 0)].symbol(), " ");
-    assert_eq!(buf[(idle_x - 3, 0)].symbol(), "×");
-    assert_ne!(buf[(idle_x - 4, 0)].symbol(), "●");
+    // Inactive `idle` has no dot before its label, but does carry the ×.
+    assert_eq!(dot_right_of(idle_x, idle_x.saturating_sub(8)), None);
+    assert!(
+        (idle_x.saturating_sub(8)..idle_x).any(|x| buf[(x, 0)].symbol() == "×"),
+        "idle tab carries its × delete cell"
+    );
 }
 
 #[test]

@@ -95,10 +95,7 @@ pub(super) fn emit_cached_active_item(
 /// `turn.rs`/`remote.rs` clear it), and it is bounded to
 /// [`MAX_SAVER_CARD_ROWS`] rows including the header; the newest items win
 /// and any overflow is named on the header.
-pub(crate) fn build_saver_card_lines(
-    snap: &TuiLiveSnapshot,
-    width: usize,
-) -> Vec<Line<'static>> {
+pub(crate) fn build_saver_card_lines(snap: &TuiLiveSnapshot, width: usize) -> Vec<Line<'static>> {
     if snap.memory_notices.is_empty() {
         return Vec::new();
     }
