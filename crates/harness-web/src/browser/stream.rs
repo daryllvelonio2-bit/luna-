@@ -562,7 +562,8 @@ async fn handle_stream(state: Arc<WebState>, session_id: String, client_ws: WebS
                             .clamp(0.5, 4.0);
                         let mobile = cmd.mobile.unwrap_or(rw <= 480);
                         let has_touch = cmd.has_touch.unwrap_or(mobile);
-                        if let Some(ua) = cmd.user_agent.as_deref().filter(|s| !s.trim().is_empty()) {
+                        if let Some(ua) = cmd.user_agent.as_deref().filter(|s| !s.trim().is_empty())
+                        {
                             send_input(
                                 "Emulation.setUserAgentOverride",
                                 json!({ "userAgent": ua }),
