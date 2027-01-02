@@ -1634,9 +1634,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                                   <span className="ag-diff-del">-{editStats.removed}</span>
                                 </button>
                               )}
-                              {isActiveRunning ? (
-                                <span className="ag-step-live">Running…</span>
-                              ) : tc.isError ? (
+                              {!isActiveRunning && tc.isError ? (
                                 <span className="ag-step-err" title={errorLine}>Failed</span>
                               ) : null}
                             </div>
@@ -1669,9 +1667,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                                 <FileBadge path={rawPath} />
                                 <span className="ag-step-file">{baseName(rawPath)}</span>
                               </button>
-                              {isActiveRunning ? (
-                                <span className="ag-step-live">Running…</span>
-                              ) : tc.isError ? (
+                              {!isActiveRunning && tc.isError ? (
                                 <span className="ag-step-err" title={errorLine}>Failed</span>
                               ) : null}
                             </div>
@@ -1742,9 +1738,7 @@ const AssistantTurnRow: React.FC<AssistantTurnRowProps> = React.memo(
                             onClick={() => onToggleTool(tc.id)}
                           >
                             {renderRowLabel()}
-                            {isActiveRunning ? (
-                              <span className="ag-step-live">Running…</span>
-                            ) : tc.isError ? (
+                            {!isActiveRunning && tc.isError ? (
                               <span className="ag-step-err" title={errorLine}>Failed</span>
                             ) : null}
                             {open ? (

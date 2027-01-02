@@ -908,13 +908,6 @@
   flex-shrink: 0;
 }
 
-.ag-step-live {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  animation: pulse 1.4s ease-in-out infinite;
-  flex-shrink: 0;
-}
-
 /* Split Edited/Read row: "Edited" stays neutral while [icon] file and +N -M
    are two completely independent hover/click targets. */
 .ag-step-row-split {
@@ -1244,8 +1237,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ag-worked-shimmer,
-  .ag-step-live {
+  .ag-worked-shimmer {
     animation: none;
     -webkit-text-fill-color: var(--text-secondary);
     color: var(--text-secondary);
