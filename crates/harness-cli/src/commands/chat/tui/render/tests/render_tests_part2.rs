@@ -1281,9 +1281,7 @@ fn tab_bar_colors_background_pending_popup_yellow_done_green_and_inactive_plain(
     // cell, lead, and indicator widths are layout details): scan for it
     // instead of pinning an offset, and check its colour where it lands.
     let dot_right_of = |title_x: u16, from: u16| -> Option<u16> {
-        (from..title_x)
-            .find(|&x| buf[(x, 0)].symbol() == "●")
-            .map(|x| x)
+        (from..title_x).find(|&x| buf[(x, 0)].symbol() == "●")
     };
     assert_eq!(
         dot_right_of(ask_x, ask_x.saturating_sub(8)).map(|x| buf[(x, 0)].fg),
