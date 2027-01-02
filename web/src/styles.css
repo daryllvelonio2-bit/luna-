@@ -3406,13 +3406,28 @@ select option {
   border-radius: 12px;
   box-shadow: var(--shadow-elevated);
   padding: 6px;
-  max-width: min(320px, 92vw);
-  max-height: min(290px, 55dvh);
+  /* Wide enough that cmd + description + tag fit on one line; the flex
+     column shrink below still ellipsizes the description, not the cmd. */
+  max-width: min(560px, 94vw);
+  max-height: min(340px, 60dvh);
   overflow-y: auto;
+  /* Wheel/keyboard scrolling must move this list, never the page behind
+     it; and keep the scrollbar gutter visible so it reads as scrollable. */
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   z-index: 400;
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.slash-popover::-webkit-scrollbar {
+  width: 8px;
+}
+
+.slash-popover::-webkit-scrollbar-thumb {
+  background: var(--border-strong);
+  border-radius: 4px;
 }
 
 /* Narrow-composer edge flip: pin slash/thinking menus to the right edge. */
@@ -3424,6 +3439,7 @@ select option {
 
 .slash-row {
   width: 100%;
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   gap: 10px;
@@ -3447,10 +3463,13 @@ select option {
   font-weight: 600;
   color: var(--accent);
   min-width: 120px;
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .slash-row-desc {
-  flex: 1;
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--text-secondary);
   white-space: nowrap;
   overflow: hidden;
@@ -7376,7 +7395,7 @@ select option {
   max-height: calc(100dvh - 120px);
   overflow-y: auto;
 }
-.slash-popover { max-width: min(320px, 92vw); }
+.slash-popover { max-width: min(560px, 94vw); }
 .thinking-menu { max-width: min(320px, 92vw); }
 
 /* --- C. Header (41-55) ------------------------------------------------------ */

@@ -187,6 +187,8 @@ export const Composer: React.FC<ComposerProps> = React.memo(
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
     const recognitionRef = useRef<{ stop: () => void } | null>(null);
+    const slashListRef = useRef<HTMLDivElement>(null);
+    const slashRowRefs = useRef<Array<HTMLButtonElement | null>>([]);
     void workspaceRoot;
     void showWorkspacePicker;
     void accountLabel;
@@ -338,16 +340,46 @@ export const Composer: React.FC<ComposerProps> = React.memo(
       return firstWord.toLowerCase();
     }, [input, slashDismissed]);
 
+    // All matches, best-first: exact/prefix wins over substring, commands
+    // before workers before skills. The popover scrolls (see below), so
+    // nothing is sliced away — an earlier `.slice(0, 10)` made the tail of
+    // the list unreachable even though ArrowDown kept cycling through it.
     const slashMatches = useMemo(() => {
       if (slashQuery === null) return [];
+      const q = slashQuery.replace(/^\//, '');
+      const rank = (item: SlashItem): [number, number] => {
+        const cmd = item.cmd.toLowerCase().replace(/^\//, '');
+        const exact = cmd === q ? 0 : cmd.startsWith(q) ? 1 : cmd.includes(q) ? 2 : Number.MAX_SAFE_INTEGER;
+        const cat = item.category === 'command' ? 0 : item.category === 'worker' ? 1 : 2;
+        return [exact, cat];
+      };
       return allSlashItems
-        .filter((item) => item.cmd.toLowerCase().startsWith(slashQuery))
-        .slice(0, 10);
+        .filter((item) => {
+          const [exact] = rank(item);
+          return exact !== Number.MAX_SAFE_INTEGER;
+        })
+        .sort((a, b) => {
+          const [ea, ca] = rank(a);
+          const [eb, cb] = rank(b);
+          return ea - eb || ca - cb || a.cmd.localeCompare(b.cmd);
+        });
     }, [allSlashItems, slashQuery]);
 
     useEffect(() => {
       setSlashIndex(0);
     }, [slashQuery]);
+
+    // Keep the selected row visible while arrowing through a long list:
+    // selection can move past the popover's viewport, and previously the
+    // highlight simply left the screen. `block: 'nearest'` scrolls the
+    // popover (not the page) just enough to reveal the row.
+    useEffect(() => {
+      if (slashMatches.length === 0) return;
+      const row = slashRowRefs.current[slashIndex];
+      if (row) {
+        row.scrollIntoView({ block: 'nearest' });
+      }
+    }, [slashIndex, slashMatches.length]);
 
     const attachFiles = (fileList: FileList | null) => {
       if (!fileList) return;
@@ -572,11 +604,26 @@ export const Composer: React.FC<ComposerProps> = React.memo(
       >
         <div className="composer-anchor">
           {slashMatches.length > 0 && (
-            <div className="slash-popover" role="listbox" aria-label="Slash commands">
+            <div
+              ref={slashListRef}
+              className="slash-popover"
+              role="listbox"
+              aria-label="Slash commands"
+              onWheel={(e) => {
+                // Wheel over the popover scrolls the list, not the chat
+                // behind it (and never bubbles to the page scroller).
+                e.stopPropagation();
+              }}
+            >
               {slashMatches.map((item, idx) => (
                 <button
-                  key={item.cmd}
+                  key={`${item.category}:${item.cmd}`}
+                  ref={(el) => {
+                    slashRowRefs.current[idx] = el;
+                  }}
                   type="button"
+                  role="option"
+                  aria-selected={idx === slashIndex}
                   className={`slash-row ${idx === slashIndex ? 'active' : ''}`}
                   onMouseEnter={() => setSlashIndex(idx)}
                   onClick={() => applySlashPick(item)}
